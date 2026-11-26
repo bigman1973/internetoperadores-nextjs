@@ -9,6 +9,7 @@ import { hasAltaContractCapability } from '../lib/altas/contrato-access'
 import * as area4Registry from '../lib/area4/section-registry'
 import * as area4Policy from '../lib/area4/policy'
 import * as area4RequestPolicy from '../lib/area4/request-policy'
+import * as m365LegacyPolicy from '../lib/m365-legacy-policy'
 
 type Token = { id: string; userType: 'admin'; role?: string } | null
 
@@ -24,7 +25,7 @@ let grantedArea: string | null = null
 let grantedAction: 'lectura' | 'escritura' | null = null
 let altaContractToken = 'contract-capability-1234567890'
 
-const source = readFileSync('middleware.js', 'utf8')
+const source = readFileSync('proxy.js', 'utf8')
 const code = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
@@ -43,6 +44,7 @@ vm.runInNewContext(code, {
     if (name === './lib/admin-render-surface') return { ADMIN_RENDER_SURFACE_HEADER: 'x-test-render-surface', adminRenderSurface: () => 'test' }
     if (name === './lib/finanzas/conciliar-runtime') return { conciliarRuntimeConfigured: () => null }
     if (name === './lib/high-risk-api-policy') return policy
+    if (name === './lib/m365-legacy-policy') return m365LegacyPolicy
     if (name === './lib/altas/contrato-access') return { hasAltaContractCapability }
     if (name === 'next-auth/jwt') return { getToken: async () => token }
     if (name === '@/lib/area4/section-registry') return area4Registry
@@ -73,7 +75,7 @@ vm.runInNewContext(code, {
   },
 })
 
-const middleware = module.exports.middleware as (request: NextRequest) => Promise<Response>
+const middleware = module.exports.proxy as (request: NextRequest) => Promise<Response>
 
 async function status(path: string, method = 'GET'): Promise<number> {
   return (await middleware(new NextRequest(`https://panel.example.test${path}`, { method }))).status

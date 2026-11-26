@@ -1,18 +1,23 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import vm from 'node:vm'
+import ts from 'typescript'
+import * as registry from '../lib/area4/section-registry'
+import * as policy from '../lib/area4/policy'
+import * as requestPolicy from '../lib/area4/request-policy'
+import * as legacy from '../lib/m365-legacy-policy'
 import { NextResponse } from 'next/server'
 import * as access from '../lib/staging-access'
 import { highRiskApiRequirement } from '../lib/high-risk-api-policy'
 import { hasAltaContractCapability } from '../lib/altas/contrato-access'
 
-const source = fs.readFileSync('middleware.js', 'utf8')
+const source = fs.readFileSync('proxy.js', 'utf8')
   .replace(/^import .+;\n/gm, '')
   .replace(/  const \{ STAGING_ACCESS_PATH, STAGING_ACCESS_HEADERS, stagingAccessHtml, safeStagingReturn, readStagingAccessForm \} = await import\('\.\/lib\/staging-access'\);/, '')
   .replace(/const validUser = [^;]+;/, "const validUser = 'synthetic-reviewer';")
   .replace(/const validPassword = [^;]+;/, "const validPassword = 'synthetic-password';")
-  .replace('export async function middleware', 'async function middleware')
-  .replace('export const config', 'const config') + '\nthis.run = middleware;'
+  .replace('export async function proxy', 'async function proxy')
+  .replace('export const config', 'const config') + '\nthis.run = proxy;'
 let checks = 0
 function check(condition: unknown) { assert.ok(condition); checks++ }
 async function run(path: string, options: { method?: string; headers?: Record<string, string>; body?: string; cookie?: boolean; production?: boolean; env?: Record<string, string> } = {}) {
@@ -24,10 +29,19 @@ async function run(path: string, options: { method?: string; headers?: Record<st
     process: { env: { VERCEL_ENV: options.production ? 'production' : 'preview', ...(options.env || {}) } },
     Set, Map, Buffer, Headers, URL, NextResponse, atob, console, performance,
     ADMIN_RENDER_SURFACE_HEADER: 'x-test-render-surface', adminRenderSurface: () => 'test', conciliarRuntimeConfigured: () => null,
-    highRiskApiRequirement, hasAltaContractCapability, ...access,
+    highRiskApiRequirement, hasAltaContractCapability, ...legacy, ...access,
+    require: (name: string) => {
+      if (name === 'next-auth/jwt') return { getToken: async () => null }
+      if (name === '@/lib/area4/section-registry') return registry
+      if (name === '@/lib/area4/policy') return policy
+      if (name === '@/lib/area4/request-policy') return requestPolicy
+      if (name === '@/lib/prisma') return { default: new Proxy({}, { get() { throw new Error('UNEXPECTED_DB') } }) }
+      if (name === '@/lib/finanzas/access-profile') return { isEasyOnlyFinanceUser: async () => { throw new Error('UNEXPECTED_PROFILE') }, easyOnlyRequestAllowed: () => false, EASY_ONLY_HOME: '/synthetic' }
+      throw new Error(`UNEXPECTED_IMPORT:${name}`)
+    },
   }
   vm.createContext(context)
-  vm.runInContext(source, context)
+  vm.runInContext(ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, context)
   return context.run(request) as Promise<NextResponse>
 }
 async function main() {

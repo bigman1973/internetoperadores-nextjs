@@ -118,16 +118,16 @@ t('seguimiento: real mensual frente a presupuesto/12, solo meses cerrados, sin c
   const gas = s.filas.find(f => f.tipo === 'GASTO')!; assert.equal(gas.realAcum, 100); assert.equal(gas.presupuestoAcum, 200);
 });
 t('middleware: Impuestos y Presupuesto registrados y escrituras del sandbox acotadas', () => {
-  const src = readFileSync(new URL('../middleware.js', import.meta.url), 'utf8');
-  const st = src.indexOf('function financeAreas(pathname) {'); const en = src.indexOf('\nexport async function middleware', st);
+  const src = readFileSync(new URL('../proxy.js', import.meta.url), 'utf8');
+  const st = src.indexOf('function financeAreas(pathname) {'); const en = src.indexOf('\nexport async function proxy', st);
   const areas = new Function(`${src.slice(st, en)};return financeAreas`)() as (p: string) => string[];
   assert.deepEqual(areas('/api/admin/finanzas/impuestos'), ['admin.finanzas.impuestos']);
   assert.deepEqual(areas('/api/admin/finanzas/impuestos/presentados'), ['admin.finanzas.impuestos']);
   assert.deepEqual(areas('/api/admin/finanzas/presupuesto/versiones/3/lineas'), ['admin.finanzas.presupuesto']);
   const a0 = src.indexOf('const allowed = '); const a1 = src.indexOf("\n    if ((path.startsWith('/api/cron/')", a0);
   const expr = src.slice(a0 + 'const allowed = '.length, a1).trim().replace(/;$/, '');
-  const allowed = new Function('path', 'request', 'isAuthorizedP2Path', 'crmImportAllowed', `return ${expr}`) as (p: string, r: { method: string }, f: (p: string) => boolean, crm: boolean) => boolean;
-  const ok2 = (p: string, m: string) => allowed(p, { method: m }, () => false, false);
+  const allowed = new Function('path', 'request', 'isAuthorizedP2Path', 'crmImportAllowed', 'crmLocalActivityAllowed', `return ${expr}`) as (p: string, r: { method: string }, f: (p: string) => boolean, crm: boolean, crmLocal: boolean) => boolean;
+  const ok2 = (p: string, m: string) => allowed(p, { method: m }, () => false, false, false);
   assert.equal(ok2('/api/admin/finanzas/impuestos/presentados', 'POST'), true);
   assert.equal(ok2('/api/admin/finanzas/impuestos/presentados', 'DELETE'), true);
   assert.equal(ok2('/api/admin/finanzas/presupuesto/versiones', 'POST'), true);

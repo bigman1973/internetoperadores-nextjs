@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url'
 import { Script, createContext } from 'node:vm'
 import { createElement, type ComponentType } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import * as m365LegacyPolicy from '../lib/m365-legacy-policy'
 
 const sourceUrl = new URL('../components/admin/FichaCliente.tsx', import.meta.url)
 const sourcePath = fileURLToPath(sourceUrl)
@@ -42,6 +43,7 @@ const context = createContext({
   module: memoryModule,
   exports: memoryModule.exports,
   require: (id: string) => {
+    if (id === '@/lib/m365-legacy-policy') return m365LegacyPolicy
     assert.ok(id === 'react' || id === 'react/jsx-runtime', `Import de runtime no permitido: ${id}`)
     requiredRuntime.add(id)
     return sourceRequire(id)
@@ -60,7 +62,7 @@ const ficha = {
   empresa: { nombre: 'Empresa Ficticia' },
   personas: [{ id: 'persona-ficticia', nombre: 'Persona Ficticia', papel: 'sin dato', email: 'persona@example.invalid' }],
 }
-type Conexion = { enabled: boolean; connected: boolean; email: string | null; mail: boolean; m365?: boolean }
+type Conexion = { enabled: boolean; connected: boolean; email: string | null; mail: boolean; m365?: boolean; envios?: boolean }
 type M365 = { conexion: Conexion; aviso: string | null; corporativo: string; connectUrl: string }
 type DrawerProps = {
   cajon: { kind: 'mail' | 'meet' | 'ai' }
@@ -76,7 +78,7 @@ const Drawer = memoryModule.exports.Drawer as ComponentType<DrawerProps>
 const noop = () => {}
 const connectUrl = '/__test__/outlook/connect'
 const fixture = (conexion: Conexion): M365 => ({
-  conexion, aviso: null, corporativo: 'corporativo@example.invalid', connectUrl,
+  conexion: { ...conexion, envios: true }, aviso: null, corporativo: 'corporativo@example.invalid', connectUrl,
 })
 
 // Adaptadores de prueba: ambas ramas usan el mismo Drawer real, sin copiar JSX.
