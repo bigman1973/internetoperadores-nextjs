@@ -37,7 +37,8 @@ t('SQL: solo escenario APROBADO, el último por aprobado_at', /estado_aprobacion
 t('SQL: solo lectura (sin INSERT/UPDATE/DELETE) y sin importar lib/subida-precios', !/\b(INSERT|UPDATE|DELETE)\b/.test(src) && !/from ['"]@\/lib\/subida-precios|lib\/subida-precios\//.test(src.replace(/\/\*[\s\S]*?\*\//, '')))
 const proj = src.slice(src.indexOf('jsonb_build_object'))
 t('SQL: la proyección no saca costeMes ni márgenes', !/costeMes|margenHoyPct|margenNuevoPct|email/.test(proj))
-const diff = execSync('git diff origin/staging --stat -- lib/subida-precios app/admin/subida-precios app/api/admin/subida-precios', { encoding: 'utf8' })
+// Candidata local sin remotes: la misma prueba negativa contra su Main base fijo.
+const diff = execSync('git diff 1171d8dc8df9dd01c257c6b22e54a443c489a589 --stat -- lib/subida-precios app/admin/subida-precios app/api/admin/subida-precios', { encoding: 'utf8' })
 t('Subida de la integradora sin tocar', diff.trim() === '')
 console.log(`\nResultado: ${ok}/${ok + ko}`)
 if (ko) process.exit(1)
