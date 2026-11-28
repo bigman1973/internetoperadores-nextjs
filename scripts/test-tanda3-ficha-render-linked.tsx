@@ -69,6 +69,7 @@ const sourceFiles = new Set([
   'lib/area1-subida-cliente.ts', 'lib/m365-legacy-policy.ts', 'lib/subida-precios/calc.ts',
   'app/admin/rentabilidad/io-model.ts', 'app/admin/rentabilidad/view-model.ts',
   'components/admin/FichaCliente.tsx',
+  'components/admin/CrmCompanyEditModal.tsx', 'components/admin/CrmCompanyForm.tsx',
 ])
 
 function harness(fixture: any) {
@@ -102,6 +103,9 @@ function harness(fixture: any) {
     // No hay petición/sesión en un replay offline; el guard ISP sigue siendo real.
     '@/lib/impersonation-context': { trustedImpersonationContextResolutionFromRequest: async () => ({ status: 'absent' }) },
     react: React, 'react/jsx-runtime': local('react/jsx-runtime'),
+    'next/navigation': { useRouter: () => ({ refresh: deny, push: deny }) },
+    '@heroicons/react/24/outline': { MagnifyingGlassIcon: () => null, XMarkIcon: () => null },
+    './RoleContext': { useRole() { throw Error('EDITOR_NO_SOLICITADO') } },
   }
   function load(relative: string): any {
     assert.ok(sourceFiles.has(relative), `Fuente no autorizada: ${relative}`)
@@ -119,7 +123,7 @@ function harness(fixture: any) {
         if (Object.hasOwn(mocks, id)) return mocks[id]
         const target = id.startsWith('@/') ? resolve(root, id.slice(2)) : id.startsWith('.') ? resolve(dirname(filename), id) : ''
         assert.ok(target.startsWith(`${root}/`), `Import no autorizado: ${id}`)
-        const suffix = target.endsWith('.ts') || target.endsWith('.tsx') ? '' : '.ts'
+        const suffix = target.endsWith('.ts') || target.endsWith('.tsx') ? '' : sourceFiles.has(`${target.slice(root.length + 1)}.tsx`) ? '.tsx' : '.ts'
         return load((target + suffix).slice(root.length + 1))
       },
     }, { filename: `${relative}:offline-replay`, timeout: 5000 })
@@ -164,7 +168,8 @@ async function main() {
       m365: { aviso: null, corporativo: '', connectUrl: '', conexion: { enabled: false, connected: false, email: null, mail: false, m365: false, envios: false } },
     }))
     assert.ok(html.includes('Identidad de ISP') || html.includes('Varias identidades ISP'))
-    assert.ok(html.includes('Snapshot Área 1'))
+    assert.doesNotMatch(html, /Snapshot Área 1|id fuente|Datos CRM conservados/)
+    assert.ok(html.includes(`Cuenta ${ficha.identidadIsp.cuentas[0].codigo} de ISP`), 'Cuenta ISP real visible, sin fallback de identidad')
     assert.ok(html.includes('id="tC"'))
     assert.ok(html.includes(ficha.contratos[0].codigo))
     assert.ok(html.includes('Lo que hay que saber') && html.includes('resumen local'))

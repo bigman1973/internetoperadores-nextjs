@@ -85,7 +85,7 @@ function fixture(o: any = {}) {
 }
 const icons = { MagnifyingGlassIcon: () => null }
 const form = execute('components/admin/CrmCompanyForm.tsx', { react: local('react'), 'react/jsx-runtime': local('react/jsx-runtime'), 'next/navigation': { useRouter: () => ({ refresh() {}, push() {} }) }, '@heroicons/react/24/outline': icons, './RoleContext': { useRole: () => ({ isSuperAdmin: true, hasAreaAccess: () => true }) } })
-const ui = execute('components/admin/FichaCliente.tsx', { react: local('react'), 'react/jsx-runtime': local('react/jsx-runtime'), '@/lib/m365-legacy-policy': legacy })
+const ui = execute('components/admin/FichaCliente.tsx', { react: local('react'), 'react/jsx-runtime': local('react/jsx-runtime'), '@/lib/m365-legacy-policy': legacy, './CrmCompanyEditModal': { __esModule: true, default() { throw Error('EDITOR_NO_SOLICITADO') } } })
 const render = (f: any) => renderToStaticMarkup(createElement(ui.default, { ficha: f, puedeEscribir: true, m365: { conexion: { enabled: false, connected: false, email: null, m365: false, envios: false }, aviso: null, corporativo: 'test@example.invalid', connectUrl: '/fixture' } }))
 async function test(name: string, fn: () => any) { await fn(); passed++; console.log(`OK ${name}`) }
 async function main() {
@@ -223,7 +223,7 @@ async function main() {
   await test('SSR editor: razón/NIF de ISP disabled + label, local nombreComercial/sector editable', async () => {
     const h = fixture(), f = await h.read(), initial = { ...form.EMPTY_COMPANY, nombre: f.empresa.nombre, nif: f.empresa.nif, nombreComercial: 'Alias local', identidadIsp: f.identidadIsp }
     const html = renderToStaticMarkup(createElement(form.default, { initial, companyId: ID, version: 3 }))
-    assert.equal((html.match(/<input[^>]*disabled=""/g) || []).length, 2); assert.match(html, /de ISP, solo lectura/); assert.ok(html.includes('Datos CRM conservados'))
+    assert.equal((html.match(/<input[^>]*disabled=""/g) || []).length, 2); assert.match(html, /de ISP, solo lectura/); assert.doesNotMatch(html, /Datos CRM conservados/)
     assert.ok(!/<input[^>]*value="Alias local"[^>]*disabled/.test(html)); assert.match(html, /Sector/)
     const localHtml = renderToStaticMarkup(createElement(form.default, { initial: form.EMPTY_COMPANY, companyId: ID, version: 3 })); assert.ok(!localHtml.includes('disabled=""'))
   })

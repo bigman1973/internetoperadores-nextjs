@@ -24,7 +24,11 @@ function execute(file: string, deps: Record<string, any> = {}, env: Record<strin
   }, { filename: `${file}:memory`, timeout: 5000 })
   return module.exports
 }
-const core = execute('lib/crm-empresa-actividad-core.ts')
+// El vencimiento del fixture se valida contra su día, no contra el reloj del host.
+class FixtureDate extends Date {
+  constructor(value?: string | number) { super(value === undefined ? '2026-11-26T23:23:00Z' : value) }
+}
+const core = execute('lib/crm-empresa-actividad-core.ts', {}, {}, { Date: FixtureDate })
 const policy = execute('lib/m365-legacy-policy.ts')
 const area1 = execute('lib/area1-m365.ts')
 const ispPolicy = execute('lib/isp-origen-policy.ts')
@@ -77,7 +81,7 @@ function fixture(o: any = {}) {
 }
 const browser = { setTimeout() { return 0 }, clearTimeout() {}, crypto: { randomUUID: () => 'memory-ui-request' }, history: { replaceState() {} }, location: { hash: '', reload() {} }, document: { addEventListener() {}, removeEventListener() {} }, window: { scrollTo() {}, print() {} } }
 function ui(react = local('react'), runtime = local('react/jsx-runtime'), globals: any = {}) {
-  return execute('components/admin/FichaCliente.tsx', { react, 'react/jsx-runtime': runtime, '@/lib/m365-legacy-policy': policy }, {}, { ...browser, ...globals }, '\nexport { Drawer, Timeline }\n')
+  return execute('components/admin/FichaCliente.tsx', { react, 'react/jsx-runtime': runtime, '@/lib/m365-legacy-policy': policy, './CrmCompanyEditModal': { __esModule: true, default() { throw Error('EDITOR_NO_SOLICITADO') } } }, {}, { ...browser, ...globals }, '\nexport { Drawer, Timeline }\n')
 }
 const real = ui()
 const props = (ficha: any, conexion: any = closed) => ({ ficha, m365: { conexion: { ...conexion }, aviso: null, corporativo: 'fixture@example.invalid', connectUrl: '/fixture/connect' }, puedeEscribir: true, puedeEscribirContactos: false })

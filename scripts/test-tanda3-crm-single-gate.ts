@@ -100,6 +100,7 @@ function ui(kind: 'composer-mail' | 'composer-meet' | 'drawer-mail' | 'drawer-me
     '@heroicons/react/24/outline': new Proxy({}, { get: (_target, name) => String(name) }),
     './Area1M365': { Area1M365Aviso: 'Area1M365Aviso', Area1M365Correo: 'Area1M365Correo' },
     '@/lib/area1-m365': load('lib/area1-m365.ts', {}), '@/lib/m365-legacy-policy': policy,
+    './CrmCompanyEditModal': { __esModule: true, default() { throw Error('EDITOR_NO_SOLICITADO') } },
   }, {}, {
     crypto: { randomUUID: () => 'memory-ui-request' }, window: { confirm: () => true, open() { throw new Error('NO_WINDOW') } },
     location: { reload() { reloads++ } }, setTimeout(fn: () => void) { fn(); return 0 },

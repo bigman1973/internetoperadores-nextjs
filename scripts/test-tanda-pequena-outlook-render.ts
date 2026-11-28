@@ -5,7 +5,7 @@
  * La fuente real tiene UN Drawer (ramas mail/meet), no MailDrawer/MeetDrawer.
  * Se añade su export SOLO al texto en memoria; no se modifica producción.
  * esbuild elimina los tipos y usa JSX automatic. Module + VM cargan el CJS
- * sin archivos intermedios y permiten únicamente React y su runtime JSX.
+ * sin archivos intermedios; React, policy real y modal no solicitado con allowlist.
  * renderToStaticMarkup no ejecuta useEffect ni los manejadores de eventos.
  * Fixtures ficticios, sin red, BD, navegador ni cambios de entorno global.
  */
@@ -27,7 +27,7 @@ const localRequire = createRequire(import.meta.url)
 const tsxRequire = createRequire(localRequire.resolve('tsx/package.json'))
 const { transformSync } = tsxRequire('esbuild') as {
   transformSync: (input: string, options: {
-    loader: 'tsx'; jsx: 'automatic'; format: 'cjs'; platform: 'node'; sourcefile: string
+    loader: 'tsx' | 'ts'; jsx: 'automatic'; format: 'cjs'; platform: 'node'; sourcefile: string
   }) => { code: string }
 }
 const { code } = transformSync(`${source}\nexport { Drawer }\n`, {
@@ -38,10 +38,15 @@ const sourceRequire = createRequire(sourceUrl)
 const requiredRuntime = new Set<string>()
 let networkCalls = 0
 const memoryModule = { exports: {} as Record<string, unknown> }
+const policyPath = fileURLToPath(new URL('../lib/m365-legacy-policy.ts', import.meta.url))
+const policyModule = { exports: {} }
+new Script(transformSync(readFileSync(policyPath, 'utf8'), { loader: 'ts', jsx: 'automatic', format: 'cjs', platform: 'node', sourcefile: policyPath }).code).runInContext(createContext({ module: policyModule, exports: policyModule.exports, process: { env: {} } }))
 const context = createContext({
   module: memoryModule,
   exports: memoryModule.exports,
   require: (id: string) => {
+    if (id === '@/lib/m365-legacy-policy') return policyModule.exports
+    if (id === './CrmCompanyEditModal') return { __esModule: true, default() { throw Error('EDITOR_NO_SOLICITADO') } }
     assert.ok(id === 'react' || id === 'react/jsx-runtime', `Import de runtime no permitido: ${id}`)
     requiredRuntime.add(id)
     return sourceRequire(id)
