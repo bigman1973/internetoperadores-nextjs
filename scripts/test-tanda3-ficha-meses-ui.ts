@@ -38,6 +38,7 @@ runInNewContext(compiled, {
   require(id: string) {
     if (id === 'react' || id === 'react/jsx-runtime') return local(id)
     if (id === '@/lib/m365-legacy-policy') return policy
+    if (id === './CrmCompanyEditModal') return { __esModule: true, default() { throw Error('EDITOR_NO_SOLICITADO') } }
     throw new Error(`IMPORT_UI_PROHIBIDO:${id}`)
   },
 }, { filename: 'FichaCliente.tsx:SSR-meses', timeout: 5000 })

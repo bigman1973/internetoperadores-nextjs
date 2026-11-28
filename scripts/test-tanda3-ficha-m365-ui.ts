@@ -64,6 +64,7 @@ function load(react: unknown, jsxRuntime: unknown, extra: Record<string, unknown
       if (id === 'react') return react
       if (id === 'react/jsx-runtime') return jsxRuntime
       if (id === '@/lib/m365-legacy-policy') return policy
+      if (id === './CrmCompanyEditModal') return { __esModule: true, default() { throw Error('EDITOR_NO_SOLICITADO') } }
       throw new Error(`Import de runtime no permitido: ${id}`)
     },
   }, { filename: `${sourcePath}:memory-ui-test`, timeout: 5000 })

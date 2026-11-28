@@ -9,6 +9,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { EventoFicha, FichaCliente as Ficha } from '@/lib/area1-ficha-cliente'
 import type { EstadoMesFicha, FotoFichaRentabilidad } from '@/lib/area1-ficha-rentabilidad'
 import { isM365LegacyPending, M365_LEGACY_PENDING_MESSAGE } from '@/lib/m365-legacy-policy'
+import CrmCompanyEditModal, { type CompanyEditorData } from './CrmCompanyEditModal'
 
 type Conexion = { enabled: boolean; connected: boolean; email: string | null; mail?: boolean; m365?: boolean; envios?: boolean }
 type M365 = { aviso: string | null; conexion: Conexion; corporativo: string; connectUrl: string }
@@ -77,10 +78,16 @@ function Timeline({ eventos, onOpen, pie, conexion }: { eventos: EventoFicha[]; 
   </>
 }
 
-export default function FichaCliente({ ficha, m365, puedeEscribir, puedeEscribirContactos = puedeEscribir }: { ficha: Ficha; m365: M365; puedeEscribir: boolean; puedeEscribirContactos?: boolean }) {
+export default function FichaCliente({ ficha, m365, puedeEscribir, puedeEscribirContactos = puedeEscribir, companyEditor }: { ficha: Ficha; m365: M365; puedeEscribir: boolean; puedeEscribirContactos?: boolean; companyEditor?: CompanyEditorData | null }) {
   const [vista, setVista] = useState<Vista>('resumen')
   const [cajon, setCajon] = useState<Cajon>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
+  const [editing, setEditing] = useState(false)
+  const puedeEditar = Boolean(puedeEscribir && companyEditor && companyEditor.id === ficha.empresa.id)
+  const permisoEditarVigente = useRef(puedeEditar)
+  permisoEditarVigente.current = puedeEditar
+  const cerrarEditor = useCallback(() => setEditing(false), [])
+  useEffect(() => { if (!puedeEditar) setEditing(false) }, [puedeEditar])
   const toastT = useRef<ReturnType<typeof setTimeout> | null>(null)
   const toast = useCallback((m: string) => { setToastMsg(m); if (toastT.current) clearTimeout(toastT.current); toastT.current = setTimeout(() => setToastMsg(null), 2600) }, [])
   // Los callbacks retenidos consultan las props vigentes, no la puerta del render que los creó.
@@ -176,7 +183,8 @@ export default function FichaCliente({ ficha, m365, puedeEscribir, puedeEscribir
     if (v === 'Nuevo negocio') location.href = '/admin/crm/pipelines'
     else if (v === 'Nueva tarea') { setTipoComp('Tarea'); show('resumen') }
     else if (v === 'Registrar llamada') { setTipoComp('Llamada'); show('resumen') }
-    else if (v === 'Añadir persona' || v === 'Editar datos') location.href = `/admin/crm/empresas/${encodeURIComponent(ficha.empresa.id)}?editar=1`
+    else if (v === 'Editar datos') { if (permisoEditarVigente.current) { setCajon(null); setEditing(true) } }
+    else if (v === 'Añadir persona') location.href = `/admin/crm/empresas/${encodeURIComponent(ficha.empresa.id)}?editar=1`
     else if (v === 'Exportar ficha') window.print()
   }
   const e = ficha.empresa
@@ -199,7 +207,7 @@ export default function FichaCliente({ ficha, m365, puedeEscribir, puedeEscribir
             {m365.conexion.envios !== false && <button className="btn primary" type="button" data-open="mail" onClick={() => abrirCajon({ kind: 'mail' })}>Escribir correo</button>}
             <button className="btn" type="button" data-open="meet" onClick={() => abrirCajon({ kind: 'meet' })}>Nueva reunión</button>
             {m365.conexion.envios !== false && m365.conexion.m365 !== false && <button className="btn" type="button" data-open="ai" onClick={() => abrirCajon({ kind: 'ai' })}>Redactar con IA</button>}
-            <select className="f" aria-label="Más acciones" value="Más" onChange={(ev) => mas(ev.target.value)}><option>Más</option><option>Nuevo negocio</option><option>Nueva tarea</option><option>Registrar llamada</option><option>Añadir persona</option><option>Editar datos</option><option>Exportar ficha</option></select>
+            <select className="f" aria-label="Más acciones" value="Más" onChange={(ev) => mas(ev.target.value)}><option>Más</option><option>Nuevo negocio</option><option>Nueva tarea</option><option>Registrar llamada</option><option>Añadir persona</option>{puedeEditar && <option>Editar datos</option>}<option>Exportar ficha</option></select>
           </div>
         </div>
         <nav className="tabs" aria-label="Secciones de la ficha">
@@ -219,8 +227,7 @@ export default function FichaCliente({ ficha, m365, puedeEscribir, puedeEscribir
       {ficha.identidadIsp && <div className="panel" aria-label="Origen de la identidad" style={{ marginTop: 12 }}>
         <h2>{ficha.identidadIsp.variasIdentidades ? 'Varias identidades ISP · cuentas separadas' : ficha.identidadIsp.protegida ? 'Identidad de ISP · solo lectura' : 'Identidad local · sin dato ISP vinculado'}</h2>
         {ficha.identidadIsp.discrepancias.map((texto, i) => <p className="small" key={i}>{texto}</p>)}
-        {ficha.identidadIsp.protegida && <p className="small muted">Datos CRM conservados, sin sobrescribir: {ficha.identidadIsp.identidadCrm.nombre} · NIF {ficha.identidadIsp.identidadCrm.nif || 'sin dato'}.</p>}
-        {ficha.identidadIsp.cuentas.map(c => <div className="small" key={c.id} style={{ marginTop: 8 }}><b>Cuenta {c.codigo || 'sin código'} de ISP · {c.nombre}</b><div>CIF {c.cif || 'sin dato'} · NIF {c.nif || 'sin dato'} · documento {c.docNormalizado || 'sin dato'}</div><div className="muted">{c.fuente === 'area1' ? 'Snapshot Área 1' : 'Cuenta legacy'} · enlace {c.enlace} · id fuente {c.ispClienteId} · presencia {c.presente == null ? 'sin dato' : c.presente ? 'en último fichero' : 'histórico, ausente del último fichero'}{c.fechaInicio ? ` · alta de ISP ${c.fechaInicio.slice(0, 10)}` : ''}{c.fechaFin ? ` · baja de ISP ${c.fechaFin.slice(0, 10)}` : ''}{c.importacionId ? ` · carga ${c.importacionId}` : ''}</div></div>)}
+        {ficha.identidadIsp.cuentas.map(c => <div className="small" key={c.id} style={{ marginTop: 8 }}><b>Cuenta {c.codigo || 'sin código'} de ISP · {c.nombre}</b><div>CIF {c.cif || 'sin dato'} · NIF {c.nif || 'sin dato'} · documento {c.docNormalizado || 'sin dato'}</div></div>)}
       </div>}
 
       <section className="view" id="v-resumen" hidden={vista !== 'resumen'}>
@@ -357,6 +364,7 @@ export default function FichaCliente({ ficha, m365, puedeEscribir, puedeEscribir
       </section>
     </main>
 
+    {editing && puedeEditar && companyEditor && <CrmCompanyEditModal company={companyEditor} close={cerrarEditor} />}
     {cajon && <Drawer key={`${cajon.kind}-${cajon.para || ''}-${cajon.objetivo || ''}`} cajon={cajon} ficha={ficha} m365={m365} puedeEscribir={cajon.kind === 'meet' ? puedeEscribir : puedeEscribirContactos} puedeEscribirContactos={puedeEscribirContactos} onClose={() => setCajon(null)} onOpen={abrirCajon} toast={toast} />}
     <div className="toast" id="toast" hidden={!toastMsg}>{toastMsg}</div>
   </>

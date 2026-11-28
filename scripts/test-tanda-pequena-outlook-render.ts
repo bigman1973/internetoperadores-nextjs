@@ -44,6 +44,7 @@ const context = createContext({
   exports: memoryModule.exports,
   require: (id: string) => {
     if (id === '@/lib/m365-legacy-policy') return m365LegacyPolicy
+    if (id === './CrmCompanyEditModal') return { __esModule: true, default() { throw Error('EDITOR_NO_SOLICITADO') } }
     assert.ok(id === 'react' || id === 'react/jsx-runtime', `Import de runtime no permitido: ${id}`)
     requiredRuntime.add(id)
     return sourceRequire(id)

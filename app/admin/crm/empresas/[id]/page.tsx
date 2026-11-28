@@ -5,6 +5,7 @@ import { requireAdminAreaRead } from '@/lib/admin-area-auth'
 import CrmCompanyWorkspace from '@/components/admin/CrmCompanyWorkspace'
 import CrmCompanyContactsMore from '@/components/admin/CrmCompanyContactsMore'
 import type { CompanyFormFields } from '@/components/admin/CrmCompanyForm'
+import type { CompanyEditorData } from '@/components/admin/CrmCompanyEditModal'
 import { canAccessCrmRelated } from '@/lib/crm-empresas-auth'
 import CrmIspFichaResumen from '@/components/admin/CrmIspFichaResumen'
 import FichaCliente from '@/components/admin/FichaCliente'
@@ -42,8 +43,28 @@ export default async function CrmCompanyDetailPage({ params, searchParams }: { p
       verificarPermisoServer(userId, 'admin.crm.contactos', yo?.rol || relatedUser.role),
     ])
     if (!ficha) notFound()
+    const puedeEscribir = Boolean(permisoEmpresa.escritura) && !session.impersonation
+    // La ficha resumida no contiene todos los campos locales ni la versión del editor.
+    // Sólo se proyectan para escritores; no se vuelve a leer ISP ni se carga el workspace.
+    let companyEditor: CompanyEditorData | null = null
+    if (puedeEscribir) {
+      const company = await prisma.crmEmpresa.findFirst({ where: { id, activo: true }, select: {
+        id: true, version: true, nombre: true, nif: true, nombreComercial: true, tipo: true, segmentoCrm: true,
+        dominio: true, web: true, telefono: true, email: true, sector: true, direccion: true,
+        codigoPostal: true, localidad: true, provincia: true, pais: true, descripcion: true,
+      } })
+      if (!company) notFound()
+      const identidadIsp = ficha.identidadIsp || identidadIspNoVerificable({ nombre: company.nombre, nif: company.nif })
+      companyEditor = {
+        id: company.id, version: company.version, identidadIsp, nombre: identidadIsp.nombre, nif: identidadIsp.nif || '',
+        nombreComercial: company.nombreComercial || '', tipo: company.tipo, segmentoCrm: company.segmentoCrm,
+        dominio: company.dominio || '', web: company.web || '', telefono: company.telefono || '', email: company.email || '',
+        sector: company.sector || '', direccion: company.direccion || '', codigoPostal: company.codigoPostal || '',
+        localidad: company.localidad || '', provincia: company.provincia || '', pais: company.pais || '', descripcion: company.descripcion || '',
+      }
+    }
     return <div className={`io-ui area1-ficha ${ioFontClasses}`}>
-      <FichaCliente ficha={ficha} puedeEscribir={Boolean(permisoEmpresa.escritura) && !session.impersonation} puedeEscribirContactos={Boolean(permisoContacto.escritura) && !session.impersonation} m365={{ aviso: avisoAislamiento(), conexion, corporativo: getDefaultEmailSender(), connectUrl: `/api/admin/integraciones/outlook/connect?returnTo=${encodeURIComponent(`/admin/crm/empresas/${id}`)}` }} />
+      <FichaCliente ficha={ficha} companyEditor={companyEditor} puedeEscribir={puedeEscribir} puedeEscribirContactos={Boolean(permisoContacto.escritura) && !session.impersonation} m365={{ aviso: avisoAislamiento(), conexion, corporativo: getDefaultEmailSender(), connectUrl: `/api/admin/integraciones/outlook/connect?returnTo=${encodeURIComponent(`/admin/crm/empresas/${id}`)}` }} />
     </div>
   }
   const [, company] = await Promise.all([
