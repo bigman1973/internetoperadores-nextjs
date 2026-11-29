@@ -30,12 +30,11 @@ export type Area4SurfaceMenu = Readonly<{ id: string; label: string; icon: strin
 export type Area4Surface = Readonly<{
   path: string; kind: Area4SurfaceKind; actions?: readonly Area4ActionLetter[];
   request?: Readonly<{ commandBodyLimit?: number; multipartBodyLimit?: number;
-    confirmCommands?: readonly string[];
     readOnlyReview?: 'conciliar-closed-review-preview' | 'isp-closed-simulation';
     stagingImport?: 'isp-multipart-v1' | 'hubspot-confirm-v1';
     requiredActions?: Readonly<Partial<Record<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS', readonly Area4ActionLetter[]>>> }>;
   baselineDescriptor?: string; menu?: readonly Area4SurfaceMenu[];
-  availability?: Readonly<{ stagingOnly?: boolean; needsFinance?: boolean; conciliarOnly?: boolean; financeSuffix?: boolean; replacedByConciliar?: boolean; closedByGate?: "crmImportaciones" | "documentosPanel" }>;
+  availability?: Readonly<{ stagingOnly?: boolean; needsFinance?: boolean; conciliarOnly?: boolean; financeSuffix?: boolean; replacedByConciliar?: boolean; closedByGate?: "crmImportaciones" }>;
   easy?: 'conciliar' | 'modo-facil' | 'para-pedir';
 }>
 export type Area4UsersRowMetadata = Readonly<{ key: string; label: string; order: number }>
@@ -1037,13 +1036,6 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersRowKey: "finanzas",
     usersCodeOrder: 0,
     surfaces: [
-      {
-        path: "/api/admin/finanzas/conciliar/confirming-documentos",
-        kind: "api",
-        actions: ["V", "E"],
-        request: { multipartBodyLimit: 4 * 1024 * 1024 + 8192, requiredActions: { POST: ["V", "E"] } },
-        availability: { stagingOnly: true },
-      },
       {
         path: "/admin/finanzas/conciliacion",
         kind: "page",
@@ -2798,28 +2790,6 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersRowKey: "facturacion",
     usersCodeOrder: 1,
     surfaces: [
-      {
-        path: "/api/admin/finanzas/documentos",
-        kind: "api",
-        actions: ["V", "E"],
-        request: { multipartBodyLimit: 4 * 1024 * 1024 + 16 * 1024, requiredActions: { GET: ["V"], POST: ["V", "E"] } },
-        availability: { closedByGate: "documentosPanel" },
-      },
-      {
-        path: "/api/admin/finanzas/documentos/[id]",
-        kind: "api",
-        actions: ["V", "E", "C"],
-        // Native command guard repeats C for VALIDAR/ARCHIVAR, not for GUARDAR.
-        request: { commandBodyLimit: 16 * 1024, confirmCommands: ["VALIDAR", "ARCHIVAR"], requiredActions: { GET: ["V"], POST: ["V", "E"] } },
-        availability: { closedByGate: "documentosPanel" },
-      },
-      {
-        path: "/api/admin/finanzas/documentos/comparacion",
-        kind: "api",
-        actions: ["V"],
-        request: { requiredActions: { GET: ["V"] } },
-        availability: { closedByGate: "documentosPanel" },
-      },
       {
         path: "/admin/finanzas/facturas",
         kind: "page",

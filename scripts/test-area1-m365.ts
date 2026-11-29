@@ -158,22 +158,14 @@ async function main() {
     // Cierres adicionales de vecinos, reproducidos literalmente, nunca una región.
     "    if (pathname === '/api/admin/crm/isp/vinculos'\n      && process.env.VERCEL_ENV === 'production'\n      && (process.env.AREA1_IMPORTACIONES_PRODUCCION || '').trim() !== '1') {\n      return privateBoundary({ error: 'No disponible.' }, 404);\n    }\n    if (process.env.VERCEL_ENV === 'production'\n      && pathname.startsWith('/api/admin/crm/isp/vinculos/bloque/')) {\n      return privateBoundary({ error: 'No disponible.' }, 404);\n    }\n",
   ]
-  // Encargo Documentos 26/11: únicamente estos POST locales autorizados en Stage.
-  // La exclusión de comparacion y el método forman parte del literal comparado.
-  const approvedDocumentosProxyAdditions = [
-    "    documentos: ['admin.finanzas.facturas'],\n",
-    "  // Exact NEW document surfaces only. Eligibility never bypasses the live\n  // registered V/E/C boundary below and never changes a person's easy profile.\n  let documentRoutingAllowed = false;\n  if (path === '/api/admin/finanzas/documentos' || path.startsWith('/api/admin/finanzas/documentos/')) {\n    const documents = await import('@/lib/area4/documentos-boundary');\n    const context = documents.documentosPanelRequestContext(path, request.method, process.env);\n    if (!context) return privateBoundary({ error: 'Documentos permanece cerrado o la ruta/m\u00e9todo no est\u00e1 autorizado.' }, 404);\n    if (request.headers.has('x-io-acting-session') || request.headers.has('next-action')\n      || (isMutatingApiMethod && (request.nextUrl.protocol !== 'https:'\n        || request.headers.get('origin') !== request.nextUrl.origin\n        || request.headers.get('sec-fetch-site') !== 'same-origin'))) {\n      return privateBoundary({ error: 'La acci\u00f3n documental requiere origen propio y sesi\u00f3n ordinaria.' }, 403);\n    }\n    documentRoutingAllowed = true;\n  }\n" ,
-    "      // Documentos manuales: exact POSTs only; handlers repeat live Stage,\n      // no acting, V/E/C, bounded streams, human decision and durable receipts.\n      || (request.method === 'POST' && (path === '/api/admin/finanzas/documentos'\n        || (path !== '/api/admin/finanzas/documentos/comparacion' && /^\\/api\\/admin\\/finanzas\\/documentos\\/[A-Za-z0-9_-]{1,100}$/.test(path))\n        || path === '/api/admin/finanzas/conciliar/confirming-documentos'))\n",
-  ]
   // Actividad empresa: sólo estos tres cambios literales. Los negativos del proxy
   // ejecutan auth/readonly, M365 y rutas vecinas; nunca se ignora una región.
   const approvedEmpresaActivityProxyReplacements = [
-    ["        if (path !== '/api/admin/actuar-como' && !documentRoutingAllowed && !easyOnlyRequestAllowed(path, request.method, request.nextUrl.searchParams, userId)) {", "        if (path !== '/api/admin/actuar-como' && !easyOnlyRequestAllowed(path, request.method, request.nextUrl.searchParams, userId)) {"],
     ["    // CUID nativo: nunca alcanza /empresas/sync ni otros literales vecinos.\n    const empresaActivityPath = request.method === 'POST' && /^\\/api\\/admin\\/crm\\/empresas\\/c[a-z0-9]{12,35}$/i.test(path);\n", ""],
     ["    const crmActivityCommand = (crmActivityPath || empresaActivityPath) && m365LegacyLocalSandboxEnabled(process.env)\n", "    const crmActivityCommand = crmActivityPath && m365LegacyLocalSandboxEnabled(process.env)\n"],
     ["      && (empresaActivityPath ? (await import('@/lib/crm-empresa-actividad-core')).isEmpresaLocalActivityCommand(crmActivityCommand.body) : isM365LegacyLocalActivity(crmActivityCommand.body));\n", "      && isM365LegacyLocalActivity(crmActivityCommand.body);\n"],
   ]
-  const normalizeAuthorizedM365 = (source: string) => [...approvedM365ProxyAdditions, ...approvedProductionBlockProxyAdditions, ...approvedDocumentosProxyAdditions].reduce((value, addition) => value.replace(addition, ''), approvedEmpresaActivityProxyReplacements.reduce((value, [current, previous]) => value.replace(current, previous), normalizeProxy(source)))
+  const normalizeAuthorizedM365 = (source: string) => [...approvedM365ProxyAdditions, ...approvedProductionBlockProxyAdditions].reduce((value, addition) => value.replace(addition, ''), approvedEmpresaActivityProxyReplacements.reduce((value, [current, previous]) => value.replace(current, previous), normalizeProxy(source)))
   const currentProxy = readFileSync('proxy.js', 'utf8'), normalizedBaseline = normalizeAuthorizedM365(baselineProxy)
   t('lib/email.ts y todas las guardas previas del proxy intactas salvo adiciones/reemplazos literales autorizados', diffEmail.trim() === '' && normalizedBaseline === normalizeAuthorizedM365(currentProxy))
   t('normalización literal no oculta cambio de Origin dentro de la excepción de Production', normalizedBaseline !== normalizeAuthorizedM365(currentProxy.replace("kind === 'api' && !block.area4VinculosBloqueProductionOriginAllowed(request)", "kind === 'api' && false")))
@@ -182,10 +174,9 @@ async function main() {
     currentProxy.replace("import('@/lib/area4/crm-vinculos-production')", "import('@/lib/area4/crm-staging-import')"),
   ].every(source => normalizedBaseline !== normalizeAuthorizedM365(source)))
   t('normalización literal sigue rechazando una guarda nueva no autorizada fuera del bloque', normalizedBaseline !== normalizeAuthorizedM365(currentProxy + '\nif (true) throw new Error("UNAUTHORIZED_GUARD");\n'))
-  t('normalización literal no oculta ampliar Documentos a toda el área ni permitir POST comparación', [
-    currentProxy.replace("path === '/api/admin/finanzas/documentos'", "path.startsWith('/api/admin/finanzas/')"),
-    currentProxy.replace("path !== '/api/admin/finanzas/documentos/comparacion' && ", ''),
-  ].every(source => normalizedBaseline !== normalizeAuthorizedM365(source)))
+  // Orden 29/11: Documentos y Selected quedan completamente fuera de la release.
+  t('TANDA 3 no contiene rutas ni excepción documental en el proxy', !currentProxy.includes("'/api/admin/finanzas/documentos'") && !currentProxy.includes('documentRoutingAllowed'))
+  t('la comparación exacta no permite reintroducir una excepción documental', normalizedBaseline !== normalizeAuthorizedM365(currentProxy + "\nif (path === '/api/admin/finanzas/documentos') return null;\n"))
   t('normalización literal no oculta abrir vecinos del bloque ni cambiar su puerta general', [
     currentProxy.replace("pathname.startsWith('/api/admin/crm/isp/vinculos/bloque/')", 'false'),
     currentProxy.replace("(process.env.AREA1_IMPORTACIONES_PRODUCCION || '').trim() !== '1'", 'false'),

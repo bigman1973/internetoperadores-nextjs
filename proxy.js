@@ -393,7 +393,6 @@ function financeAreas(pathname) {
     'cortes-cobertura': ['admin.finanzas.importar','admin.finanzas.conciliacion','admin.facturacion'],
     'exportar-a3': ['admin.finanzas.exportar_a3'],
     facturas: ['admin.finanzas.facturas'],
-    documentos: ['admin.finanzas.facturas'],
     'facturas-emitidas': ['admin.finanzas.facturas_emitidas'],
     'importar-movimientos': ['admin.finanzas.importar'],
     'sincronizar-onedrive': ['admin.finanzas.facturas'],
@@ -732,11 +731,6 @@ export async function proxy(request) {
       || (['/api/admin/finanzas/modo-facil/terceros', '/api/admin/finanzas/modo-facil/automaticas', '/api/admin/finanzas/reparto-clientes'].includes(path) && request.method === 'POST')
       || (['/api/admin/finanzas/modo-facil/terceros/bloque', '/api/admin/finanzas/modo-facil/cobros'].includes(path) && request.method === 'POST')
       || (path === '/api/admin/finanzas/conciliar' && request.method === 'POST')
-      // Documentos manuales: exact POSTs only; handlers repeat live Stage,
-      // no acting, V/E/C, bounded streams, human decision and durable receipts.
-      || (request.method === 'POST' && (path === '/api/admin/finanzas/documentos'
-        || (path !== '/api/admin/finanzas/documentos/comparacion' && /^\/api\/admin\/finanzas\/documentos\/[A-Za-z0-9_-]{1,100}$/.test(path))
-        || path === '/api/admin/finanzas/conciliar/confirming-documentos'))
       || (['/api/admin/rentabilidad/recalculate', '/api/admin/rentabilidad/rules', '/api/admin/rentabilidad/exceptions', '/api/admin/rentabilidad/external-costs', '/api/admin/rentabilidad/sync'].includes(path) && request.method === 'POST')
       || (path === '/api/cron/rentabilidad-daily' && request.method === 'GET')
       || (path === '/api/admin/finanzas/impuestos/presentados' && ['POST', 'DELETE'].includes(request.method))
@@ -758,21 +752,6 @@ export async function proxy(request) {
   }
   const path = request.nextUrl.pathname;
   const isMutatingApiMethod = !SAFE_API_METHODS.has(request.method);
-  // Exact NEW document surfaces only. Eligibility never bypasses the live
-  // registered V/E/C boundary below and never changes a person's easy profile.
-  let documentRoutingAllowed = false;
-  if (path === '/api/admin/finanzas/documentos' || path.startsWith('/api/admin/finanzas/documentos/')) {
-    const documents = await import('@/lib/area4/documentos-boundary');
-    const context = documents.documentosPanelRequestContext(path, request.method, process.env);
-    if (!context) return privateBoundary({ error: 'Documentos permanece cerrado o la ruta/método no está autorizado.' }, 404);
-    if (request.headers.has('x-io-acting-session') || request.headers.has('next-action')
-      || (isMutatingApiMethod && (request.nextUrl.protocol !== 'https:'
-        || request.headers.get('origin') !== request.nextUrl.origin
-        || request.headers.get('sec-fetch-site') !== 'same-origin'))) {
-      return privateBoundary({ error: 'La acción documental requiere origen propio y sesión ordinaria.' }, 403);
-    }
-    documentRoutingAllowed = true;
-  }
 
   // Perfil mínimo vivo: se comprueba antes de cualquier handler, incluso con
   // un JWT GERENTE anterior o una URL escrita a mano. En producción depende
@@ -800,7 +779,7 @@ export async function proxy(request) {
       }
       if (easyOnly) {
         // Estado/salida son el único escape para una identidad efectiva mínima.
-        if (path !== '/api/admin/actuar-como' && !documentRoutingAllowed && !easyOnlyRequestAllowed(path, request.method, request.nextUrl.searchParams, userId)) {
+        if (path !== '/api/admin/actuar-como' && !easyOnlyRequestAllowed(path, request.method, request.nextUrl.searchParams, userId)) {
           if (path.startsWith('/api/')) return blockedBoundary('Este perfil sólo permite Modo fácil y Para pedir.', 'EASY_ONLY_ACCESS');
           return NextResponse.redirect(new URL(EASY_ONLY_HOME, request.url));
         }

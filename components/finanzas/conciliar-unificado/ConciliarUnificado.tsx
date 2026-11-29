@@ -29,8 +29,6 @@ const ConciliarArea3ReviewDialog = dynamic(() => import('@/components/finanzas/c
 const NewAutomaticRulesPanel = dynamic(() => import('@/components/finanzas/easy/newAutomaticRulesPanel'), { ssr: false });
 const NewParaPedirWorkspace = dynamic(() => import('@/components/finanzas/easy/newParaPedirWorkspace'), { ssr: false });
 const RemesasWorkspace = dynamic(() => import('@/components/finanzas/remesas-b6/RemesasWorkspace'), { ssr: false });
-const ComprobacionSinMovimientos = dynamic(() => import('./ComprobacionSinMovimientos'), { ssr: false });
-const DocumentosWorkspace = dynamic(() => import('./DocumentosWorkspace'), { ssr: false });
 
 export type ConciliarUnificadoProps = Readonly<{
   hoy: string;
@@ -40,10 +38,6 @@ export type ConciliarUnificadoProps = Readonly<{
   cuentas: readonly CuentaCuadre[];
   conteos: Readonly<{ reglas: number; rojas: number; verdes: number; cobros: number; pagos: number }>;
   remesas: readonly RemesaResumen[];
-  /** Server-derived exact Documentos V fence; independent from MODO_FACIL_ONLY. */
-  documentosHabilitados?: boolean;
-  documentosEnvironment?: 'staging' | 'production';
-  documentosCanWrite?: boolean;
 }>;
 
 const NOMBRE_VISTA: Record<VistaConciliar, string> = { bandeja: 'Bandeja', cobros: 'Cobros de clientes', pagos: 'Pagos a proveedores', remesas: 'Remesas', pedir: 'Para pedir', cuentas: 'Cuentas y extractos' };
@@ -66,7 +60,6 @@ export default function ConciliarUnificado(props: ConciliarUnificadoProps) {
   const decir = useCallback((texto: string) => { setAviso(texto); if (avisoTimer.current) clearTimeout(avisoTimer.current); avisoTimer.current = setTimeout(() => setAviso(''), 4200); }, []);
   const [reglasAbierto, setReglasAbierto] = useState(false);
   const [auditoriaAbierta, setAuditoriaAbierta] = useState(false);
-  const [documentosAbierto, setDocumentosAbierto] = useState(false);
   const [perfil, setPerfil] = useState<EasyAccessProfile | null>(null);
   const [perfilError, setPerfilError] = useState(false);
   const [rev, setRev] = useState(0);
@@ -312,9 +305,8 @@ export default function ConciliarUnificado(props: ConciliarUnificadoProps) {
         <div className="bar">
           <div className="brand"><b>internet<i>operadores</i></b><span className="eyebrow">Conciliar · banco con facturas</span></div>
           <div className="scn">
-            <span className="small muted">Cobertura revisada hasta {corte ? fechaLarga(corte).slice(0, 5) : '—'} · {activas.length} cuentas</span>
+            <span className="small muted">Extractos hasta {corte ? fechaLarga(corte).slice(0, 5) : '—'} · {activas.length} cuentas</span>
             <a className="btn" href="/admin/finanzas/importar">Cargar extractos</a>
-            {props.documentosHabilitados === true && !sesion && (props.documentosEnvironment === 'production' || props.documentosEnvironment === 'staging' || perfil?.environment === 'staging') && <button className="btn" type="button" onClick={() => setDocumentosAbierto(a => !a)} aria-expanded={documentosAbierto}>Documentos</button>}
             <button className="btn primary" type="button" onClick={() => irA('reglas')}>Aplicar reglas automáticas</button>
             <Menu label="Acciones">{close => <>
               <button type="button" role="menuitem" onClick={() => { close(); void exportarExcel(); }}>Exportar a Excel</button>
@@ -340,8 +332,6 @@ export default function ConciliarUnificado(props: ConciliarUnificadoProps) {
       {reglasAbierto && <div id="reglas"><Panel title="Reglas automáticas" help="Traspasos propios y comisiones del banco. Se previsualizan antes de aplicar; nada se aplica sin que lo confirmes y todo se puede deshacer." aside={<button className="btn small" type="button" onClick={() => setReglasAbierto(false)}>Cerrar</button>}>
         {perfil ? <NewAutomaticRulesPanel profile={perfil} /> : <p className="small muted">{perfilError ? 'No se ha podido comprobar tu perfil de acceso. Las reglas no están disponibles.' : 'Comprobando permisos…'}</p>}
       </Panel></div>}
-
-      {documentosAbierto && props.documentosHabilitados === true && !sesion && (props.documentosEnvironment === 'production' || props.documentosEnvironment === 'staging' || perfil?.environment === 'staging') && <DocumentosWorkspace eligible={true} environment={props.documentosEnvironment ?? 'staging'} stagingOnly={props.documentosEnvironment !== 'production'} acting={false} canWrite={props.documentosCanWrite === true} onClose={() => setDocumentosAbierto(false)} />}
 
       {reintento && <div className="note bad" role="alert"><b>Resultado sin comprobar: {reintento.etiqueta}.</b> No repitas otra acción; reintenta exactamente esta. <button className="btn small" type="button" disabled={ocupado} onClick={() => { const r = reintento; void enviar(r.url, r.body, r.etiqueta, () => { decir('Hecho.'); refrescar(); }); }}>Reintentar la misma acción</button> <button className="btn small" type="button" onClick={() => { setReintento(null); refrescar(); }}>Actualizar y descartar</button></div>}
 
@@ -399,7 +389,7 @@ export default function ConciliarUnificado(props: ConciliarUnificadoProps) {
 
       {vista === 'pedir' && <ParaPedirVista perfil={perfil} rev={rev} ocupado={ocupado} onPedir={(rowId, hash) => enviarConciliar({ action: 'pedir', id: rowId, decisionHash: hash }, 'solicitud de documento')} />}
 
-      {vista === 'cuentas' && <CuentasVista cuentas={cuentas} hoy={hoy} acting={!!sesion} onSaved={refrescar} />}
+      {vista === 'cuentas' && <CuentasVista cuentas={cuentas} />}
 
       {(auditoriaAbierta || recibos.length > 0) && <div id="auditoria"><Panel title="Auditoría y deshacer" help="Cada confirmación queda registrada con quién, cuándo y qué. Lo que hagas en esta sesión se puede deshacer aquí; el historial completo está debajo." aside={<button className="btn small" type="button" onClick={() => setAuditoriaAbierta(a => !a)}>{auditoriaAbierta ? 'Ocultar historial' : 'Ver historial'}</button>}>
         {recibos.length > 0 && <div>{recibos.map(r => <div className="chain" key={r.key}><div><b style={{ fontWeight: 500 }}>{r.etiqueta}</b><div className="small muted">{r.tipo === 'facil' ? 'Documento o «no requiere»' : 'Confirmación o pedido'}</div></div><span className={`st ${r.deshecho ? '' : 'g'}`}>{r.deshecho ? 'Deshecha' : 'Hecha'}</span><button className="btn small" type="button" disabled={r.deshecho || ocupado} onClick={() => deshacer(r.tipo, r.operationId)}>Deshacer</button></div>)}</div>}
@@ -520,7 +510,7 @@ function ParaPedirVista(p: Readonly<{ perfil: EasyAccessProfile | null; rev: num
 }
 
 /* ───────── Cuentas y extractos ───────── */
-function CuentasVista({ cuentas, hoy, acting, onSaved }: Readonly<{ cuentas: readonly CuentaCuadre[]; hoy: string; acting: boolean; onSaved: () => void }>) {
+function CuentasVista({ cuentas }: Readonly<{ cuentas: readonly CuentaCuadre[] }>) {
   const [abierta, setAbierta] = useState<string | null>(null);
   const activas = cuentasActivas(cuentas);
   const cerradas = cuentas.filter(c => !c.activa);
@@ -534,9 +524,6 @@ function CuentasVista({ cuentas, hoy, acting, onSaved }: Readonly<{ cuentas: rea
       <div className="chain"><div><b style={{ fontWeight: 500 }}>{c.etiqueta}{c.ultimos4 ? ` · ****${c.ultimos4}` : ''}</b><div className="small muted">Extracto hasta {c.fechaCorteExtracto ? fechaLarga(c.fechaCorteExtracto) : 'sin fecha'} · {nf(c.totalMovimientos)} movimientos{resumenCuadre(c) ? ` · ${resumenCuadre(c)}` : ''}{c.duplicadosMarcados ? ` · ${nf(c.duplicadosMarcados)} apunte${c.duplicadosMarcados === 1 ? '' : 's'} marcado${c.duplicadosMarcados === 1 ? '' : 's'} como duplicado (fuera de la bandeja)` : ''}</div></div>
         <span className={`st ${claseEstadoCadena(c.estado)}`}>{textoEstadoCadena(c.estado)}</span>
         <button className="btn small" type="button" aria-expanded={abierta === c.id} onClick={() => setAbierta(abierta === c.id ? null : c.id)}>{abierta === c.id ? 'Ocultar huecos' : c.cuadra ? 'Ver detalle' : 'Ver huecos'}</button></div>
-      {c.fechaComprobadaSinMovimientos && <p className="small muted">Comprobada por una persona sin movimientos hasta {fechaLarga(c.fechaComprobadaSinMovimientos)}. No es una nueva importación ni acredita cuadre.</p>}
-      {c.comprobacionSinMovimientosObsoleta && <p className="small" role="status">Comprobación sin movimientos obsoleta: cambiaron apuntes, importes o importaciones. Revisa de nuevo; no se usa en el paso 1.</p>}
-      <ComprobacionSinMovimientos cuentaId={c.id} eligible={c.activa && c.cuadra && c.totalMovimientos > 0} hoy={hoy} acting={acting} onSaved={onSaved} />
       {abierta === c.id && <div className="small" style={{ padding: '4px 0 10px' }}>{c.avisos.length ? <ul style={{ margin: 0, paddingLeft: 18 }}>{c.avisos.map((a, i) => <li key={i}>{a.mensaje}</li>)}</ul> : <span className="muted">Sin huecos: la cadena de saldos encadena de principio a fin.</span>}</div>}
     </div>)}</div>
     {cerradas.length > 0 && <div id="chain-cerradas" style={{ marginTop: 14 }}>

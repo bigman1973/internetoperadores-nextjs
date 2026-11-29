@@ -141,8 +141,8 @@ async function main() {
     assert.equal(await route.POST(request, context), 'local-memory'); assert.equal(calls[0][0], request); assert.equal(calls[0][1], context); assert.equal(typeof route.PATCH, 'function')
   })
   await test('modelo nativo/migración: destino no nulo y down nunca borra datos', () => {
-    const migration = readFileSync('prisma/migrations/20261206_crm_actividades_empresa/migration.sql', 'utf8')
-    const down = readFileSync('prisma/migrations/20261206_crm_actividades_empresa/down.sql', 'utf8')
+    const migration = readFileSync('prisma/migrations/20261206_area1_crm_actividades_empresa/migration.sql', 'utf8')
+    const down = readFileSync('prisma/migrations/20261206_area1_crm_actividades_empresa/down.sql', 'utf8')
     assert.ok(migration.includes('CHECK ("contacto_id" IS NOT NULL OR "empresa_id" IS NOT NULL)'))
     assert.ok(migration.includes('ON DELETE RESTRICT'))
     assert.ok(!/DELETE FROM|UPDATE |TRUNCATE/i.test(migration.replace(/--[^\n]*/g, '').replace(/ON UPDATE CASCADE/g, '')))

@@ -273,13 +273,14 @@ test('N4 mismo booleano server a SSR y menú cliente; no NEXT_PUBLIC/env cliente
 test('registry físico y hashes baseline/identidades permanecen exactos, sin rebaseline', () => {
   const hash = (value: string) => createHash('sha256').update(value).digest('hex')
   const mainRegistry = execFileSync('git', ['show', '1171d8dc8df9dd01c257c6b22e54a443c489a589:lib/area4/section-registry.ts'], { encoding: 'utf8' })
-  const approvedArea1Blocks = ['      {\n        path: "/api/admin/crm/empresas/[id]/correos-recibidos",\n        kind: "api",\n        actions: ["V"],\n        request: { requiredActions: { GET: ["V"], HEAD: ["V"] } },\n      },\n', '      {\n        path: "/api/admin/crm/isp/vinculos/bloque",\n        kind: "api",\n        actions: ["V", "C"],\n        request: { requiredActions: { GET: ["V"], HEAD: ["V"], POST: ["C"] } },\n      },\n']
+  const approvedArea1Blocks = ['      {\n        path: "/api/admin/crm/empresas/[id]/correos-recibidos",\n        kind: "api",\n        actions: ["V"],\n        request: { requiredActions: { GET: ["V"], HEAD: ["V"] } },\n      },\n', '      {\n        path: "/api/admin/crm/isp/vinculos/bloque",\n        kind: "api",\n        actions: ["V", "C"],\n        request: { commandBodyLimit: 16384, requiredActions: { GET: ["V"], HEAD: ["V"], POST: ["C"] } },\n      },\n', '      {\n        path: "/admin/crm/isp/vinculos-bloque",\n        kind: "page",\n        actions: ["V", "C"],\n        // NEW, direct URL only; no baselineDescriptor, menu or automatic grant.\n      },\n']
   let restored = read('lib/area4/section-registry.ts')
+  assert.equal(approvedArea1Blocks.length, 3, 'exactamente tres altas Área1 autorizadas')
   for (const block of approvedArea1Blocks) {
     assert.equal(restored.split(block).length, 2, 'cada adición literal debe aparecer exactamente una vez')
     restored = restored.replace(block, '')
   }
-  assert.equal(restored, mainRegistry, 'sólo los dos lectores Área1 autorizados difieren de Main')
+  assert.equal(restored, mainRegistry, 'sólo las tres altas Área1 autorizadas difieren de Main')
   assert.equal(read('components/admin/sidebar-navigation.ts'), execFileSync('git', ['show', '1171d8dc8df9dd01c257c6b22e54a443c489a589:components/admin/sidebar-navigation.ts'], { encoding: 'utf8' }))
   const reverted: string[] = JSON.parse(read('scripts/fixtures-area5-revertida-descriptores.json'))
   const descriptors = registry.area4RegistrySurfaceMatches().flatMap(match => match.surface.baselineDescriptor ? [match.surface.baselineDescriptor] : [])
