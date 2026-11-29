@@ -13,6 +13,7 @@ import * as engine from '../lib/rentabilidad/engine'
 import * as defaults from '../lib/rentabilidad/defaults'
 import * as presentation from '../lib/rentabilidad/presentation'
 import * as drilldown from '../lib/rentabilidad/desglose'
+import * as foto from '../lib/rentabilidad/desglose-foto'
 import * as viewModel from '../app/admin/rentabilidad/view-model'
 import * as ioModel from '../app/admin/rentabilidad/io-model'
 import { rentabilidadAutomationStatus } from '../lib/rentabilidad/status'
@@ -44,7 +45,7 @@ function harness(env: Record<string, string | undefined> = production, identity?
       if (sql.sql.includes('rentabilidad_snapshots')) {
         if (!snapshots) return []
         if (sql.sql.trim().startsWith('SELECT payload')) return [{ payload }]
-        return [{ id: 'SYNTH-FOTO', kind: 'PROYECCION', month: sql.values[0] ?? '2026-10', version: 1, payload, createdAt: new Date('2026-11-01'), sourceHash: 'synthetic' }]
+        return [{ id: '11111111-1111-4111-8111-111111111111', kind: 'PROYECCION', month: sql.sql.includes('WHERE id =') ? sql.values[1] : sql.values[0] ?? '2026-10', version: 1, payload, createdAt: new Date('2026-11-01'), sourceHash: 'synthetic' }]
       }
       if (sql.sql.includes('rentabilidad_ejecuciones')) return [{ id: 'SYNTH-RUN', process: 'RECALCULATE', payload: { estado: 'COMPLETADO' }, createdAt: new Date('2026-11-01') }]
       if (sql.sql.includes('rentabilidad_versiones')) return []
@@ -61,7 +62,7 @@ function harness(env: Record<string, string | undefined> = production, identity?
   const store = execute('lib/rentabilidad/store.ts', { '@prisma/client': { Prisma }, 'node:crypto': { randomUUID: () => { throw new Error('UNEXPECTED_UUID_WRITE') } }, zod: { z }, './types': realmTypes, '../prisma': { get prisma() { calls.push('load-db'); return database } } }, env)
   const auth = execute('lib/rentabilidad/auth.ts', { 'next-auth': { getServerSession: async () => { calls.push('session'); return session } }, 'next/server': { NextResponse }, 'next/navigation': { redirect: (path: string) => { throw new Error(`REDIRECT:${path}`) } }, '@/lib/auth': { authOptions: {} }, '@/lib/prisma': prismaModule, './store': store }, env)
   const report = execute('lib/rentabilidad/report.ts', { '@prisma/client': { Prisma }, '@/lib/prisma': prismaModule, '@/lib/finanzas/invoice-economic-filter': { facturaEconomicaSQL: () => { throw new Error('UNEXPECTED_REBUILD') } }, './store': store, './engine': engine, './defaults': defaults, './presentation': presentation, './status': { rentabilidadAutomationStatus: (runs: any[]) => rentabilidadAutomationStatus(runs, env) } }, env)
-  const detail = execute('lib/rentabilidad/desglose-datos.ts', { '@prisma/client': { Prisma }, './types': types, './engine': engine, './store': store, './desglose': drilldown, '../prisma': prismaModule }, env)
+  const detail = execute('lib/rentabilidad/desglose-datos.ts', { '@prisma/client': { Prisma }, zod: { z }, './types': types, './engine': engine, './store': store, './desglose': drilldown, './desglose-foto': foto, '../prisma': prismaModule }, env)
   const automation = execute('lib/rentabilidad/automation.ts', { './store': store, './isp': {}, './report': report, './engine': engine, './types': types }, env)
   return { env, calls, queries, database, store, auth, report, detail, automation, setSession: (s: any) => { session = s }, setPrincipal: (p: any) => { principal = p }, setSnapshots: (value: boolean) => { snapshots = value } }
 }

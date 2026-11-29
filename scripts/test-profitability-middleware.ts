@@ -3,15 +3,29 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { NextRequest, NextResponse } from 'next/server';
+import * as registry from '../lib/area4/section-registry';
+import * as policy from '../lib/area4/policy';
+import * as requestPolicy from '../lib/area4/request-policy';
+import * as legacy from '../lib/m365-legacy-policy';
+import { highRiskApiRequirement } from '../lib/high-risk-api-policy';
+import { hasAltaContractCapability } from '../lib/altas/contrato-access';
 
-const src = fs.readFileSync('middleware.js', 'utf8');
+const src = fs.readFileSync('proxy.js', 'utf8');
 const code = ts.transpileModule(src, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
 const module = { exports: {} as any };
 let authenticated = true;
 let active = true;
 let read = true;
 let write = false;
-vm.runInNewContext(code, { module, exports: module.exports, process: { env: {} }, console, require: (name: string) => {
+vm.runInNewContext(code, { module, exports: module.exports, process: { env: {} }, console, performance, Headers, URL, require: (name: string) => {
+  if (name === './lib/admin-render-surface') return { ADMIN_RENDER_SURFACE_HEADER: 'x-test-render-surface', adminRenderSurface: () => 'test' };
+  if (name === './lib/finanzas/conciliar-runtime') return { conciliarRuntimeConfigured: () => null };
+  if (name === './lib/high-risk-api-policy') return { highRiskApiRequirement };
+  if (name === './lib/altas/contrato-access') return { hasAltaContractCapability };
+  if (name === './lib/m365-legacy-policy') return legacy;
+  if (name === '@/lib/area4/section-registry') return registry;
+  if (name === '@/lib/area4/policy') return policy;
+  if (name === '@/lib/area4/request-policy') return requestPolicy;
   if (name === 'next/server') return { NextResponse };
   if (name === 'next-auth/jwt') return { getToken: async () => authenticated ? { id: '1', userType: 'admin' } : null };
   if (name === '@/lib/prisma') return { default: {
@@ -21,7 +35,7 @@ vm.runInNewContext(code, { module, exports: module.exports, process: { env: {} }
   throw new Error('Módulo inesperado');
 }});
 async function status(path: string, method = 'GET') {
-  return (await module.exports.middleware(new NextRequest(`https://panel.test${path}`, { method }))).status;
+  return (await module.exports.proxy(new NextRequest(`https://panel.test${path}`, { method }))).status;
 }
 async function main() {
   for (const path of ['/api/admin/finanzas/rentabilidad', '/api/admin/finanzas/rentabilidad/servicios', '/api/admin/finanzas/rentabilidad/proveedores', '/api/admin/finanzas/rentabilidad/lineas']) {

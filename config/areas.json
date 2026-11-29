@@ -29,7 +29,7 @@
     },
     {
       "id": "area4",
-      "name": "usuarios-permisos y marco com\u00fan del panel",
+      "name": "usuarios-permisos y marco común del panel",
       "branch": "area4-usuarios-permisos",
       "state": "active"
     },
@@ -90,6 +90,24 @@
       "requiresLiveApiSnapshot": true,
       "minimumCases": 30,
       "minimumSupplementalCases": 6
+    }
+  ],
+  "migrationAuthorizations": [
+    {
+      "date": "2026-11-29",
+      "area": "area1",
+      "authorizedBy": "Víctor",
+      "transmittedBy": "Claude",
+      "writtenDecision": "Sí, 29/11/2026: excepción puntual actividades/tareas de empresa; persona opcional",
+      "migration": "20261206_area1_crm_actividades_empresa",
+      "previousStagingName": "20261206_crm_actividades_empresa",
+      "sha256": "421351e0d933661356f8be1ad68ee985268f5a26e540f4a4bbfdc9634582897e",
+      "allowedStatements": [
+        "ALTER TABLE \"crm_actividades\" ALTER COLUMN \"contacto_id\" DROP NOT NULL;",
+        "ALTER TABLE \"crm_tareas\" ALTER COLUMN \"contacto_id\" DROP NOT NULL;"
+      ],
+      "scope": "Sólo esos bytes; cualquier otro DROP sigue rechazado. Reconciliar únicamente migration_name en staging; no datos de negocio.",
+      "documentation": "docs/areas/20261129-excepcion-crm-empresa.md"
     }
   ]
 }

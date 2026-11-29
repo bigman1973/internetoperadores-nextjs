@@ -3,6 +3,7 @@ import { ADMIN_RENDER_SURFACE_HEADER, adminRenderSurface } from './lib/admin-ren
 import { conciliarRuntimeConfigured } from './lib/finanzas/conciliar-runtime';
 import { highRiskApiRequirement } from './lib/high-risk-api-policy';
 import { hasAltaContractCapability } from './lib/altas/contrato-access';
+import { isM365LegacyLocalActivity, m365LegacyLocalSandboxEnabled, m365LegacyMailRouteFromPath, m365LegacyPendingBody } from './lib/m365-legacy-policy';
 
 const SAFE_API_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const IMPERSONATION_HEADER = 'x-io-impersonation-context';
@@ -506,6 +507,52 @@ async function area4RegisteredAdminApiBoundary(request) {
     const surfaceMatch = registry.area4RegisteredSurface(pathname, isApi ? 'api' : 'page');
     if (!surfaceMatch) return privateBoundary({ error: 'Superficie administrativa no registrada' }, 403);
     const isImpersonating = token.impersonation !== undefined && token.impersonation !== null;
+    if (pathname === '/api/admin/crm/isp/vinculos'
+      && process.env.VERCEL_ENV === 'production'
+      && (process.env.AREA1_IMPORTACIONES_PRODUCCION || '').trim() !== '1') {
+      return privateBoundary({ error: 'No disponible.' }, 404);
+    }
+    if (process.env.VERCEL_ENV === 'production'
+      && pathname.startsWith('/api/admin/crm/isp/vinculos/bloque/')) {
+      return privateBoundary({ error: 'No disponible.' }, 404);
+    }
+    // Tanda 3: exact local block only, BEFORE stagingImport and owner escape.
+    // Both readonly switches, runtime and exact Railway DSN dominate GET/POST.
+    if (process.env.VERCEL_ENV === 'production' && [
+      '/api/admin/crm/isp/vinculos/bloque', '/admin/crm/isp/vinculos-bloque',
+    ].includes(pathname)) {
+      if (process.env.AREA1_VINCULOS_BLOQUE_PRODUCCION !== '1') {
+        return privateBoundary({ error: 'El bloque de Production permanece cerrado.' }, 403);
+      }
+      const block = await import('@/lib/area4/crm-vinculos-production');
+      const kind = block.area4VinculosBloqueProductionSurface(request);
+      if (!kind || !block.area4VinculosBloqueProductionEnabled(process.env)) {
+        return privateBoundary({ error: 'No disponible.' }, 404);
+      }
+      if (isImpersonating || !policy.isArea4Owner(principal)) {
+        return privateBoundary({ error: 'Solo el propietario real puede acceder al bloque, sin actuación.' }, 403);
+      }
+      if (kind === 'api' && !block.area4VinculosBloqueProductionOriginAllowed(request)) {
+        return privateBoundary({ error: 'El bloque requiere HTTPS y esta misma página.', codigo: 'ORIGIN_NOT_ALLOWED' }, 403);
+      }
+      const command = request.method === 'POST'
+        ? await block.readArea4VinculosBloqueProductionCommand(request, block.AREA4_VINCULOS_BLOQUE_BYTES)
+        : { action: null };
+      if (command.errorStatus) return privateBoundary({ error: 'No se pudo verificar la confirmación del bloque.' }, command.errorStatus);
+      const capabilities = block.area4VinculosBloqueProductionCapabilities(request.method);
+      for (const capability of capabilities) {
+        if (!policy.evaluateArea4Capability({ principal, grants: [], codigoArea, capability, isImpersonating })) {
+          return privateBoundary({ error: `Sin permiso de ${capability}` }, 403);
+        }
+      }
+      if (capabilities.includes('confirmar')) {
+        const { appendArea4Audit } = await import('@/lib/area4/audit');
+        await prisma.$transaction(tx => appendArea4Audit(tx, { actorId: principal.id, objetivoUsuarioId: null,
+          operacion: 'CONFIRMACION_SOLICITADA', areaCodigo: codigoArea,
+          despues: { fase: 'ANTES_DEL_HANDLER', resultado: 'INTENTO', metodo: request.method, capacidad: 'confirmar' }, origen: pathname }));
+      }
+      return null; // Native handler owns recalculation, transaction and RESULT.
+    }
     // Claude 25/11: exact registered imports, ONLY the isolated staging branch.
     // This precedes every adoption/legacy/owner escape hatch. The handler repeats
     // the live owner check and owns the transactional RESULT, not this attempt.
@@ -619,7 +666,7 @@ async function area4RegisteredAdminApiBoundary(request) {
   }
 }
 
-export async function middleware(request) {
+export async function proxy(request) {
   const timingStart = performance.now();
   const traceTiming = phase => {
     if (process.env.FINANCE_STAGING_SANDBOX === '1' && ['/admin/finanzas/conciliar', '/api/admin/finanzas/conciliar'].includes(request.nextUrl.pathname)) {
@@ -643,11 +690,21 @@ export async function middleware(request) {
       ? await import('@/lib/area4/crm-staging-import') : null;
     const crmImportAllowed = imports !== null && imports.area4CrmStagingImportEnabled(process.env)
       && imports.area4CrmStagingImportContract(path, request.method) !== null;
+    // Sólo notas/tareas/llamadas/reuniones locales; jamás abre correo ni Graph.
+    // El cuerpo se lee de un clon acotado; permisos vivos y readonly siguen debajo.
+    const crmActivityPath = request.method === 'POST' && /^\/api\/admin\/crm\/contactos\/[^/]+\/actividades$/.test(path);
+    // CUID nativo: nunca alcanza /empresas/sync ni otros literales vecinos.
+    const empresaActivityPath = request.method === 'POST' && /^\/api\/admin\/crm\/empresas\/c[a-z0-9]{12,35}$/i.test(path);
+    const crmActivityCommand = (crmActivityPath || empresaActivityPath) && m365LegacyLocalSandboxEnabled(process.env)
+      ? await area4JsonCommand(request, 16 * 1024) : null;
+    const crmLocalActivityAllowed = crmActivityCommand !== null && !crmActivityCommand.errorStatus
+      && (empresaActivityPath ? (await import('@/lib/crm-empresa-actividad-core')).isEmpresaLocalActivityCommand(crmActivityCommand.body) : isM365LegacyLocalActivity(crmActivityCommand.body));
     // Se amplía por bloques validados, nunca por toda el área financiera.
     const allowed = path === '/api/admin/finanzas/sincronizar-onedrive'
       // Only these registered POSTs pass the sandbox; live owner, V/E/C,
       // confirmation and durable audit are mandatory below, before dispatch.
       || crmImportAllowed
+      || crmLocalActivityAllowed
       // El control valida su propia sesión real, CSRF/origen y entorno; esta
       // excepción no habilita ninguna API de negocio durante actuación.
       || path === '/api/admin/actuar-como'
@@ -687,6 +744,9 @@ export async function middleware(request) {
       || (/^\/api\/admin\/asistente\/(leads|escalados|aprendizaje|huecos|informes\/propuestas)\/[^/]{1,100}$/.test(path) && request.method === 'PATCH')
       || path.startsWith('/api/auth/');
     if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET')) || (mutating && !allowed)) {
+      if (request.method === 'POST' && (m365LegacyMailRouteFromPath(path) || crmActivityPath)) {
+        return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
+      }
       return NextResponse.json({ error: 'Sandbox de Finanzas: esta acción está bloqueada en staging; no se envían comunicaciones ni se ejecutan sincronizaciones ajenas a los bloques autorizados.' }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
     }
   }
@@ -754,6 +814,10 @@ export async function middleware(request) {
       && process.env.VERCEL_ENV !== 'production'
       && ((path === '/api/cron/rentabilidad-daily' && request.method === 'GET')
         || (path === '/api/admin/rentabilidad/sync' && request.method === 'POST'));
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed
+      && request.method === 'POST' && m365LegacyMailRouteFromPath(path)) {
+      return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
+    }
     if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
@@ -931,7 +995,6 @@ export async function middleware(request) {
 
 // Configurar qué rutas proteger
 export const config = {
-  runtime: 'nodejs',
   matcher: [
     '/api/:path*',
     /*

@@ -95,10 +95,92 @@ async function main() {
   t('actividades: «no_enviado» sale antes de cualquier envío', act.indexOf("accion === 'no_enviado'") > 0 && act.indexOf("accion === 'no_enviado'") < act.indexOf('await sendCrmEmail'))
   const libs = ['lib/area1-m365.ts', 'lib/area1-m365-graph.ts', 'lib/area1-m365-borrador.ts', 'lib/outlook-user-connection.ts'].map((f) => readFileSync(f, 'utf8')).join('\n')
   t('sin client_credentials en M365 del Área 1', !/client_credentials/.test(libs))
-  // Solo lo que aporta esta rama (desde su base con staging) y lo no confirmado: el middleware del Área 4 integrado en staging no cuenta.
-  const baseStaging = (() => { try { return execSync('git merge-base HEAD origin/staging', { encoding: 'utf8' }).trim() } catch { return 'HEAD' } })()
-  const diffEmail = execSync(`git diff ${baseStaging} -- lib/email.ts middleware.js`, { encoding: 'utf8' })
-  t('lib/email.ts y middleware.js sin tocar', diffEmail.trim() === '')
+  // Candidata selectiva: autoridad exacta Main, sin remotes ni workspace del root.
+  const baseStaging = '1171d8dc8df9dd01c257c6b22e54a443c489a589'
+  const diffEmail = execSync(`git -c color.ui=false diff ${baseStaging} -- lib/email.ts`, { encoding: 'utf8' })
+  // Next 16: se permite únicamente renombrar el entrypoint/export y retirar runtime,
+  // que Proxy ya fija a Node. El cuerpo de todas las guardas sigue comparándose exacto.
+  const baselineProxy = (() => { try { return execSync(`git show ${baseStaging}:proxy.js`, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) } catch { return execSync(`git show ${baseStaging}:middleware.js`, { encoding: 'utf8' }) } })()
+  const normalizeProxy = (source: string) => source.replace('export async function middleware(request)', 'export async function proxy(request)').replace("  runtime: 'nodejs',\n", '')
+  // Decisión escrita de Víctor 26/11: sólo estas adiciones literales del cierre
+  // y escape local pueden diferir. No se ignoran regiones ni guardas completas.
+  // Su comportamiento nuevo se ejecuta en test-m365-legacy-policy.ts.
+  const approvedM365ProxyAdditions = [
+    "import { isM365LegacyLocalActivity, m365LegacyLocalSandboxEnabled, m365LegacyMailRouteFromPath, m365LegacyPendingBody } from './lib/m365-legacy-policy';\n",
+    "    // Sólo notas/tareas/llamadas/reuniones locales; jamás abre correo ni Graph.\n    // El cuerpo se lee de un clon acotado; permisos vivos y readonly siguen debajo.\n    const crmActivityPath = request.method === 'POST' && /^\\/api\\/admin\\/crm\\/contactos\\/[^/]+\\/actividades$/.test(path);\n    const crmActivityCommand = crmActivityPath && m365LegacyLocalSandboxEnabled(process.env)\n      ? await area4JsonCommand(request, 16 * 1024) : null;\n    const crmLocalActivityAllowed = crmActivityCommand !== null && !crmActivityCommand.errorStatus\n      && isM365LegacyLocalActivity(crmActivityCommand.body);\n",
+    "      || crmLocalActivityAllowed\n",
+    "      if (request.method === 'POST' && (m365LegacyMailRouteFromPath(path) || crmActivityPath)) {\n        return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });\n      }\n",
+    "    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed\n      && request.method === 'POST' && m365LegacyMailRouteFromPath(path)) {\n      return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });\n    }\n",
+  ]
+  // Tanda 3, decisión técnica del padre 26/11 21:36: bloque futuro cerrado.
+  // Sólo se elimina esta adición LITERAL, incluido su import dinámico exacto;
+  // ningún marcador, región o expresión regular oculta cambios en sus guardas.
+  // GET nativo sin Origin y POST estricto se ejecutan en la batería del bloque.
+  const approvedProductionBlockProxyAdditions = [
+    `    // Tanda 3: exact local block only, BEFORE stagingImport and owner escape.
+    // Both readonly switches, runtime and exact Railway DSN dominate GET/POST.
+    if (process.env.VERCEL_ENV === 'production' && [
+      '/api/admin/crm/isp/vinculos/bloque', '/admin/crm/isp/vinculos-bloque',
+    ].includes(pathname)) {
+      if (process.env.AREA1_VINCULOS_BLOQUE_PRODUCCION !== '1') {
+        return privateBoundary({ error: 'El bloque de Production permanece cerrado.' }, 403);
+      }
+      const block = await import('@/lib/area4/crm-vinculos-production');
+      const kind = block.area4VinculosBloqueProductionSurface(request);
+      if (!kind || !block.area4VinculosBloqueProductionEnabled(process.env)) {
+        return privateBoundary({ error: 'No disponible.' }, 404);
+      }
+      if (isImpersonating || !policy.isArea4Owner(principal)) {
+        return privateBoundary({ error: 'Solo el propietario real puede acceder al bloque, sin actuación.' }, 403);
+      }
+      if (kind === 'api' && !block.area4VinculosBloqueProductionOriginAllowed(request)) {
+        return privateBoundary({ error: 'El bloque requiere HTTPS y esta misma página.', codigo: 'ORIGIN_NOT_ALLOWED' }, 403);
+      }
+      const command = request.method === 'POST'
+        ? await block.readArea4VinculosBloqueProductionCommand(request, block.AREA4_VINCULOS_BLOQUE_BYTES)
+        : { action: null };
+      if (command.errorStatus) return privateBoundary({ error: 'No se pudo verificar la confirmación del bloque.' }, command.errorStatus);
+      const capabilities = block.area4VinculosBloqueProductionCapabilities(request.method);
+      for (const capability of capabilities) {
+        if (!policy.evaluateArea4Capability({ principal, grants: [], codigoArea, capability, isImpersonating })) {
+          return privateBoundary({ error: \`Sin permiso de \${capability}\` }, 403);
+        }
+      }
+      if (capabilities.includes('confirmar')) {
+        const { appendArea4Audit } = await import('@/lib/area4/audit');
+        await prisma.$transaction(tx => appendArea4Audit(tx, { actorId: principal.id, objetivoUsuarioId: null,
+          operacion: 'CONFIRMACION_SOLICITADA', areaCodigo: codigoArea,
+          despues: { fase: 'ANTES_DEL_HANDLER', resultado: 'INTENTO', metodo: request.method, capacidad: 'confirmar' }, origen: pathname }));
+      }
+      return null; // Native handler owns recalculation, transaction and RESULT.
+    }
+`,
+    // Cierres adicionales de vecinos, reproducidos literalmente, nunca una región.
+    "    if (pathname === '/api/admin/crm/isp/vinculos'\n      && process.env.VERCEL_ENV === 'production'\n      && (process.env.AREA1_IMPORTACIONES_PRODUCCION || '').trim() !== '1') {\n      return privateBoundary({ error: 'No disponible.' }, 404);\n    }\n    if (process.env.VERCEL_ENV === 'production'\n      && pathname.startsWith('/api/admin/crm/isp/vinculos/bloque/')) {\n      return privateBoundary({ error: 'No disponible.' }, 404);\n    }\n",
+  ]
+  // Actividad empresa: sólo estos tres cambios literales. Los negativos del proxy
+  // ejecutan auth/readonly, M365 y rutas vecinas; nunca se ignora una región.
+  const approvedEmpresaActivityProxyReplacements = [
+    ["    // CUID nativo: nunca alcanza /empresas/sync ni otros literales vecinos.\n    const empresaActivityPath = request.method === 'POST' && /^\\/api\\/admin\\/crm\\/empresas\\/c[a-z0-9]{12,35}$/i.test(path);\n", ""],
+    ["    const crmActivityCommand = (crmActivityPath || empresaActivityPath) && m365LegacyLocalSandboxEnabled(process.env)\n", "    const crmActivityCommand = crmActivityPath && m365LegacyLocalSandboxEnabled(process.env)\n"],
+    ["      && (empresaActivityPath ? (await import('@/lib/crm-empresa-actividad-core')).isEmpresaLocalActivityCommand(crmActivityCommand.body) : isM365LegacyLocalActivity(crmActivityCommand.body));\n", "      && isM365LegacyLocalActivity(crmActivityCommand.body);\n"],
+  ]
+  const normalizeAuthorizedM365 = (source: string) => [...approvedM365ProxyAdditions, ...approvedProductionBlockProxyAdditions].reduce((value, addition) => value.replace(addition, ''), approvedEmpresaActivityProxyReplacements.reduce((value, [current, previous]) => value.replace(current, previous), normalizeProxy(source)))
+  const currentProxy = readFileSync('proxy.js', 'utf8'), normalizedBaseline = normalizeAuthorizedM365(baselineProxy)
+  t('lib/email.ts y todas las guardas previas del proxy intactas salvo adiciones/reemplazos literales autorizados', diffEmail.trim() === '' && normalizedBaseline === normalizeAuthorizedM365(currentProxy))
+  t('normalización literal no oculta cambio de Origin dentro de la excepción de Production', normalizedBaseline !== normalizeAuthorizedM365(currentProxy.replace("kind === 'api' && !block.area4VinculosBloqueProductionOriginAllowed(request)", "kind === 'api' && false")))
+  t('normalización literal no oculta cambios de puerta o import de Production', [
+    currentProxy.replace("process.env.AREA1_VINCULOS_BLOQUE_PRODUCCION !== '1'", "process.env.AREA1_VINCULOS_BLOQUE_PRODUCCION !== '0'"),
+    currentProxy.replace("import('@/lib/area4/crm-vinculos-production')", "import('@/lib/area4/crm-staging-import')"),
+  ].every(source => normalizedBaseline !== normalizeAuthorizedM365(source)))
+  t('normalización literal sigue rechazando una guarda nueva no autorizada fuera del bloque', normalizedBaseline !== normalizeAuthorizedM365(currentProxy + '\nif (true) throw new Error("UNAUTHORIZED_GUARD");\n'))
+  // Orden 29/11: Documentos y Selected quedan completamente fuera de la release.
+  t('TANDA 3 no contiene rutas ni excepción documental en el proxy', !currentProxy.includes("'/api/admin/finanzas/documentos'") && !currentProxy.includes('documentRoutingAllowed'))
+  t('la comparación exacta no permite reintroducir una excepción documental', normalizedBaseline !== normalizeAuthorizedM365(currentProxy + "\nif (path === '/api/admin/finanzas/documentos') return null;\n"))
+  t('normalización literal no oculta abrir vecinos del bloque ni cambiar su puerta general', [
+    currentProxy.replace("pathname.startsWith('/api/admin/crm/isp/vinculos/bloque/')", 'false'),
+    currentProxy.replace("(process.env.AREA1_IMPORTACIONES_PRODUCCION || '').trim() !== '1'", 'false'),
+  ].every(source => normalizedBaseline !== normalizeAuthorizedM365(source)))
 
   // Canal por defecto: Mi Outlook (decisión de Víctor 25/11)
   t('canal por defecto: Mi Outlook si la integración está activa (aunque no esté conectado)', canalCorreoInicial({ enabled: true, connected: false }) === 'outlook' && canalCorreoInicial({ enabled: true, connected: true, mail: true }) === 'outlook')

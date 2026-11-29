@@ -9,6 +9,8 @@
 import prisma from './prisma'
 import type { NivelResumen } from './area1-crm-resumen-vista'
 import { leerSubidaCliente, type SubidaCliente } from './area1-subida-cliente'
+import { leerRentabilidadFicha, normalizarCodigoFicha, type RentabilidadFicha, type ProyeccionFichaRentabilidad } from './area1-ficha-rentabilidad'
+import { leerIdentidadIspEmpresa, identidadIspNoVerificable, type IdentidadIspEmpresa } from './area1-isp-identidad'
 
 export const SIN_DATO = 'sin dato'
 const ZONA = 'Europe/Madrid'
@@ -23,8 +25,8 @@ export const num = (v: unknown): number | null => {
 }
 export const eur = (v: number, d = 0) => `${v.toLocaleString('es-ES', { minimumFractionDigits: d, maximumFractionDigits: d, useGrouping: 'always' } as Intl.NumberFormatOptions)} €`
 export const pct = (v: number, d = 1) => `${v.toLocaleString('es-ES', { minimumFractionDigits: d, maximumFractionDigits: d })} %`
-/** Códigos ISP: «006004» (facturas) y «6004» (Rentabilidad) son el mismo cliente. */
-export const normCodigo = (v: unknown) => (v == null ? '' : String(v).trim().replace(/^0+(?=\d)/, ''))
+/** Códigos ISP: «006004» = «6004»; «ISP000014» = «14». */
+export const normCodigo = normalizarCodigoFicha
 export function iniciales(nombre: string | null | undefined): string {
   const limpio = (nombre || '').replace(/[,.]/g, ' ').replace(/\b(S\.?L\.?U?|S\.?A\.?|SLU|SL|SA|SCP|SCCL|CB)\b/gi, ' ').trim()
   const p = limpio.split(/\s+/).filter((x) => /[A-Za-zÀ-ÿ0-9]/.test(x))
@@ -69,18 +71,19 @@ export function cuando(d: Date, hoy: Date, conHora = false): string {
   const base = mesDe(d).slice(0, 4) === mesDe(hoy).slice(0, 4) ? fechaCorta(d) : fechaLarga(d)
   return conHora ? `${base} ${new Intl.DateTimeFormat('es-ES', { timeZone: ZONA, hour: '2-digit', minute: '2-digit' }).format(d)}` : base
 }
-export type ContratoFicha = { codigo: string; producto: string; sede: string; cuota: number | null; estado: 'Activo' | 'Baja'; finPermanencia: string; finPermanenciaFecha: string | null; margenPct: number | null }
-/** Cuota mensual = suma del importe sin IVA de los contratos activos (ISP no informa la periodicidad: se toma mensual). */
+export type ContratoFicha = { codigo: string; producto: string; sede: string; cuota: number | null; estado: 'Activo' | 'Baja'; finPermanencia: string; finPermanenciaFecha: string | null; margenPct: number | null; cuentaIsp?: string; estadoOrigen?: string | null; periodicidad?: string | null; presente?: boolean }
+/** Cuota mensual = suma existente del importe sin IVA activo. La periodicidad se advierte, no cambia la fórmula. */
 export function cuotaMensual(contratos: Array<Pick<ContratoFicha, 'cuota' | 'estado'>>): { total: number | null; activos: number; sinImporte: number } {
   const activos = contratos.filter((c) => c.estado === 'Activo')
   const conImporte = activos.filter((c) => c.cuota != null)
   return { total: conImporte.length ? conImporte.reduce((s, c) => s + (c.cuota as number), 0) : null, activos: activos.length, sinImporte: activos.length - conImporte.length }
 }
 export type FacturaFicha = { numero: string; fecha: string; fechaIso: string; mes: string; base: number; total: number; pendiente: number; estado: 'Cobrada' | 'Pendiente' | 'Devuelto' }
-export function serieMensual(facturas: Array<Pick<FacturaFicha, 'mes' | 'base'>>, meses: string[]): number[] {
+export function serieMensual(facturas: Array<Pick<FacturaFicha, 'mes' | 'base'>>, meses: string[]): Array<number | null> {
   const m = new Map<string, number>()
   for (const f of facturas) m.set(f.mes, (m.get(f.mes) || 0) + f.base)
-  return meses.map((x) => Math.round((m.get(x) || 0) * 100) / 100)
+  // No consta factura en ese mes: ausencia, no cero. Un cero documentado sí se conserva.
+  return meses.map((x) => m.has(x) ? Math.round(m.get(x)! * 100) / 100 : null)
 }
 export type DueTarea = { cls: '' | 'bad' | 'ok'; txt: string }
 export function vencimientoTarea(vence: Date, hoy: Date): DueTarea {
@@ -107,6 +110,12 @@ const TIPO_TXT: Record<string, string> = { LLAMADA: 'Llamada', CORREO: 'Correo',
 export function tipoTexto(tipo: string, direccion: string | null): string {
   if (tipo === 'CORREO') return direccion === 'ENTRANTE' ? 'Correo recibido' : 'Correo enviado'
   return TIPO_TXT[tipo] || 'Actividad'
+}
+/** Una tarea no acredita contacto; sí una nota local registrada en EMPRESA, incluso sin persona. */
+export function cuentaComoContactoFicha(a: { tipo: string; origen?: string | null; empresaId?: string | null; metadatos?: unknown }): boolean {
+  if (['CORREO', 'REUNION', 'LLAMADA', 'WHATSAPP', 'SMS'].includes(a.tipo)) return true
+  const m = a.metadatos && typeof a.metadatos === 'object' && !Array.isArray(a.metadatos) ? a.metadatos as Record<string, unknown> : {}
+  return a.tipo === 'NOTA' && a.origen === 'LOCAL' && Boolean(a.empresaId) && m.ambito === 'EMPRESA'
 }
 export const ETIQUETA_RESULTADO_AISLADO: Record<string, string> = {
   CALENDARIO_NO_CREADO_AISLADO: 'Pruebas: no creada en Outlook',
@@ -162,6 +171,31 @@ export function interpretarPuntos(texto: string): string[] | null {
   } catch { return null }
 }
 
+/** Resumen nativo, determinista y sin proveedores. Sólo describe datos que constan en la ficha. */
+export function resumirFichaLocal(ctx: ContextoResumenIa): string[] {
+  const c = limpiarContextoIa(ctx)
+  const productos = c.productos.filter(p => !PROHIBIDO_IA.test(p))
+  const puntos: string[] = [c.contratosActivos
+    ? `${c.contratosActivos} ${c.contratosActivos === 1 ? 'contrato activo' : 'contratos activos'}${c.cuotaMensual == null ? '; cuota mensual sin dato' : `; cuota mensual ${eur(c.cuotaMensual, 2)}`}${productos.length ? ` (${productos.join(', ')})` : ''}.`
+    : 'No constan contratos activos vinculados a la ficha.']
+  if (c.facturado12m != null) puntos.push(`Facturado en los últimos 12 meses: ${eur(c.facturado12m, 2)} de base sin IVA.`)
+  if (c.pendienteCobro != null) puntos.push(`Pendiente de cobro: ${eur(c.pendienteCobro, 2)}${c.recibosDevueltos ? `; ${c.recibosDevueltos} recibos devueltos pendientes` : ''}.`)
+  const a = c.ultimasActividades[0]
+  puntos.push(a ? `Última actividad registrada: ${a.tipo} del ${a.fecha}${a.titulo && a.titulo !== a.tipo ? ` · ${a.titulo}` : ''}.` : 'No consta actividad en el resumen local.')
+  if (c.tareasPendientes.length) {
+    const t = c.tareasPendientes[0]
+    puntos.push(`Próxima tarea registrada${PROHIBIDO_IA.test(t.titulo) ? '' : `: ${t.titulo}`} (vence ${t.vence}).`)
+  }
+  if (c.negociosAbiertos.length) puntos.push(`Constan ${c.negociosAbiertos.length} negocios abiertos en la ficha.`)
+  return puntos
+}
+export type ResumenFicha = { puntos: string[]; origen: 'local' | 'guardado'; generado: string | null }
+/** Un resumen guardado no autoriza IA, Graph ni envíos. Rechaza contenido no comercial o mal formado. */
+export function puntosResumenGuardado(value: unknown): string[] | null {
+  if (!Array.isArray(value) || !value.length || value.some(x => typeof x !== 'string' || !x.trim() || PROHIBIDO_IA.test(x))) return null
+  return value.slice(0, 4).map(x => x.trim().replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, '[correo]').replace(/\+?\d[\d\s]{7,}\d/g, '[teléfono]').slice(0, 300))
+}
+
 // ---------- Tipos de la vista ----------
 export type KpiFicha = { etiqueta: string; valor: string; clase?: string; sub: string; go: string }
 export type EventoFicha = { id: string; cat: CatEvento; tipo: string; quien: string; titulo: string; texto: string; cuando: string; fechaIso: string; fuente: FuenteEvento; contactoId: string | null; etiqueta: string | null; acciones: Array<'responder' | 'ia'> }
@@ -171,6 +205,7 @@ export type FichaCliente = {
   hoyIso: string
   nivel: NivelResumen
   verMargen: boolean
+  identidadIsp: IdentidadIspEmpresa
   empresa: { id: string; nombre: string; iniciales: string; nif: string | null; tipo: string; tagTipo: 'E' | 'P' | 'R'; codigoIsp: string | null; vinculoIsp: 'vinculado' | 'propuesto' | null; comercial: string | null; clienteDesde: string | null; estado: { txt: string; tono: 'ok' | 'mod' | 'bad' | '' } }
   kpis: KpiFicha[]
   eventos: EventoFicha[]
@@ -181,10 +216,11 @@ export type FichaCliente = {
   datos: Array<[string, string]>
   comunicaciones: Array<[string, string, string]>
   contratos: ContratoFicha[]
-  facturacion: { meses: string[]; serie: number[]; hayFacturas: boolean; cobrado: number | null; pendiente: number | null; formaPago: string | null; facturas: FacturaFicha[]; anio: string }
-  rentabilidad: null | { mes: string | null; meses: string[]; ingreso: number[]; coste: number[]; hay: boolean }
+  facturacion: { meses: string[]; serie: Array<number | null>; hayFacturas: boolean; cobrado: number | null; pendiente: number | null; formaPago: string | null; facturas: FacturaFicha[]; anio: string }
+  rentabilidad: RentabilidadFicha | null
   subida: SubidaCliente | null
   contextoIa: ContextoResumenIa
+  resumen: ResumenFicha
   correoPrincipal: { contactoId: string | null }
 }
 
@@ -214,13 +250,12 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
   })
   if (!empresa) return null
   const contactoIds = empresa.contactos.map((c) => c.contactoId)
-  const clienteWebIds = empresa.clientes.map((c) => c.clienteId)
-  const isp = await prisma.ispClienteArea1.findMany({
-    where: { OR: [{ crmEmpresaId: empresa.id }, ...(clienteWebIds.length ? [{ clienteWebId: { in: clienteWebIds } }] : [])] },
-    include: { contratos: true },
-    orderBy: { codigo: 'asc' },
-  })
-  const codigos = [...new Set([...isp.map((c) => c.codigo), ...empresa.clientes.map((c) => c.cliente.codigo).filter(Boolean) as string[]])]
+  let lecturaIsp: Awaited<ReturnType<typeof leerIdentidadIspEmpresa>>
+  try { lecturaIsp = await leerIdentidadIspEmpresa(prisma, empresa.id, { nombre: empresa.nombre, nif: empresa.nif }) }
+  catch { lecturaIsp = { identidad: identidadIspNoVerificable({ nombre: empresa.nombre, nif: empresa.nif }), isp: [], clientes: [] } }
+  const { identidad: identidadIsp, isp, clientes: clientesIsp } = lecturaIsp
+  const nombreFiscal = identidadIsp.nombre
+  const codigos = [...new Set([...isp.map((c) => c.codigo), ...clientesIsp.map((c) => c.codigo).filter(Boolean) as string[]])]
   const codigosNorm = [...new Set(codigos.map(normCodigo))]
   const contratosRaw = isp.flatMap((c) => c.contratos)
   const codigosContrato = contratosRaw.map((c) => c.codigoContratoIsp)
@@ -233,12 +268,12 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
       select: { id: true, numeroDocumento: true, fecha: true, base: true, total: true, situacion: true, totalPendiente: true },
       orderBy: { fecha: 'desc' }, take: 400,
     }) : Promise.resolve([]),
-    contactoIds.length ? prisma.crmActividad.findMany({
-      where: { OR: [{ contactoId: { in: contactoIds } }, { contactos: { some: { contactoId: { in: contactoIds } } } }] },
-      select: { id: true, contactoId: true, tipo: true, titulo: true, descripcion: true, metadatos: true, fechaActividad: true, direccion: true, resultado: true, origen: true, creadoPorNombre: true, contacto: { select: { nombre: true, email: true } } },
+    prisma.crmActividad.findMany({
+      where: { OR: [{ empresaId: empresa.id }, ...(contactoIds.length ? [{ empresaId: null, OR: [{ contactoId: { in: contactoIds } }, { contactos: { some: { contactoId: { in: contactoIds } } } }] }] : [])] },
+      select: { id: true, empresaId: true, contactoId: true, tipo: true, titulo: true, descripcion: true, metadatos: true, fechaActividad: true, direccion: true, resultado: true, origen: true, creadoPorNombre: true, contacto: { select: { nombre: true, email: true } } },
       orderBy: { fechaActividad: 'desc' }, take: 120,
-    }) : Promise.resolve([]),
-    contactoIds.length ? prisma.crmTarea.findMany({ where: { contactoId: { in: contactoIds }, estado: { notIn: ['COMPLETADA', 'CANCELADA'] } }, orderBy: { venceAt: 'asc' }, take: 8, select: { titulo: true, venceAt: true } }) : Promise.resolve([]),
+    }),
+    prisma.crmTarea.findMany({ where: { OR: [{ empresaId: empresa.id }, ...(contactoIds.length ? [{ empresaId: null, contactoId: { in: contactoIds } }] : [])], estado: { notIn: ['COMPLETADA', 'CANCELADA'] } }, orderBy: { venceAt: 'asc' }, take: 8, select: { titulo: true, venceAt: true } }),
     prisma.area1CrmNegocio.findMany({
       where: { activo: true, OR: [{ empresaId: empresa.id }, ...(contactoIds.length ? [{ contactoId: { in: contactoIds } }] : [])] },
       include: { etapa: { select: { nombre: true, orden: true } }, pipeline: { select: { nombre: true, etapas: { where: { activo: true }, orderBy: { orden: 'asc' }, select: { nombre: true, orden: true, resultado: true } } } } },
@@ -253,29 +288,21 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
   const devoluciones = facturas.length ? await prisma.devolucionRemesa.findMany({ where: { facturaId: { in: facturas.map((f) => f.id) } }, select: { facturaId: true, importe: true, fechaDevolucion: true, numeroFactura: true } }) : []
   const devueltas = new Set(devoluciones.map((d) => d.facturaId))
 
-  // Rentabilidad (solo gerente y superadmin): un cálculo por mes (CIERRE si existe; si no, el último).
+  // Rentabilidad (solo gerente y superadmin): PROYECCION/version DESC, 12 meses completos.
+  // Cliente y contratos salen de los mismos IDs de foto; nunca fuentes vivas ni recalculado.
   let rent: FichaCliente['rentabilidad'] = null
-  const margenContrato = new Map<string, number | null>()
-  let margenUltimo: { mes: string; pct: number | null; margen: number | null } | null = null
+  let margenContrato = new Map<string, number | null>()
+  let margenUltimo: ProyeccionFichaRentabilidad['margenUltimo'] = null
   if (verMargen && codigosNorm.length) {
-    const filas = await prisma.$queryRaw<Array<{ month: string; income: number | null; cost: number | null; margin: number | null }>>`
-      WITH s AS (SELECT DISTINCT ON (month) month, payload FROM rentabilidad_snapshots ORDER BY month, (kind = 'CIERRE') DESC, created_at DESC)
-      SELECT s.month, SUM((c->>'income')::float8) AS income, SUM((c->>'cost')::float8) AS cost, SUM((c->>'margin')::float8) AS margin
-      FROM s, jsonb_array_elements(COALESCE(s.payload->'clients', '[]'::jsonb)) c
-      WHERE ltrim(c->>'clientCode', '0') = ANY(${codigosNorm}::text[])
-      GROUP BY s.month ORDER BY s.month DESC LIMIT 12`
-    const porMes = new Map(filas.map((f) => [f.month, f]))
-    const ultimo = filas[0] || null
-    if (ultimo) {
-      margenUltimo = { mes: ultimo.month, margen: ultimo.margin, pct: ultimo.income ? (Number(ultimo.margin) / Number(ultimo.income)) * 100 : null }
-      const cs = await prisma.$queryRaw<Array<{ code: string; pct: number | null }>>`
-        WITH s AS (SELECT payload FROM rentabilidad_snapshots WHERE month = ${ultimo.month} ORDER BY (kind = 'CIERRE') DESC, created_at DESC LIMIT 1)
-        SELECT ltrim(c->>'contractCode', '0') AS code, (c->>'marginPct')::float8 AS pct
-        FROM s, jsonb_array_elements(COALESCE(s.payload->'contracts', '[]'::jsonb)) c
-        WHERE ltrim(c->>'clientCode', '0') = ANY(${codigosNorm}::text[])`
-      for (const c of cs) margenContrato.set(c.code, c.pct)
-    }
-    rent = { mes: ultimo?.month || null, meses, ingreso: meses.map((m) => Number(porMes.get(m)?.income || 0)), coste: meses.map((m) => Number(porMes.get(m)?.cost || 0)), hay: filas.length > 0 }
+    const lectura = await leerRentabilidadFicha(prisma, codigosNorm, hoy)
+    rent = lectura.rentabilidad
+    margenContrato = lectura.margenContrato
+    margenUltimo = lectura.margenUltimo
+  } else if (verMargen) {
+    // SIN_VINCULO explícito y sin consultar fotos de otros clientes.
+    const lectura = await leerRentabilidadFicha(prisma, [], hoy)
+    rent = lectura.rentabilidad
+    margenUltimo = lectura.margenUltimo
   }
 
   const subida = codigosContrato.length || empresa.nif ? await leerSubidaCliente({ codigosContrato, cif: empresa.nif }) : null
@@ -288,29 +315,30 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
     return {
       codigo: c.codigoContratoIsp, producto: c.tarifa || SIN_DATO, sede: c.descripcion || SIN_DATO, cuota: num(c.importeSinIva),
       estado: activo ? 'Activo' : 'Baja', finPermanencia: c.permanenciaHasta ? mesAnio(c.permanenciaHasta) : (c.permanenciaTexto || '—'), finPermanenciaFecha: fin,
+      cuentaIsp: isp.find(s => s.contratos.some(k => k.id === c.id))?.codigo, estadoOrigen: c.estado, periodicidad: c.periodicidad, presente: c.presenteEnUltimoFichero,
       margenPct: verMargen && m != null && Number.isFinite(m) ? Math.round(m * 10) / 10 : null,
     }
   }).sort((a, b) => (a.estado === b.estado ? a.codigo.localeCompare(b.codigo) : a.estado === 'Activo' ? -1 : 1))
   const cuota = cuotaMensual(contratos)
 
   // Facturación
-  const facturasF: FacturaFicha[] = facturas.map((f) => ({
+  const facturasF: FacturaFicha[] = facturas.filter((f) => mesDe(f.fecha) <= mesDe(hoy)).map((f) => ({
     numero: f.numeroDocumento, fecha: fechaLarga(f.fecha), fechaIso: f.fecha.toISOString(), mes: mesDe(f.fecha),
     base: Number(f.base), total: Number(f.total), pendiente: Number(f.totalPendiente),
     estado: devueltas.has(f.id) && Number(f.totalPendiente) > 0 ? 'Devuelto' : f.situacion === 'COBRADA' ? 'Cobrada' : 'Pendiente',
   }))
   const serie = serieMensual(facturasF, meses)
-  const facturado12 = facturasF.length ? serie.reduce((s, v) => s + v, 0) : null
+  const facturado12 = serie.some(v => v !== null) ? serie.reduce<number>((s, v) => s + (v ?? 0), 0) : null
   const anio = mesDe(hoy).slice(0, 4)
   const cobrado = facturasF.length ? facturasF.filter((f) => f.mes.startsWith(anio)).reduce((s, f) => s + (f.total - f.pendiente), 0) : null
   const pendiente = facturasF.length ? facturasF.reduce((s, f) => s + f.pendiente, 0) : null
   const pendientePorFactura = new Map(facturas.map((f) => [f.id, Number(f.totalPendiente)]))
   const devPend = devoluciones.filter((d) => d.facturaId != null && (pendientePorFactura.get(d.facturaId) || 0) > 0)
-  const formaPago = contratosRaw.find((c) => c.formaPago)?.formaPago || empresa.clientes.find((c) => c.cliente.formaPago)?.cliente.formaPago || null
+  const formaPago = contratosRaw.find((c) => c.formaPago)?.formaPago || clientesIsp.find((c) => c.formaPago)?.formaPago || null
 
   // Personas
   const ultimoPorContacto = new Map<string, { fecha: Date; tipo: string }>()
-  for (const a of actividades) if (!ultimoPorContacto.has(a.contactoId)) ultimoPorContacto.set(a.contactoId, { fecha: a.fechaActividad, tipo: a.tipo })
+  for (const a of actividades) if (a.contactoId && cuentaComoContactoFicha(a) && !ultimoPorContacto.has(a.contactoId)) ultimoPorContacto.set(a.contactoId, { fecha: a.fechaActividad, tipo: a.tipo })
   const personas: PersonaFicha[] = empresa.contactos.map((r) => {
     const nombre = r.contacto.nombre || r.contacto.email || 'Contacto sin nombre'
     const cargo = prop(r.contacto.propiedades, 'jobtitle')
@@ -323,7 +351,7 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
   const eventos: EventoFicha[] = actividades.map((a) => {
     const fuente = fuenteActividad(a.origen, a.metadatos)
     const cat = categoriaActividad(a.tipo)
-    const persona = a.contacto?.nombre || a.contacto?.email || SIN_DATO
+    const persona = a.contacto?.nombre || a.contacto?.email || (a.empresaId ? empresa.nombre : SIN_DATO)
     const autor = a.creadoPorNombre || (fuente === 'HubSpot' ? 'HubSpot' : SIN_DATO)
     const quien = a.tipo === 'CORREO' ? (a.direccion === 'ENTRANTE' ? persona : `${autor} → ${persona}`) : a.tipo === 'REUNION' ? persona : autor
     return {
@@ -362,39 +390,48 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
 
   // Cabecera
   const tipo = tipoEmpresa(empresa.tipo)
-  const ispPrincipal = isp[0] || null
-  const vinculoIsp = ispPrincipal ? (ispPrincipal.crmEmpresaId === empresa.id ? 'vinculado' : 'propuesto') : (empresa.clientes.length ? 'vinculado' : null)
-  const codigoIsp = isp.length ? isp.map((c) => c.codigo).join(', ') : (empresa.clientes.map((c) => c.cliente.codigo).filter(Boolean).join(', ') || null)
-  const desdeIsp = isp.map((c) => c.fechaInicio).filter(Boolean).sort((a, b) => a!.getTime() - b!.getTime())[0] || null
-  const comercial = ispPrincipal?.comercial != null ? `cód. ISP ${ispPrincipal.comercial}` : null
-  const activoIsp = isp.length ? isp.some((c) => c.contratos.some((k) => k.activo && !k.fechaBaja)) : null
+  const vinculoIsp = identidadIsp.cuentas.length ? 'vinculado' as const : null
+  const codigoIsp = identidadIsp.cuentas.map(c => c.codigo).filter(Boolean).join(', ') || null
+  const fechasInicio = identidadIsp.cuentas.map(c => c.fechaInicio).filter((f): f is string => Boolean(f)).sort()
+  const desdeIsp = fechasInicio[0] ? new Date(fechasInicio[0]) : null
+  const comercial = isp.filter(c => c.comercial != null).map(c => `${c.codigo}: cód. ISP ${c.comercial}`).join(' · ') || null
+  const activoIsp = isp.length ? isp.some((c) => c.contratos.some((k) => k.activo && !k.fechaBaja)) : clientesIsp.length ? clientesIsp.some(c => c.activo) : null
   const estado = activoIsp == null ? { txt: 'Sin datos de ISP', tono: '' as const } : activoIsp ? { txt: 'Cliente activo', tono: 'ok' as const } : { txt: 'Sin contratos activos', tono: 'mod' as const }
 
   // Último contacto
-  const ultimoContacto = actividades.find((a) => ['CORREO', 'REUNION', 'LLAMADA', 'WHATSAPP', 'SMS'].includes(a.tipo))
+  const ultimoContacto = actividades.find(cuentaComoContactoFicha)
   const sedes = new Set(contratosRaw.map((c) => (c.descripcion || '').trim()).filter(Boolean))
   const devImporte = devPend.reduce((s, d) => s + Number(d.importe), 0)
+  const costeEstimado = num(margenUltimo?.costeEstimado)
 
   const kpis: KpiFicha[] = [
     { etiqueta: 'Cuota mensual', valor: cuota.total == null ? SIN_DATO : eur(cuota.total), sub: contratos.length ? `${cuota.activos} ${cuota.activos === 1 ? 'contrato activo' : 'contratos activos'}${cuota.sinImporte ? ` · ${cuota.sinImporte} sin importe` : ''}` : 'sin contratos de ISP Gestión', go: 'contratos' },
     { etiqueta: 'Facturado 12 meses', valor: facturado12 == null ? SIN_DATO : eur(facturado12), sub: facturado12 == null ? 'sin facturas en el panel' : 'base sin IVA · facturas desde enero de 2026', go: 'facturacion' },
     verMargen
-      ? { etiqueta: margenUltimo ? `Margen ${nombreMes(margenUltimo.mes)}` : 'Margen último mes', valor: margenUltimo?.pct == null ? SIN_DATO : pct(margenUltimo.pct), clase: margenUltimo?.pct == null ? undefined : margenUltimo.pct < 0 ? 'bad' : margenUltimo.pct < 20 ? 'low' : 'ok', sub: margenUltimo?.margen == null ? 'sin cálculo de Rentabilidad' : `${eur(margenUltimo.margen)}/mes de margen`, go: 'rentabilidad' }
+      ? { etiqueta: margenUltimo ? `Margen ${nombreMes(margenUltimo.mes)} ${margenUltimo.mes.slice(0, 4)}` : 'Margen último mes', valor: margenUltimo?.pct == null ? SIN_DATO : pct(margenUltimo.pct), clase: margenUltimo?.pct == null ? undefined : margenUltimo.pct < 0 ? 'bad' : margenUltimo.pct < 20 ? 'low' : 'ok', sub: margenUltimo?.hayEstimados && costeEstimado != null ? `incluye ${eur(costeEstimado, Number.isInteger(costeEstimado) ? 0 : 2)} de coste estimado` : margenUltimo?.margen == null ? 'sin dato de Rentabilidad' : '', go: 'rentabilidad' }
       : { etiqueta: 'Margen último mes', valor: 'sin acceso', sub: 'lo ven gerencia y superadmin', go: 'rentabilidad' },
     { etiqueta: 'Subida 2027', valor: subida ? `+${pct(subida.pctMedio)}` : 'sin propuesta', sub: subida ? `+${eur(subida.subidaMes)}/mes${subida.fechaLimiteAviso ? ` · aviso antes del ${subida.fechaLimiteAviso}` : ''}` : 'no hay escenario aprobado', go: 'rentabilidad' },
     { etiqueta: 'Pendiente de cobro', valor: pendiente == null ? SIN_DATO : eur(pendiente), sub: devPend.length ? `${devPend.length} ${devPend.length === 1 ? 'recibo devuelto' : 'recibos devueltos'}` : pendiente == null ? 'sin facturas en el panel' : 'ningún recibo devuelto', go: 'facturacion' },
-    { etiqueta: 'Último contacto', valor: ultimoContacto ? haceDias(ultimoContacto.fechaActividad, hoy) : SIN_DATO, sub: ultimoContacto ? `${tipoTexto(ultimoContacto.tipo, ultimoContacto.direccion).toLowerCase()} · ${ultimoContacto.contacto?.nombre || SIN_DATO}` : 'sin actividad registrada', go: 'actividad' },
+    { etiqueta: 'Último contacto', valor: ultimoContacto ? haceDias(ultimoContacto.fechaActividad, hoy) : SIN_DATO, sub: ultimoContacto ? `${tipoTexto(ultimoContacto.tipo, ultimoContacto.direccion).toLowerCase()} · ${ultimoContacto.contacto?.nombre || (ultimoContacto.empresaId === empresa.id ? empresa.nombre : SIN_DATO)}` : 'sin actividad registrada', go: 'actividad' },
   ]
 
   const avisos = calcularAvisos({ margenPct: margenUltimo?.pct ?? null, mesMargen: margenUltimo?.mes || null, verMargen, pendiente, devueltos: devPend.length, devueltoImporte: devImporte, permanencias: contratos.filter((c) => c.estado === 'Activo' && c.finPermanenciaFecha).map((c) => c.finPermanenciaFecha!), hoy, subida })
+  for (const texto of identidadIsp.discrepancias) avisos.push({ nivel: 'warn', titulo: texto.startsWith('discrepancia') ? 'discrepancia con ISP' : 'Origen ISP', texto })
+  if (isp.some(c => c.presenteEnUltimoFichero === false) || contratosRaw.some(c => c.presenteEnUltimoFichero === false)) avisos.push({ nivel: 'info', titulo: 'Origen ISP histórico', texto: 'Hay datos ausentes del último fichero. Se conserva el snapshot: la ausencia no acredita una baja.' })
+  if (contratosRaw.some(c => !/^mensual$/i.test(c.periodicidad || ''))) avisos.push({ nivel: 'info', titulo: 'Periodicidad de ISP', texto: 'La cuota mantiene la suma mensual existente; hay periodicidad distinta de mensual o sin dato. Consulta cada contrato de ISP.' })
+  if (new Set([...contratosRaw.map(c => c.formaPago), ...clientesIsp.map(c => c.formaPago)].filter(Boolean)).size > 1) avisos.push({ nivel: 'warn', titulo: 'Formas de pago diferentes', texto: 'Las cuentas ISP tienen formas de pago distintas; el agregado conserva su selección existente, no acredita cobro bancario.' })
+  if (facturas.length === 400) avisos.push({ nivel: 'info', titulo: 'Cobertura de facturas limitada', texto: 'Se ha alcanzado el límite de 400 facturas de la lectura; el agregado puede ser parcial.' })
+  if (identidadIsp.cuentas.length > 1) avisos.push({ nivel: 'info', titulo: 'Agregados de varias cuentas ISP', texto: 'Cuota, facturas, saldos y rentabilidad conservan el cruce existente de los códigos ligados. Son agregados de varias cuentas, no cifras atribuibles a una identidad fiscal única.' })
+  const codigosPorCuenta = identidadIsp.cuentas.map(c => c.codigo).filter((c): c is string => Boolean(c)).map(normCodigo)
+  if (new Set(codigosPorCuenta).size < codigosPorCuenta.length) avisos.push({ nivel: 'warn', titulo: 'Código ISP compartido', texto: 'Varias cuentas comparten código: la facturación por código no permite atribuir el agregado a una cuenta individual.' })
 
   const direccion = [empresa.direccion, empresa.codigoPostal, empresa.localidad, empresa.provincia].filter(Boolean).join(', ')
   const origen = [isp.length ? 'Cliente ISP' : null, empresa.origen === 'HUBSPOT' || empresa.hubspotId ? 'importado de HubSpot' : empresa.origen === 'LOCAL' ? 'creado en el panel' : empresa.origen?.toLowerCase()].filter(Boolean).join(' · ')
   const datos: Array<[string, string]> = [
-    ['Razón social', empresa.nombre], ['NIF', empresa.nif || SIN_DATO], ['Sector', empresa.sector || SIN_DATO],
+    [identidadIsp.protegida ? 'Razón social de ISP · solo lectura' : 'Razón social · dato local', nombreFiscal], [identidadIsp.protegida ? 'NIF de ISP · solo lectura' : 'NIF · dato local', identidadIsp.nif || SIN_DATO], ['Sector', empresa.sector || SIN_DATO],
     ['Sedes', sedes.size ? `${sedes.size} (${[...sedes].slice(0, 3).join(', ')}${sedes.size > 3 ? '…' : ''})` : SIN_DATO],
     ['Teléfono', empresa.telefono || SIN_DATO], ['Web', empresa.web || empresa.dominio || SIN_DATO], ['Dirección', direccion || SIN_DATO],
-    ['Origen', origen || SIN_DATO], ['Código ISP', codigoIsp ? `${codigoIsp}${vinculoIsp === 'vinculado' ? ' (vinculado)' : vinculoIsp === 'propuesto' ? ' (propuesto, sin confirmar)' : ''}` : SIN_DATO],
+    ['Origen', origen || SIN_DATO], ['Código ISP · solo lectura', codigoIsp ? `${codigoIsp}${vinculoIsp === 'vinculado' ? ' (vinculado)' : ''}` : SIN_DATO],
   ]
   const mk = consent.filter((c) => c.canal === 'EMAIL' || !c.canal)
   const news = mk.some((c) => c.estado === 'CONSENTIMIENTO') ? ['Suscrito', ''] : mk.some((c) => c.estado === 'BAJA') ? ['Baja', 'b'] : mk.length ? ['No suscrito', 'o'] : [SIN_DATO, 'o']
@@ -406,7 +443,7 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
   ]
 
   const contextoIa: ContextoResumenIa = limpiarContextoIa({
-    cliente: empresa.nombre, tipo: tipo.txt, clienteDesde: desdeIsp ? String(desdeIsp.getFullYear()) : null,
+    cliente: nombreFiscal, tipo: tipo.txt, clienteDesde: desdeIsp ? String(desdeIsp.getFullYear()) : null,
     contratosActivos: cuota.activos, cuotaMensual: cuota.total, productos: [...new Set(contratos.filter((c) => c.estado === 'Activo').map((c) => c.producto).filter((p) => p !== SIN_DATO))].slice(0, 8),
     facturado12m: facturado12, pendienteCobro: pendiente, recibosDevueltos: devPend.length,
     subida: subida ? `+${pct(subida.pctMedio)} (+${eur(subida.subidaMes)}/mes), aviso antes del ${subida.fechaLimiteAviso || SIN_DATO}` : null,
@@ -416,12 +453,25 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
     negociosAbiertos: negociosF.filter((n) => n.resultado === 'ABIERTO').map((n) => ({ nombre: n.nombre, etapa: n.etapa })),
   })
 
+  // Lectura opcional de la caché del día desde el cargador ya autorizado: no llama la ruta IA.
+  // Si no existe tabla/fila o el contenido no es válido, los datos nativos siguen disponibles.
+  let resumen: ResumenFicha = { puntos: resumirFichaLocal(contextoIa), origen: 'local', generado: null }
+  try {
+    const cache = await prisma.area1CrmFichaIa.findUnique({
+      where: { empresaId_dia: { empresaId: empresa.id, dia: new Date(`${diaDe(hoy)}T00:00:00Z`) } },
+      select: { puntos: true, createdAt: true },
+    })
+    const puntos = puntosResumenGuardado(cache?.puntos)
+    if (puntos?.length && cache) resumen = { puntos, origen: 'guardado', generado: cache.createdAt.toISOString() }
+  } catch { /* Caché no disponible: resumen local, sin generación ni escritura. */ }
+
   return {
     hoyIso: diaDe(hoy), nivel, verMargen,
-    empresa: { id: empresa.id, nombre: empresa.nombre, iniciales: iniciales(empresa.nombreComercial || empresa.nombre), nif: empresa.nif, tipo: tipo.txt, tagTipo: tipo.tag, codigoIsp, vinculoIsp, comercial, clienteDesde: desdeIsp ? String(desdeIsp.getFullYear()) : null, estado },
+    identidadIsp,
+    empresa: { id: empresa.id, nombre: nombreFiscal, iniciales: iniciales(nombreFiscal), nif: identidadIsp.nif, tipo: tipo.txt, tagTipo: tipo.tag, codigoIsp, vinculoIsp, comercial, clienteDesde: desdeIsp ? String(desdeIsp.getFullYear()) : null, estado },
     kpis, eventos: eventos.slice(0, 150), tareas: tareas.map((t) => ({ ...vencimientoTarea(t.venceAt, hoy), titulo: t.titulo })), avisos, personas, negocios: todosNegocios, datos, comunicaciones, contratos,
     facturacion: { meses, serie, hayFacturas: facturasF.length > 0, cobrado, pendiente, formaPago, facturas: facturasF.slice(0, 60), anio },
-    rentabilidad: rent, subida, contextoIa,
+    rentabilidad: rent, subida, contextoIa, resumen,
     correoPrincipal: { contactoId: personas.find((p) => p.email)?.id || null },
   }
 }
@@ -429,6 +479,35 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
 // ---------- «Lo que hay que saber» con IA (caché diaria en area1_crm_ficha_ia) ----------
 type ClienteLlmFicha = { chat: { completions: { create: (args: Record<string, unknown>) => Promise<{ choices: Array<{ message?: { content?: string | null } }> }> } } }
 export const MODELO_FICHA_IA = () => process.env.AREA1_CRM_IA_MODEL || 'gpt-4.1-mini'
+/**
+ * Correos recibidos de Outlook (solo lectura) como eventos de la actividad. No se guardan: se piden al abrir y se muestran.
+ * Se enlazan con la persona de la ficha por su email; el extracto es el que da Outlook (bodyPreview), sin el cuerpo completo.
+ */
+export function eventosDeRecibidos(
+  correos: Array<{ id: string; recibido: string | null; de: string | null; deNombre: string | null; asunto: string | null; extracto: string | null }>,
+  personas: Array<{ id: string; nombre: string; email: string | null }>,
+  hoy: Date,
+): EventoFicha[] {
+  const porEmail = new Map(personas.filter((p) => p.email).map((p) => [String(p.email).trim().toLowerCase(), p]))
+  return correos.filter((c) => c.recibido && !Number.isNaN(Date.parse(c.recibido))).map((c) => {
+    const p = c.de ? porEmail.get(c.de) : undefined
+    const fecha = new Date(c.recibido as string)
+    return {
+      id: `outlook-recibido:${c.id}`,
+      cat: 'mail' as const,
+      tipo: 'Correo recibido',
+      quien: p?.nombre || c.deNombre || c.de || SIN_DATO,
+      titulo: c.asunto || '(sin asunto)',
+      texto: c.extracto || '',
+      cuando: cuando(fecha, hoy, true),
+      fechaIso: fecha.toISOString(),
+      fuente: 'Outlook' as const,
+      contactoId: p?.id || null,
+      etiqueta: 'Solo lectura',
+      acciones: p ? ['responder' as const, 'ia' as const] : [],
+    }
+  })
+}
 export function construirPromptFicha(ctx: ContextoResumenIa) {
   return [
     { role: 'system', content: 'Eres el asistente comercial de Internet Operadores (operador de telecomunicaciones y servicios IT). Escribes en español de España, claro y breve. Devuelves SOLO JSON {"puntos":[...]} con exactamente 4 frases (máx. 30 palabras cada una) sobre lo que un comercial debe saber hoy de este cliente. Usa SOLO los datos dados; si falta un dato, no lo inventes ni lo supongas (puedes decir que no consta). Nunca menciones costes, márgenes ni rentabilidad. No incluyas correos ni teléfonos.' },

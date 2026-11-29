@@ -7,6 +7,7 @@ import * as registry from '../lib/area4/section-registry'
 import * as policy from '../lib/area4/policy'
 import * as requestPolicy from '../lib/area4/request-policy'
 import { AREA4_TEMPLATES } from '../lib/area4/templates'
+import * as m365LegacyPolicy from '../lib/m365-legacy-policy'
 
 process.env.AREA4_OWNER_USER_ID = '3'
 let principal: any = null
@@ -30,7 +31,7 @@ const database = {
     return data
   } } }),
 }
-const source = readFileSync('middleware.js', 'utf8') + '\nmodule.exports.area4Boundary = area4RegisteredAdminApiBoundary;'
+const source = readFileSync('proxy.js', 'utf8') + '\nmodule.exports.area4Boundary = area4RegisteredAdminApiBoundary;'
 const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
 const mod: any = { exports: {} }
 vm.runInNewContext(code, {
@@ -41,6 +42,7 @@ vm.runInNewContext(code, {
     if (name === './lib/finanzas/conciliar-runtime') return {}
     if (name === './lib/high-risk-api-policy') return {}
     if (name === './lib/altas/contrato-access') return {}
+    if (name === './lib/m365-legacy-policy') return m365LegacyPolicy
     if (name === 'next-auth/jwt') return { getToken: async () => token }
     if (name === '@/lib/area4/section-registry') return { ...registry, area4RegisteredSurface: (path: string, kind: 'page' | 'api') => {
       const match = registry.area4RegisteredSurface(path, kind)
@@ -94,7 +96,10 @@ async function run() {
       const path = page.path.replace(/\[[^\]]+\]/g, 'area4-synthetic-resource')
       const expected = page.path === '/admin'
         ? (principal.rol === 'GERENTE' || grants.some(p => p.codigo.startsWith('admin.') && p.lectura))
-        : policy.evaluateArea4Capability({ principal, grants, codigoArea: page.area, capability: 'lectura', ownerId: 3, permissionsAdopted: true })
+        // 26/11: la nueva página del bloque no hereda una plantilla previa.
+        // Este fixture no tiene consentimiento de superficies NEW; debe negar.
+        : registry.area4RegisteredSurface(path, 'page')?.baseline === true
+          && policy.evaluateArea4Capability({ principal, grants, codigoArea: page.area, capability: 'lectura', ownerId: 3, permissionsAdopted: true })
       assert.equal(await status(path), expected ? 200 : 403, `${template.id} ${page.path}`)
     }
   }

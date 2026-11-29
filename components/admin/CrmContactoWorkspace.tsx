@@ -37,6 +37,7 @@ import type { CrmActivityType } from './CrmActivityComposer'
 import { useRole } from './RoleContext'
 import { Area1M365Acciones } from './Area1M365'
 import CrmWebCaptures, { type CrmWebCapture, type CrmOriginalDetail } from '@/components/crm/CrmWebCaptures'
+import { M365_LEGACY_PENDING_MESSAGE } from '@/lib/m365-legacy-policy'
 
 const CrmContactoSettings = dynamic(() => import('./CrmContactoSettings'), { loading: () => <PanelLoading label="Cargando ajustes…" /> })
 const CrmActivityComposer = dynamic(() => import('./CrmActivityComposer'), { loading: () => <PanelLoading label="Cargando formulario de actividad…" /> })
@@ -164,7 +165,7 @@ export default function CrmContactoWorkspace({ contact, statusNotice, customer, 
   const [quickVersion, setQuickVersion] = useState(dataEditor.initialVersion)
   const [quickLocals, setQuickLocals] = useState<Record<string, string | null>>(dataEditor.localProperties)
   const [quickValues, setQuickValues] = useState<Record<string, string | null>>({ ...dataEditor.sourceProperties, ...dataEditor.localProperties })
-  const [quickMessage, setQuickMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+  const [quickMessage, setQuickMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null)
   const [callComposerOpen, setCallComposerOpen] = useState(false)
   const [activityMenuOpen, setActivityMenuOpen] = useState(false)
   const [activitySectionMenuOpen, setActivitySectionMenuOpen] = useState(false)
@@ -268,9 +269,13 @@ export default function CrmContactoWorkspace({ contact, statusNotice, customer, 
     else setActivityComposerType(type)
   }
 
-  const handleActivityCreated = (type: string, details?: { outlook: boolean }) => {
+  const handleActivityPending = () => {
+    setQuickMessage({ type: 'info', text: M365_LEGACY_PENDING_MESSAGE })
+  }
+
+  const handleActivityCreated = (type: string, details?: { outlook: boolean; sent?: boolean }) => {
     const label = activityTypeLabel(type)
-    setQuickMessage({ type: 'success', text: type === 'CORREO' ? 'Microsoft 365 ha aceptado el correo y el intento ha quedado registrado en el CRM.' : type === 'REUNION' && details?.outlook ? 'La reunión se ha creado en tu agenda de Outlook y registrado en el CRM.' : `${label} registrada en el CRM.` })
+    setQuickMessage({ type: type === 'CORREO' && details?.sent === false ? 'info' : 'success', text: type === 'CORREO' ? details?.sent === false ? 'Correo no enviado en el entorno de pruebas; la actividad local ha quedado registrada en el CRM.' : 'Microsoft 365 ha aceptado el correo y el intento ha quedado registrado en el CRM.' : type === 'REUNION' && details?.outlook ? 'La reunión se ha creado en tu agenda de Outlook y registrado en el CRM.' : `${label} registrada en el CRM.` })
     setActiveTab('activity')
     router.refresh()
   }
@@ -333,7 +338,7 @@ export default function CrmContactoWorkspace({ contact, statusNotice, customer, 
       </header>
 
       {hasDraft && <div role="status" className="mx-4 mt-4 flex items-center gap-3 rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm font-medium text-blue-900 sm:mx-6 lg:mx-8"><DocumentTextIcon className="h-5 w-5 shrink-0" />Hay un cambio sin guardar.</div>}
-      {quickMessage && <div role={quickMessage.type === 'error' ? 'alert' : 'status'} className={`mx-4 mt-4 rounded-xl border px-4 py-3 text-sm sm:mx-6 lg:mx-8 ${quickMessage.type === 'error' ? 'border-red-200 bg-red-50 text-red-800' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>{quickMessage.text}</div>}
+      {quickMessage && <div role={quickMessage.type === 'error' ? 'alert' : 'status'} className={`mx-4 mt-4 rounded-xl border px-4 py-3 text-sm sm:mx-6 lg:mx-8 ${quickMessage.type === 'error' ? 'border-red-200 bg-red-50 text-red-800' : quickMessage.type === 'info' ? 'border-blue-200 bg-blue-50 text-blue-900' : 'border-emerald-200 bg-emerald-50 text-emerald-800'}`}>{quickMessage.text}</div>}
 
       <div className="px-4 py-5 sm:px-6 lg:px-8">
         {activeTab === 'summary' && <section role="tabpanel" id="crm-contact-panel-summary" aria-labelledby="crm-contact-tab-summary" tabIndex={0} className="space-y-5">
@@ -444,7 +449,7 @@ export default function CrmContactoWorkspace({ contact, statusNotice, customer, 
         </section>}
       </div>
       <CrmCallComposer open={callComposerOpen} contactId={contact.id} contactName={contact.name} contactPhone={contact.phone === 'Sin informar' ? '' : contact.phone} deals={deals} onClose={() => setCallComposerOpen(false)} onCreated={() => handleActivityCreated('LLAMADA')} />
-      {activityComposerType && <CrmActivityComposer open type={activityComposerType} contactId={contact.id} contactName={contact.name} contactEmail={contact.email === 'Sin informar' ? '' : contact.email} contactPhone={contact.phone === 'Sin informar' ? '' : contact.phone} contactLinkedIn={contact.linkedIn} senderEmail={emailSender} outlookConnection={outlookConnection} m365Aviso={m365Aviso} deals={deals} onClose={() => setActivityComposerType(null)} onCreated={handleActivityCreated} />}
+      {activityComposerType && <CrmActivityComposer open type={activityComposerType} contactId={contact.id} contactName={contact.name} contactEmail={contact.email === 'Sin informar' ? '' : contact.email} contactPhone={contact.phone === 'Sin informar' ? '' : contact.phone} contactLinkedIn={contact.linkedIn} senderEmail={emailSender} outlookConnection={outlookConnection} m365Aviso={m365Aviso} deals={deals} onClose={() => setActivityComposerType(null)} onCreated={handleActivityCreated} onPending={handleActivityPending} />}
     </main>
   )
 }
