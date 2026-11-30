@@ -1,0 +1,23 @@
+# 30/11/2026 · API avanzada ISP · primera lectura en staging
+
+Autorización de Víctor comunicada a las 19:45: desplegar en staging el cliente de solo lectura y comprobar Access, puente y muestras pequeñas de clientes, contratos, facturas/cuotas y efectos. No producción, no escritura hacia ISP, no importación local ni sincronización diaria en este alcance.
+
+## Alcance técnico
+
+Cliente server-only en `lib/area1/isp-advanced-client.ts`, destino fijo `https://isp.internetpanel.net/api`. Lista cerrada de 12 operaciones semánticamente de lectura. GET sin cuerpo, sin redirecciones, sin caché, máximo 45 segundos/10 MiB y dos peticiones concurrentes. Dos reintentos solo para errores transitorios, nunca 401/403 ni errores de aplicación con HTTP 200. No usar credenciales ni formatos del cliente ISP legado.
+
+Solo `VERCEL_ENV=preview`, `VERCEL_GIT_COMMIT_REF=staging`, sandbox y DSN aislada. Interruptor específico `ISPGESTION_ADVANCED_STAGING_READ_ENABLED=1` únicamente Preview/staging. No cambiar `FINANCE_EXTERNAL_ACTIONS_DISABLED`, las puertas de importación/vínculos ni las variables de Production.
+
+## Superficie existente, sin nuevas ACL
+
+`GET /api/cron/rentabilidad-daily?diagnostico=isp-avanzada` añade una rama explícita de diagnóstico al endpoint existente. Conserva el Bearer nativo `RENTABILIDAD_STAGING_CRON_SECRET`, verifica la BD/usuario reales y el superadmin activo configurado como actor del cron. Rechaza sesiones/cookies y actuación. Esta rama retorna antes de `runRentabilidadDaily`; no se ejecuta el job, no se importa nada, no hay recálculo ni escrituras de negocio. Las llamadas normales sin el selector siguen intactas.
+
+No se añade una ruta, excepción de middleware, descriptor baseline, adopción de permisos, sesión de Víctor ni actor nuevo. Las cuatro credenciales ISP/Access son Sensitive en Vercel y solo se utilizan en memoria dentro de su runtime; no se descargan al sandbox.
+
+## Pruebas y límites de evidencia
+
+Baterías aisladas: cliente y diagnóstico; mocks sin HTTP/BD reales. Pruebas remotas contra `/healthz`, rutas inexistentes y métodos rechazados en `/healthz`; no invocar funciones GET mutadoras para demostrar el rechazo. Las pruebas locales del script acreditan su whitelist documental completa; no equivalen a inspeccionar la configuración instalada del VPS.
+
+Muestras API paginadas: hasta tres registros, páginas 0–2 para contrastar la base no documentada. No atribuir a la muestra los totales de la API. Catálogos o servicios sin paginación documentada quedan sujetos al límite de tamaño. `/api/facturacion` son cuotas y conserva `fecha_din` literal; no equivale automáticamente al facturado real del XLSX. La comparación es de identidades/campos acreditados, con diferencias de fecha 24/11→30/11 expresas.
+
+Sin migraciones, datos CRM/Rentabilidad nuevos, calendarios, correo, Brevo, HubSpot, Azure, perfiles, bancos o producción. El historial de desarrollo debe registrarse en staging al finalizar, deduplicando el commit automático.

@@ -1,0 +1,366 @@
+import 'server-only'
+import { inspect } from 'node:util'
+import { financeEnvironment } from '../finanzas/finance-environment'
+
+/** Transport only. No legacy client, writer, database connection, sync or pagination loop.
+ * Authority: instruction 30/11/2026 supersedes the delivery's obsolete proxy hostname.
+ * All env/options are trusted SERVER configuration, never request/session input.
+ */
+export const ISP_ADVANCED_BASE_URL = 'https://isp.internetpanel.net/api'
+export const ISP_ADVANCED_LIMITS = Object.freeze({ timeoutMs: 45_000, responseBytes: 10 * 1024 * 1024,
+  concurrency: 2, retries: 2, sampleRecords: 5, queuedRequests: 16 })
+
+const operations = {
+  clientes: { path: '/clientes', query: ['mostrar', 'pagina', 'orden'], paged: true },
+  tarifas: { path: '/tarifas', query: ['mostrar_todas', 'campos_adicionales', 'id', 'activo', 'comprobarFechas', 'promociones_tarifas'] },
+  contratos_cliente: { path: '/contratos/p/', query: [], client: true },
+  contratos_todos: { path: '/contratos_todos', query: ['mostrar', 'pagina', 'orden'], paged: true },
+  servicios_contrato: { path: '/servicios_contrato', query: ['contrato'], required: 'contrato' },
+  facturas_cliente: { path: '/facturas/p/', query: ['fecha_inicio', 'fecha_fin', 'tipo_documento', 'mostrar', 'pagina', 'orden'], client: true, paged: true },
+  grupo_facturacion_cliente: { path: '/grupo_facturacion/p/', query: [], client: true },
+  formas_pago: { path: '/formas_pago', query: [] },
+  efectos: { path: '/efectos', query: ['tipo', 'id', 'situacion', 'fecha_inicio', 'fecha_fin', 'remesado', 'efectos_exportado_api', 'mostrar', 'pagina', 'order'], paged: true },
+  situacion_efectos: { path: '/situacion_efectos', query: ['id'], required: 'id' },
+  facturas_avanzadas: { path: '/facturas_avanzadas/', query: ['cliente', 'fecha_inicio', 'fecha_fin', 'facturas_exportadas_api', 'mostrar', 'pagina', 'orden'], paged: true },
+  facturacion: { path: '/facturacion', query: ['fecha_inicio', 'fecha_din', 'mostrar', 'pagina'], paged: true },
+} as const
+export type IspAdvancedOperation = keyof typeof operations
+export const ISP_ADVANCED_OPERATIONS: readonly IspAdvancedOperation[] = Object.freeze(Object.keys(operations) as IspAdvancedOperation[])
+
+// Projections and generic filtrar/valor_filtro/simbolo_filtro remain closed pending
+// accredited field lists. Only the documented safe subset above is accepted.
+export type IspAdvancedRequest = Readonly<{ cliente?: string; query?: Readonly<Record<string, string | number>>; signal?: AbortSignal }>
+export type IspAdvancedRecord = Readonly<Record<string, unknown>>
+export type IspAdvancedDiagnosticSummary = Readonly<{
+  operation: IspAdvancedOperation; receivedRecords: number; returnedRecords: number; truncated: boolean;
+  attempts: number; envelope: 'ARRAY' | 'ENVELOPE' | 'EFFECT_STATUS'; coverage: 'DIAGNOSTIC_ONLY'; schema: 'UNVERIFIED';
+}>
+/** records may contain PII: internal comparison ONLY. Non-enumerable and excluded
+ * from JSON/Node inspection as defense in depth; never send records to logs/UI.
+ * No interpretation of IDs, decimals, dates, invoices, quotas or bank state.
+ */
+export type IspAdvancedDiagnosticResult = IspAdvancedDiagnosticSummary & Readonly<{
+  records: readonly IspAdvancedRecord[]; toJSON(): IspAdvancedDiagnosticSummary;
+}>
+export type IspAdvancedErrorCode = 'ISP_ADVANCED_SERVER_ONLY' | 'ISP_ADVANCED_STAGING_ONLY'
+  | 'ISP_ADVANCED_STAGING_ISOLATION_REQUIRED' | 'ISP_ADVANCED_READ_DISABLED' | 'ISP_ADVANCED_BASE_INVALID'
+  | 'ISP_ADVANCED_CREDENTIALS_MISSING' | 'ISP_ADVANCED_CREDENTIALS_INVALID' | 'ISP_ADVANCED_OPTIONS_INVALID'
+  | 'ISP_ADVANCED_REQUEST_NOT_ALLOWED' | 'ISP_ADVANCED_ACCESS_DENIED' | 'ISP_ADVANCED_REDIRECT'
+  | 'ISP_ADVANCED_HTTP_ERROR' | 'ISP_ADVANCED_NETWORK_ERROR' | 'ISP_ADVANCED_TIMEOUT' | 'ISP_ADVANCED_ABORTED'
+  | 'ISP_ADVANCED_RESPONSE_TOO_LARGE' | 'ISP_ADVANCED_RESPONSE_INVALID' | 'ISP_ADVANCED_REMOTE_ERROR'
+  | 'ISP_ADVANCED_BUSY'
+export class IspAdvancedError extends Error {
+  readonly code: IspAdvancedErrorCode
+  constructor(code: IspAdvancedErrorCode) { super(code); this.name = 'IspAdvancedError'; this.code = code }
+  toJSON() { return { code: this.code } }
+}
+function fail(code: IspAdvancedErrorCode): never { throw new IspAdvancedError(code) }
+function object(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+    && [Object.prototype, null].includes(Object.getPrototypeOf(value))
+}
+function exactKeys(value: unknown, allowed: readonly string[]): asserts value is Record<string, unknown> {
+  if (!object(value) || Reflect.ownKeys(value).some(k => typeof k !== 'string' || !allowed.includes(k))
+    || Object.values(Object.getOwnPropertyDescriptors(value)).some(d => !('value' in d))) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+}
+function signalValid(signal: unknown): signal is AbortSignal | undefined {
+  return signal === undefined || signal instanceof AbortSignal
+}
+type Config = { user: string; password: string; accessId: string; accessSecret: string }
+function configuration(env: Record<string, string | undefined>): Config {
+  if (typeof window !== 'undefined') fail('ISP_ADVANCED_SERVER_ONLY')
+  if (env.VERCEL_ENV !== 'preview' || env.VERCEL_GIT_COMMIT_REF !== 'staging') fail('ISP_ADVANCED_STAGING_ONLY')
+  let isolated = false
+  try { isolated = env.FINANCE_STAGING_SANDBOX === '1' && financeEnvironment({ stagingSandbox: env.FINANCE_STAGING_SANDBOX,
+    vercelEnvironment: env.VERCEL_ENV, databaseUrl: env.DATABASE_URL }) === 'staging' } catch { /* sanitized */ }
+  if (!isolated) fail('ISP_ADVANCED_STAGING_ISOLATION_REQUIRED')
+  if (env.ISPGESTION_ADVANCED_STAGING_READ_ENABLED !== '1') fail('ISP_ADVANCED_READ_DISABLED')
+  // Deliberately no FINANCE_EXTERNAL_ACTIONS_DISABLED bypass or change. This flag
+  // authorizes only this closed ISP diagnostic reader, not other external actions.
+  const base = env.ISPGESTION_ADVANCED_BASE_URL
+  if (base !== undefined && base !== ISP_ADVANCED_BASE_URL) fail('ISP_ADVANCED_BASE_INVALID')
+  const values = [env.ISPGESTION_ADVANCED_USER, env.ISPGESTION_ADVANCED_PASSWORD,
+    env.ISPGESTION_CF_ACCESS_CLIENT_ID, env.ISPGESTION_CF_ACCESS_CLIENT_SECRET]
+  if (values.some(v => typeof v !== 'string' || !v.trim())) fail('ISP_ADVANCED_CREDENTIALS_MISSING')
+  if (values.some(v => v!.length > 4096 || /[\x00-\x1f\x7f]/.test(v!)) || values[0]!.includes(':')) fail('ISP_ADVANCED_CREDENTIALS_INVALID')
+  return { user: values[0]!, password: values[1]!, accessId: values[2]!, accessSecret: values[3]! }
+}
+function clientCode(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+  return value // preserve leading zeroes, never assume code == internal ID
+}
+function queryValue(key: string, value: unknown): string {
+  if (typeof value !== 'string' && typeof value !== 'number') fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+  const text = String(value)
+  if (key === 'mostrar' && /^[1-5]$/.test(text)) return text
+  // First diagnostic pages only; zero is allowed to check the undocumented base.
+  if (key === 'pagina' && /^[0-2]$/.test(text)) return text
+  if (['orden', 'order'].includes(key) && ['ASC', 'DESC'].includes(text)) return text
+  if (['id', 'contrato'].includes(key) && /^\d{1,20}$/.test(text) && /[1-9]/.test(text)) return text
+  if (key === 'cliente') return clientCode(value)
+  if (['mostrar_todas', 'campos_adicionales', 'activo', 'comprobarFechas', 'promociones_tarifas', 'remesado', 'efectos_exportado_api', 'facturas_exportadas_api'].includes(key) && /^[01]$/.test(text)) return text
+  if (key === 'tipo' && text === 'Ventas') return text
+  if (key === 'situacion' && ['N', 'C'].includes(text)) return text
+  if (key === 'tipo_documento' && ['Factura Ventas', 'Factura Rectificativa Ventas', 'Abono', 'Factura Anticipos', 'Ticket Rectificativo'].includes(text)) return text
+  if (['fecha_inicio', 'fecha_fin', 'fecha_din'].includes(key) && /^\d{4}-\d{2}-\d{2}$/.test(text)) {
+    const date = new Date(`${text}T00:00:00Z`)
+    if (Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === text) return text
+  }
+  fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+}
+function target(operation: unknown, request: IspAdvancedRequest, sampleLimit: number): URL {
+  if (typeof operation !== 'string' || !Object.prototype.hasOwnProperty.call(operations, operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+  exactKeys(request, ['cliente', 'query', 'signal'])
+  if (!signalValid(request.signal)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+  const spec: { path: string; query: readonly string[]; client?: boolean; paged?: boolean; required?: string } = operations[operation as IspAdvancedOperation]
+  if (!spec.client && request.cliente !== undefined) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+  const url = new URL(`${ISP_ADVANCED_BASE_URL}${spec.path}${spec.client ? clientCode(request.cliente) : ''}`)
+  const query = request.query === undefined ? {} : request.query
+  exactKeys(query, spec.query)
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, queryValue(key, value))
+  if (spec.required && !url.searchParams.has(spec.required)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+  if (spec.paged) {
+    if (!url.searchParams.has('mostrar')) url.searchParams.set('mostrar', String(sampleLimit))
+    if (!url.searchParams.has('pagina')) url.searchParams.set('pagina', '1')
+  }
+  const end = url.searchParams.get('fecha_fin') ?? url.searchParams.get('fecha_din')
+  if (end && url.searchParams.get('fecha_inicio') && end < url.searchParams.get('fecha_inicio')!) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+  return url
+}
+
+// Module-wide semaphore: creating multiple clients cannot exceed two active
+// requests in this process. No claim of a cross-instance Vercel/distributed lease.
+let active = 0
+const queue: { grant: () => void; signal: AbortSignal }[] = []
+function abortError(signal: AbortSignal): IspAdvancedError {
+  return signal.reason instanceof IspAdvancedError ? signal.reason : new IspAdvancedError('ISP_ADVANCED_ABORTED')
+}
+function acquire(signal: AbortSignal): Promise<() => void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(abortError(signal)); return }
+    let released = false
+    const release = () => {
+      if (released) return
+      released = true; active--
+      queue.shift()?.grant()
+    }
+    const entry = { signal, grant: () => { signal.removeEventListener('abort', cancelled); active++; resolve(release) } }
+    const cancelled = () => {
+      const index = queue.indexOf(entry)
+      if (index >= 0) queue.splice(index, 1)
+      reject(abortError(signal))
+    }
+    if (active < ISP_ADVANCED_LIMITS.concurrency) entry.grant()
+    else if (queue.length >= ISP_ADVANCED_LIMITS.queuedRequests) reject(new IspAdvancedError('ISP_ADVANCED_BUSY'))
+    else { queue.push(entry); signal.addEventListener('abort', cancelled, { once: true }) }
+  })
+}
+function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) { reject(abortError(signal)); return }
+    const abort = () => reject(abortError(signal))
+    signal.addEventListener('abort', abort, { once: true })
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
+  })
+}
+function cancelBody(response: Response): void { void response.body?.cancel().catch(() => undefined) }
+async function boundedText(response: Response, signal: AbortSignal, maxBytes: number): Promise<string> {
+  const length = response.headers.get('content-length')
+  if (length !== null && (!/^\d+$/.test(length) || !Number.isSafeInteger(Number(length)))) {
+    cancelBody(response); fail('ISP_ADVANCED_RESPONSE_INVALID')
+  }
+  if (length !== null && Number(length) > maxBytes) { cancelBody(response); fail('ISP_ADVANCED_RESPONSE_TOO_LARGE') }
+  const reader = response.body?.getReader()
+  if (!reader) fail('ISP_ADVANCED_RESPONSE_INVALID')
+  const cancel = () => { void reader.cancel().catch(() => undefined) }
+  signal.addEventListener('abort', cancel, { once: true })
+  const decoder = new TextDecoder('utf-8', { fatal: true })
+  let bytes = 0, text = ''
+  try {
+    for (;;) {
+      const part = await abortable(reader.read(), signal)
+      if (signal.aborted) throw abortError(signal)
+      if (part.done) break
+      bytes += part.value.byteLength
+      if (bytes > maxBytes) { cancel(); fail('ISP_ADVANCED_RESPONSE_TOO_LARGE') }
+      text += decoder.decode(part.value, { stream: true })
+    }
+    return text + decoder.decode()
+  } catch (error) {
+    cancel() // malformed UTF-8/read errors must not leave a response streaming
+    throw error
+  } finally { signal.removeEventListener('abort', cancel); reader.releaseLock() }
+}
+const listKeys = ['data', 'datos', 'records', 'resultados', 'items', 'results', 'resultado']
+const metadataKeys = ['meta', 'pagination', 'paginacion', 'total', 'total_registros', 'pagina', 'mostrar', 'count', 'success', 'ok', 'status', 'code', 'message', 'mensaje', 'error', 'errors']
+function remoteError(value: Record<string, unknown>): boolean {
+  return Object.entries(value).some(([key, v]) => {
+    const k = key.toLowerCase()
+    if (['error', 'errors', 'errores'].includes(k)) return v !== null && v !== false && v !== '' && !(Array.isArray(v) && v.length === 0)
+    if (['success', 'ok'].includes(k)) return v === false || v === 0 || v === 'false'
+    if (['status', 'estado'].includes(k)) return typeof v === 'string' && /^(error|failed|failure|unauthorized|forbidden)$/i.test(v)
+    if (['code', 'codigo_error', 'error_code'].includes(k)) return typeof v === 'number' ? v >= 400 : typeof v === 'string' && /^(?:[45]\d\d|error|unauthorized|forbidden)/i.test(v)
+    if (['message', 'mensaje'].includes(k)) return typeof v === 'string' && /error|unauthori[sz]ed|forbidden|denegad|no autorizad|credencial|contrase[nñ]a|licencia.*no|no.*licencia|invalid/i.test(v)
+    return false
+  })
+}
+function extract(value: unknown, operation: IspAdvancedOperation): { records: IspAdvancedRecord[]; envelope: IspAdvancedDiagnosticSummary['envelope'] } {
+  const envelope = Array.isArray(value) ? 'ARRAY' : 'ENVELOPE'
+  if (operation === 'situacion_efectos' && (value === 'N' || value === 'C' || value === 'P')) {
+    return { records: [{ situacion: value }], envelope: 'EFFECT_STATUS' }
+  }
+  if (object(value) && remoteError(value)) fail('ISP_ADVANCED_REMOTE_ERROR')
+  if (operation === 'situacion_efectos' && object(value) && ['N', 'C', 'P'].includes(String(value.situacion))
+    && Object.keys(value).every(k => ['id', 'situacion'].includes(k))) return { records: [value], envelope: 'EFFECT_STATUS' }
+  const candidates: unknown[][] = []
+  const visit = (node: unknown, depth: number) => {
+    if (Array.isArray(node)) { candidates.push(node); return }
+    if (!object(node) || depth > 3) fail('ISP_ADVANCED_RESPONSE_INVALID')
+    if (remoteError(node)) fail('ISP_ADVANCED_REMOTE_ERROR')
+    const keys = [...listKeys, operation]
+    if (Object.keys(node).some(k => !keys.includes(k) && !metadataKeys.includes(k))) fail('ISP_ADVANCED_RESPONSE_INVALID')
+    for (const key of keys) if (key in node) visit(node[key], depth + 1)
+  }
+  visit(value, 0)
+  if (candidates.length !== 1 || candidates[0].some(row => !object(row) || Object.keys(row).length === 0)) fail('ISP_ADVANCED_RESPONSE_INVALID')
+  for (const row of candidates[0]) if (remoteError(row as Record<string, unknown>)) fail('ISP_ADVANCED_REMOTE_ERROR')
+  return { records: candidates[0] as IspAdvancedRecord[], envelope }
+}
+function result(operation: IspAdvancedOperation, rows: IspAdvancedRecord[], envelope: IspAdvancedDiagnosticSummary['envelope'], attempts: number, sampleLimit: number): IspAdvancedDiagnosticResult {
+  const records = Object.freeze(rows.slice(0, sampleLimit).map(row => Object.freeze(row)))
+  const summary: IspAdvancedDiagnosticSummary = Object.freeze({ operation, receivedRecords: rows.length, returnedRecords: records.length,
+    truncated: rows.length > records.length, attempts, envelope, coverage: 'DIAGNOSTIC_ONLY', schema: 'UNVERIFIED' })
+  return Object.freeze(Object.defineProperties({ ...summary }, {
+    records: { value: records, enumerable: false }, toJSON: { value: () => summary, enumerable: false },
+    [inspect.custom]: { value: () => summary, enumerable: false },
+  })) as IspAdvancedDiagnosticResult
+}
+export type IspAdvancedClientOptions = Readonly<{
+  env?: Record<string, string | undefined>; fetch?: typeof fetch;
+  /** Limits may only be reduced for local mocks/stricter diagnostics. */
+  timeoutMs?: number; maxResponseBytes?: number; maxRetries?: number; sampleLimit?: 3 | 5; retryDelayMs?: number;
+}>
+export type IspAdvancedClient = Readonly<{
+  read(operation: IspAdvancedOperation, request?: IspAdvancedRequest): Promise<IspAdvancedDiagnosticResult>;
+  healthz(request?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ operation: 'healthz'; status: 'TRANSPORT_OK'; attempts: number }>>;
+}>
+/** Inactive by default. Flag=1 + exact Preview/staging + existing isolated DSN
+ * fence are mandatory even for healthz. No diagnostic flag/actor bypass exists.
+ */
+export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}): IspAdvancedClient {
+  if (typeof window !== 'undefined') fail('ISP_ADVANCED_SERVER_ONLY')
+  exactKeys(options, ['env', 'fetch', 'timeoutMs', 'maxResponseBytes', 'maxRetries', 'sampleLimit', 'retryDelayMs'])
+  if (options.env === null || options.fetch === null) fail('ISP_ADVANCED_OPTIONS_INVALID')
+  const env = options.env ?? process.env
+  const http = options.fetch ?? globalThis.fetch
+  const timeoutMs = options.timeoutMs ?? ISP_ADVANCED_LIMITS.timeoutMs
+  const maxBytes = options.maxResponseBytes ?? ISP_ADVANCED_LIMITS.responseBytes
+  const retries = options.maxRetries ?? ISP_ADVANCED_LIMITS.retries
+  const sampleLimit = options.sampleLimit ?? 3
+  const delay = options.retryDelayMs ?? 200
+  // Node process.env has a special prototype; accept its identity, not arbitrary
+  // caller prototypes. No env values are inspected until the guarded request.
+  if ((env !== process.env && !object(env)) || typeof http !== 'function' || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > ISP_ADVANCED_LIMITS.timeoutMs
+    || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > ISP_ADVANCED_LIMITS.responseBytes
+    || !Number.isInteger(retries) || retries < 0 || retries > 2 || ![3, 5].includes(sampleLimit)
+    || !Number.isSafeInteger(delay) || delay < 0 || delay > 1000) fail('ISP_ADVANCED_OPTIONS_INVALID')
+  async function execute<T>(url: URL, callerSignal: AbortSignal | undefined, decode: (text: string, type: string, attempts: number) => T): Promise<T> {
+    configuration(env) // reject before queue/fetch, rechecked after waiting and EACH retry
+    const controller = new AbortController()
+    const signal = controller.signal
+    const callerAbort = () => controller.abort(new IspAdvancedError('ISP_ADVANCED_ABORTED'))
+    callerSignal?.addEventListener('abort', callerAbort, { once: true })
+    if (callerSignal?.aborted) callerAbort()
+    const timer = setTimeout(() => controller.abort(new IspAdvancedError('ISP_ADVANCED_TIMEOUT')), timeoutMs)
+    let release: (() => void) | undefined
+    try {
+      release = await acquire(signal)
+      for (let attempt = 1; ; attempt++) {
+        if (signal.aborted) throw abortError(signal)
+        const config = configuration(env)
+        let response: Response | undefined, retryAfter = 0
+        try {
+          // No caller headers, cookies, method/URL override, body or legacy creds.
+          const pending = http(url, { method: 'GET', redirect: 'error', cache: 'no-store', credentials: 'omit',
+            headers: { Authorization: `Basic ${Buffer.from(`${config.user}:${config.password}`, 'utf8').toString('base64')}`,
+              'CF-Access-Client-Id': config.accessId, 'CF-Access-Client-Secret': config.accessSecret,
+              Accept: 'application/json', 'Cache-Control': 'no-store' }, signal })
+          // If a nonconforming injected fetch resolves after abort, discard its body.
+          void pending.then(r => { if (signal.aborted) cancelBody(r) }, () => undefined)
+          response = await abortable(pending, signal)
+        } catch (error) {
+          if (signal.aborted) throw abortError(signal)
+          const cause = error && typeof error === 'object' ? (error as { cause?: unknown }).cause : undefined
+          // Native undici causes are Error instances (not plain JSON objects).
+          const details = cause && typeof cause === 'object' ? cause as { code?: unknown; message?: unknown } : undefined
+          const code = details?.code
+          const redirect = details?.message === 'unexpected redirect'
+          if (redirect) fail('ISP_ADVANCED_REDIRECT')
+          if (!['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(String(code)) || attempt > retries) fail('ISP_ADVANCED_NETWORK_ERROR')
+        }
+        if (response) {
+          if (response.redirected || response.status >= 300 && response.status < 400) { cancelBody(response); fail('ISP_ADVANCED_REDIRECT') }
+          if ([401, 403].includes(response.status)) { cancelBody(response); fail('ISP_ADVANCED_ACCESS_DENIED') }
+          if (![429, 502, 503, 504].includes(response.status)) {
+            if (!response.ok) { cancelBody(response); fail('ISP_ADVANCED_HTTP_ERROR') }
+            const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
+            try {
+              const text = await boundedText(response, signal, maxBytes)
+              if (signal.aborted) throw abortError(signal)
+              const decoded = decode(text, type, attempt)
+              if (signal.aborted) throw abortError(signal)
+              return decoded
+            } catch (error) {
+              if (signal.aborted) throw abortError(signal)
+              if (error instanceof IspAdvancedError) throw error
+              fail('ISP_ADVANCED_RESPONSE_INVALID')
+            }
+          }
+          const after = response.headers.get('retry-after')
+          if (after && /^\d+$/.test(after)) retryAfter = Math.min(Number(after) * 1000, 1000)
+          else if (after) { const date = Date.parse(after); if (Number.isFinite(date)) retryAfter = Math.max(0, Math.min(date - Date.now(), 1000)) }
+          cancelBody(response)
+          if (attempt > retries) fail('ISP_ADVANCED_HTTP_ERROR')
+        }
+        await abortable(new Promise<void>(resolve => {
+          const wait = setTimeout(resolve, Math.max(retryAfter, Math.min(delay * attempt, 1000)))
+          signal.addEventListener('abort', () => { clearTimeout(wait); resolve() }, { once: true })
+        }), signal)
+      }
+    } catch (error) {
+      if (error instanceof IspAdvancedError && error.code === 'ISP_ADVANCED_RESPONSE_TOO_LARGE') controller.abort(error)
+      if (error instanceof IspAdvancedError) throw error
+      return fail('ISP_ADVANCED_NETWORK_ERROR')
+    } finally { clearTimeout(timer); callerSignal?.removeEventListener('abort', callerAbort); release?.() }
+  }
+  return Object.freeze({
+    read(operation: IspAdvancedOperation, request: IspAdvancedRequest = {}) {
+      // Keep a single requested page. No completeness inference from a short page.
+      const url = target(operation, request, sampleLimit)
+      const limit = Math.min(sampleLimit, Number(url.searchParams.get('mostrar') ?? sampleLimit))
+      return execute(url, request.signal, (text, type, attempts) => {
+        if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type)) fail('ISP_ADVANCED_RESPONSE_INVALID')
+        const extracted = extract(JSON.parse(text), operation)
+        return result(operation, extracted.records, extracted.envelope, attempts, limit)
+      })
+    },
+    healthz(request: Readonly<{ signal?: AbortSignal }> = {}) {
+      exactKeys(request, ['signal'])
+      if (!signalValid(request.signal)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      return execute(new URL('/healthz', ISP_ADVANCED_BASE_URL), request.signal, (text, type, attempts) => {
+        // nginx health may be plain 'ok'; arbitrary text/HTML is never success.
+        if (type === 'text/plain' && /^ok\r?\n?$/.test(text)) return Object.freeze({ operation: 'healthz' as const, status: 'TRANSPORT_OK' as const, attempts })
+        if (type !== 'application/json') fail('ISP_ADVANCED_RESPONSE_INVALID')
+        const value = JSON.parse(text)
+        // Exact current nginx fixture: proves the bridge only, NOT ISP access.
+        if (object(value) && value.estado === 'PUENTE_LOCAL_OK' && value.isp_verificado === false
+          && Object.keys(value).length === 2 && Object.keys(value).every(k => ['estado', 'isp_verificado'].includes(k))) {
+          return Object.freeze({ operation: 'healthz' as const, status: 'TRANSPORT_OK' as const, attempts })
+        }
+        if (!object(value) || remoteError(value) || !['ok', 'healthy'].includes(String(value.status))
+          || Object.keys(value).some(k => k !== 'status')) fail('ISP_ADVANCED_RESPONSE_INVALID')
+        return Object.freeze({ operation: 'healthz' as const, status: 'TRANSPORT_OK' as const, attempts })
+      })
+    },
+  })
+}
