@@ -86,7 +86,11 @@ async function main() {
   })
   await t('ruta: simular es GET (pasa el sandbox de staging) e importar solo POST con confirmar', () => {
     const r = readFileSync(join(root, 'app/api/admin/crm/hubspot/historial/route.ts'), 'utf8')
-    assert.match(r, /export async function GET\(\)\s*\{\s*(if \(importacionesCrmCerradas\(\)\) return NextResponse\.json\(\{ error: 'No disponible\.' \}, \{ status: 404 \}\)\s*)?return ejecutar\('simular'\)/)
+    // TANDA 3c: the ISP shared flag must not reopen HubSpot in Production.
+    const get = r.split('export async function GET()')[1].split('export async function POST')[0]
+    assert.match(get, /if \(importacionesCrmCerradas\(\)\) return NextResponse\.json/)
+    assert.match(get, /if \(process\.env\.VERCEL_ENV === 'production'\) return NextResponse\.json\(\{ error: 'No disponible\.' \}, \{ status: 404 \}\)/)
+    assert.ok(get.indexOf("VERCEL_ENV === 'production'") < get.indexOf("return ejecutar('simular')"))
     assert.match(r, /export async function POST[\s\S]*confirmar !== true[\s\S]*propietarioImportacion\(\)[\s\S]*ejecutar\('importar', owner\.actorId\)/)
     assert.ok(!r.split('export async function POST')[0].includes("ejecutar('importar')"))
     const lib = readFileSync(join(root, 'lib/area1-hubspot-historial.ts'), 'utf8')
@@ -94,7 +98,8 @@ async function main() {
     assert.ok(i > 0 && i < w, 'simular vuelve antes de cualquier escritura')
     const mw = readFileSync(join(root, 'proxy.js'), 'utf8')
     assert.ok(mw.includes("['GET', 'HEAD', 'OPTIONS'].includes(request.method)"), 'el sandbox de staging deja pasar GET')
-    assert.ok(!mw.includes('/api/admin/crm/hubspot/historial'), 'importar no tiene excepción en el sandbox')
+    assert.ok(!mw.includes("path === '/api/admin/crm/hubspot/historial'"), 'no añadir una excepción literal del sandbox para HubSpot')
+    assert.match(mw, /pathname === '\/api\/admin\/crm\/hubspot\/historial' && \['GET', 'HEAD'\]\.includes\(request\.method\)/)
   })
   console.log(`\n${ok} pruebas OK`)
 }

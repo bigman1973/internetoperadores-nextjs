@@ -508,6 +508,14 @@ async function area4RegisteredAdminApiBoundary(request) {
     const surfaceMatch = registry.area4RegisteredSurface(pathname, isApi ? 'api' : 'page');
     if (!surfaceMatch) return privateBoundary({ error: 'Superficie administrativa no registrada' }, 403);
     const isImpersonating = token.impersonation !== undefined && token.impersonation !== null;
+    // TANDA 3c: the shared import flag must NOT open manual links or HubSpot reads.
+    if (process.env.VERCEL_ENV === 'production' && pathname === '/api/admin/crm/isp/vinculos' && request.method === 'POST'
+      && (process.env.AREA1_IMPORTACIONES_PRODUCCION || '').trim() === '1') {
+      return privateBoundary({ error: 'La confirmación de vínculos no está habilitada en esta carga.' }, 403);
+    }
+    if (process.env.VERCEL_ENV === 'production' && pathname === '/api/admin/crm/hubspot/historial' && ['GET', 'HEAD'].includes(request.method)) {
+      return privateBoundary({ error: 'No disponible.' }, 404);
+    }
     // Tanda 3: exact local block only, BEFORE stagingImport and owner escape.
     // Both readonly switches, runtime and exact Railway DSN dominate GET/POST.
     if (process.env.VERCEL_ENV === 'production' && [
@@ -551,7 +559,14 @@ async function area4RegisteredAdminApiBoundary(request) {
     if (isApi && request.method === 'POST' && surfaceMatch.surface.request?.stagingImport) {
       const imports = await import('@/lib/area4/crm-staging-import');
       const contract = imports.area4CrmStagingImportContract(pathname, request.method);
-      if (!contract || !imports.area4CrmStagingImportEnabled(process.env)) {
+      // TANDA 3c, Víctor/Claude 30/11: only the authorized ISP file in Production.
+      // HubSpot and Stage keep their existing contract; no owner/legacy bypass.
+      const productionImport = process.env.VERCEL_ENV === 'production' && pathname === '/api/admin/crm/isp/importar'
+        ? await import('@/lib/area4/crm-isp-production-import') : null;
+      const enabled = productionImport
+        ? productionImport.area4IspProductionImportSurface(request) && productionImport.area4IspProductionImportEnabled(process.env)
+        : imports.area4CrmStagingImportEnabled(process.env);
+      if (!contract || !enabled) {
         return privateBoundary({ error: 'Esta importación solo está habilitada en el staging aislado.' }, 403);
       }
       if (isImpersonating || !policy.isArea4Owner(principal)) {
@@ -565,15 +580,17 @@ async function area4RegisteredAdminApiBoundary(request) {
       const maximumBytes = contract === 'isp-multipart-v1'
         ? surfaceMatch.surface.request.multipartBodyLimit : surfaceMatch.surface.request.commandBodyLimit;
       if (!Number.isSafeInteger(maximumBytes) || maximumBytes <= 0) return privateBoundary({ error: 'No se pudo verificar el límite de importación.' }, 503);
-      const command = contract === 'isp-multipart-v1'
-        ? await imports.readArea4IspStagingCommand(request, maximumBytes)
-        : contract === 'hubspot-confirm-v1'
-          ? await imports.readArea4HubspotStagingCommand(request, maximumBytes)
-          : contract === 'isp-vinculos-v1'
-            ? await imports.readArea4IspVinculosStagingCommand(request, maximumBytes)
-            : contract === 'isp-vinculos-bloque-v1'
-              ? await imports.readArea4IspVinculosBloqueStagingCommand(request, maximumBytes)
-              : { errorStatus: 400 };
+      const command = productionImport
+        ? await productionImport.readArea4IspProductionImportCommand(request)
+        : contract === 'isp-multipart-v1'
+          ? await imports.readArea4IspStagingCommand(request, maximumBytes)
+          : contract === 'hubspot-confirm-v1'
+            ? await imports.readArea4HubspotStagingCommand(request, maximumBytes)
+            : contract === 'isp-vinculos-v1'
+              ? await imports.readArea4IspVinculosStagingCommand(request, maximumBytes)
+              : contract === 'isp-vinculos-bloque-v1'
+                ? await imports.readArea4IspVinculosBloqueStagingCommand(request, maximumBytes)
+                : { errorStatus: 400 };
       if (command.errorStatus) return privateBoundary({ error: 'No se pudo verificar la confirmación de importación.' }, command.errorStatus);
       if (contract === 'hubspot-confirm-v1' && (command.body?.confirmar !== true || Object.keys(command.body).length !== 1)) {
         return privateBoundary({ error: 'Confirma expresamente la importación del historial.' }, 400);

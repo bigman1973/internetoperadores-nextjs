@@ -84,7 +84,8 @@
         "scripts/test-area3-remittance-map-preflight.ts",
         "scripts/test-area3-g7-runner-static.ts",
         "scripts/test-conciliar-ui-selection-filters-sort-xlsx.ts",
-        "scripts/areas/conciliar/api-core-test.ts"
+        "scripts/areas/conciliar/api-core-test.ts",
+        "scripts/test-tanda3c-isp-production-import.ts"
       ],
       "apiRunner": "scripts/areas/conciliar/live-api.ts",
       "requiresLiveApiSnapshot": true,

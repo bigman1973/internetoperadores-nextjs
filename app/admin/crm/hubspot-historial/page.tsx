@@ -8,6 +8,7 @@ export const dynamic = 'force-dynamic'
 
 export default async function CrmHubspotHistorialPage() {
   if (importacionesCrmCerradas()) notFound()
+  if (process.env.VERCEL_ENV === 'production') notFound() // TANDA 3c opens only ISP.
   const session = await requireAuth('admin')
   const cuenta = await prisma.usuarioAdmin.findUnique({ where: { id: Number(session.user.id) }, select: { rol: true, activo: true } })
   if (!cuenta?.activo || cuenta.rol !== 'SUPER_ADMIN') notFound()
