@@ -59,6 +59,7 @@ export type IspAdvancedResponseEvidence = Readonly<{
   http: number; contentType: 'JSON' | 'HTML' | 'TEXT' | 'OTHER'; jsonKind: 'ARRAY' | 'OBJECT' | 'STRING' | 'NUMBER' | 'BOOLEAN' | 'NULL' | 'INVALID';
   characters: number; topLevelKeys: readonly string[]; authenticationError: boolean; jsonRecords: number | null;
   safeTextTokens?: readonly string[];
+  safeHtmlTags?: readonly string[];
 }>
 export class IspAdvancedError extends Error {
   readonly code: IspAdvancedErrorCode
@@ -136,11 +137,14 @@ function responseEvidence(text: string, type: string, http: number): IspAdvanced
   const errorText = typeof value === 'string' ? value : envelopeError || (jsonKind === 'INVALID' && !text.includes('<') ? text : '')
   const authenticationError = /(?:usuario|user|contrase[nñ]a|password|credencial|unauthori[sz]ed|autorizad|ip.{0,15}(?:no|invalid|denegad))/i.test(errorText)
   // Solo vocabulario de ausencia/estructura; cualquier otro token se oculta.
-  const safeWords = new Set('no se han encontrado encontraron hay existen existe ningun ningunos ningunos ningun ninguno ningunos resultado resultados dato datos registro registros para con los las el la de del en esta este consulta busqueda parametros parametro criterios criterio especificados especificado indicados indicado realizada realizado devuelto devuelve encontrado error pagina vacia vacio fin'.split(' '))
-  const safeTextTokens = jsonKind === 'INVALID' && text.length <= 200 && !text.includes('<') ? text.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 30).map(word => safeWords.has(word) ? word : '<hidden>') : undefined
+  const safeWords = new Set('no se ha han encontrado encontraron hay existen existe ningun ningunos ninguno resultado resultados dato datos registro registros para con los las el la de del en esta este consulta busqueda parametros parametro criterios criterio especificados especificado indicados indicado realizada realizado devuelto devuelve error pagina vacia vacio fin que mostrar devuelve devuelto sin informacion'.split(' '))
+  const visibleText = text.replace(/<[^>]*>/g, ' ')
+  const safeTextTokens = jsonKind === 'INVALID' && text.length <= 500 ? visibleText.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 40).map(word => safeWords.has(word) ? word : '<hidden>') : undefined
+  const safeTags = new Set(['br', 'b', 'strong', 'span', 'p', 'h1', 'h2', 'h3', 'html', 'body', 'div', 'font'])
+  const safeHtmlTags = jsonKind === 'INVALID' && text.length <= 500 ? [...text.matchAll(/<\/?([a-z][a-z0-9-]*)\b/gi)].map(m => safeTags.has(m[1].toLowerCase()) ? m[1].toLowerCase() : '<hidden>') : undefined
   return Object.freeze({ http, contentType: type.includes('json') ? 'JSON' : type === 'text/html' ? 'HTML' : type === 'text/plain' ? 'TEXT' : 'OTHER',
     jsonKind, characters: text.length, topLevelKeys: Object.freeze(topLevelKeys), authenticationError, jsonRecords: Array.isArray(value) ? value.length : null,
-    ...(safeTextTokens ? { safeTextTokens: Object.freeze(safeTextTokens) } : {}) })
+    ...(safeTextTokens ? { safeTextTokens: Object.freeze(safeTextTokens), safeHtmlTags: Object.freeze(safeHtmlTags || []) } : {}) })
 }
 function target(operation: unknown, request: IspAdvancedRequest, sampleLimit: number, comparison = false): URL {
   if (typeof operation !== 'string' || !Object.prototype.hasOwnProperty.call(operations, operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
@@ -386,10 +390,12 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
       return execute(url, undefined, (text, type, attempts, httpStatus) => {
         try {
           if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type) && type !== 'text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')
-          const empty = text.trim().normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
+          // Solo etiquetas de formato sin atributos; jamás una página HTML.
+          const terminalText = text.replace(/<\/?(?:br|b|strong|p)\s*\/?>/gi, '').trim()
+          const empty = terminalText.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
           // No autoriza arrays vacíos por error genérico/HTML/auth. Un marcador
           // explícito queda distinguido; el extractor debe corroborar fin y estabilidad.
-          if (/^(?:no (?:hay|existen|se han encontrado|se encontraron) (?:datos|resultados|registros)(?: (?:para|con) (?:los |la |el )?(?:parametros|criterios|busqueda|consulta)(?: (?:de busqueda|especificados|indicados|realizada))?)?|la consulta no ha devuelto (?:ningun )?resultado)[.!]?$/.test(empty)) return result(operation, [], 'TERMINAL_MESSAGE', attempts, 100)
+          if (/^(?:no (?:hay|existen|se han encontrado|se encontraron) (?:datos|resultados|registros)(?: (?:que mostrar|para mostrar)| (?:para|con) (?:los |la |el )?(?:parametros|criterios|busqueda|consulta)(?: (?:de busqueda|especificados|indicados|realizada))?)?|la consulta no ha devuelto (?:ningun )?resultado)[.!]?$/.test(empty)) return result(operation, [], 'TERMINAL_MESSAGE', attempts, 100)
           const extracted = extract(JSON.parse(text), operation)
           // Si el servidor ignora mostrar no truncar silenciosamente ni inferir completitud.
           if (extracted.records.length > 100) fail('ISP_ADVANCED_RESPONSE_INVALID')

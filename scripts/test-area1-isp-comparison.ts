@@ -100,3 +100,13 @@ for (const marker of ['Usuario o contraseña incorrectos', '<html>No hay registr
     assert.equal(JSON.stringify(e.responseEvidence).includes('PRIVATE_PERSON'), false); return true
   })
 })
+
+test('marcador terminal con formato mínimo no admite página HTML ni atributos', async () => {
+  const c = make((async () => new Response('<br>No se han encontrado registros.<br>', { headers: { 'Content-Type': 'text/html' } })) as typeof fetch)
+  assert.equal((await c.readComparisonPage('clientes', { pagina: 12 })).envelope, 'TERMINAL_MESSAGE')
+  const invalid = make((async () => new Response('<div data-secret="PRIVATE_ATTRIBUTE">PRIVATE_PERSON error de consulta</div>', { headers: { 'Content-Type': 'text/html' } })) as typeof fetch)
+  await assert.rejects(() => invalid.readComparisonPage('clientes', { pagina: 12 }), (e: unknown) => {
+    assert.ok(e instanceof api.IspAdvancedError); const serialized = JSON.stringify(e.responseEvidence)
+    assert.equal(serialized.includes('PRIVATE_'), false); assert.deepEqual(e.responseEvidence?.safeHtmlTags, ['div','div']); return true
+  })
+})
