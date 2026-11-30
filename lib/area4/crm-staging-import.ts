@@ -2,7 +2,7 @@ import { financeEnvironment } from '../finanzas/finance-environment'
 import { strictSameOrigin } from '../impersonation-policy'
 import { area4RegisteredSurface } from './section-registry'
 
-export type Area4CrmStagingImportContract = 'isp-multipart-v1' | 'hubspot-confirm-v1' | 'isp-vinculos-v1' | 'isp-vinculos-bloque-v1'
+export type Area4CrmStagingImportContract = 'isp-multipart-v1' | 'hubspot-confirm-v1' | 'isp-vinculos-v1' | 'isp-vinculos-bloque-v1' | 'isp-manda-v1'
 
 /** Only exact registered POSTs; query/path normalization is not authority. */
 export function area4CrmStagingImportContract(path: string, method: string): Area4CrmStagingImportContract | null {

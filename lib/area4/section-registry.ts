@@ -32,7 +32,7 @@ export type Area4Surface = Readonly<{
   request?: Readonly<{ commandBodyLimit?: number; multipartBodyLimit?: number;
     confirmCommands?: readonly string[];
     readOnlyReview?: 'conciliar-closed-review-preview' | 'isp-closed-simulation';
-    stagingImport?: 'isp-multipart-v1' | 'hubspot-confirm-v1' | 'isp-vinculos-v1' | 'isp-vinculos-bloque-v1';
+    stagingImport?: 'isp-multipart-v1' | 'hubspot-confirm-v1' | 'isp-vinculos-v1' | 'isp-vinculos-bloque-v1' | 'isp-manda-v1';
     requiredActions?: Readonly<Partial<Record<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS', readonly Area4ActionLetter[]>>> }>;
   baselineDescriptor?: string; menu?: readonly Area4SurfaceMenu[];
   availability?: Readonly<{ stagingOnly?: boolean; needsFinance?: boolean; conciliarOnly?: boolean; financeSuffix?: boolean; replacedByConciliar?: boolean; closedByGate?: "crmImportaciones" | "documentosPanel" }>;
@@ -2510,6 +2510,14 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         kind: "api",
         actions: ["V", "C"],
         request: { commandBodyLimit: 16384, stagingImport: "isp-vinculos-bloque-v1", requiredActions: { GET: ["V"], HEAD: ["V"], POST: ["C"] } },
+      },
+      {
+        path: "/api/admin/crm/isp/regla-isp-manda",
+        kind: "api",
+        actions: ["V", "C"],
+        availability: { stagingOnly: true },
+        request: { commandBodyLimit: 16384, stagingImport: "isp-manda-v1", requiredActions: { GET: ["V"], POST: ["V", "C"] } },
+        // Víctor 30/11/2026: SOLO staging. Sin baseline ni apertura de Production.
       },
       {
         path: "/admin/crm/isp/vinculos-bloque",

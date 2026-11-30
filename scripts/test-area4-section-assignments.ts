@@ -90,11 +90,11 @@ test('baseline-only no añade ni una consulta auditada y GET/snapshot no escribe
 test('catálogo real: CRM y cuatro superficies Documentos nuevas pendientes, seis lecturas auditadas y cero escrituras', async () => {
   const current = area4RegistrySurfaceMatches()
   const added = current.filter(m => !m.baseline)
-  assert.equal(added.length, 13)
+  assert.equal(added.length, 14)
   assert.deepEqual(added.map(m => m.surface.path).sort(), [
     '/admin/crm/isp/vinculos-bloque',
     '/api/admin/crm/contactos/[id]/actividades/[actividadId]/m365', '/api/admin/crm/contactos/[id]/m365/borrador', '/api/admin/crm/empresas/[id]/correos-recibidos', '/api/admin/crm/empresas/[id]/resumen-ia',
-    '/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar', '/api/admin/crm/isp/vinculos', '/api/admin/crm/isp/vinculos/bloque',
+    '/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar', '/api/admin/crm/isp/regla-isp-manda', '/api/admin/crm/isp/vinculos', '/api/admin/crm/isp/vinculos/bloque',
     '/api/admin/finanzas/conciliar/confirming-documentos', '/api/admin/finanzas/documentos', '/api/admin/finanzas/documentos/[id]', '/api/admin/finanzas/documentos/comparacion',
   ])
   const stub = createProposalStub(fixtureState())

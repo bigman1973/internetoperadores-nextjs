@@ -5,6 +5,8 @@ import { ArrowLeftIcon } from '@heroicons/react/24/outline'
 import { requireAuth } from '@/lib/middleware/auth'
 import prisma from '@/lib/prisma'
 import CrmIspImportPanel from '@/components/admin/CrmIspImportPanel'
+import CrmIspMandaPanel from '@/components/admin/CrmIspMandaPanel'
+import { ispMandaStagingEnabled } from '@/lib/area4/crm-isp-manda'
 
 export const dynamic = 'force-dynamic'
 
@@ -24,6 +26,7 @@ export default async function CrmIspImportPage() {
           No se envía nada a Brevo: solo se leen sus bajas, que siempre prevalecen.
         </p>
       </header>
+      {ispMandaStagingEnabled() && session.impersonation == null && <CrmIspMandaPanel />}
       <CrmIspImportPanel />
     </main>
   )
