@@ -9,6 +9,7 @@ import * as registry from '../lib/area4/section-registry'
 import * as policy from '../lib/area4/policy'
 import * as requestPolicy from '../lib/area4/request-policy'
 import * as crmStagingImport from '../lib/area4/crm-staging-import'
+import * as ispProductionImport from '../lib/area4/crm-isp-production-import'
 import * as auditModule from '../lib/area4/audit'
 import * as renderSurface from '../lib/admin-render-surface'
 import * as highRiskPolicy from '../lib/high-risk-api-policy'
@@ -85,6 +86,7 @@ vm.runInNewContext(code, {
     if (name === '@/lib/area4/section-registry') return registry
     if (name === '@/lib/area4/policy') return policy
     if (name === '@/lib/area4/crm-staging-import') return crmStagingImport
+    if (name === '@/lib/area4/crm-isp-production-import') return ispProductionImport
     if (name === '@/lib/area4/request-policy') return { ...requestPolicy,
       area4RequestCapabilities(input: any) {
         const capabilities = requestPolicy.area4RequestCapabilities(input)
