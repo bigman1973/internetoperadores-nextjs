@@ -137,7 +137,7 @@ function responseEvidence(text: string, type: string, http: number): IspAdvanced
   const errorText = typeof value === 'string' ? value : envelopeError || (jsonKind === 'INVALID' && !text.includes('<') ? text : '')
   const authenticationError = /(?:usuario|user|contrase[nñ]a|password|credencial|unauthori[sz]ed|autorizad|ip.{0,15}(?:no|invalid|denegad))/i.test(errorText)
   // Solo vocabulario de ausencia/estructura; cualquier otro token se oculta.
-  const safeWords = new Set('no se ha han encontrado encontraron hay existen existe ningun ningunos ninguno resultado resultados dato datos registro registros para con los las el la de del en esta este consulta busqueda parametros parametro criterios criterio especificados especificado indicados indicado realizada realizado devuelto devuelve error pagina vacia vacio fin que mostrar devuelve devuelto sin informacion'.split(' '))
+  const safeWords = new Set('no se ha han encontrado encontraron hay existen existe ningun ningunos ninguno resultado resultados dato datos registro registros para con los las el la de del en esta este consulta busqueda parametros parametro criterios criterio especificados especificado indicados indicado realizada realizado devuelto devuelve error pagina vacia vacio fin que mostrar devuelve devuelto sin informacion filtro filtros listado solicitado solicitados seleccionado seleccionados rango periodo actual aplicado'.split(' '))
   const visibleText = text.replace(/<[^>]*>/g, ' ')
   const safeTextTokens = jsonKind === 'INVALID' && text.length <= 500 ? visibleText.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).slice(0, 40).map(word => safeWords.has(word) ? word : '<hidden>') : undefined
   const safeTags = new Set(['br', 'b', 'strong', 'span', 'p', 'h1', 'h2', 'h3', 'html', 'body', 'div', 'font'])
@@ -395,7 +395,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
           const empty = terminalText.normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase()
           // No autoriza arrays vacíos por error genérico/HTML/auth. Un marcador
           // explícito queda distinguido; el extractor debe corroborar fin y estabilidad.
-          if (/^(?:no (?:hay|existen|se han encontrado|se encontraron) (?:datos|resultados|registros)(?: (?:que mostrar|para mostrar)| (?:para|con) (?:los |la |el )?(?:parametros|criterios|busqueda|consulta)(?: (?:de busqueda|especificados|indicados|realizada))?)?|la consulta no ha devuelto (?:ningun )?resultado)[.!]?$/.test(empty)) return result(operation, [], 'TERMINAL_MESSAGE', attempts, 100)
+          if (/^(?:no (?:hay|existen|se han encontrado|se encontraron) (?:datos|resultados|registros)(?: (?:que mostrar|para mostrar)| (?:para|con) (?:los |la |el )?(?:parametros|criterios|busqueda|consulta)(?: (?:de busqueda|especificados|indicados|realizada))?| para el (?:filtro|listado|rango|periodo) (?:solicitado|seleccionado|indicado|actual|aplicado))?|la consulta no ha devuelto (?:ningun )?resultado)[.!]?$/.test(empty)) return result(operation, [], 'TERMINAL_MESSAGE', attempts, 100)
           const extracted = extract(JSON.parse(text), operation)
           // Si el servidor ignora mostrar no truncar silenciosamente ni inferir completitud.
           if (extracted.records.length > 100) fail('ISP_ADVANCED_RESPONSE_INVALID')

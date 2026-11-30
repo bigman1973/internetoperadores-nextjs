@@ -110,3 +110,8 @@ test('marcador terminal con formato mínimo no admite página HTML ni atributos'
     assert.equal(serialized.includes('PRIVATE_'), false); assert.deepEqual(e.responseEvidence?.safeHtmlTags, ['div','div']); return true
   })
 })
+
+for (const marker of ['No se han encontrado datos para el <b>filtro solicitado</b>', 'No se han encontrado datos para el <b>listado seleccionado</b>']) test('aviso de fin con filtro explícito: ' + marker, async () => {
+  const c = make((async () => new Response(marker, { headers: { 'Content-Type': 'text/html' } })) as typeof fetch)
+  const page = await c.readComparisonPage('clientes', { pagina: 12 }); assert.equal(page.envelope, 'TERMINAL_MESSAGE'); assert.equal(page.receivedRecords, 0)
+})
