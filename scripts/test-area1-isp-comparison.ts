@@ -87,3 +87,16 @@ test('estática: ampliación sin escritores, sesiones ni nuevas rutas/cron/flags
   // createHash(...).update(...) es hashing en memoria, no un UPDATE de negocio.
   assert.doesNotMatch(source, /\.\$executeRaw|\.upsert\(|\.create\(|\b(?:prisma|tx|db)\.[\w.]*update\(|\.delete\(|runRentabilidadDaily\(/)
 })
+
+for (const marker of ['No se han encontrado registros.', 'No se han encontrado resultados para los parametros especificados.', 'No hay datos', 'La consulta no ha devuelto ningún resultado.']) test('fin textual explícito queda etiquetado y no altera read: ' + marker, async () => {
+  const c = make((async () => new Response(marker, { headers: { 'Content-Type': 'text/html' } })) as typeof fetch)
+  const r = await c.readComparisonPage('clientes', { pagina: 12 }); assert.equal(r.envelope, 'TERMINAL_MESSAGE'); assert.equal(r.records.length, 0)
+  await assert.rejects(() => c.read('clientes'), /ISP_ADVANCED_RESPONSE_INVALID/)
+})
+for (const marker of ['Usuario o contraseña incorrectos', '<html>No hay registros</html>', 'Error en la consulta SQL', 'No se han encontrado registros para PRIVATE_PERSON', 'PRIVATE_PERSON no encontrado']) test('no convierte un error en fin: ' + marker, async () => {
+  const c = make((async () => new Response(marker, { headers: { 'Content-Type': 'text/html' } })) as typeof fetch)
+  await assert.rejects(() => c.readComparisonPage('clientes', { pagina: 12 }), (e: unknown) => {
+    assert.ok(e instanceof api.IspAdvancedError); assert.equal(e.code, 'ISP_ADVANCED_RESPONSE_INVALID')
+    assert.equal(JSON.stringify(e.responseEvidence).includes('PRIVATE_PERSON'), false); return true
+  })
+})

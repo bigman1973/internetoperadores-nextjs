@@ -48,6 +48,7 @@ export function projectProbeRecords(records: readonly Readonly<Record<string, un
 }
 
 const comparisonFields = new Set(('id clienteid id_cliente cliente codigo codigo_cliente cod_cliente id_contrato contrato numero_contrato id_albaran id_factura proveedor empresaid '
+  + 'personafisica categoria baneado '
   + 'fecha fecha_inicio fechainicio fecha_fin fecha_alta fecha_baja fecha_modificacion fecha_factura fecha_vencimiento vencimiento fecha_cobro fecha_creacion fecha_rectificativa '
   + 'id_tarifa importe_remesar descuento_total permanencia duracion_permanencia periodicidad id_motivobaja '
   + 'base base_imponible base_imponible_operacion total_impuesto iva iva_operacion total importe cuota precio precio_periodo importe_pendiente pendiente total_pendiente total_pendiente_vencido '
@@ -77,7 +78,7 @@ export function projectComparisonRecords(records: readonly Readonly<Record<strin
 }
 
 export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env: Env = process.env, fetcher: typeof fetch = fetch,
-  compare?: (operation: SampleOperation, page: IspComparisonPage) => Promise<{ records: readonly Readonly<Record<string, unknown>>[]; receivedRecords?: number }>) {
+  compare?: (operation: SampleOperation, page: IspComparisonPage) => Promise<{ records: readonly Readonly<Record<string, unknown>>[]; receivedRecords?: number; envelope?: string }>) {
   const gate = probeRequestGate(request, env)
   if (gate) return { status: gate.status, body: { codigo: gate.code } }
   const u = new URL(request.url)
@@ -90,6 +91,7 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
     if (result.records.length > 100 || (result.receivedRecords ?? result.records.length) !== result.records.length) throw Error('COMPARISON_TRUNCATED')
     return { status: 200, body: { diagnostico: ISP_ADVANCED_DIAGNOSTIC, modo: 'contraste', operacion: operation, ...page, mostrar: 100,
       recibidos: result.records.length, registros: projectComparisonRecords(result.records),
+      formato: result.envelope ?? 'UNVERIFIED',
       campos: [...new Set(result.records.flatMap(row => Object.keys(row)))].slice(0, 500),
       huellaPagina: createHash('sha256').update(JSON.stringify(result.records)).digest('hex'),
       cobertura: 'PAGINA_NO_TOTAL', escriturasISP: 0, importaciones: 0, recalculos: 0 } }
