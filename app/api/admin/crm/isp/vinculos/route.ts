@@ -62,6 +62,8 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   if (importacionesCrmCerradas()) return NextResponse.json({ error: 'No disponible.' }, { status: 404 })
+  // TANDA 3c only authorizes snapshots/proposals, never manual link confirmation.
+  if (process.env.VERCEL_ENV === 'production') return NextResponse.json({ error: 'La confirmación de vínculos no está habilitada en esta carga.' }, { status: 403 })
   const auth = await autorizarSuperadminIsp()
   if (!auth.actor) return NextResponse.json({ error: 'No autorizado.' }, { status: auth.status })
   const body = await request.json().catch(() => ({}))

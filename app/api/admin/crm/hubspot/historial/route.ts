@@ -33,11 +33,14 @@ async function ejecutar(modo: 'simular' | 'importar', actorId?: number) {
 
 export async function GET() {
   if (importacionesCrmCerradas()) return NextResponse.json({ error: 'No disponible.' }, { status: 404 })
+  // TANDA 3c's shared flag authorizes only the ISP file, not HubSpot reads.
+  if (process.env.VERCEL_ENV === 'production') return NextResponse.json({ error: 'No disponible.' }, { status: 404 })
   return ejecutar('simular')
 }
 
 export async function POST(request: Request) {
   if (importacionesCrmCerradas()) return NextResponse.json({ error: 'No disponible.' }, { status: 404 })
+  if (process.env.VERCEL_ENV === 'production') return NextResponse.json({ error: 'No disponible.' }, { status: 404 })
   const body = await request.json().catch(() => ({}))
   if (body?.confirmar !== true) return NextResponse.json({ error: 'Simula primero y confirma la importación.' }, { status: 400 })
   // Propietario canónico vivo y sin «Actuar como» (frontera del Área 4); su id firma el recibo.

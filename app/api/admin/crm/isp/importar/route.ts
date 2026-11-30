@@ -21,6 +21,24 @@ export async function POST(request: Request) {
   if (importacionesCrmCerradas()) return NextResponse.json({ error: 'No disponible.' }, { status: 404 })
   const auth = await autorizarSuperadminIsp()
   if (!auth.actor) return NextResponse.json({ error: auth.status === 401 ? 'No autorizado.' : 'Solo el superadministrador puede importar el fichero de ISP.' }, { status: auth.status })
+  // TANDA 3c: both modes require the live owner BEFORE file/provider reads.
+  // Stage and the native parser, transaction and RESULT remain unchanged.
+  if (process.env.VERCEL_ENV === 'production') {
+    const productionImport = await import('@/lib/area4/crm-isp-production-import')
+    if (!productionImport.area4IspProductionImportEnabled() || !productionImport.area4IspProductionImportOriginAllowed(request)) {
+      return NextResponse.json({ error: 'Esta carga ISP no está habilitada en este entorno u origen.' }, { status: 403 })
+    }
+    const { requireArea4Owner } = await import('@/lib/area4/live-admin')
+    const live = await requireArea4Owner(prisma)
+    if (live.ok === false) return live.response
+    if (live.session.impersonation !== undefined && live.session.impersonation !== null) {
+      return NextResponse.json({ error: 'No disponible durante actuación.' }, { status: 403 })
+    }
+    const owner = await propietarioImportacion()
+    if (!owner.ok || !owner.actorId || owner.actorId !== auth.actor.id) return owner.response || NextResponse.json({ error: 'Solo el propietario real puede importar, sin actuación.' }, { status: 403 })
+    const command = await productionImport.readArea4IspProductionImportCommand(request)
+    if (command.errorStatus) return NextResponse.json({ error: 'Solo se admite el fichero ISP autorizado y Brevo desmarcado.' }, { status: command.errorStatus })
+  }
   const largo = Number(request.headers.get('content-length') || 0)
   if (largo > MAX_BYTES + 1024 * 64) return NextResponse.json({ error: 'El fichero supera 4 MB.' }, { status: 413 })
   const form = await request.formData().catch(() => null)
