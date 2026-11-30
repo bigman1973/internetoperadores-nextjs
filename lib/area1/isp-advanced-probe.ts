@@ -1,5 +1,6 @@
 import 'server-only'
-import { timingSafeEqual } from 'node:crypto'
+import { createHash, timingSafeEqual } from 'node:crypto'
+import type { IspComparisonPage } from './isp-advanced-client'
 
 /** 30/11/2026: prueba manual de lectura, NO sincronización. Usa el Bearer del
  * cron existente; jamás crea una sesión, llama a escritores ni devuelve PII. */
@@ -17,10 +18,16 @@ export function probeRequestGate(request: Request, env: Env = process.env): { st
     || env.ISPGESTION_ADVANCED_STAGING_READ_ENABLED !== '1' || !isolated) return { status: 404, code: 'STAGING_REQUIRED' }
   const u = new URL(request.url)
   if (request.method !== 'GET' || u.pathname !== '/api/cron/rentabilidad-daily' || u.searchParams.get('diagnostico') !== ISP_ADVANCED_DIAGNOSTIC) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
-  if ([...u.searchParams.keys()].some(k => !['diagnostico', 'modo', 'operacion', 'pagina'].includes(k)) || [...u.searchParams.keys()].some(k => u.searchParams.getAll(k).length !== 1)) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
+  if ([...u.searchParams.keys()].some(k => !['diagnostico', 'modo', 'operacion', 'pagina', 'periodo'].includes(k)) || [...u.searchParams.keys()].some(k => u.searchParams.getAll(k).length !== 1)) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   const mode = u.searchParams.get('modo') || 'puente'
+  if (mode === 'contraste') {
+    const operation = u.searchParams.get('operacion') || '', page = u.searchParams.get('pagina') || '0', period = u.searchParams.get('periodo')
+    if (!(SAMPLE_OPERATIONS as readonly string[]).includes(operation) || !/^(0|[1-9]\d{0,2})$/.test(page) || Number(page) > 200
+      || (['clientes', 'contratos_todos'].includes(operation) ? period !== null : !['2026-10', '2026-11'].includes(period || ''))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
+  } else {
   if (!['puente', 'familias', 'lectura'].includes(mode) || (mode === 'lectura' && !(SAMPLE_OPERATIONS as readonly string[]).includes(u.searchParams.get('operacion') || ''))
-    || !['0', '1', '2'].includes(u.searchParams.get('pagina') || '1')) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
+    || !['0', '1', '2'].includes(u.searchParams.get('pagina') || '1') || u.searchParams.has('periodo')) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
+  }
   const secret = env.RENTABILIDAD_STAGING_CRON_SECRET, actual = request.headers.get('authorization') || ''
   if (!secret || Buffer.byteLength(actual) !== Buffer.byteLength(`Bearer ${secret}`) || !timingSafeEqual(Buffer.from(actual), Buffer.from(`Bearer ${secret}`))) return { status: 401, code: 'UNAUTHORIZED' }
   // Un Bearer de servicio no autoriza requests de una sesión en actuación.
@@ -40,10 +47,53 @@ export function projectProbeRecords(records: readonly Readonly<Record<string, un
     .map(([key, value]) => [key, typeof value === 'string' ? value.slice(0, 100) : value])))
 }
 
-export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env: Env = process.env, fetcher: typeof fetch = fetch) {
+const comparisonFields = new Set(('id clienteid id_cliente cliente codigo codigo_cliente cod_cliente id_contrato contrato numero_contrato id_albaran id_factura proveedor empresaid '
+  + 'fecha fecha_inicio fechainicio fecha_fin fecha_alta fecha_baja fecha_modificacion fecha_factura fecha_vencimiento vencimiento fecha_cobro fecha_creacion fecha_rectificativa '
+  + 'id_tarifa importe_remesar descuento_total permanencia duracion_permanencia periodicidad id_motivobaja '
+  + 'base base_imponible base_imponible_operacion total_impuesto iva iva_operacion total importe cuota precio precio_periodo importe_pendiente pendiente total_pendiente total_pendiente_vencido '
+  + 'situacion estado tipo tipo_documento serie serie_facturacion serie_factura numero_documento documento numero_operacion factura '
+  + 'anulado factura_rectificativa rectificada total_retencion total_descuento coste remesado remesa devuelto impagado proviene_cuota efectos_forma_pago id_cobro forma_cobro moneda_facturacion '
+  + 'unidades cantidad descuento precio_unitario id_articulo id_servicio id_producto').split(' '))
+const identityFields: Record<string, string> = { nombrecompleto: 'nombre', nombre_comercial: 'nombre', cuenta_nombre: 'nombre', nombre_cliente: 'nombre',
+  nif: 'nif', cif: 'nif', nif_cif: 'nif', cuenta_nif: 'nif', titulo: 'titulo', tarifa: 'tarifa', concepto_facturacion: 'concepto' }
+const hashIdentity = (prefix: string, value: unknown) => {
+  const normalized = String(value ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+  return normalized ? createHash('sha256').update(`${prefix}:${normalized}`).digest('hex') : null
+}
+/** Solo escalares de negocio acreditados y hashes de identidad. Nunca payloads,
+ * contactos, credenciales/password_app, bancos/IBAN, domicilios ni observaciones. */
+export function projectComparisonRecords(records: readonly Readonly<Record<string, unknown>>[]) {
+  return records.map(row => {
+    const output: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(row)) {
+      const field = key.toLowerCase()
+      if (Object.prototype.hasOwnProperty.call(identityFields, field)) { output[`${field}_hash`] = hashIdentity(identityFields[field], value); continue }
+      if (!comparisonFields.has(field)) continue
+      if (value === null || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value)) output[field] = value
+      else if (typeof value === 'string' && value.length <= 100 && !/[<>\r\n]/.test(value)) output[field] = value
+    }
+    return output
+  })
+}
+
+export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env: Env = process.env, fetcher: typeof fetch = fetch,
+  compare?: (operation: SampleOperation, page: IspComparisonPage) => Promise<{ records: readonly Readonly<Record<string, unknown>>[]; receivedRecords?: number }>) {
   const gate = probeRequestGate(request, env)
   if (gate) return { status: gate.status, body: { codigo: gate.code } }
   const u = new URL(request.url)
+  if (u.searchParams.get('modo') === 'contraste') {
+    if (!compare) return { status: 503, body: { codigo: 'COMPARISON_READER_REQUIRED' } }
+    const operation = u.searchParams.get('operacion') as SampleOperation
+    const page: IspComparisonPage = { pagina: Number(u.searchParams.get('pagina') || '0'),
+      ...(u.searchParams.has('periodo') ? { periodo: u.searchParams.get('periodo') as '2026-10' | '2026-11' } : {}) }
+    const result = await compare(operation, page)
+    if (result.records.length > 100 || (result.receivedRecords ?? result.records.length) !== result.records.length) throw Error('COMPARISON_TRUNCATED')
+    return { status: 200, body: { diagnostico: ISP_ADVANCED_DIAGNOSTIC, modo: 'contraste', operacion: operation, ...page, mostrar: 100,
+      recibidos: result.records.length, registros: projectComparisonRecords(result.records),
+      campos: [...new Set(result.records.flatMap(row => Object.keys(row)))].slice(0, 500),
+      huellaPagina: createHash('sha256').update(JSON.stringify(result.records)).digest('hex'),
+      cobertura: 'PAGINA_NO_TOTAL', escriturasISP: 0, importaciones: 0, recalculos: 0 } }
+  }
   if ((u.searchParams.get('modo') || 'puente') === 'lectura') {
     const operation = u.searchParams.get('operacion') as SampleOperation
     const params: Record<string, string | number> = { mostrar: 3, pagina: Number(u.searchParams.get('pagina') || '1') }

@@ -27,6 +27,12 @@ const operations = {
 export type IspAdvancedOperation = keyof typeof operations
 export const ISP_ADVANCED_OPERATIONS: readonly IspAdvancedOperation[] = Object.freeze(Object.keys(operations) as IspAdvancedOperation[])
 
+// Autorización 30/11 21:35: contraste completo, SOLO lectura en staging.
+// Método separado: no amplía read(), opciones ni URL/query aceptadas del diagnóstico anterior.
+export const ISP_COMPARISON_OPERATIONS = ['clientes', 'contratos_todos', 'facturas_avanzadas', 'facturacion', 'efectos'] as const
+export type IspComparisonOperation = typeof ISP_COMPARISON_OPERATIONS[number]
+export type IspComparisonPage = Readonly<{ pagina: number; periodo?: '2026-10' | '2026-11' }>
+
 // Projections and generic filtrar/valor_filtro/simbolo_filtro remain closed pending
 // accredited field lists. Only the documented safe subset above is accepted.
 export type IspAdvancedRequest = Readonly<{ cliente?: string; query?: Readonly<Record<string, string | number>>; signal?: AbortSignal }>
@@ -94,9 +100,11 @@ function clientCode(value: unknown): string {
   if (typeof value !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
   return value // preserve leading zeroes, never assume code == internal ID
 }
-function queryValue(key: string, value: unknown): string {
+function queryValue(key: string, value: unknown, comparison = false): string {
   if (typeof value !== 'string' && typeof value !== 'number') fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
   const text = String(value)
+  if (comparison && key === 'mostrar' && text === '100') return text
+  if (comparison && key === 'pagina' && /^(0|[1-9]\d{0,2})$/.test(text) && Number(text) <= 200) return text
   if (key === 'mostrar' && /^[1-5]$/.test(text)) return text
   // First diagnostic pages only; zero is allowed to check the undocumented base.
   if (key === 'pagina' && /^[0-2]$/.test(text)) return text
@@ -129,7 +137,7 @@ function responseEvidence(text: string, type: string, http: number): IspAdvanced
   return Object.freeze({ http, contentType: type.includes('json') ? 'JSON' : type === 'text/html' ? 'HTML' : type === 'text/plain' ? 'TEXT' : 'OTHER',
     jsonKind, characters: text.length, topLevelKeys: Object.freeze(topLevelKeys), authenticationError, jsonRecords: Array.isArray(value) ? value.length : null })
 }
-function target(operation: unknown, request: IspAdvancedRequest, sampleLimit: number): URL {
+function target(operation: unknown, request: IspAdvancedRequest, sampleLimit: number, comparison = false): URL {
   if (typeof operation !== 'string' || !Object.prototype.hasOwnProperty.call(operations, operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
   exactKeys(request, ['cliente', 'query', 'signal'])
   if (!signalValid(request.signal)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
@@ -138,7 +146,7 @@ function target(operation: unknown, request: IspAdvancedRequest, sampleLimit: nu
   const url = new URL(`${ISP_ADVANCED_BASE_URL}${spec.path}${spec.client ? clientCode(request.cliente) : ''}`)
   const query = request.query === undefined ? {} : request.query
   exactKeys(query, spec.query)
-  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, queryValue(key, value))
+  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, queryValue(key, value, comparison))
   if (spec.required && !url.searchParams.has(spec.required)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
   if (spec.paged) {
     if (!url.searchParams.has('mostrar')) url.searchParams.set('mostrar', String(sampleLimit))
@@ -263,6 +271,7 @@ export type IspAdvancedClientOptions = Readonly<{
 }>
 export type IspAdvancedClient = Readonly<{
   read(operation: IspAdvancedOperation, request?: IspAdvancedRequest): Promise<IspAdvancedDiagnosticResult>;
+  readComparisonPage(operation: IspComparisonOperation, page: IspComparisonPage): Promise<IspAdvancedDiagnosticResult>;
   healthz(request?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ operation: 'healthz'; status: 'TRANSPORT_OK'; attempts: number }>>;
 }>
 /** Inactive by default. Flag=1 + exact Preview/staging + existing isolated DSN
@@ -355,6 +364,32 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
     } finally { clearTimeout(timer); callerSignal?.removeEventListener('abort', callerAbort); release?.() }
   }
   return Object.freeze({
+    readComparisonPage(operation: IspComparisonOperation, page: IspComparisonPage) {
+      if (!(ISP_COMPARISON_OPERATIONS as readonly unknown[]).includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      exactKeys(page, ['pagina', 'periodo'])
+      if (!Number.isSafeInteger(page.pagina) || page.pagina < 0 || page.pagina > 200) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      const financial = !['clientes', 'contratos_todos'].includes(operation)
+      if (financial ? !['2026-10', '2026-11'].includes(page.periodo || '') : page.periodo !== undefined) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      const query: Record<string, string | number> = { mostrar: 100, pagina: page.pagina }
+      if (operation === 'efectos') { query.order = 'ASC'; query.tipo = 'Ventas' }
+      else if (operation !== 'facturacion') query.orden = 'ASC'
+      if (financial) {
+        query.fecha_inicio = `${page.periodo}-01`
+        query[operation === 'facturacion' ? 'fecha_din' : 'fecha_fin'] = `${page.periodo}-${page.periodo === '2026-10' ? '31' : '30'}`
+      }
+      const url = target(operation, { query }, 100, true)
+      return execute(url, undefined, (text, type, attempts, httpStatus) => {
+        try {
+          if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type) && type !== 'text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')
+          const extracted = extract(JSON.parse(text), operation)
+          // Si el servidor ignora mostrar no truncar silenciosamente ni inferir completitud.
+          if (extracted.records.length > 100) fail('ISP_ADVANCED_RESPONSE_INVALID')
+          return result(operation, extracted.records, extracted.envelope, attempts, 100)
+        } catch (error) {
+          throw new IspAdvancedError(error instanceof IspAdvancedError ? error.code : 'ISP_ADVANCED_RESPONSE_INVALID', responseEvidence(text, type, httpStatus))
+        }
+      })
+    },
     read(operation: IspAdvancedOperation, request: IspAdvancedRequest = {}) {
       // Keep a single requested page. No completeness inference from a short page.
       const url = target(operation, request, sampleLimit)
