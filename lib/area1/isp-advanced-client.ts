@@ -361,7 +361,10 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
       const limit = Math.min(sampleLimit, Number(url.searchParams.get('mostrar') ?? sampleLimit))
       return execute(url, request.signal, (text, type, attempts, httpStatus) => {
         try {
-          if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type)) fail('ISP_ADVANCED_RESPONSE_INVALID')
+          // Acreditado 30/11 en el host fijo: clientes/facturas devuelven JSON
+          // con Content-Type text/html. Solo cambia el encabezado aceptado;
+          // JSON.parse + extract siguen rechazando HTML, errores y shapes ajenos.
+          if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type) && type !== 'text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')
           const extracted = extract(JSON.parse(text), operation)
           return result(operation, extracted.records, extracted.envelope, attempts, limit)
         } catch (error) {

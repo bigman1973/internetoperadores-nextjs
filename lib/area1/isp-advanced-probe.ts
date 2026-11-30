@@ -19,7 +19,7 @@ export function probeRequestGate(request: Request, env: Env = process.env): { st
   if (request.method !== 'GET' || u.pathname !== '/api/cron/rentabilidad-daily' || u.searchParams.get('diagnostico') !== ISP_ADVANCED_DIAGNOSTIC) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   if ([...u.searchParams.keys()].some(k => !['diagnostico', 'modo', 'operacion', 'pagina'].includes(k)) || [...u.searchParams.keys()].some(k => u.searchParams.getAll(k).length !== 1)) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   const mode = u.searchParams.get('modo') || 'puente'
-  if (!['puente', 'lectura'].includes(mode) || (mode === 'lectura' && !(SAMPLE_OPERATIONS as readonly string[]).includes(u.searchParams.get('operacion') || ''))
+  if (!['puente', 'familias', 'lectura'].includes(mode) || (mode === 'lectura' && !(SAMPLE_OPERATIONS as readonly string[]).includes(u.searchParams.get('operacion') || ''))
     || !['0', '1', '2'].includes(u.searchParams.get('pagina') || '1')) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   const secret = env.RENTABILIDAD_STAGING_CRON_SECRET, actual = request.headers.get('authorization') || ''
   if (!secret || Buffer.byteLength(actual) !== Buffer.byteLength(`Bearer ${secret}`) || !timingSafeEqual(Buffer.from(actual), Buffer.from(`Bearer ${secret}`))) return { status: 401, code: 'UNAUTHORIZED' }
@@ -34,8 +34,9 @@ const SAFE_FIELDS = new Set([
   'fecha', 'fecha_inicio', 'fecha_fin', 'fecha_alta', 'fecha_baja', 'Fecha_facturacion', 'vencimiento', 'fecha_vencimiento',
   'base_imponible', 'iva', 'total', 'importe', 'cuota', 'precio', 'precio_periodo', 'importe_pendiente', 'periodicidad', 'descripcion_tarifa',
 ])
+const normalizedSafeFields = new Set([...SAFE_FIELDS].map(key => key.toLowerCase().replace(/_/g, '')))
 export function projectProbeRecords(records: readonly Readonly<Record<string, unknown>>[]) {
-  return records.slice(0, 3).map(row => Object.fromEntries(Object.entries(row).filter(([key, value]) => SAFE_FIELDS.has(key) && (value === null || ['string', 'number', 'boolean'].includes(typeof value)))
+  return records.slice(0, 3).map(row => Object.fromEntries(Object.entries(row).filter(([key, value]) => normalizedSafeFields.has(key.toLowerCase().replace(/_/g, '')) && (value === null || ['string', 'number', 'boolean'].includes(typeof value)))
     .map(([key, value]) => [key, typeof value === 'string' ? value.slice(0, 100) : value])))
 }
 
@@ -57,7 +58,18 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
   const id = env.ISPGESTION_CF_ACCESS_CLIENT_ID, secret = env.ISPGESTION_CF_ACCESS_CLIENT_SECRET
   if (!id || !secret) return { status: 503, body: { codigo: 'ACCESS_CREDENTIALS_MISSING' } }
   const accessHeaders = { 'CF-Access-Client-Id': id, 'CF-Access-Client-Secret': secret }
-  const tests = [
+  const families = [
+    ['clientes', '/api/clientes?mostrar=1&pagina=1'], ['contratos_todos', '/api/contratos_todos?mostrar=1&pagina=1'],
+    ['servicios_contrato', '/api/servicios_contrato?contrato=1'], ['facturas_avanzadas', '/api/facturas_avanzadas/?mostrar=1&pagina=1'],
+    ['efectos', '/api/efectos?mostrar=1&pagina=1'], ['situacion_efectos', '/api/situacion_efectos?id=1'],
+    ['facturacion', '/api/facturacion?mostrar=1&pagina=1'], ['facturas_cliente', '/api/facturas/p/000014?mostrar=1&pagina=1'],
+    ['contratos_cliente', '/api/contratos/p/000014'], ['formas_pago', '/api/formas_pago'],
+    ['grupo_facturacion_cliente', '/api/grupo_facturacion/p/000014'], ['tarifas', '/api/tarifas'],
+  ]
+  // Sin Basic: acredita el paso por nginx, NO datos/identidades ni éxito funcional
+  // de cada función ISP. Se cancela el cuerpo sin interpretarlo ni almacenarlo.
+  const familyMode = u.searchParams.get('modo') === 'familias'
+  const tests = familyMode ? families.map(([name, path]) => ({ name, path, method: 'GET', access: true, expected: [200, 401] })) : [
     { name: 'healthz_sin_token', path: '/healthz', method: 'GET', access: false, expected: [302, 401, 403] },
     { name: 'healthz_con_token', path: '/healthz', method: 'GET', access: true, expected: [200] },
     // Negativas inofensivas: jamás llamar a funciones GET mutadoras de ISP.
@@ -80,6 +92,7 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
       results.push({ prueba: test.name, http: response.status, ok: test.expected.includes(response.status) && (test.name !== 'healthz_con_token' || bridge) })
     } catch { results.push({ prueba: test.name, http: null, ok: false, codigo: 'TRANSPORT_FAILED' }) }
   }
-  return { status: 200, body: { diagnostico: ISP_ADVANCED_DIAGNOSTIC, modo: 'puente', pruebas: results,
-    soloPruebasInofensivas: true, familiaPermitidaDocumentada: 12, whitelistVpsCompletaAcreditada: false, escriturasISP: 0, importaciones: 0, recalculos: 0 } }
+  return { status: 200, body: { diagnostico: ISP_ADVANCED_DIAGNOSTIC, modo: familyMode ? 'familias' : 'puente', pruebas: results,
+    soloPruebasInofensivas: true, familiaPermitidaDocumentada: 12, familiasPositivasComprobadas: familyMode && results.every(r => r.ok),
+    sinBasic: true, whitelistVpsCompletaAcreditada: false, escriturasISP: 0, importaciones: 0, recalculos: 0 } }
 }

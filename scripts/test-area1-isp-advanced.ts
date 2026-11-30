@@ -512,6 +512,23 @@ test('evidencia no expone claves personales o valores de un envelope desconocido
   catch(error) { assert.ok(error instanceof IspAdvancedError);assert.equal(error.responseEvidence?.jsonKind,'OBJECT');assert.deepEqual(error.responseEvidence?.topLevelKeys,['<unaccredited-key>']);assert.equal(JSON.stringify(error.responseEvidence).includes('FIXTURE_PERSONAL_NAME'),false);assert.equal(JSON.stringify(error.responseEvidence).includes('FIXTURE_PII'),false) }
 })
 test('evidencia conserva HTTP y clase JSON aunque el content-type sea inesperado',async()=>{
-  try { await client((async()=>json([{id:1}],202,{'Content-Type':'text/html'})) as typeof fetch).read('clientes');assert.fail('Debe rechazar') }
-  catch(error) { assert.ok(error instanceof IspAdvancedError);assert.equal(error.responseEvidence?.http,202);assert.equal(error.responseEvidence?.contentType,'HTML');assert.equal(error.responseEvidence?.jsonKind,'ARRAY');assert.equal(error.responseEvidence?.jsonRecords,1) }
+  try { await client((async()=>json([{id:1}],202,{'Content-Type':'text/plain'})) as typeof fetch).read('clientes');assert.fail('Debe rechazar') }
+  catch(error) { assert.ok(error instanceof IspAdvancedError);assert.equal(error.responseEvidence?.http,202);assert.equal(error.responseEvidence?.contentType,'TEXT');assert.equal(error.responseEvidence?.jsonKind,'ARRAY');assert.equal(error.responseEvidence?.jsonRecords,1) }
+})
+
+test('formato real ISP: text/html con array JSON estricto de tres registros',async()=>{
+ const c=client((async()=>json([{id:1},{id:2},{id:3}],200,{'Content-Type':'text/html; charset=utf-8'})) as typeof fetch)
+ const r=await c.read('clientes',{query:{mostrar:3,pagina:1}});assert.equal(r.receivedRecords,3);assert.equal(r.returnedRecords,3);assert.equal(r.coverage,'DIAGNOSTIC_ONLY')
+})
+test('text/html real no se acepta y su cuerpo no se divulga',async()=>{
+ let calls=0
+ try{await client((async()=>{calls++;return new Response('<html>FIXTURE_PII</html>',{headers:{'Content-Type':'text/html'}})}) as typeof fetch).read('clientes');assert.fail('Debe rechazar')}
+ catch(error){assert.ok(error instanceof IspAdvancedError);assert.equal(error.code,'ISP_ADVANCED_RESPONSE_INVALID');assert.equal(error.responseEvidence?.jsonKind,'INVALID');assert.equal(inspect(error).includes('FIXTURE_PII'),false)}
+ assert.equal(calls,1)
+})
+test('text/html con JSON de error HTTP200 sigue rechazado sin retries',async()=>{
+ let calls=0
+ try{await client((async()=>{calls++;return json('Usuario o contraseña incorrectos: FIXTURE_PII',200,{'Content-Type':'text/html'})}) as typeof fetch).read('clientes');assert.fail('Debe rechazar')}
+ catch(error){assert.ok(error instanceof IspAdvancedError);assert.equal(error.code,'ISP_ADVANCED_RESPONSE_INVALID');assert.equal(error.responseEvidence?.authenticationError,true);assert.equal(inspect(error).includes('FIXTURE_PII'),false)}
+ assert.equal(calls,1)
 })

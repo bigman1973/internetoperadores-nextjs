@@ -37,3 +37,14 @@ async function main(){
  console.log(`ISP_ADVANCED_PROBE_PASS ${passed}/${passed}; pruebas sin HTTP/BD reales`)
 }
 main().catch(error=>{console.error(error instanceof Error?error.message:'FAILED');process.exitCode=1})
+
+async function familiesTest(){
+ const seen:any[]=[]
+ const result=await runIspAdvancedProbe(request('diagnostico=isp-avanzada&modo=familias'),async()=>{throw Error('NO_DATA_READER')},env,async(url:string,options:any)=>{seen.push({url,...options});return new Response('DENIED_BY_ISP_NO_BASIC',{status:200})})
+ assert.equal(result.body.pruebas.length,12);assert.equal(result.body.pruebas.every((r:any)=>r.ok),true);assert.equal(result.body.familiasPositivasComprobadas,true)
+ assert.equal(new Set(seen.map(r=>new URL(r.url).pathname)).size,12);assert.equal(seen.every(r=>r.method==='GET'&&!r.body&&!Object.keys(r.headers).some(k=>k.toLowerCase()==='authorization')),true)
+ assert.equal(JSON.stringify(result).includes('DENIED_BY_ISP_NO_BASIC'),false)
+ const projected=projectProbeRecords([{ID:3,CODIGO:'000014',Base_imponible:'3.00',EMAIL:'PII',CIF:'PII',NOMBRE:'PII'}]);assert.equal(projected[0].CODIGO,'000014');assert.equal(projected[0].Base_imponible,'3.00');assert.equal(JSON.stringify(projected).includes('PII'),false)
+ console.log('ISP_ADVANCED_FAMILIES_PASS 2/2; doce rutas fijas sin Basic, sin BD ni HTTP reales')
+}
+familiesTest().catch(error=>{console.error(error instanceof Error?error.message:'FAILED');process.exitCode=1})
