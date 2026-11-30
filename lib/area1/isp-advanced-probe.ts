@@ -8,7 +8,7 @@ const HOST = 'https://isp.internetpanel.net'
 type Env = Record<string, string | undefined>
 export const SAMPLE_OPERATIONS = ['clientes', 'contratos_todos', 'facturas_avanzadas', 'facturacion', 'efectos'] as const
 export type SampleOperation = typeof SAMPLE_OPERATIONS[number]
-export type ProbeRead = (operation: SampleOperation, params: Record<string, string | number>) => Promise<{ records: readonly Readonly<Record<string, unknown>>[] }>
+export type ProbeRead = (operation: SampleOperation, params: Record<string, string | number>) => Promise<{ records: readonly Readonly<Record<string, unknown>>[]; receivedRecords?: number }>
 
 export function probeRequestGate(request: Request, env: Env = process.env): { status: number; code: string } | null {
   let isolated = false
@@ -51,7 +51,7 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
     // Cuotas: se mantiene fecha_din literal; primera muestra del mes en curso sin filtros de fecha.
     const result = await read(operation, params)
     return { status: 200, body: { diagnostico: ISP_ADVANCED_DIAGNOSTIC, modo: 'lectura', operacion: operation, pagina: params.pagina,
-      recibidos: result.records.length, campos: [...new Set(result.records.flatMap(row => Object.keys(row)))].slice(0, 150),
+      recibidos: result.receivedRecords ?? result.records.length, proyectados: result.records.length, campos: [...new Set(result.records.flatMap(row => Object.keys(row)))].slice(0, 150),
       muestra: projectProbeRecords(result.records), escriturasISP: 0, importaciones: 0, recalculos: 0 } }
   }
   const id = env.ISPGESTION_CF_ACCESS_CLIENT_ID, secret = env.ISPGESTION_CF_ACCESS_CLIENT_SECRET

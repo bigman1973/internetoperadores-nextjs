@@ -499,3 +499,19 @@ test('UTF8 inválido cancela un stream abierto y libera semáforo sin retry', as
   assert.equal(cancelled, true); assert.equal(calls, 1)
   await client((async () => json([])) as typeof fetch).read('clientes')
 })
+
+// Primera respuesta real: diagnóstico de estructura sin filtrar el error ni PII.
+test('evidencia HTTP200 identifica un error de autenticación sin divulgarlo', async () => {
+  let calls=0
+  try { await client((async()=>{calls++;return json('Usuario o contraseña incorrectos: FIXTURE_PII')}) as typeof fetch).read('clientes');assert.fail('Debe rechazar') }
+  catch(error) { assert.ok(error instanceof IspAdvancedError);assert.equal(error.code,'ISP_ADVANCED_RESPONSE_INVALID');assert.equal(error.responseEvidence?.http,200);assert.equal(error.responseEvidence?.jsonKind,'STRING');assert.equal(error.responseEvidence?.authenticationError,true);assert.equal(JSON.stringify(error.responseEvidence).includes('FIXTURE_PII'),false);assert.equal(inspect(error).includes('FIXTURE_PII'),false) }
+  assert.equal(calls,1)
+})
+test('evidencia no expone claves personales o valores de un envelope desconocido', async()=>{
+  try { await client((async()=>json({'FIXTURE_PERSONAL_NAME':[{'PII':'FIXTURE_PII'}]})) as typeof fetch).read('clientes');assert.fail('Debe rechazar') }
+  catch(error) { assert.ok(error instanceof IspAdvancedError);assert.equal(error.responseEvidence?.jsonKind,'OBJECT');assert.deepEqual(error.responseEvidence?.topLevelKeys,['<unaccredited-key>']);assert.equal(JSON.stringify(error.responseEvidence).includes('FIXTURE_PERSONAL_NAME'),false);assert.equal(JSON.stringify(error.responseEvidence).includes('FIXTURE_PII'),false) }
+})
+test('evidencia conserva HTTP y clase JSON aunque el content-type sea inesperado',async()=>{
+  try { await client((async()=>json([{id:1}],202,{'Content-Type':'text/html'})) as typeof fetch).read('clientes');assert.fail('Debe rechazar') }
+  catch(error) { assert.ok(error instanceof IspAdvancedError);assert.equal(error.responseEvidence?.http,202);assert.equal(error.responseEvidence?.contentType,'HTML');assert.equal(error.responseEvidence?.jsonKind,'ARRAY');assert.equal(error.responseEvidence?.jsonRecords,1) }
+})

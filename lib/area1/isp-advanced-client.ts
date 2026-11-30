@@ -49,9 +49,14 @@ export type IspAdvancedErrorCode = 'ISP_ADVANCED_SERVER_ONLY' | 'ISP_ADVANCED_ST
   | 'ISP_ADVANCED_HTTP_ERROR' | 'ISP_ADVANCED_NETWORK_ERROR' | 'ISP_ADVANCED_TIMEOUT' | 'ISP_ADVANCED_ABORTED'
   | 'ISP_ADVANCED_RESPONSE_TOO_LARGE' | 'ISP_ADVANCED_RESPONSE_INVALID' | 'ISP_ADVANCED_REMOTE_ERROR'
   | 'ISP_ADVANCED_BUSY'
+export type IspAdvancedResponseEvidence = Readonly<{
+  http: number; contentType: 'JSON' | 'HTML' | 'TEXT' | 'OTHER'; jsonKind: 'ARRAY' | 'OBJECT' | 'STRING' | 'NUMBER' | 'BOOLEAN' | 'NULL' | 'INVALID';
+  characters: number; topLevelKeys: readonly string[]; authenticationError: boolean; jsonRecords: number | null;
+}>
 export class IspAdvancedError extends Error {
   readonly code: IspAdvancedErrorCode
-  constructor(code: IspAdvancedErrorCode) { super(code); this.name = 'IspAdvancedError'; this.code = code }
+  readonly responseEvidence?: IspAdvancedResponseEvidence
+  constructor(code: IspAdvancedErrorCode, evidence?: IspAdvancedResponseEvidence) { super(code); this.name = 'IspAdvancedError'; this.code = code; this.responseEvidence = evidence }
   toJSON() { return { code: this.code } }
 }
 function fail(code: IspAdvancedErrorCode): never { throw new IspAdvancedError(code) }
@@ -107,6 +112,22 @@ function queryValue(key: string, value: unknown): string {
     if (Number.isFinite(date.valueOf()) && date.toISOString().slice(0, 10) === text) return text
   }
   fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+}
+/** Metadata only: no values, raw errors, HTML, URLs or headers are disclosed.
+ * Used when the first real response does not satisfy the accredited parser. */
+function responseEvidence(text: string, type: string, http: number): IspAdvancedResponseEvidence {
+  let value: unknown, parsed = false
+  try { value = JSON.parse(text); parsed = true } catch {}
+  const jsonKind: IspAdvancedResponseEvidence['jsonKind'] = !parsed ? 'INVALID' : Array.isArray(value) ? 'ARRAY' : value === null ? 'NULL'
+    : typeof value === 'object' ? 'OBJECT' : typeof value === 'string' ? 'STRING' : typeof value === 'number' ? 'NUMBER' : 'BOOLEAN'
+  const knownKeys = new Set([...listKeys, ...metadataKeys, ...ISP_ADVANCED_OPERATIONS, 'response', 'respuesta', 'contenido', 'id', 'codigo', 'clienteid'])
+  const topLevelKeys = object(value) ? Object.keys(value).slice(0, 20).map(k => /^\d+$/.test(k) ? '<numeric-key>' : knownKeys.has(k.toLowerCase()) ? k : '<unaccredited-key>') : []
+  const messageKeys = new Set(['error', 'message', 'mensaje', 'resultado', 'response', 'respuesta'])
+  const envelopeError = object(value) ? Object.entries(value).filter(([k, v]) => messageKeys.has(k.toLowerCase()) && typeof v === 'string').map(([, v]) => String(v)).join(' ') : ''
+  const errorText = typeof value === 'string' ? value : envelopeError || (jsonKind === 'INVALID' && !text.includes('<') ? text : '')
+  const authenticationError = /(?:usuario|user|contrase[nñ]a|password|credencial|unauthori[sz]ed|autorizad|ip.{0,15}(?:no|invalid|denegad))/i.test(errorText)
+  return Object.freeze({ http, contentType: type.includes('json') ? 'JSON' : type === 'text/html' ? 'HTML' : type === 'text/plain' ? 'TEXT' : 'OTHER',
+    jsonKind, characters: text.length, topLevelKeys: Object.freeze(topLevelKeys), authenticationError, jsonRecords: Array.isArray(value) ? value.length : null })
 }
 function target(operation: unknown, request: IspAdvancedRequest, sampleLimit: number): URL {
   if (typeof operation !== 'string' || !Object.prototype.hasOwnProperty.call(operations, operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
@@ -264,7 +285,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
     || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > ISP_ADVANCED_LIMITS.responseBytes
     || !Number.isInteger(retries) || retries < 0 || retries > 2 || ![3, 5].includes(sampleLimit)
     || !Number.isSafeInteger(delay) || delay < 0 || delay > 1000) fail('ISP_ADVANCED_OPTIONS_INVALID')
-  async function execute<T>(url: URL, callerSignal: AbortSignal | undefined, decode: (text: string, type: string, attempts: number) => T): Promise<T> {
+  async function execute<T>(url: URL, callerSignal: AbortSignal | undefined, decode: (text: string, type: string, attempts: number, httpStatus: number) => T): Promise<T> {
     configuration(env) // reject before queue/fetch, rechecked after waiting and EACH retry
     const controller = new AbortController()
     const signal = controller.signal
@@ -307,7 +328,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
             try {
               const text = await boundedText(response, signal, maxBytes)
               if (signal.aborted) throw abortError(signal)
-              const decoded = decode(text, type, attempt)
+              const decoded = decode(text, type, attempt, response.status)
               if (signal.aborted) throw abortError(signal)
               return decoded
             } catch (error) {
@@ -338,10 +359,14 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
       // Keep a single requested page. No completeness inference from a short page.
       const url = target(operation, request, sampleLimit)
       const limit = Math.min(sampleLimit, Number(url.searchParams.get('mostrar') ?? sampleLimit))
-      return execute(url, request.signal, (text, type, attempts) => {
-        if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type)) fail('ISP_ADVANCED_RESPONSE_INVALID')
-        const extracted = extract(JSON.parse(text), operation)
-        return result(operation, extracted.records, extracted.envelope, attempts, limit)
+      return execute(url, request.signal, (text, type, attempts, httpStatus) => {
+        try {
+          if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type)) fail('ISP_ADVANCED_RESPONSE_INVALID')
+          const extracted = extract(JSON.parse(text), operation)
+          return result(operation, extracted.records, extracted.envelope, attempts, limit)
+        } catch (error) {
+          throw new IspAdvancedError(error instanceof IspAdvancedError ? error.code : 'ISP_ADVANCED_RESPONSE_INVALID', responseEvidence(text, type, httpStatus))
+        }
       })
     },
     healthz(request: Readonly<{ signal?: AbortSignal }> = {}) {

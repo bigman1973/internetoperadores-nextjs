@@ -21,3 +21,9 @@ Baterías aisladas: cliente y diagnóstico; mocks sin HTTP/BD reales. Pruebas re
 Muestras API paginadas: hasta tres registros, páginas 0–2 para contrastar la base no documentada. No atribuir a la muestra los totales de la API. Catálogos o servicios sin paginación documentada quedan sujetos al límite de tamaño. `/api/facturacion` son cuotas y conserva `fecha_din` literal; no equivale automáticamente al facturado real del XLSX. La comparación es de identidades/campos acreditados, con diferencias de fecha 24/11→30/11 expresas.
 
 Sin migraciones, datos CRM/Rentabilidad nuevos, calendarios, correo, Brevo, HubSpot, Azure, perfiles, bancos o producción. El historial de desarrollo debe registrarse en staging al finalizar, deduplicando el commit automático.
+
+## Contraste real y evidencia adicional
+
+El primer despliegue `cb0143bf` quedó READY y confirmó Access/healthz/rechazos del puente. Las diez muestras iniciales (cinco consultas, páginas 0 y 1, mostrar 3) devolvieron rechazo `ISP_ADVANCED_RESPONSE_INVALID` del lector. No se interpretan como cero clientes, ni como Basic/IP correctos, ni como fallo de protección de origen ISP.
+
+Se añade evidencia minimizada al error: código HTTP real, clase de Content-Type/JSON, longitud, nombres estructurales acreditados o marcadores anónimos y detección booleana de error de autenticación. Nunca se devuelve el texto del error, HTML, cabeceras, credenciales, valores del JSON ni claves desconocidas que pudieran contener nombres. El parser continúa cerrado; no se relaja para hacer pasar la prueba. Se distingue también el número de registros recibidos de los proyectados a la muestra.

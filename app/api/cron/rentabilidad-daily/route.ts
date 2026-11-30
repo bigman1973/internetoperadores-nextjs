@@ -32,7 +32,9 @@ export async function GET(request:NextRequest) {
         const result=await runIspAdvancedProbe(request,(operation,query)=>client.read(operation,{query}));
         return NextResponse.json(result.body,{status:result.status,headers});
       } catch(error) {
-        return NextResponse.json({codigo:error instanceof IspAdvancedError?error.code:'ISP_ADVANCED_DIAGNOSTIC_FAILED',escriturasISP:0,importaciones:0,recalculos:0},{status:502,headers});
+        return NextResponse.json({codigo:error instanceof IspAdvancedError?error.code:'ISP_ADVANCED_DIAGNOSTIC_FAILED',
+          evidenciaRespuesta:error instanceof IspAdvancedError?error.responseEvidence:undefined,
+          escriturasISP:0,importaciones:0,recalculos:0},{status:502,headers});
       }
     } catch { return NextResponse.json({codigo:'ISP_ADVANCED_GUARD_FAILED'},{status:503,headers}); }
   }
