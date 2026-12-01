@@ -1,7 +1,8 @@
 /** ISP manda: copia local autorizada. Sin proveedores ni refrescos ISP. */
 import { createHash } from 'node:crypto'
 import type { Prisma, PrismaClient } from '@prisma/client'
-import { normalizarDocumento, planificarReglaIspManda } from './area1-isp-manda-core'
+import { normalizarDocumento, planificarReglaIspManda, titularAutonomoElegible } from './area1-isp-manda-core'
+import { segmentoDe } from './crm-isp-import-core'
 import type { IspMandaAccion, IspMandaCliente, IspMandaPlan, IspMandaSnapshot } from './area1-isp-manda-types'
 import { ispMandaEnabled } from './area4/crm-isp-manda'
 import { isArea4Owner } from './area4/policy'
@@ -204,7 +205,7 @@ export async function confirmarReglaIspManda(db: PrismaClient, input: { actorId:
         if (r.tipo === 'TITULAR') {
           const fueraServicio = c.baneado || !c.presenteEnUltimoFichero
             || Boolean(c.fechaFin && Date.parse(c.fechaFin) <= Date.parse(snapshot.fechaReferencia))
-          if (c.segmentoCrm !== 'EMPRESA' || !c.personaFisica || destino.categoria !== 'CONTACTO' || destino.accion !== 'CREAR'
+          if (!titularAutonomoElegible(c) || destino.categoria !== 'CONTACTO' || destino.accion !== 'CREAR'
             || (fueraServicio && empresa.accion !== 'CREAR')
             || snapshot.empresaContacto.some(l => l.empresaId === empresa.destinoId && l.contactoId === destino.destinoId)) {
             throw new ErrorReglaIspManda('RELACION_PLAN_INVALIDA')
@@ -237,7 +238,10 @@ export async function confirmarReglaIspManda(db: PrismaClient, input: { actorId:
             const empresa = await tx.crmEmpresa.create({ data: {
               nombre: c.nombre, nombreComercial: c.nombreComercial, nif: c.cif || c.nif,
               nifNormalizado: normalizarDocumento(c.docNormalizado || c.cif || c.nif),
-              tipo: c.personaFisica ? 'AUTONOMO' : 'SOCIEDAD', segmentoCrm: 'EMPRESA',
+              // El CIF jurídico prevalece sobre el indicador ISP, igual que en la carga nativa.
+              // null (DNI con flag true) conserva el positivo anterior, sin ampliar titulares.
+              tipo: segmentoDe(c.personaFisica, normalizarDocumento(c.docNormalizado || c.cif || c.nif)).tipoEmpresa
+                ?? (c.personaFisica ? 'AUTONOMO' : 'SOCIEDAD'), segmentoCrm: 'EMPRESA',
               telefono: c.telefono || c.movil || null, email: c.email || null,
               direccion: [c.domicilio, c.numero, c.piso, c.puerta].filter(Boolean).join(' ') || null,
               codigoPostal: c.codigoPostal || null, localidad: c.municipio || null, provincia: c.provincia || null,

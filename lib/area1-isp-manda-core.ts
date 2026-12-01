@@ -47,7 +47,17 @@ const POLITICA_RELACIONES = {
   alcance: 'COHORTE_PENDIENTE_NO_EXCLUIDA',
   extremos: 'MISMA_SOURCE_EMPRESA_CREAR_O_ENLAZAR_Y_DESTINO_CREAR_O_ENLAZAR',
   conservar: 'SIN_ESCRITURAS_NI_RELACIONES_DERIVADAS_DE_FK_CONSERVADAS',
-  titular: 'SOLO_AUTONOMO_EMPRESA_PERSONA_FISICA_CONTACTO_CREAR_EXPLICITO',
+  empresaTipo: 'CLASIFICADOR_FISCAL_NATIVO_CIF_PREVALECE_SOBRE_FLAG_ISP_CON_FALLBACK_PREVIO',
+  titular: 'SOLO_AUTONOMO_EMPRESA_PERSONA_FISICA_DNI_NIE_VALIDO_SIN_INDICIOS_JURIDICOS_CONTACTO_CREAR_EXPLICITO',
+  titularFiscal: {
+    documentos: 'CIF_NIF_NORMALIZADO_UNICO_SIN_CONFLICTO_DNI_NIE_CON_LETRA_CONTROL',
+    rellenos: 'RECHAZAR_DIGITOS_TODOS_IGUALES',
+    prefijosJuridicos: 'ABCDEFGHJNPQRSUVW',
+    comparacionNombre: 'SUFIJO_FISCAL_FINAL_ORIGINAL_SIN_PUNTOS_CON_INICIALES_SEPARADAS',
+    sufijosJuridicos: ['SL', 'SLU', 'SA', 'SAU', 'SCP', 'SCCL', 'SC', 'CB', 'COOP', 'SCOOP', 'SLL', 'SLP'],
+    entidades: 'PREFIJO_ENTIDAD_ORGANISMOS_INSTITUCIONES_ASOCIACIONES_FEDERACIONES_PARTIDOS_FUNDACIONES_COOPERATIVAS_NO_APELLIDOS_INTERMEDIOS',
+    duda: 'NO_CREAR_TITULAR_NO_AMPLIAR_CANDIDATOS_NI_REINTERPRETAR_FK_PREVIAS',
+  },
   titularPayload: { principal: true, papel: 'TITULAR', origen: 'ISP' },
   bajasTitular: 'COPIA_HISTORICA_SI_AMBOS_EXTREMOS_CREAR',
   empresaWeb: 'WEB_ENLAZAR_SIN_NINGUN_OWNER_PREVIO',
@@ -80,6 +90,29 @@ function documento(values: Array<string | null | undefined>): Documento {
 const docCliente = (c: IspMandaCliente) => documento([c.cif, c.nif, c.docNormalizado])
 const docDestino = (d: IspMandaDestino, personal = false) => documento([d.nif, d.docNormalizado, ...(personal ? [d.documentoPersonal] : [])])
 const nombreFiscal = (v: string | null) => v && !v.includes('@') ? normalizarNombre(v) : null
+
+/** Víctor 01/12: el indicador ISP no acredita persona física. Se restringen los
+ * candidatos anteriores; nunca se amplían ni se reinterpreta un contacto histórico.
+ * Se usa el nombre fiscal ORIGINAL: normalizarNombre elimina SL/SA y ocultaría el veto.
+ */
+export function titularAutonomoElegible(c: IspMandaCliente): boolean {
+  if (c.segmentoCrm !== 'EMPRESA' || c.personaFisica !== true) return false
+  const doc = docCliente(c)
+  if (doc.conflicto || !doc.valor || /^[ABCDEFGHJNPQRSUVW]/.test(doc.valor)) return false
+  if (!/^(?:[0-9]{8}|[XYZ][0-9]{7})[A-Z]$/.test(doc.valor)) return false
+  if (/^([0-9])\1{6,7}$/.test(doc.valor.slice(0, -1).replace(/^[XYZ]/, ''))) return false
+  const numero = doc.valor.slice(0, -1).replace(/^[XYZ]/, letra => String('XYZ'.indexOf(letra)))
+  if ('TRWAGMYFPDXBNJZSQVHLCKE'[Number(numero) % 23] !== doc.valor.at(-1)) return false
+  const nombre = c.nombre.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+    .replace(/\./g, '').replace(/[^A-Z0-9]+/g, ' ').trim()
+  if (!nombre || c.nombre.includes('@')) return false
+  // Sufijos al final, no apellidos intermedios como Sá ni palabras parecidas a una sigla.
+  const ultimo = nombre.split(' ').at(-1)!
+  if ((POLITICA_RELACIONES.titularFiscal.sufijosJuridicos as readonly string[]).includes(ultimo)) return false
+  if (/\b(?:S L(?: U| L| P)?|S A(?: U)?|S C(?: P| C L)?|C B|S COOP)$/.test(nombre)) return false
+  if (/^(?:(?:EL|LA|LOS|LAS|ELS|LES|L|THE) )?(?:ORGANISM[OA]S?|ORGANISME[S]?|ASOCIACION(?:ES)?|ASSOCIACIO(?:NS)?|ASOC|PARTIDO[S]?|PARTIT[S]?|FUNDACION(?:ES)?|FUNDACIO(?:NS)?|FEDERACION(?:ES)?|FEDERACIO(?:NS)?|COOPERATIVA[S]?|COOPERATIVES|COLEGIO[S]?|COL LEGI[S]?|AJUNTAMENT[S]?|AYUNTAMIENTO[S]?|DIPUTACION(?:ES)?|DIPUTACIO(?:NS)?|GENERALITAT|GOBIERNO|GOVERN|MINISTERIO[S]?|MINISTERI[S]?|CONSELL[S]?|CONSEJO[S]?|CONSORCI[O]?S?|UNIVERSIDAD(?:ES)?|UNIVERSITAT[S]?|INSTITUCION(?:ES)?|INSTITUCIO(?:NS)?|INSTITUT[O]?S?|ESCUELA[S]?|ESCOLA|ESCOLES|EOI|FUND|FUNDAC)\b/.test(nombre)) return false
+  return true
+}
 
 /** Incluye también documentos contradictorios: nunca desaparecen del índice de ambigüedad. */
 function contarDocumentos<T>(rows: T[], obtener: (row: T) => Documento): Map<string, number> {
@@ -212,7 +245,7 @@ export function planificarReglaIspManda(snapshot: IspMandaSnapshot): IspMandaPla
     const doc = docCliente(c), nombre = nombreFiscal(c.nombre)
     const baja = Boolean(c.fechaFin && Date.parse(c.fechaFin) <= referencia)
     const fueraServicio = baja || c.baneado || !c.presenteEnUltimoFichero
-    const autonomo = c.segmentoCrm === 'EMPRESA' && c.personaFisica
+    const autonomo = titularAutonomoElegible(c)
     const previos: Record<Categoria, string | null> = {
       EMPRESA: c.crmEmpresaId, CONTACTO: c.crmContactoId, WEB: c.clienteWebId === null ? null : String(c.clienteWebId),
     }
