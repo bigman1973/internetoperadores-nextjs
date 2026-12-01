@@ -10,7 +10,7 @@
     "postinstall": "prisma generate",
     "test:security:alta-contract": "tsx scripts/test-alta-contract-access.ts",
     "test:security:high-risk": "tsx scripts/test-high-risk-api-middleware.ts",
-    "test:isp:manda": "tsx scripts/test-area1-isp-manda-core.ts && tsx scripts/test-area1-isp-manda-tx.ts && tsx --test scripts/test-area1-isp-manda-guard.ts && tsx scripts/test-area1-isp-manda-ui.ts",
+    "test:isp:manda": "tsx scripts/test-area1-isp-manda-core.ts && tsx scripts/test-area1-isp-manda-tx.ts && tsx --test scripts/test-area1-isp-manda-guard.ts && tsx scripts/test-area1-isp-manda-ui.ts && tsx --test scripts/test-area1-isp-manda-titular.ts",
     "test:area4": "tsx scripts/test-area4-rbac.ts && tsx scripts/test-area4-menu-presentation.ts && tsx scripts/test-area4-surface-registry.ts && tsx scripts/test-area4-template-route-matrix.ts && tsx scripts/test-area4-runtime-boundary.ts && tsx scripts/test-area4-client-boundary.tsx && tsx tests/adminSidebarSsr.synthetic.test.tsx && pnpm test:area4:usuarios && pnpm test:area4:registry && pnpm test:area4:dashboard",
     "test:area4:usuarios": "tsx --test components/admin/usuarios-maqueta/model.synthetic.test.ts scripts/test-area4-users-proposals.ts scripts/test-area4-menu-handler.ts",
     "test:area4:inventory": "tsx scripts/test-area4-surface-registry.ts",

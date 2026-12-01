@@ -69,6 +69,11 @@ function cliente(id: string, overrides: any = {}) {
     codigoPostal: '00000', municipio: 'Ciudad Ficticia', provincia: 'Provincia', pais: 'ES',
     estadoMarketing: 'BAJA', bajaMarketingMotivo: 'BAJA_LOCAL_ACREDITADA', bajaMarketingAt: stamp(), ...overrides }
 }
+// Positivo fiscal sintético: DNI válido y nombre personal; CIF/nombre SL ya no acreditan autónomo.
+function autonomo(id: string, overrides: any = {}) {
+  return cliente(id, { nombre: `Persona Ficticia ${id}`, personaFisica: true, cif: null,
+    nif: '12345678Z', docNormalizado: '12345678Z', ...overrides })
+}
 function empresa(id: string, overrides: any = {}) {
   return { id, nombre: 'Empresa Histórica SL', nombreComercial: null, nif: 'B22222222', nifNormalizado: 'B22222222',
     segmentoCrm: 'EMPRESA', activo: true, updatedAt: stamp(), email: 'historico@synthetic.invalid',
@@ -539,7 +544,7 @@ async function main() {
     assert.ok(!db.state().audit[0].despues.manifest.relaciones.some((r: any) => r.clienteId === 11))
     // Titular preexistente tampoco forma parte del lote; CONSERVAR no lo recrea.
     const previous = memDb()
-    previous.state().clientes = [cliente('r3', { personaFisica: true, crmEmpresaId: 'e2', crmContactoId: 'hOld', clienteWebId: 17 })]
+    previous.state().clientes = [autonomo('r3', { crmEmpresaId: 'e2', crmContactoId: 'hOld', clienteWebId: 17 })]
     previous.state().propuestas = [propuesta('prev-e', 'r3', 'CREAR_EMPRESA', 'nuevo'), propuesta('prev-h', 'r3', 'CREAR_CONTACTO', 'nuevo')]
     previous.state().empresaWeb.push({ empresaId: 'e2', clienteId: 17, origen: 'HISTORICO' })
     previous.state().titulares.push({ empresaId: 'e2', contactoId: 'hOld', papel: 'TITULAR', origen: 'HISTORICO' })
@@ -615,7 +620,7 @@ async function main() {
     // Comodines inequívocos: ni fichas, ni FK, ni relaciones implícitas, incluso autónomo con las tres FK previas.
     for (const exclusion of [{ codigo: '000000' }, { nombre: '  cliente   general  ' }, { nombre: 'CUENTA DE PRUEBA' }]) {
       for (const previas of [false, true]) {
-        const excluded = memDb(), c = cliente('r3', { personaFisica: true, ...exclusion,
+        const excluded = memDb(), c = autonomo('r3', { ...exclusion,
           ...(previas ? { crmEmpresaId: 'e2', crmContactoId: 'hOld', clienteWebId: 17 } : {}) })
         excluded.state().clientes = [c]
         excluded.state().propuestas = [propuesta('ex-e', c.id, 'CREAR_EMPRESA', 'nuevo'), propuesta('ex-h', c.id, 'CREAR_CONTACTO', 'nuevo'),
@@ -653,7 +658,7 @@ async function main() {
   assert.equal(passed, 44, 'se conservan las 44 pruebas originales antes de añadir regresiones')
   await test('regresión CONSERVAR activo/baja: cero altas, FK o relaciones aunque falte titular histórico', async () => {
     for (const fechaFin of [null, new Date('2020-01-01')]) {
-      const db = memDb(), c = cliente('r3', { personaFisica: true, crmEmpresaId: 'e2', crmContactoId: 'hOld', clienteWebId: 17, fechaFin })
+      const db = memDb(), c = autonomo('r3', { crmEmpresaId: 'e2', crmContactoId: 'hOld', clienteWebId: 17, fechaFin })
       db.state().clientes = [c]; db.state().propuestas = [propuesta('conservar-e', c.id, 'CREAR_EMPRESA', 'nuevo'), propuesta('conservar-h', c.id, 'CREAR_CONTACTO', 'nuevo')]
       const before = clone(db.state()), plan = await service.simularReglaIspManda(db)
       assert.ok(plan.acciones.every(a => a.accion === 'CONSERVAR')); assert.equal(plan.relaciones.length, 0)
@@ -665,7 +670,7 @@ async function main() {
   })
   await test('regresión extremos mixtos: CREAR no reinterpreta extremo CONSERVAR para generar relación', async () => {
     for (const [field, id] of [['crmEmpresaId', 'e2'], ['crmContactoId', 'hOld']] as const) {
-      const db = memDb(), c = cliente('r3', { personaFisica: true, [field]: id })
+      const db = memDb(), c = autonomo('r3', { [field]: id })
       db.state().clientes = [c]; db.state().propuestas = [propuesta('mix-e', c.id, 'CREAR_EMPRESA', 'nuevo'), propuesta('mix-h', c.id, 'CREAR_CONTACTO', 'nuevo')]
       const plan = await service.simularReglaIspManda(db)
       assert.equal(plan.acciones.filter(a => a.accion === 'CONSERVAR').length, 1); assert.equal(plan.relaciones.length, 0)
@@ -684,7 +689,7 @@ async function main() {
     assert.equal(repeat.duplicado, true); assert.ok(Object.values(repeat.conteos).every(n => n === 0))
     assert.equal(JSON.stringify(db.state()), before); assert.equal(onlyWrites(db).length, writes)
     for (const escenario of ['EMPRESA_ENLAZAR', 'HISTORICO_CREAR_AMBOS']) {
-      const fixture = memDb(), c = cliente('r3', { personaFisica: true, cif: null, nif: '12345678Z', docNormalizado: '12345678Z',
+      const fixture = memDb(), c = autonomo('r3', { cif: null, nif: '12345678Z', docNormalizado: '12345678Z',
         ...(escenario === 'HISTORICO_CREAR_AMBOS' ? { fechaFin: new Date('2020-01-01') } : {}) })
       fixture.state().clientes = [c]
       fixture.state().empresas = [empresa('e2', { nombre: c.nombre, nif: c.nif, nifNormalizado: c.docNormalizado })]
@@ -738,6 +743,51 @@ async function main() {
     assert.equal(onlyWrites(db).length, 0); assert.equal(db.state().audit.length, 0)
   })
   assert.equal(passed, 57, '44 originales y 13 regresiones de relaciones')
+  // Casos comunicados por Víctor/Claude; documentos y resto de la fixture son sintéticos.
+  for (const [codigo, nombre, prefijo] of [
+    ['000060', 'RINGSTED PV XII SLU', 'B'], ['010760', 'BOTH PEOPLE & COMMS S.L.', 'B'],
+    ['000073', 'ENERGES GAMMA BLANCO SL', 'B'], ['005004', 'FEDERACIÓ DE COOPERATIVES AGRÀRIES DE CATALUNYA', 'G'],
+    ['010032', 'EOI GARRAF', 'Q'], ['010012', 'CARGOLH CAMPER SL', 'B'],
+    ['005002', 'CRITERIA CAIXA', 'A'], ['010932', 'EL RESTAURANT DE LA FORASTERA', 'B'],
+    ['000093', 'LABORUM SERVICIOS PROFESIONALES SL', 'B'], ['011050', '4LLAUNES S.C.P.', 'J'],
+    ['005001', 'PARTIT DELS SOCIALISTES DE CATALUNYA', 'G'], ['005005', 'FRUITS DE PONENT SCCL', 'F'],
+  ]) await test(`regresión jurídica ${codigo}: confirmación sin contacto ni titular; repetición cero escrituras`, async () => {
+    for (const previo of [false, true]) {
+      const db = memDb(), c = cliente('rLegal', { codigo, nombre, personaFisica: true,
+        cif: null, nif: `${prefijo}12345678`, docNormalizado: `${prefijo}12345678`, crmContactoId: previo ? 'hOld' : null })
+      db.state().clientes = [c]
+      db.state().propuestas = [propuesta('legal-e', c.id, 'CREAR_EMPRESA', 'nuevo'), propuesta('legal-c', c.id, 'CREAR_CONTACTO', 'nuevo')]
+      const historicos = clone(db.state().contactos), plan = await service.simularReglaIspManda(db)
+      assert.equal(plan.resumen.crearEmpresas, 1); assert.equal(plan.resumen.crearContactos, 0)
+      assert.equal(plan.resumen.relacionesTitularCrear, 0); assert.equal(plan.resumen.titularesAutonomosCrear, 0)
+      const result = await service.confirmarReglaIspManda(db, input(plan.hash))
+      assert.equal(result.conteos.fichasCreadas, 1); assert.equal(result.conteos.contactosCreados, 0)
+      assert.equal(result.conteos.titularesAutonomosCreados, 0)
+      assert.equal(db.state().empresas.at(-1).tipo, 'SOCIEDAD', 'el indicador erróneo no marca autónoma la empresa nueva')
+      assert.deepEqual(db.state().contactos, historicos); assert.deepEqual(db.state().titulares, [])
+      assert.equal(db.state().clientes[0].crmContactoId, previo ? 'hOld' : null)
+      assert.ok(!onlyWrites(db).some(model => model.startsWith('crmRegistroHubspot.') || model.startsWith('crmEmpresaContacto.')))
+      const after = JSON.stringify(db.state()), writes = onlyWrites(db).length
+      const repeat = await service.confirmarReglaIspManda(db, input(plan.hash))
+      assert.equal(repeat.duplicado, true); assert.ok(Object.values(repeat.conteos).every(n => n === 0))
+      assert.equal(JSON.stringify(db.state()), after); assert.equal(onlyWrites(db).length, writes)
+    }
+  })
+  for (const [name, change] of [
+    ['nif jurídico', (c: any) => { c.nif = 'B12345678' }],
+    ['cif contradictorio', (c: any) => { c.cif = 'A12345678' }],
+    ['documento normalizado', (c: any) => { c.docNormalizado = 'J12345678' }],
+    ['nombre sociedad', (c: any) => { c.nombre = 'Sociedad Ficticia S.L.U.' }],
+    ['nombre organismo', (c: any) => { c.nombre = 'Fundació Fictícia' }],
+    ['indicador ISP', (c: any) => { c.personaFisica = false }],
+  ] as const) await test(`regresión fiscal ${name} entre Simular/Confirmar: huella caducada, cero escrituras`, async () => {
+    const db = memDb({ beforeTx: s => { change(s.clientes.find(c => c.id === 'r3')) } })
+    const plan = await service.simularReglaIspManda(db)
+    assert.equal(plan.resumen.relacionesTitularCrear, 1)
+    await assert.rejects(service.confirmarReglaIspManda(db, input(plan.hash)), (e: any) => e.codigo === 'HASH_DISTINTO')
+    assert.equal(onlyWrites(db).length, 0); assert.equal(db.state().audit.length, 0)
+  })
+  assert.equal(passed, 75, '57 anteriores, 12 entidades jurídicas y 6 conflictos fiscales')
   console.log(`\n${passed} pruebas OK; BD/red/credenciales/commits/build/push: 0`)
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

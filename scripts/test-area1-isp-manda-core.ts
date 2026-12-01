@@ -34,6 +34,12 @@ const particular = (id = 'r1', overrides: Partial<IspMandaCliente> = {}) => clie
 const contacto = (id = 'ct1', overrides: Partial<IspMandaDestino> = {}) => destino(id, {
   nombre: 'Persona Ficticia r1', segmentoCrm: 'PARTICULAR', nif: '12345678Z', docNormalizado: '12345678Z', documentoPersonal: '12345678Z', ...overrides,
 })
+// Regresión 01/12: los positivos de autónomo deben usar DNI personal, no un CIF B + nombre SL.
+// No se rebaja ninguna guarda: las sociedades con personaFisica=true se prueban como negativas aparte.
+const autonomo = (id = 'r1', overrides: Partial<IspMandaCliente> = {}) => cliente(id, {
+  nombre: `Persona Ficticia ${id}`, cif: null, nif: '12345678Z', docNormalizado: '12345678Z', personaFisica: true, ...overrides,
+})
+const destinoAutonomo = () => destino('e1', { nombre: autonomo().nombre, nif: '12345678Z', docNormalizado: '12345678Z' })
 const accion = (p: IspMandaPlan, categoria: string, row = 'r1') => p.acciones.find(a => a.ispClienteRowId === row && a.categoria === categoria)
 const decision = (p: IspMandaPlan, id: string) => p.decisiones.find(d => d.id === id)
 function plan(s: IspMandaSnapshot): IspMandaPlan {
@@ -390,7 +396,7 @@ test('empresa sociedad descarta CRM_CONTACTO sin crear persona genérica', () =>
 })
 
 test('autónomo: titular extra explícito y deduplicado entre múltiples propuestas; nunca implícito', () => {
-  const p = plan(snapshot({ clientes: [cliente('r1', { personaFisica: true })], propuestas: [
+  const p = plan(snapshot({ clientes: [autonomo('r1', { })], propuestas: [
     propuesta('e1', 'CREAR_EMPRESA', 'NUEVO'), propuesta('e2', 'CREAR_EMPRESA', 'NUEVO'),
     propuesta('ct1', 'CREAR_CONTACTO', 'NUEVO'), propuesta('ct2', 'CREAR_CONTACTO', 'NUEVO'),
   ] }))
@@ -403,7 +409,7 @@ test('autónomo: titular extra explícito y deduplicado entre múltiples propues
 })
 
 test('autónomo sin CREAR_CONTACTO: titular nuevo explícito con propuestaId null; contacto anterior preservado', () => {
-  const c = cliente('r1', { personaFisica: true })
+  const c = autonomo('r1', { })
   const s = snapshot({ clientes: [c], contactos: [contacto('ct1', { segmentoCrm: 'EMPRESA' })], propuestas: [
     propuesta('e', 'CREAR_EMPRESA', 'NUEVO'), propuesta('ct', 'CRM_CONTACTO', 'ct1'),
   ] })
@@ -628,7 +634,7 @@ test('puro aislado: sólo permite dependencia crypto; bloquea Prisma, I/O, prove
 
 test('autónomo activo y baja con ambos CONSERVAR sin par: cero relaciones, decisiones pendientes independientes', () => {
   for (const fechaFin of [null, '2020-01-01']) {
-    const s = snapshot({ clientes: [cliente('r1', { personaFisica: true, fechaFin,
+    const s = snapshot({ clientes: [autonomo('r1', { fechaFin,
       crmEmpresaId: 'empresa-historica', crmContactoId: 'contacto-historico', clienteWebId: 99 })], propuestas: [
       propuesta('e', 'CREAR_EMPRESA', 'NUEVO'), propuesta('ct', 'CREAR_CONTACTO', 'NUEVO'), propuesta('w', 'CLIENTE_WEB', '11'),
     ] })
@@ -644,7 +650,7 @@ test('autónomo activo y baja con ambos CONSERVAR sin par: cero relaciones, deci
 test('titular: un extremo CONSERVAR y otro CREAR o ENLAZAR nunca genera relación', () => {
   for (const fechaFin of [null, '2020-01-01']) {
     for (const previos of [{ crmEmpresaId: 'empresa-historica' }, { crmContactoId: 'contacto-historico' }]) {
-      const p = plan(snapshot({ clientes: [cliente('r1', { personaFisica: true, fechaFin, ...previos })], propuestas: [
+      const p = plan(snapshot({ clientes: [autonomo('r1', { fechaFin, ...previos })], propuestas: [
         propuesta('e', 'CREAR_EMPRESA', 'NUEVO'), propuesta('ct', 'CREAR_CONTACTO', 'NUEVO'),
       ] }))
       assert.equal(p.resumen.fichasCrear, 1)
@@ -652,8 +658,8 @@ test('titular: un extremo CONSERVAR y otro CREAR o ENLAZAR nunca genera relació
       assert.deepEqual(p.relaciones, [])
     }
   }
-  const enlazada = plan(snapshot({ clientes: [cliente('r1', { personaFisica: true, crmContactoId: 'contacto-historico' })],
-    empresas: [destino()], propuestas: [propuesta()] }))
+  const enlazada = plan(snapshot({ clientes: [autonomo('r1', { crmContactoId: 'contacto-historico' })],
+    empresas: [destinoAutonomo()], propuestas: [propuesta()] }))
   assert.equal(accion(enlazada, 'EMPRESA')?.accion, 'ENLAZAR')
   assert.deepEqual(enlazada.relaciones, [])
 })
@@ -673,15 +679,15 @@ test('empresa/WEB: un extremo CONSERVAR impide crear relación, aunque el otro e
 })
 
 test('titular nuevo figura explícito con ambas refs CREAR o empresa ENLAZAR y contacto CREAR', () => {
-  for (const empresas of [[], [destino()]]) {
-    const p = plan(snapshot({ clientes: [cliente('r1', { personaFisica: true })], empresas,
+  for (const empresas of [[], [destinoAutonomo()]]) {
+    const p = plan(snapshot({ clientes: [autonomo('r1', { })], empresas,
       propuestas: [propuesta(), propuesta('ct', 'CREAR_CONTACTO', 'NUEVO')] }))
     assert.equal(p.version, 'isp-manda-v1')
     assert.equal(p.resumen.titularesAutonomosCrear, 1)
     assert.equal(p.resumen.relacionesTitularCrear, 1)
     assert.equal(p.resumen.relacionesEmpresaWebCrear, 0)
     assert.deepEqual(p.relaciones, [{ key: 'r1:RELACION:TITULAR', ispClienteRowId: 'r1', codigoIsp: 'C-r1',
-      nombreIsp: cliente().nombre, tipo: 'TITULAR', accion: 'CREAR', empresaAccionKey: 'r1:EMPRESA', destinoAccionKey: 'r1:CONTACTO',
+      nombreIsp: autonomo().nombre, tipo: 'TITULAR', accion: 'CREAR', empresaAccionKey: 'r1:EMPRESA', destinoAccionKey: 'r1:CONTACTO',
       motivos: ['TITULAR_AUTONOMO_EXPLICITO', 'AMBOS_EXTREMOS_NO_CONSERVAR'] }])
     assert.equal(accion(p, 'CONTACTO')?.destinoId, null, 'ref permite ID futuro sin inventarlo')
   }
@@ -689,7 +695,7 @@ test('titular nuevo figura explícito con ambas refs CREAR o empresa ENLAZAR y c
 
 test('autónomo baja, baneado o ausente conserva copia histórica con titular sólo si ambos extremos CREAR', () => {
   for (const o of [{ fechaFin: '2020-01-01' }, { baneado: true }, { presenteEnUltimoFichero: false }]) {
-    const p = plan(snapshot({ clientes: [cliente('r1', { personaFisica: true, ...o })], empresas: [destino()],
+    const p = plan(snapshot({ clientes: [autonomo('r1', { ...o })], empresas: [destinoAutonomo()],
       propuestas: [propuesta(), propuesta('ct', 'CREAR_CONTACTO', 'NUEVO')] }))
     assert.equal(accion(p, 'EMPRESA')?.accion, 'CREAR')
     assert.equal(accion(p, 'CONTACTO')?.accion, 'CREAR')
@@ -728,7 +734,7 @@ test('pares existentes y owner WEB histórico nunca se planifican ni modifican a
     assert.equal(accion(p, 'WEB')?.accion, 'ENLAZAR')
     assert.deepEqual(p.relaciones, [])
   }
-  const s = snapshot({ clientes: [cliente('r1', { personaFisica: true, crmEmpresaId: 'e1', crmContactoId: 'ct1' })],
+  const s = snapshot({ clientes: [autonomo('r1', { crmEmpresaId: 'e1', crmContactoId: 'ct1' })],
     empresaContacto: [relacionContacto({ principal: false, papel: 'ASESOR', origen: 'MANUAL', activo: false, etiquetas: { historial: true } })],
     propuestas: [propuesta('ct', 'CREAR_CONTACTO', 'NUEVO')] })
   assert.deepEqual(plan(s).relaciones, [], 'par existente no se convierte en TITULAR/principal ni se reactiva')
@@ -757,7 +763,7 @@ test('hash caduca al cambiar, quitar o añadir par y cualquier payload históric
 
 test('relaciones y política de toda elegibilidad son campos explícitos firmados', () => {
   const source = readFileSync('lib/area1-isp-manda-core.ts', 'utf8')
-  const s = snapshot({ clientes: [cliente('r1', { personaFisica: true })], propuestas: [propuesta('e', 'CREAR_EMPRESA', 'NUEVO')] })
+  const s = snapshot({ clientes: [autonomo('r1', { })], propuestas: [propuesta('e', 'CREAR_EMPRESA', 'NUEVO')] })
   const base = plan(s)
   assert.equal(base.relaciones.length, 1)
   function conFuente(text: string, value: IspMandaSnapshot): IspMandaPlan {
