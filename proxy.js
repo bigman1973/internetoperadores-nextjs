@@ -507,6 +507,30 @@ async function area4RegisteredAdminApiBoundary(request) {
     const surfaceMatch = registry.area4RegisteredSurface(pathname, isApi ? 'api' : 'page');
     if (!surfaceMatch) return privateBoundary({ error: 'Superficie administrativa no registrada' }, 403);
     const isImpersonating = token.impersonation !== undefined && token.impersonation !== null;
+    // Víctor 01/12: sólo ISP manda, con puerta independiente y dueño vivo.
+    // Los interruptores de cargas y bloque previo NO habilitan esta regla.
+    if (pathname === '/api/admin/crm/isp/regla-isp-manda') {
+      const manda = await import('@/lib/area4/crm-isp-manda');
+      if (!manda.ispMandaEnabled(process.env) || !manda.ispMandaSurface(request)) {
+        return privateBoundary({ error: 'No disponible.' }, 404);
+      }
+      if (isImpersonating || !policy.isArea4Owner(principal)) {
+        return privateBoundary({ error: 'Solo el propietario real, sin actuación.' }, 403);
+      }
+      if (!manda.ispMandaOriginAllowed(request)) {
+        return privateBoundary({ error: 'La regla requiere HTTPS y esta misma página.', codigo: 'ORIGIN_NOT_ALLOWED' }, 403);
+      }
+    }
+    if (process.env.VERCEL_ENV === 'production' && pathname === '/admin/crm/isp'
+      && process.env.AREA1_ISP_MANDA_PRODUCCION === '1') {
+      const manda = await import('@/lib/area4/crm-isp-manda');
+      if (!manda.ispMandaProductionEnabled(process.env) || !manda.ispMandaPageSurface(request)) {
+        return privateBoundary({ error: 'No disponible.' }, 404);
+      }
+      if (isImpersonating || !policy.isArea4Owner(principal)) {
+        return privateBoundary({ error: 'Solo el propietario real, sin actuación.' }, 403);
+      }
+    }
     // TANDA 3c: the shared import flag must NOT open manual links or HubSpot reads.
     if (process.env.VERCEL_ENV === 'production' && pathname === '/api/admin/crm/isp/vinculos' && request.method === 'POST'
       && (process.env.AREA1_IMPORTACIONES_PRODUCCION || '').trim() === '1') {
@@ -571,8 +595,11 @@ async function area4RegisteredAdminApiBoundary(request) {
       // HubSpot and Stage keep their existing contract; no owner/legacy bypass.
       const productionImport = process.env.VERCEL_ENV === 'production' && pathname === '/api/admin/crm/isp/importar'
         ? await import('@/lib/area4/crm-isp-production-import') : null;
+      const productionManda = process.env.VERCEL_ENV === 'production' && contract === 'isp-manda-v1'
+        ? await import('@/lib/area4/crm-isp-manda') : null;
       const enabled = productionImport
         ? productionImport.area4IspProductionImportSurface(request) && productionImport.area4IspProductionImportEnabled(process.env)
+        : productionManda ? productionManda.ispMandaSurface(request) && productionManda.ispMandaProductionEnabled(process.env)
         : imports.area4CrmStagingImportEnabled(process.env);
       if (!contract || !enabled) {
         return privateBoundary({ error: 'Esta importación solo está habilitada en el staging aislado.' }, 403);
@@ -580,7 +607,8 @@ async function area4RegisteredAdminApiBoundary(request) {
       if (isImpersonating || !policy.isArea4Owner(principal)) {
         return privateBoundary({ error: 'Solo el propietario real puede importar, sin actuación.' }, 403);
       }
-      if (!imports.area4CrmStagingImportOriginAllowed(request)) {
+      if (!imports.area4CrmStagingImportOriginAllowed(request)
+        || (contract === 'isp-manda-v1' && request.headers.get('sec-fetch-site') !== 'same-origin')) {
         return privateBoundary({ error: 'La importación debe confirmarse desde esta misma página.', codigo: 'ORIGIN_NOT_ALLOWED' }, 403);
       }
       const maximumBytes = contract === 'isp-multipart-v1'
@@ -590,7 +618,9 @@ async function area4RegisteredAdminApiBoundary(request) {
         ? await productionImport.readArea4IspProductionImportCommand(request)
         : contract === 'isp-multipart-v1'
           ? await imports.readArea4IspStagingCommand(request, maximumBytes)
-          : await imports.readArea4HubspotStagingCommand(request, maximumBytes);
+          : contract === 'isp-manda-v1'
+            ? await (await import('@/lib/area4/crm-isp-manda')).readIspMandaCommand(request, maximumBytes)
+            : await imports.readArea4HubspotStagingCommand(request, maximumBytes);
       if (command.errorStatus) return privateBoundary({ error: 'No se pudo verificar la confirmación de importación.' }, command.errorStatus);
       if (contract === 'hubspot-confirm-v1' && (command.body?.confirmar !== true || Object.keys(command.body).length !== 1)) {
         return privateBoundary({ error: 'Confirma expresamente la importación del historial.' }, 400);

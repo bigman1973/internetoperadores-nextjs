@@ -196,7 +196,7 @@ function attempt(path: string) {
   assert.doesNotMatch(JSON.stringify(receipt), /synthetic\.xlsx|hashEsperado|confirmacion|conteos|journalId|EXITO/)
 }
 
-test('registro real: dos contratos exactos, pendientes, límites y baseline histórico intacto', () => {
+test('registro real: tres contratos exactos, pendientes, límites y baseline histórico intacto', () => {
   assert.equal(crmStagingImport.area4CrmStagingImportContract(ISP, 'POST'), 'isp-multipart-v1')
   assert.equal(crmStagingImport.area4CrmStagingImportContract(HUB, 'POST'), 'hubspot-confirm-v1')
   const isp = registry.area4RegisteredSurface(ISP, 'api')!
@@ -204,7 +204,7 @@ test('registro real: dos contratos exactos, pendientes, límites y baseline hist
   assert.equal(isp.baseline, false)
   assert.equal(hub.baseline, false)
   assert.deepEqual(registry.AREA4_SECTION_REGISTRY.flatMap(section => section.surfaces)
-    .filter(surface => surface.request?.stagingImport).map(surface => surface.path).sort(), [HUB, ISP].sort())
+    .filter(surface => surface.request?.stagingImport).map(surface => surface.path).sort(), [HUB, ISP, '/api/admin/crm/isp/regla-isp-manda'].sort())
   assert.equal(isp.surface.request?.multipartBodyLimit, MULTIPART_LIMIT)
   assert.equal(isp.surface.request?.readOnlyReview, 'isp-closed-simulation')
   assert.equal(hub.surface.request?.commandBodyLimit, 16 * 1024)

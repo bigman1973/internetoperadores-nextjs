@@ -90,11 +90,11 @@ test('baseline-only no añade ni una consulta auditada y GET/snapshot no escribe
 test('catálogo real: CRM pendiente tras excluir Documentos de TANDA 3, cuatro lecturas auditadas y cero escrituras', async () => {
   const current = area4RegistrySurfaceMatches()
   const added = current.filter(m => !m.baseline)
-  assert.equal(added.length, 8)
+  assert.equal(added.length, 9)
   assert.deepEqual(added.map(m => m.surface.path).sort(), [
     '/admin/crm/isp/vinculos-bloque',
     '/api/admin/crm/contactos/[id]/actividades/[actividadId]/m365', '/api/admin/crm/contactos/[id]/m365/borrador', '/api/admin/crm/empresas/[id]/correos-recibidos', '/api/admin/crm/empresas/[id]/resumen-ia',
-    '/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar', '/api/admin/crm/isp/vinculos/bloque',
+    '/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar', '/api/admin/crm/isp/regla-isp-manda', '/api/admin/crm/isp/vinculos/bloque',
   ])
   const stub = createProposalStub(fixtureState())
   const state = await loadArea4SectionAssignmentState(stub.db, OWNER_ID, current)

@@ -31,7 +31,7 @@ export type Area4Surface = Readonly<{
   path: string; kind: Area4SurfaceKind; actions?: readonly Area4ActionLetter[];
   request?: Readonly<{ commandBodyLimit?: number; multipartBodyLimit?: number;
     readOnlyReview?: 'conciliar-closed-review-preview' | 'isp-closed-simulation';
-    stagingImport?: 'isp-multipart-v1' | 'hubspot-confirm-v1';
+    stagingImport?: 'isp-multipart-v1' | 'hubspot-confirm-v1' | 'isp-manda-v1';
     requiredActions?: Readonly<Partial<Record<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS', readonly Area4ActionLetter[]>>> }>;
   baselineDescriptor?: string; menu?: readonly Area4SurfaceMenu[];
   availability?: Readonly<{ stagingOnly?: boolean; needsFinance?: boolean; conciliarOnly?: boolean; financeSuffix?: boolean; replacedByConciliar?: boolean; closedByGate?: "crmImportaciones" }>;
@@ -2472,6 +2472,14 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         kind: "api",
         actions: ["V", "C"],
         request: { commandBodyLimit: 16384, requiredActions: { GET: ["V"], HEAD: ["V"], POST: ["C"] } },
+      },
+      {
+        path: "/api/admin/crm/isp/regla-isp-manda",
+        kind: "api",
+        actions: ["V", "C"],
+        request: { commandBodyLimit: 16384, stagingImport: "isp-manda-v1", requiredActions: { GET: ["V"], POST: ["V", "C"] } },
+        // Víctor 01/12/2026: Production sólo con puerta ISP manda independiente.
+        // Sin baseline, adopción automática ni apertura de cargas/bloque anteriores.
       },
       {
         path: "/admin/crm/isp/vinculos-bloque",
