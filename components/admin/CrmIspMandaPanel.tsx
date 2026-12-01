@@ -9,7 +9,8 @@ const CONFIRMACION = 'CONFIRMAR_ISP_MANDA'
 const resumenCampos: Array<keyof IspMandaPlan['resumen']> = [
   'propuestasPendientes', 'cuentasIsp', 'crearEmpresas', 'crearContactos', 'fichasCrear',
   'enlazarEmpresas', 'enlazarContactos', 'enlazarWeb', 'enlaces', 'conservarEnlaces',
-  'propuestasConfirmar', 'propuestasDescartar', 'titularesAutonomosCrear',
+  'propuestasConfirmar', 'propuestasDescartar', 'titularesAutonomosCrear', 'cuentasExcluidas',
+  'relacionesTitularCrear', 'relacionesEmpresaWebCrear',
 ]
 const conteosCampos: Array<keyof ResultadoReglaIspManda['conteos']> = [
   'empresasCreadas', 'contactosCreados', 'fichasCreadas', 'enlacesEmpresa', 'enlacesContacto',
@@ -24,7 +25,10 @@ const hashValido = (value: unknown): value is string => texto(value) && /^[a-f0-
 function esPlan(value: unknown): value is IspMandaPlan {
   if (!objeto(value) || value.version !== 'isp-manda-v1' || !hashValido(value.hash)
     || !objeto(value.resumen) || !resumenCampos.every(key => conteo(value.resumen[key]))
-    || !textos(value.avisos) || !Array.isArray(value.acciones) || !Array.isArray(value.decisiones)) return false
+    || !textos(value.avisos) || !Array.isArray(value.acciones) || !Array.isArray(value.decisiones)
+    || !Array.isArray(value.relaciones)
+    || !Array.isArray(value.excluidas) || !value.excluidas.every(e => objeto(e) && texto(e.ispClienteRowId)
+      && texto(e.codigoIsp) && texto(e.nombreIsp) && texto(e.motivo))) return false
   if (!value.acciones.every(a => objeto(a) && texto(a.key) && a.key.length > 0
     && texto(a.ispClienteRowId) && texto(a.codigoIsp) && texto(a.nombreIsp)
     && ['EMPRESA', 'CONTACTO', 'WEB'].includes(String(a.categoria))
@@ -33,12 +37,34 @@ function esPlan(value: unknown): value is IspMandaPlan {
     && textos(a.motivos))) return false
   if (!value.decisiones.every(d => objeto(d) && texto(d.id) && d.id.length > 0
     && ['CONFIRMAR', 'DESCARTAR'].includes(String(d.accion)) && texto(d.motivo))) return false
+  if (!value.relaciones.every(r => objeto(r) && texto(r.key) && r.key.length > 0
+    && texto(r.ispClienteRowId) && r.ispClienteRowId.length > 0 && texto(r.codigoIsp) && texto(r.nombreIsp)
+    && ['TITULAR', 'EMPRESA_WEB'].includes(String(r.tipo)) && r.accion === 'CREAR'
+    && texto(r.empresaAccionKey) && r.empresaAccionKey.length > 0
+    && texto(r.destinoAccionKey) && r.destinoAccionKey.length > 0 && textos(r.motivos))) return false
   // No aceptar un listado recortado, duplicado o discordante con sus totales.
   const plan = value as IspMandaPlan
   const contar = (categoria: string, accion: string) => plan.acciones.filter(a => a.categoria === categoria && a.accion === accion).length
+  const accionesPorKey = new Map(plan.acciones.map(a => [a.key, a]))
+  const cuentasExcluidas = new Set(plan.excluidas.map(e => e.ispClienteRowId))
   const r = plan.resumen
   return new Set(plan.acciones.map(a => a.key)).size === plan.acciones.length
     && new Set(plan.decisiones.map(d => d.id)).size === plan.decisiones.length
+    && new Set(plan.excluidas.map(e => e.ispClienteRowId)).size === plan.excluidas.length
+    && new Set(plan.relaciones.map(rel => rel.key)).size === plan.relaciones.length
+    && new Set(plan.relaciones.map(rel => JSON.stringify([rel.tipo, rel.empresaAccionKey, rel.destinoAccionKey]))).size === plan.relaciones.length
+    && plan.relaciones.every(rel => {
+      const empresa = accionesPorKey.get(rel.empresaAccionKey)
+      const destino = accionesPorKey.get(rel.destinoAccionKey)
+      return !cuentasExcluidas.has(rel.ispClienteRowId) && empresa?.categoria === 'EMPRESA'
+        && destino?.categoria === (rel.tipo === 'TITULAR' ? 'CONTACTO' : 'WEB')
+        && [empresa, destino].every(a => a && (a.accion === 'CREAR' || a.accion === 'ENLAZAR')
+          && a.ispClienteRowId === rel.ispClienteRowId && a.codigoIsp === rel.codigoIsp && a.nombreIsp === rel.nombreIsp)
+    })
+    && r.relacionesTitularCrear === plan.relaciones.filter(rel => rel.tipo === 'TITULAR').length
+    && r.relacionesEmpresaWebCrear === plan.relaciones.filter(rel => rel.tipo === 'EMPRESA_WEB').length
+    && r.cuentasExcluidas === plan.excluidas.length
+    && plan.excluidas.every(e => !plan.acciones.some(a => a.ispClienteRowId === e.ispClienteRowId && a.accion !== 'CONSERVAR'))
     && r.crearEmpresas === contar('EMPRESA', 'CREAR') && r.crearContactos === contar('CONTACTO', 'CREAR')
     && r.fichasCrear === r.crearEmpresas + r.crearContactos
     && r.enlazarEmpresas === contar('EMPRESA', 'ENLAZAR') && r.enlazarContactos === contar('CONTACTO', 'ENLAZAR')
@@ -68,8 +94,8 @@ function mensajeHttp(status: number, confirmando: boolean): string {
     : 'No se pudo obtener la simulación. Vuelve a simular; no se ha enviado ninguna confirmación.'
 }
 
-/** La página decide el render en staging. Este cliente no autoriza ni habilita entornos. */
-export default function CrmIspMandaPanel() {
+/** La página decide el entorno y el render. El cliente no autoriza ni habilita puertas. */
+export default function CrmIspMandaPanel({ entorno = 'staging' }: { entorno?: 'staging' | 'producción' } = {}) {
   const id = useId()
   const [plan, setPlan] = useState<IspMandaPlan | null>(null)
   const [resultado, setResultado] = useState<ResultadoReglaIspManda | null>(null)
@@ -84,7 +110,7 @@ export default function CrmIspMandaPanel() {
   const revision = useRef({ revisado: false, frase: '' })
   const solicitud = useRef<AbortController | null>(null)
   const ocupado = operacion !== null
-  const hayCambios = plan !== null && (plan.decisiones.length > 0 || plan.acciones.some(a => a.accion !== 'CONSERVAR'))
+  const hayCambios = plan !== null && (plan.relaciones.length > 0 || plan.decisiones.length > 0 || plan.acciones.some(a => a.accion !== 'CONSERVAR'))
   const puedeConfirmar = !ocupado && hayCambios && revisado && frase === CONFIRMACION
 
   useEffect(() => () => {
@@ -197,7 +223,7 @@ export default function CrmIspMandaPanel() {
     <section aria-labelledby={`${id}-titulo`} aria-busy={ocupado} className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
       <div className="space-y-2">
         <h2 id={`${id}-titulo`} className="text-lg font-semibold text-slate-900">Aplicar regla ISP manda</h2>
-        <p className="text-sm text-slate-700">Simula primero y revisa todas las acciones y decisiones. Sólo la confirmación explícita aplica el plan a la copia local de staging.</p>
+        <p className="text-sm text-slate-700">Simula primero y revisa todas las acciones, relaciones y decisiones. Sólo la confirmación explícita aplica el plan a la base local de {entorno}.</p>
         <p className="text-sm text-slate-600">Las fichas antiguas no se borran ni se sobrescriben; se conservan los enlaces históricos. No se inventan campos, no se escribe hacia ISP y no se envía nada a Brevo.</p>
       </div>
       <div className="flex flex-wrap gap-3">
@@ -218,11 +244,20 @@ export default function CrmIspMandaPanel() {
             ['enlaces', 'Enlaces a establecer (total)'], ['enlazarEmpresas', 'Enlaces a empresas'], ['enlazarContactos', 'Enlaces a contactos'],
             ['enlazarWeb', 'Enlaces web'], ['propuestasConfirmar', 'Propuestas a confirmar'],
             ['propuestasDescartar', 'Propuestas a descartar'], ['conservarEnlaces', 'Enlaces a conservar'],
+            ['relacionesTitularCrear', 'Relaciones de titular a crear'], ['relacionesEmpresaWebCrear', 'Relaciones empresa–web a crear'],
+            ['cuentasExcluidas', 'Cuentas comodín/prueba excluidas'],
           ] as Array<[keyof IspMandaPlan['resumen'], string]>).map(([campo, etiqueta]) => <div key={campo} data-resumen={campo}>
             <dt className="text-slate-600">{etiqueta}</dt><dd className="text-lg font-semibold text-slate-900">{plan.resumen[campo]}</dd>
           </div>)}
         </dl>
         <p className="break-all">Huella de esta simulación: <code>{plan.hash}</code></p>
+        <p>Si se confirma, esta huella será el marcador de lote de las fichas nuevas y del recibo transaccional.</p>
+        {plan.excluidas.length > 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
+          <h3 className="font-semibold text-amber-900">Cuentas excluidas: sin ficha nueva ni enlace nuevo</h3>
+          <ul className="list-disc space-y-1 pl-5">{plan.excluidas.map(e => <li key={e.ispClienteRowId} data-exclusion={e.ispClienteRowId}>
+            {sinCorreo(e.codigoIsp)} · {sinCorreo(e.nombreIsp)} · {sinCorreo(e.motivo)}
+          </li>)}</ul>
+        </div>}
         {plan.avisos.length > 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
           <h3 className="font-semibold text-amber-900">Avisos del plan</h3>
           <ul className="list-disc space-y-1 pl-5">{plan.avisos.map((aviso, i) => <li key={i}>{sinCorreo(aviso)}</li>)}</ul>
@@ -232,8 +267,9 @@ export default function CrmIspMandaPanel() {
           <div className="mt-3 max-h-96 overflow-auto">
             <table className="w-full text-left text-xs">
               <caption className="sr-only">Todas las acciones de esta simulación, sin recortes</caption>
-              <thead className="bg-slate-100"><tr>{['Código ISP', 'Nombre ISP', 'Categoría', 'Acción', 'Destino', 'Propuesta', 'Razón'].map(t => <th key={t} scope="col" className="p-2">{t}</th>)}</tr></thead>
+              <thead className="bg-slate-100"><tr>{['Clave de acción', 'Código ISP', 'Nombre ISP', 'Categoría', 'Acción', 'Destino', 'Propuesta', 'Razón'].map(t => <th key={t} scope="col" className="p-2">{t}</th>)}</tr></thead>
               <tbody>{plan.acciones.map(a => <tr key={a.key} className="border-t border-slate-100 align-top">
+                <td className="break-all p-2">{sinCorreo(a.key)}</td>
                 <td className="p-2">{sinCorreo(a.codigoIsp)}</td>
                 <td className="p-2">{sinCorreo(a.nombreIsp, 'Sin nombre')}</td>
                 <td className="p-2">{a.categoria}</td><td className="p-2 font-semibold">{a.accion}</td>
@@ -243,6 +279,27 @@ export default function CrmIspMandaPanel() {
               </tr>)}</tbody>
             </table>
             {plan.acciones.length === 0 && <p className="p-2">No hay acciones en este plan.</p>}
+          </div>
+        </details>
+        <details open className="rounded-lg border border-slate-200 p-3">
+          <summary className="cursor-pointer font-semibold">Lista completa de relaciones a crear ({plan.relaciones.length})</summary>
+          <p className="mt-2">Las referencias son claves de acción (actionKey), también para fichas nuevas sin ID todavía. Ambas acciones deben ser CREAR o ENLAZAR de la misma cuenta; nunca se usan enlaces históricos CONSERVAR para crear relaciones.</p>
+          <div className="mt-3 max-h-96 overflow-auto">
+            <table className="w-full text-left text-xs">
+              <caption className="sr-only">Todas las relaciones a crear de esta simulación, sin recortes</caption>
+              <thead className="bg-slate-100"><tr>{['Clave de relación', 'ID cuenta ISP', 'Código ISP', 'Nombre ISP', 'Tipo', 'Acción', 'Clave de acción empresa', 'Clave de acción destino', 'Razón'].map(t => <th key={t} scope="col" className="p-2">{t}</th>)}</tr></thead>
+              <tbody>{plan.relaciones.map(rel => <tr key={rel.key} className="border-t border-slate-100 align-top">
+                <td className="break-all p-2">{sinCorreo(rel.key)}</td>
+                <td className="break-all p-2">{sinCorreo(rel.ispClienteRowId)}</td>
+                <td className="p-2">{sinCorreo(rel.codigoIsp)}</td>
+                <td className="p-2">{sinCorreo(rel.nombreIsp, 'Sin nombre')}</td>
+                <td className="p-2">{rel.tipo}</td><td className="p-2 font-semibold">{rel.accion}</td>
+                <td className="break-all p-2">{sinCorreo(rel.empresaAccionKey)}</td>
+                <td className="break-all p-2">{sinCorreo(rel.destinoAccionKey)}</td>
+                <td className="p-2">{rel.motivos.map((motivo, i) => <div key={i}>{sinCorreo(motivo)}</div>)}</td>
+              </tr>)}</tbody>
+            </table>
+            {plan.relaciones.length === 0 && <p className="p-2">No hay relaciones a crear en este plan.</p>}
           </div>
         </details>
         <details open className="rounded-lg border border-slate-200 p-3">
@@ -266,7 +323,7 @@ export default function CrmIspMandaPanel() {
               revision.current.revisado = e.target.checked
               setRevisado(e.target.checked)
             }} />
-            He revisado la lista completa de acciones y decisiones y autorizo aplicar este plan en staging.
+            He revisado la lista completa de acciones, relaciones y decisiones y autorizo aplicar este plan en {entorno}.
           </label>
           <label htmlFor={`${id}-frase`} className="block font-medium">Escribe exactamente <code>{CONFIRMACION}</code></label>
           <input id={`${id}-frase`} type="text" value={frase} disabled={ocupado || !hayCambios} autoComplete="off" spellCheck={false}
@@ -281,9 +338,10 @@ export default function CrmIspMandaPanel() {
       </div>}
       {resultado && <div role="status" className="space-y-2 rounded-lg border border-green-200 bg-green-50 p-4 text-sm text-green-900">
         <p className="font-semibold">{resultado.duplicado ? 'El servidor indica que esta huella ya se había aplicado. No se ha vuelto a aplicar.' : 'El servidor ha confirmado la aplicación del plan.'}</p>
-        <p>Resultado nativo: {resultado.conteos.fichasCreadas} fichas creadas ({resultado.conteos.empresasCreadas} empresas y {resultado.conteos.contactosCreados} contactos); {resultado.conteos.titularesAutonomosCreados} relaciones de titular autónomo creadas (pueden usar un contacto ya existente).</p>
+        <p>Resultado nativo: {resultado.conteos.fichasCreadas} fichas creadas ({resultado.conteos.empresasCreadas} empresas y {resultado.conteos.contactosCreados} contactos); {resultado.conteos.titularesAutonomosCreados} relaciones de titular autónomo creadas mediante acciones CREAR o ENLAZAR revisadas, nunca mediante contactos históricos CONSERVAR.</p>
         <p>Enlaces: {resultado.conteos.enlacesEmpresa} a empresas, {resultado.conteos.enlacesContacto} a contactos, {resultado.conteos.enlacesWeb} web y {resultado.conteos.enlacesEmpresaWeb} empresa–web. Propuestas: {resultado.conteos.propuestasConfirmadas} confirmadas y {resultado.conteos.propuestasDescartadas} descartadas.</p>
         <p className="break-all">Huella del resultado (no reutilizable desde este panel): <code>{resultado.hash}</code></p>
+        <p className="break-all">Marcador de lote: <code>{resultado.hash}</code>. Su recibo conserva los IDs y los efectos realmente aplicados.</p>
         {resultado.avisos.length > 0 && <ul className="list-disc pl-5">{resultado.avisos.map((aviso, i) => <li key={i}>{sinCorreo(aviso)}</li>)}</ul>}
         <p>La simulación se ha invalidado. Vuelve a simular y revisar antes de otra confirmación.</p>
       </div>}

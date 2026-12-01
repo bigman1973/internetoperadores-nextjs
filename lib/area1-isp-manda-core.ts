@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import type {
   IspMandaAccion, IspMandaCliente, IspMandaDecision, IspMandaDestino,
-  IspMandaPlan, IspMandaPropuesta, IspMandaSnapshot,
+  IspMandaExclusion, IspMandaPlan, IspMandaPropuesta, IspMandaRelacion, IspMandaSnapshot,
 } from './area1-isp-manda-types'
 
 export class ErrorIspManda extends Error {
@@ -28,6 +28,40 @@ export function normalizarDocumento(v: unknown): string | null {
 }
 
 const VERSION = 'isp-manda-v1' as const
+/** Lista cerrada: no substrings, alias comerciales ni normalizador fiscal que quite SL/SA. */
+const POLITICA_EXCLUSIONES = {
+  codigoExacto: '000000', nombreComodinExacto: 'CLIENTE GENERAL',
+  nombresDemoPruebaExactos: [
+    'DEMO DEMO', 'PRUEBA PRUEBA', 'TEST TEST',
+    'CLIENTE DEMO', 'CLIENTE PRUEBA', 'CLIENTE DE PRUEBA', 'CLIENTE TEST',
+    'CUENTA DEMO', 'CUENTA PRUEBA', 'CUENTA DE PRUEBA', 'CUENTA TEST',
+  ],
+  comparacionNombre: 'TEXTO_COMPLETO_TRIM_MAYUSCULAS_ESPACIOS',
+  alcance: 'CUENTAS_CON_PROPUESTAS_PENDIENTES',
+  acciones: 'SOLO_CONSERVAR_FK_PREVIAS_SIN_NUEVAS_RELACIONES',
+  propuestas: 'DESCARTAR_TODAS_PENDIENTES_SIN_TOCAR_RESUELTAS',
+  bajas: 'COPIA_HISTORICA_SIN_ENLACES_NUEVOS_NO_EXCLUSION_POR_ESTADO',
+} as const
+/** Toda elegibilidad de relaciones forma parte de la huella, aunque no haya candidatas. */
+const POLITICA_RELACIONES = {
+  alcance: 'COHORTE_PENDIENTE_NO_EXCLUIDA',
+  extremos: 'MISMA_SOURCE_EMPRESA_CREAR_O_ENLAZAR_Y_DESTINO_CREAR_O_ENLAZAR',
+  conservar: 'SIN_ESCRITURAS_NI_RELACIONES_DERIVADAS_DE_FK_CONSERVADAS',
+  titular: 'SOLO_AUTONOMO_EMPRESA_PERSONA_FISICA_CONTACTO_CREAR_EXPLICITO',
+  titularPayload: { principal: true, papel: 'TITULAR', origen: 'ISP' },
+  bajasTitular: 'COPIA_HISTORICA_SI_AMBOS_EXTREMOS_CREAR',
+  empresaWeb: 'WEB_ENLAZAR_SIN_NINGUN_OWNER_PREVIO',
+  empresaWebPayload: { origen: 'ISP_CONFIRMADO' },
+  existentes: 'PAR_EXISTENTE_NO_PLANIFICAR_NI_MODIFICAR_PAYLOAD',
+  referencias: 'ACTION_KEY_MISMA_SOURCE_Y_CATEGORIA_INCLUYE_IDS_FUTUROS_CREAR',
+} as const
+function motivoExclusion(c: IspMandaCliente): IspMandaExclusion['motivo'] | null {
+  if (c.codigo === POLITICA_EXCLUSIONES.codigoExacto) return 'CODIGO_ISP_COMODIN_000000'
+  const nombre = c.nombre.trim().toUpperCase().replace(/\s+/g, ' ')
+  if (nombre === POLITICA_EXCLUSIONES.nombreComodinExacto) return 'NOMBRE_FISCAL_COMODIN_CLIENTE_GENERAL'
+  if (POLITICA_EXCLUSIONES.nombresDemoPruebaExactos.some(n => n === nombre)) return 'NOMBRE_FISCAL_DEMO_PRUEBA_EXACTO'
+  return null
+}
 type Categoria = IspMandaAccion['categoria']
 type Documento = { valor: string | null; conflicto: boolean; todos: string[] }
 const comparar = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
@@ -71,7 +105,7 @@ function validarIds<T>(rows: T[], obtener: (row: T) => unknown): void {
   }
 }
 function validar(snapshot: IspMandaSnapshot): void {
-  if (!snapshot || !['clientes', 'empresas', 'contactos', 'web', 'propuestas', 'empresaWeb'].every(k => Array.isArray(snapshot[k as keyof IspMandaSnapshot]))) {
+  if (!snapshot || !['clientes', 'empresas', 'contactos', 'web', 'propuestas', 'empresaWeb', 'empresaContacto'].every(k => Array.isArray(snapshot[k as keyof IspMandaSnapshot]))) {
     throw new ErrorIspManda('SNAPSHOT_INVALIDO', 'Snapshot incompleto.')
   }
   if (!snapshot.fechaReferencia || !Number.isFinite(Date.parse(snapshot.fechaReferencia))) {
@@ -92,12 +126,27 @@ function validar(snapshot: IspMandaSnapshot): void {
   for (const d of snapshot.web) if (!/^[1-9]\d*$/.test(d.id) || !Number.isSafeInteger(Number(d.id))) throw new ErrorIspManda('ID_INVALIDO', 'Destino WEB inválido.')
   const pares = new Set<string>()
   for (const link of snapshot.empresaWeb) {
-    if (!link || typeof link.empresaId !== 'string' || !link.empresaId.trim() || !Number.isSafeInteger(link.clienteId) || link.clienteId < 1) {
+    if (!link || typeof link.empresaId !== 'string' || !link.empresaId.trim() || link.empresaId !== link.empresaId.trim() || !Number.isSafeInteger(link.clienteId) || link.clienteId < 1) {
       throw new ErrorIspManda('ID_INVALIDO', 'Relación empresa/WEB inválida.')
     }
     const par = JSON.stringify([link.empresaId, link.clienteId])
     if (pares.has(par)) throw new ErrorIspManda('ID_DUPLICADO', 'Relación empresa/WEB duplicada.')
     pares.add(par)
+  }
+  const paresContacto = new Set<string>()
+  for (const link of snapshot.empresaContacto) {
+    if (!link || [link.empresaId, link.contactoId].some(id => typeof id !== 'string' || !id.trim() || id !== id.trim())) {
+      throw new ErrorIspManda('ID_INVALIDO', 'Relación empresa/contacto inválida.')
+    }
+    if (typeof link.principal !== 'boolean' || typeof link.activo !== 'boolean' || typeof link.origen !== 'string'
+      || (link.papel !== null && typeof link.papel !== 'string') || link.etiquetas === undefined
+      || typeof link.createdAt !== 'string' || !Number.isFinite(Date.parse(link.createdAt))
+      || typeof link.updatedAt !== 'string' || !Number.isFinite(Date.parse(link.updatedAt))) {
+      throw new ErrorIspManda('SNAPSHOT_INVALIDO', 'Payload de relación empresa/contacto incompleto o inválido.')
+    }
+    const par = JSON.stringify([link.empresaId, link.contactoId])
+    if (paresContacto.has(par)) throw new ErrorIspManda('ID_DUPLICADO', 'Relación empresa/contacto duplicada.')
+    paresContacto.add(par)
   }
 }
 
@@ -114,6 +163,7 @@ function snapshotCanonico(snapshot: IspMandaSnapshot): IspMandaSnapshot {
     clientes: ordenIds(snapshot.clientes), empresas: ordenIds(snapshot.empresas), contactos: ordenIds(snapshot.contactos),
     web: ordenIds(snapshot.web), propuestas: ordenIds(snapshot.propuestas),
     empresaWeb: [...snapshot.empresaWeb].sort((a, b) => comparar(a.empresaId, b.empresaId) || a.clienteId - b.clienteId),
+    empresaContacto: [...snapshot.empresaContacto].sort((a, b) => comparar(a.empresaId, b.empresaId) || comparar(a.contactoId, b.contactoId)),
   }
 }
 
@@ -122,6 +172,7 @@ function snapshotCanonico(snapshot: IspMandaSnapshot): IspMandaSnapshot {
  * Toda creación es explícita, incluso titulares autónomos y cuentas con sólo propuestas WEB.
  * Sólo se enlazan destinos propuestos; los demás destinos sirven para probar unicidad/ocupación.
  * Los enlaces previos se conservan sin reinterpretarlos. No se toca ninguna propuesta ya resuelta.
+ * Comodines/demo inequívocos sólo conservan FK previas; siguen contando para unicidad/ocupación.
  */
 export function planificarReglaIspManda(snapshot: IspMandaSnapshot): IspMandaPlan {
   validar(snapshot)
@@ -133,6 +184,8 @@ export function planificarReglaIspManda(snapshot: IspMandaSnapshot): IspMandaPla
     decisiones.set(p.id, { id: p.id, accion: 'DESCARTAR', motivo: 'ALTERNATIVA_NO_ELEGIDA' })
   }
   const acciones: IspMandaAccion[] = []
+  const relaciones: IspMandaRelacion[] = []
+  const excluidas: IspMandaExclusion[] = []
   const avisos = new Set<string>()
   const sourceDocs = contarDocumentos(snapshot.clientes, docCliente)
   const sourceNames = contarValores(snapshot.clientes, c => nombreFiscal(c.nombre))
@@ -159,10 +212,6 @@ export function planificarReglaIspManda(snapshot: IspMandaSnapshot): IspMandaPla
     const doc = docCliente(c), nombre = nombreFiscal(c.nombre)
     const baja = Boolean(c.fechaFin && Date.parse(c.fechaFin) <= referencia)
     const fueraServicio = baja || c.baneado || !c.presenteEnUltimoFichero
-    if (baja) avisos.add(`BAJA_ISP: cuenta ${c.id}; se conserva/copia su ficha histórica, sin enlace nuevo.`)
-    if (c.baneado) avisos.add(`BANEADO_ISP: cuenta ${c.id}; se conserva/copia su ficha histórica, sin enlace nuevo.`)
-    if (!c.presenteEnUltimoFichero) avisos.add(`AUSENTE_ISP: cuenta ${c.id}; se conserva/copia su ficha histórica, sin enlace nuevo.`)
-    if (doc.conflicto) avisos.add(`DOCUMENTOS_CONTRADICTORIOS: cuenta ${c.id}; no se enlaza por identidad.`)
     const autonomo = c.segmentoCrm === 'EMPRESA' && c.personaFisica
     const previos: Record<Categoria, string | null> = {
       EMPRESA: c.crmEmpresaId, CONTACTO: c.crmContactoId, WEB: c.clienteWebId === null ? null : String(c.clienteWebId),
@@ -177,6 +226,19 @@ export function planificarReglaIspManda(snapshot: IspMandaSnapshot): IspMandaPla
       accionesCuenta.set(categoria, a)
       acciones.push(a)
     }
+    const exclusion = motivoExclusion(c)
+    if (exclusion) {
+      excluidas.push({ ispClienteRowId: c.id, codigoIsp: c.codigo, nombreIsp: c.nombre, motivo: exclusion })
+      for (const p of propuestas) descartar(p, exclusion)
+      for (const categoria of ['EMPRESA', 'CONTACTO', 'WEB'] as const) {
+        if (previos[categoria] !== null) add(categoria, 'CONSERVAR', previos[categoria], null, ['ENLACE_PREVIO_INALTERADO'])
+      }
+      continue
+    }
+    if (baja) avisos.add(`BAJA_ISP: cuenta ${c.id}; se conserva/copia su ficha histórica, sin enlace nuevo.`)
+    if (c.baneado) avisos.add(`BANEADO_ISP: cuenta ${c.id}; se conserva/copia su ficha histórica, sin enlace nuevo.`)
+    if (!c.presenteEnUltimoFichero) avisos.add(`AUSENTE_ISP: cuenta ${c.id}; se conserva/copia su ficha histórica, sin enlace nuevo.`)
+    if (doc.conflicto) avisos.add(`DOCUMENTOS_CONTRADICTORIOS: cuenta ${c.id}; no se enlaza por identidad.`)
     const ocupado = (categoria: Categoria, d: IspMandaDestino): boolean => {
       if (d.ispClienteId && d.ispClienteId !== c.ispClienteId) return true
       return snapshot.clientes.some(otro => {
@@ -256,24 +318,48 @@ export function planificarReglaIspManda(snapshot: IspMandaSnapshot): IspMandaPla
     if (web && snapshot.empresaWeb.some(l => String(l.clienteId) === web && (!empresa?.destinoId || l.empresaId !== empresa.destinoId))) {
       avisos.add('EMPRESA_WEB_YA_EN_OTRA_EMPRESA: se conserva la relación histórica; no se impide crear la ficha ISP ni se desmontan enlaces.')
     }
+    // CONSERVAR nunca acredita identidad para crear una relación, ni siquiera en una baja.
+    if (empresa && empresa.accion !== 'CONSERVAR') {
+      const addRelacion = (tipo: IspMandaRelacion['tipo'], destino: IspMandaAccion, motivos: string[]) => relaciones.push({
+        key: `${c.id}:RELACION:${tipo}`, ispClienteRowId: c.id, codigoIsp: c.codigo, nombreIsp: c.nombre,
+        tipo, accion: 'CREAR', empresaAccionKey: empresa.key, destinoAccionKey: destino.key, motivos,
+      })
+      const contacto = accionesCuenta.get('CONTACTO')
+      if (autonomo && contacto?.accion === 'CREAR'
+        && (!fueraServicio || empresa.accion === 'CREAR')
+        && !snapshot.empresaContacto.some(l => l.empresaId === empresa.destinoId && l.contactoId === contacto.destinoId)) {
+        addRelacion('TITULAR', contacto, ['TITULAR_AUTONOMO_EXPLICITO', 'AMBOS_EXTREMOS_NO_CONSERVAR',
+          ...(fueraServicio ? ['COPIA_HISTORICA_ISP_AMBOS_EXTREMOS_CREAR'] : [])])
+      }
+      const accionWeb = accionesCuenta.get('WEB')
+      if (accionWeb?.accion === 'ENLAZAR' && accionWeb.destinoId
+        && !snapshot.empresaWeb.some(l => l.clienteId === Number(accionWeb.destinoId))) {
+        addRelacion('EMPRESA_WEB', accionWeb, ['AMBOS_EXTREMOS_NO_CONSERVAR', 'WEB_SIN_OWNER_PREVIO'])
+      }
+    }
   }
 
   acciones.sort((a, b) => comparar(a.key, b.key))
+  relaciones.sort((a, b) => comparar(a.key, b.key))
   const listaDecisiones = [...decisiones.values()].sort((a, b) => comparar(a.id, b.id))
   const contar = (categoria: Categoria, accion: IspMandaAccion['accion']) => acciones.filter(a => a.categoria === categoria && a.accion === accion).length
   const crearEmpresas = contar('EMPRESA', 'CREAR'), crearContactos = contar('CONTACTO', 'CREAR')
   const enlazarEmpresas = contar('EMPRESA', 'ENLAZAR'), enlazarContactos = contar('CONTACTO', 'ENLAZAR'), enlazarWeb = contar('WEB', 'ENLAZAR')
   const propuestasConfirmar = listaDecisiones.filter(d => d.accion === 'CONFIRMAR').length
   const resumen: IspMandaPlan['resumen'] = {
-    propuestasPendientes: pendientes.length, cuentasIsp: porCuenta.size,
+    propuestasPendientes: pendientes.length, cuentasIsp: porCuenta.size, cuentasExcluidas: excluidas.length,
     crearEmpresas, crearContactos, fichasCrear: crearEmpresas + crearContactos,
     enlazarEmpresas, enlazarContactos, enlazarWeb, enlaces: enlazarEmpresas + enlazarContactos + enlazarWeb,
     conservarEnlaces: acciones.filter(a => a.accion === 'CONSERVAR').length,
     propuestasConfirmar, propuestasDescartar: listaDecisiones.length - propuestasConfirmar, titularesAutonomosCrear,
+    relacionesTitularCrear: relaciones.filter(r => r.tipo === 'TITULAR').length,
+    relacionesEmpresaWebCrear: relaciones.filter(r => r.tipo === 'EMPRESA_WEB').length,
   }
   const listaAvisos = [...avisos].sort(comparar)
   const hash = createHash('sha256').update(canonico({
-    version: VERSION, snapshot: snapshotCanonico(snapshot), acciones, decisiones: listaDecisiones, resumen, avisos: listaAvisos,
+    version: VERSION, politicaExclusiones: POLITICA_EXCLUSIONES, excluidas,
+    politicaRelaciones: POLITICA_RELACIONES, relaciones,
+    snapshot: snapshotCanonico(snapshot), acciones, decisiones: listaDecisiones, resumen, avisos: listaAvisos,
   })).digest('hex')
-  return { version: VERSION, hash, acciones, decisiones: listaDecisiones, resumen, avisos: listaAvisos }
+  return { version: VERSION, hash, acciones, relaciones, decisiones: listaDecisiones, excluidas, resumen, avisos: listaAvisos }
 }

@@ -22,7 +22,11 @@ const propuesta = (id = 'p1', tipo = 'CRM_EMPRESA', destinoId = 'e1', row = 'r1'
   id, ispClienteRowId: row, tipo, destinoId, motivo: 'NIF', confianza: 'ALTA', estado: 'PENDIENTE', updatedAt: FECHA, ...overrides,
 })
 const snapshot = (overrides: Partial<IspMandaSnapshot> = {}): IspMandaSnapshot => ({
-  clientes: [cliente()], empresas: [], contactos: [], web: [], propuestas: [], empresaWeb: [], fechaReferencia: FECHA, ...overrides,
+  clientes: [cliente()], empresas: [], contactos: [], web: [], propuestas: [], empresaWeb: [], empresaContacto: [], fechaReferencia: FECHA, ...overrides,
+})
+const relacionContacto = (overrides: Partial<IspMandaSnapshot['empresaContacto'][number]> = {}): IspMandaSnapshot['empresaContacto'][number] => ({
+  empresaId: 'e1', contactoId: 'ct1', principal: false, papel: 'ASESOR', origen: 'LOCAL', activo: true,
+  etiquetas: null, createdAt: FECHA, updatedAt: FECHA, ...overrides,
 })
 const particular = (id = 'r1', overrides: Partial<IspMandaCliente> = {}) => cliente(id, {
   nombre: `Persona Ficticia ${id}`, segmentoCrm: 'PARTICULAR', personaFisica: true, cif: null, nif: '12345678Z', docNormalizado: '12345678Z', ...overrides,
@@ -45,6 +49,48 @@ function plan(s: IspMandaSnapshot): IspMandaPlan {
   assert.equal(p.resumen.propuestasConfirmar + p.resumen.propuestasDescartar, pendingIds.length)
   assert.equal(p.resumen.fichasCrear, p.resumen.crearEmpresas + p.resumen.crearContactos)
   assert.equal(p.resumen.enlaces, p.resumen.enlazarEmpresas + p.resumen.enlazarContactos + p.resumen.enlazarWeb)
+  assert.equal(p.resumen.cuentasExcluidas, p.excluidas.length)
+  assert.equal(new Set(p.relaciones.map(r => r.key)).size, p.relaciones.length, 'relaciones no duplicadas')
+  assert.deepEqual(p.relaciones.map(r => r.key), p.relaciones.map(r => r.key).sort(), 'relaciones ordenadas')
+  assert.equal(p.resumen.relacionesTitularCrear, p.relaciones.filter(r => r.tipo === 'TITULAR').length)
+  assert.equal(p.resumen.relacionesEmpresaWebCrear, p.relaciones.filter(r => r.tipo === 'EMPRESA_WEB').length)
+  for (const r of p.relaciones) {
+    const empresa = p.acciones.find(a => a.key === r.empresaAccionKey)
+    const dest = p.acciones.find(a => a.key === r.destinoAccionKey)
+    const source = s.clientes.find(c => c.id === r.ispClienteRowId)!
+    assert.ok(source && empresa && dest, 'relación resuelve ambas refs del plan')
+    assert.equal(r.accion, 'CREAR')
+    assert.equal(empresa.categoria, 'EMPRESA')
+    assert.equal(empresa.ispClienteRowId, source.id)
+    assert.equal(dest.ispClienteRowId, source.id)
+    assert.notEqual(empresa.accion, 'CONSERVAR')
+    assert.notEqual(dest.accion, 'CONSERVAR')
+    assert.equal(r.codigoIsp, source.codigo)
+    assert.equal(r.nombreIsp, source.nombre)
+    assert.ok(!p.excluidas.some(c => c.ispClienteRowId === source.id))
+    if (r.tipo === 'TITULAR') {
+      assert.ok(source.personaFisica && source.segmentoCrm === 'EMPRESA')
+      assert.equal(dest.categoria, 'CONTACTO')
+      assert.equal(dest.accion, 'CREAR')
+      assert.ok(!s.empresaContacto.some(l => l.empresaId === empresa.destinoId && l.contactoId === dest.destinoId))
+    } else {
+      assert.equal(dest.categoria, 'WEB')
+      assert.equal(dest.accion, 'ENLAZAR')
+      assert.ok(!s.empresaWeb.some(l => l.clienteId === Number(dest.destinoId)))
+    }
+  }
+  assert.equal(new Set(p.excluidas.map(c => c.ispClienteRowId)).size, p.excluidas.length, 'exclusiones no duplicadas')
+  assert.deepEqual(p.excluidas.map(c => c.ispClienteRowId), p.excluidas.map(c => c.ispClienteRowId).sort(), 'exclusiones ordenadas por ID')
+  for (const c of p.excluidas) {
+    const source = s.clientes.find(v => v.id === c.ispClienteRowId)!
+    assert.ok(source, 'exclusión identifica una cuenta del snapshot')
+    assert.deepEqual({ ispClienteRowId: c.ispClienteRowId, codigoIsp: c.codigoIsp, nombreIsp: c.nombreIsp },
+      { ispClienteRowId: source.id, codigoIsp: source.codigo, nombreIsp: source.nombre })
+    assert.ok(p.acciones.filter(a => a.ispClienteRowId === c.ispClienteRowId).every(a => a.accion === 'CONSERVAR'), 'excluida nunca crea ni enlaza')
+    const propuestas = s.propuestas.filter(v => v.ispClienteRowId === c.ispClienteRowId && v.estado === 'PENDIENTE')
+    assert.ok(propuestas.length > 0, 'exclusión pertenece a cohorte pendiente')
+    assert.ok(propuestas.every(v => decision(p, v.id)?.accion === 'DESCARTAR' && decision(p, v.id)?.motivo === c.motivo))
+  }
   for (const d of p.decisiones.filter(d => d.accion === 'CONFIRMAR')) {
     const a = p.acciones.find(a => a.propuestaId === d.id)
     assert.ok(a && (a.accion === 'CREAR' || a.accion === 'ENLAZAR'), 'confirmación respaldada por acción explícita')
@@ -70,6 +116,159 @@ test('normalizadores fiscales idénticos al importador; NFKD, SL/SA/SCP/SCOOP, s
   assert.equal(normalizarNombre('Ácme, S.L.'), 'ACME')
   assert.equal(normalizarDocumento('ES B-12345678'), 'B12345678')
   assert.equal(normalizarDocumento(null), null)
+})
+
+test('000000 y CLIENTE GENERAL excluidos por separado: sin ficha ni nuevo enlace exacto, todas pendientes descartadas', () => {
+  for (const [overrides, motivo] of [
+    [{ codigo: '000000' }, 'CODIGO_ISP_COMODIN_000000'],
+    [{ nombre: 'CLIENTE GENERAL' }, 'NOMBRE_FISCAL_COMODIN_CLIENTE_GENERAL'],
+    [{ codigo: '000000', nombre: 'CLIENTE GENERAL' }, 'CODIGO_ISP_COMODIN_000000'],
+  ] as const) {
+    const c = cliente('r1', overrides)
+    const p = plan(snapshot({ clientes: [c], empresas: [destino('e1', { nombre: c.nombre })],
+      web: [destino('11', { nombre: c.nombre, ispClienteId: c.ispClienteId })], propuestas: [
+        propuesta(), propuesta('crear', 'CREAR_EMPRESA', 'NUEVO'), propuesta('web', 'CLIENTE_WEB', '11'),
+      ] }))
+    assert.deepEqual(p.excluidas, [{ ispClienteRowId: c.id, codigoIsp: c.codigo, nombreIsp: c.nombre, motivo }])
+    assert.deepEqual(p.acciones, [])
+    assert.equal(p.resumen.cuentasIsp, 1)
+    assert.equal(p.resumen.cuentasExcluidas, 1)
+    assert.equal(p.resumen.propuestasDescartar, 3)
+    assert.equal(p.resumen.propuestasConfirmar, 0)
+  }
+})
+
+test('DEMO DEMO y lista cerrada demo/prueba: no CREAR explícito ni implícito, tampoco titular autónomo', () => {
+  for (const nombre of ['DEMO DEMO', 'PRUEBA PRUEBA', 'TEST TEST', 'CLIENTE DEMO', 'CLIENTE PRUEBA', 'CLIENTE DE PRUEBA',
+    'CLIENTE TEST', 'CUENTA DEMO', 'CUENTA PRUEBA', 'CUENTA DE PRUEBA', 'CUENTA TEST', '  demo   demo  ', ' cliente general ']) {
+    for (const segmento of ['PARTICULAR', 'EMPRESA']) {
+      const c = particular('r1', { nombre, segmentoCrm: segmento })
+      const p = plan(snapshot({ clientes: [c], contactos: [contacto('ct1', { nombre, segmentoCrm: segmento })],
+        web: [destino('11', { nombre, segmentoCrm: segmento, ispClienteId: c.ispClienteId })], propuestas: [
+          propuesta('ct', 'CRM_CONTACTO', 'ct1'), propuesta('web', 'CLIENTE_WEB', '11'),
+          propuesta('crear-ct', 'CREAR_CONTACTO', 'NUEVO'), propuesta('crear-e', 'CREAR_EMPRESA', 'NUEVO'),
+        ] }))
+      assert.equal(p.resumen.cuentasExcluidas, 1)
+      assert.equal(p.resumen.fichasCrear, 0)
+      assert.equal(p.resumen.enlaces, 0)
+      assert.equal(p.resumen.titularesAutonomosCrear, 0)
+      assert.equal(p.resumen.propuestasDescartar, 4)
+    }
+  }
+  const implicita = plan(snapshot({ clientes: [particular('r1', { nombre: 'DEMO DEMO' })],
+    propuestas: [propuesta('web', 'CLIENTE_WEB', '11')] }))
+  assert.deepEqual(implicita.acciones, [], 'sólo WEB no origina ficha implícita en una excluida')
+})
+
+test('nombres reales parecidos, sufijos fiscales y alias comerciales demo/test no son exclusiones', () => {
+  for (const nombre of ['Demófilo Testa', 'Testa Servicios, S.L.', 'Demo Soluciones, S.L.', 'Juan Demo Test',
+    'CLIENTE GENERAL SERVICIOS SL', 'DEMO DEMO SL', 'TEST TEST SA', 'PRUEBA PRUEBA SL', 'CLIENTE DEMO SL',
+    'DEMO-DEMO', 'PRUEBA, PRUEBA', 'Sociedad Test Tecnología']) {
+    const c = cliente('r1', { nombre, nombreComercial: 'DEMO DEMO', codigo: '0000001' })
+    const p = plan(snapshot({ clientes: [c], empresas: [destino('e1', { nombre })],
+      web: [destino('11', { nombre, ispClienteId: c.ispClienteId })], propuestas: [
+        propuesta(), propuesta('web', 'CLIENTE_WEB', '11'), propuesta('crear', 'CREAR_EMPRESA', 'NUEVO'),
+      ] }))
+    assert.deepEqual(p.excluidas, [])
+    assert.equal(p.resumen.cuentasExcluidas, 0)
+    assert.equal(p.resumen.enlaces, 2, 'identidad exacta se mantiene para nombres no excluidos')
+  }
+  for (const codigo of ['00000', '0000000', ' 000000 ', 'C000000']) {
+    const p = plan(snapshot({ clientes: [cliente('r1', { codigo })], propuestas: [propuesta('crear', 'CREAR_EMPRESA', 'NUEVO')] }))
+    assert.equal(p.resumen.cuentasExcluidas, 0, 'el código comodín también es exacto')
+    assert.equal(p.resumen.crearEmpresas, 1)
+  }
+})
+
+test('exclusión conserva todas las FK previas sin proponer relaciones nuevas ni tocar propuestas resueltas', () => {
+  const c = cliente('r1', { nombre: 'DEMO DEMO', personaFisica: true, crmEmpresaId: 'old-company', crmContactoId: 'old-person', clienteWebId: 99 })
+  const p = plan(snapshot({ clientes: [c], empresaWeb: [{ empresaId: 'otra-company', clienteId: 99 }], propuestas: [
+    propuesta(), propuesta('ct', 'CRM_CONTACTO', 'ct1'), propuesta('web', 'CLIENTE_WEB', '11'),
+    propuesta('crear-e', 'CREAR_EMPRESA', 'NUEVO'), propuesta('crear-ct', 'CREAR_CONTACTO', 'NUEVO'),
+    propuesta('old-confirmado', 'CRM_EMPRESA', 'old-company', 'r1', { estado: 'CONFIRMADO' }),
+    propuesta('old-descartado', 'CLIENTE_WEB', '99', 'r1', { estado: 'DESCARTADO' }),
+  ] }))
+  assert.equal(p.resumen.conservarEnlaces, 3)
+  assert.equal(p.resumen.fichasCrear, 0)
+  assert.equal(p.resumen.enlaces, 0)
+  assert.equal(p.resumen.propuestasDescartar, 5)
+  assert.deepEqual(p.acciones.map(a => [a.categoria, a.destinoId, a.propuestaId, a.motivos]), [
+    ['CONTACTO', 'old-person', null, ['ENLACE_PREVIO_INALTERADO']],
+    ['EMPRESA', 'old-company', null, ['ENLACE_PREVIO_INALTERADO']],
+    ['WEB', '99', null, ['ENLACE_PREVIO_INALTERADO']],
+  ])
+  assert.equal(decision(p, 'old-confirmado'), undefined)
+  assert.equal(decision(p, 'old-descartado'), undefined)
+  const parcial = plan(snapshot({ clientes: [{ ...c, crmContactoId: null, clienteWebId: null }],
+    propuestas: [propuesta('crear-ct', 'CREAR_CONTACTO', 'NUEVO'), propuesta('web', 'CLIENTE_WEB', '11')] }))
+  assert.equal(parcial.acciones.length, 1)
+  assert.equal(accion(parcial, 'EMPRESA')?.accion, 'CONSERVAR')
+})
+
+test('cuenta demo con sólo propuestas resueltas fuera de cohorte: no acciones, decisiones ni exclusiones', () => {
+  const p = plan(snapshot({ clientes: [cliente('r1', { nombre: 'DEMO DEMO', crmEmpresaId: 'historica' })],
+    propuestas: [propuesta('old', 'CRM_EMPRESA', 'historica', 'r1', { estado: 'CONFIRMADO' })] }))
+  assert.deepEqual(p.acciones, [])
+  assert.deepEqual(p.decisiones, [])
+  assert.deepEqual(p.excluidas, [])
+  assert.equal(p.resumen.cuentasExcluidas, 0)
+})
+
+test('excluidas siguen en índices de unicidad y ocupación; no liberan destinos históricos', () => {
+  const c = cliente('demo', { nombre: 'DEMO DEMO', crmEmpresaId: 'e1' })
+  const p = plan(snapshot({ clientes: [cliente(), c], empresas: [destino()], propuestas: [
+    propuesta(), propuesta('demo-crear', 'CREAR_EMPRESA', 'NUEVO', c.id),
+  ] }))
+  assert.equal(p.resumen.cuentasExcluidas, 1)
+  assert.equal(accion(p, 'EMPRESA')?.accion, 'CREAR')
+  assert.equal(decision(p, 'p1')?.motivo, 'DESTINO_OCUPADO_OTRA_SOURCE')
+  const noUnico = plan(snapshot({ clientes: [cliente(), { ...c, crmEmpresaId: null }], empresas: [destino()], propuestas: [propuesta()] }))
+  assert.equal(decision(noUnico, 'p1')?.motivo, 'DOCUMENTO_NO_UNICO')
+  assert.equal(noUnico.resumen.cuentasExcluidas, 0, 'demo fuera de cohorte permanece en índice pero no cuenta como excluida del plan')
+})
+
+test('86 bajas sintéticas no son exclusión: copia histórica sin enlaces nuevos; demo baja sí se excluye por nombre', () => {
+  const clientes = Array.from({ length: 86 }, (_, i) => cliente(`baja${i}`, { fechaFin: '2020-01-01' }))
+  const empresas = clientes.map((c, i) => destino(`e${i}`, { nombre: c.nombre }))
+  const propuestas = clientes.flatMap((c, i) => [
+    propuesta(`p${i}`, 'CRM_EMPRESA', `e${i}`, c.id), propuesta(`crear${i}`, 'CREAR_EMPRESA', 'NUEVO', c.id),
+  ])
+  const p = plan(snapshot({ clientes, empresas, propuestas }))
+  assert.equal(p.resumen.cuentasIsp, 86)
+  assert.equal(p.resumen.cuentasExcluidas, 0)
+  assert.equal(p.resumen.crearEmpresas, 86)
+  assert.equal(p.resumen.enlaces, 0)
+  assert.ok(p.acciones.every(a => a.motivos.includes('COPIA_HISTORICA_ISP')))
+  const demoBaja = plan(snapshot({ clientes: [cliente('r1', { nombre: 'DEMO DEMO', fechaFin: '2020-01-01' })],
+    propuestas: [propuesta('crear', 'CREAR_EMPRESA', 'NUEVO')] }))
+  assert.equal(demoBaja.resumen.cuentasExcluidas, 1)
+  assert.equal(demoBaja.resumen.fichasCrear, 0)
+  assert.equal(demoBaja.excluidas[0].motivo, 'NOMBRE_FISCAL_DEMO_PRUEBA_EXACTO')
+  assert.ok(!demoBaja.avisos.some(a => a.startsWith('BAJA_ISP:')), 'no anuncia copia histórica que no realizará')
+})
+
+test('exclusiones ordenadas y firmadas; política cambia huella aunque no cambien acciones del snapshot', () => {
+  const s = snapshot({ clientes: [cliente('z', { nombre: 'DEMO DEMO' }), cliente('a', { codigo: '000000' })], propuestas: [
+    propuesta('z-crear', 'CREAR_EMPRESA', 'NUEVO', 'z'), propuesta('a-crear', 'CREAR_EMPRESA', 'NUEVO', 'a'),
+  ] })
+  const p = plan(s)
+  assert.deepEqual(p.excluidas.map(c => c.ispClienteRowId), ['a', 'z'])
+  assert.deepEqual(p, plan({ ...s, clientes: [...s.clientes].reverse(), propuestas: [...s.propuestas].reverse() }))
+  const source = readFileSync('lib/area1-isp-manda-core.ts', 'utf8')
+  function conFuente(text: string, v: IspMandaSnapshot): IspMandaPlan {
+    const m: { exports: Record<string, (v: IspMandaSnapshot) => IspMandaPlan> } = { exports: {} }
+    vm.runInNewContext(ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+      module: m, exports: m.exports, require: (name: string) => { assert.equal(name, 'node:crypto'); return { createHash } },
+    })
+    return m.exports.planificarReglaIspManda(v)
+  }
+  const normal = snapshot({ propuestas: [propuesta('crear', 'CREAR_EMPRESA', 'NUEVO')] })
+  const base = plan(normal)
+  const politicaDistinta = conFuente(source.replace("'CUENTA TEST',", "'CUENTA TEST', 'DEMO PARA QA',"), normal)
+  assert.notEqual(politicaDistinta.hash, base.hash, 'firma incluso política sin exclusiones presentes')
+  assert.equal(JSON.stringify(politicaDistinta.acciones), JSON.stringify(base.acciones))
+  const sinExclusionesEnHuella = conFuente(source.replace('politicaExclusiones: POLITICA_EXCLUSIONES, excluidas,', 'politicaExclusiones: POLITICA_EXCLUSIONES,'), s)
+  assert.notEqual(sinExclusionesEnHuella.hash, p.hash, 'lista explícita también está en la huella')
 })
 
 test('36 casos sintéticos estilo ID ISP + fiscal: código distinto no impide enlace WEB; crea ficha sin CREAR propuesta', () => {
@@ -316,6 +515,8 @@ test('baja, baneado y ausente: aviso y creación histórica, nunca se omite cuen
       propuesta(), propuesta('web', 'CLIENTE_WEB', '11'), propuesta('crear', 'CREAR_EMPRESA', 'NUEVO'),
     ] }))
     assert.equal(p.resumen.cuentasIsp, 1)
+    assert.equal(p.resumen.cuentasExcluidas, 0)
+    assert.deepEqual(p.excluidas, [])
     assert.equal(p.resumen.crearEmpresas, 1)
     assert.equal(p.resumen.enlaces, 0)
     assert.ok(p.avisos.length > 0)
@@ -423,6 +624,195 @@ test('puro aislado: sólo permite dependencia crypto; bloquea Prisma, I/O, prove
   })
   const s = snapshot({ propuestas: [propuesta('crear', 'CREAR_EMPRESA', 'NUEVO')] })
   assert.equal(JSON.stringify(m.exports.planificarReglaIspManda(s)), JSON.stringify(plan(s)))
+})
+
+test('autónomo activo y baja con ambos CONSERVAR sin par: cero relaciones, decisiones pendientes independientes', () => {
+  for (const fechaFin of [null, '2020-01-01']) {
+    const s = snapshot({ clientes: [cliente('r1', { personaFisica: true, fechaFin,
+      crmEmpresaId: 'empresa-historica', crmContactoId: 'contacto-historico', clienteWebId: 99 })], propuestas: [
+      propuesta('e', 'CREAR_EMPRESA', 'NUEVO'), propuesta('ct', 'CREAR_CONTACTO', 'NUEVO'), propuesta('w', 'CLIENTE_WEB', '11'),
+    ] })
+    const p = plan(s)
+    assert.equal(p.resumen.conservarEnlaces, 3)
+    assert.equal(p.resumen.fichasCrear, 0)
+    assert.equal(p.resumen.titularesAutonomosCrear, 0)
+    assert.deepEqual(p.relaciones, [])
+    assert.equal(p.resumen.propuestasDescartar, 3, 'DESCARTAR es operación explícita separada de CONSERVAR')
+  }
+})
+
+test('titular: un extremo CONSERVAR y otro CREAR o ENLAZAR nunca genera relación', () => {
+  for (const fechaFin of [null, '2020-01-01']) {
+    for (const previos of [{ crmEmpresaId: 'empresa-historica' }, { crmContactoId: 'contacto-historico' }]) {
+      const p = plan(snapshot({ clientes: [cliente('r1', { personaFisica: true, fechaFin, ...previos })], propuestas: [
+        propuesta('e', 'CREAR_EMPRESA', 'NUEVO'), propuesta('ct', 'CREAR_CONTACTO', 'NUEVO'),
+      ] }))
+      assert.equal(p.resumen.fichasCrear, 1)
+      assert.equal(p.resumen.titularesAutonomosCrear, 'crmEmpresaId' in previos ? 1 : 0, 'contador previo sigue contando contactos creados')
+      assert.deepEqual(p.relaciones, [])
+    }
+  }
+  const enlazada = plan(snapshot({ clientes: [cliente('r1', { personaFisica: true, crmContactoId: 'contacto-historico' })],
+    empresas: [destino()], propuestas: [propuesta()] }))
+  assert.equal(accion(enlazada, 'EMPRESA')?.accion, 'ENLAZAR')
+  assert.deepEqual(enlazada.relaciones, [])
+})
+
+test('empresa/WEB: un extremo CONSERVAR impide crear relación, aunque el otro enlace sea seguro o CREAR', () => {
+  const empresaConservada = plan(snapshot({ clientes: [cliente('r1', { crmEmpresaId: 'empresa-historica' })],
+    web: [destino('11', { ispClienteId: 'isp-r1' })], propuestas: [propuesta('w', 'CLIENTE_WEB', '11')] }))
+  assert.equal(accion(empresaConservada, 'WEB')?.accion, 'ENLAZAR')
+  assert.deepEqual(empresaConservada.relaciones, [])
+  for (const empresas of [[], [destino()]]) {
+    const webConservada = plan(snapshot({ clientes: [cliente('r1', { clienteWebId: 11 })], empresas,
+      propuestas: [propuesta(), propuesta('e', 'CREAR_EMPRESA', 'NUEVO')] }))
+    assert.equal(accion(webConservada, 'WEB')?.accion, 'CONSERVAR')
+    assert.ok(['CREAR', 'ENLAZAR'].includes(accion(webConservada, 'EMPRESA')!.accion))
+    assert.deepEqual(webConservada.relaciones, [])
+  }
+})
+
+test('titular nuevo figura explícito con ambas refs CREAR o empresa ENLAZAR y contacto CREAR', () => {
+  for (const empresas of [[], [destino()]]) {
+    const p = plan(snapshot({ clientes: [cliente('r1', { personaFisica: true })], empresas,
+      propuestas: [propuesta(), propuesta('ct', 'CREAR_CONTACTO', 'NUEVO')] }))
+    assert.equal(p.version, 'isp-manda-v1')
+    assert.equal(p.resumen.titularesAutonomosCrear, 1)
+    assert.equal(p.resumen.relacionesTitularCrear, 1)
+    assert.equal(p.resumen.relacionesEmpresaWebCrear, 0)
+    assert.deepEqual(p.relaciones, [{ key: 'r1:RELACION:TITULAR', ispClienteRowId: 'r1', codigoIsp: 'C-r1',
+      nombreIsp: cliente().nombre, tipo: 'TITULAR', accion: 'CREAR', empresaAccionKey: 'r1:EMPRESA', destinoAccionKey: 'r1:CONTACTO',
+      motivos: ['TITULAR_AUTONOMO_EXPLICITO', 'AMBOS_EXTREMOS_NO_CONSERVAR'] }])
+    assert.equal(accion(p, 'CONTACTO')?.destinoId, null, 'ref permite ID futuro sin inventarlo')
+  }
+})
+
+test('autónomo baja, baneado o ausente conserva copia histórica con titular sólo si ambos extremos CREAR', () => {
+  for (const o of [{ fechaFin: '2020-01-01' }, { baneado: true }, { presenteEnUltimoFichero: false }]) {
+    const p = plan(snapshot({ clientes: [cliente('r1', { personaFisica: true, ...o })], empresas: [destino()],
+      propuestas: [propuesta(), propuesta('ct', 'CREAR_CONTACTO', 'NUEVO')] }))
+    assert.equal(accion(p, 'EMPRESA')?.accion, 'CREAR')
+    assert.equal(accion(p, 'CONTACTO')?.accion, 'CREAR')
+    assert.equal(p.relaciones.length, 1)
+    assert.equal(p.relaciones[0].tipo, 'TITULAR')
+    assert.ok(p.relaciones[0].motivos.includes('COPIA_HISTORICA_ISP_AMBOS_EXTREMOS_CREAR'))
+  }
+})
+
+test('sociedad y particular no generan titular aunque tengan acciones explícitas', () => {
+  for (const c of [cliente(), particular()]) {
+    const p = plan(snapshot({ clientes: [c], propuestas: [propuesta('e', 'CREAR_EMPRESA', 'NUEVO'), propuesta('ct', 'CREAR_CONTACTO', 'NUEVO')] }))
+    assert.equal(p.resumen.relacionesTitularCrear, 0)
+    assert.deepEqual(p.relaciones, [])
+  }
+})
+
+test('empresa/WEB explícita con empresa CREAR o ENLAZAR, WEB ENLAZAR y sin owner previo', () => {
+  for (const empresas of [[], [destino()]]) {
+    const p = plan(snapshot({ empresas, web: [destino('11', { ispClienteId: 'isp-r1' })], propuestas: [
+      propuesta(), propuesta('w', 'CLIENTE_WEB', '11'), propuesta('e', 'CREAR_EMPRESA', 'NUEVO'),
+    ] }))
+    assert.equal(p.resumen.relacionesEmpresaWebCrear, 1)
+    assert.equal(p.relaciones[0].tipo, 'EMPRESA_WEB')
+    assert.equal(p.relaciones[0].empresaAccionKey, 'r1:EMPRESA')
+    assert.equal(p.relaciones[0].destinoAccionKey, 'r1:WEB')
+  }
+})
+
+test('pares existentes y owner WEB histórico nunca se planifican ni modifican aunque payload difiera', () => {
+  for (const empresaId of ['e1', 'empresa-historica']) {
+    const s = snapshot({ empresas: [destino()], web: [destino('11', { ispClienteId: 'isp-r1' })],
+      empresaWeb: [{ empresaId, clienteId: 11 }], propuestas: [propuesta(), propuesta('w', 'CLIENTE_WEB', '11')] })
+    const p = plan(s)
+    assert.equal(accion(p, 'EMPRESA')?.accion, 'ENLAZAR')
+    assert.equal(accion(p, 'WEB')?.accion, 'ENLAZAR')
+    assert.deepEqual(p.relaciones, [])
+  }
+  const s = snapshot({ clientes: [cliente('r1', { personaFisica: true, crmEmpresaId: 'e1', crmContactoId: 'ct1' })],
+    empresaContacto: [relacionContacto({ principal: false, papel: 'ASESOR', origen: 'MANUAL', activo: false, etiquetas: { historial: true } })],
+    propuestas: [propuesta('ct', 'CREAR_CONTACTO', 'NUEVO')] })
+  assert.deepEqual(plan(s).relaciones, [], 'par existente no se convierte en TITULAR/principal ni se reactiva')
+})
+
+test('hash caduca al cambiar, quitar o añadir par y cualquier payload histórico empresaContacto', () => {
+  const s = snapshot({ empresaContacto: [relacionContacto({ etiquetas: { nota: 'histórica' } })], propuestas: [propuesta('e', 'CREAR_EMPRESA', 'NUEVO')] })
+  const base = plan(s)
+  const modificaciones: Array<(v: IspMandaSnapshot) => void> = [
+    v => { v.empresaContacto[0].empresaId = 'otra-empresa' }, v => { v.empresaContacto[0].contactoId = 'otro-contacto' },
+    v => { v.empresaContacto[0].principal = true }, v => { v.empresaContacto[0].papel = 'TITULAR' },
+    v => { v.empresaContacto[0].papel = null }, v => { v.empresaContacto[0].origen = 'ISP' },
+    v => { v.empresaContacto[0].activo = false }, v => { v.empresaContacto[0].etiquetas = { nota: 'nueva' } },
+    v => { v.empresaContacto[0].etiquetas = null }, v => { v.empresaContacto[0].createdAt = '2026-01-01' },
+    v => { v.empresaContacto[0].updatedAt = '2026-12-01' }, v => { v.empresaContacto = [] },
+    v => { v.empresaContacto.push(relacionContacto({ contactoId: 'ct2' })) },
+  ]
+  for (const modificar of modificaciones) {
+    const copy = structuredClone(s); modificar(copy)
+    const cambiado = plan(copy)
+    assert.notEqual(cambiado.hash, base.hash)
+    assert.deepEqual(cambiado.acciones, base.acciones, 'caduca aun sin cambiar las acciones')
+    assert.deepEqual(cambiado.relaciones, base.relaciones)
+  }
+})
+
+test('relaciones y política de toda elegibilidad son campos explícitos firmados', () => {
+  const source = readFileSync('lib/area1-isp-manda-core.ts', 'utf8')
+  const s = snapshot({ clientes: [cliente('r1', { personaFisica: true })], propuestas: [propuesta('e', 'CREAR_EMPRESA', 'NUEVO')] })
+  const base = plan(s)
+  assert.equal(base.relaciones.length, 1)
+  function conFuente(text: string, value: IspMandaSnapshot): IspMandaPlan {
+    const m: { exports: Record<string, (v: IspMandaSnapshot) => IspMandaPlan> } = { exports: {} }
+    vm.runInNewContext(ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, {
+      module: m, exports: m.exports, require: (name: string) => { assert.equal(name, 'node:crypto'); return { createHash } },
+    })
+    return m.exports.planificarReglaIspManda(value)
+  }
+  const firmaSinRelaciones = source.replace('politicaRelaciones: POLITICA_RELACIONES, relaciones,', 'politicaRelaciones: POLITICA_RELACIONES,')
+  assert.notEqual(firmaSinRelaciones, source, 'el test encuentra el campo de hash explícito')
+  const sinLista = conFuente(firmaSinRelaciones, s)
+  assert.equal(JSON.stringify(sinLista.relaciones), JSON.stringify(base.relaciones))
+  assert.notEqual(sinLista.hash, base.hash, 'lista explícita en hash, no sólo resumen/snapshot')
+  const sinPolitica = conFuente(source.replace('politicaRelaciones: POLITICA_RELACIONES, relaciones,', 'relaciones,'), s)
+  assert.notEqual(sinPolitica.hash, base.hash)
+  const vacio = snapshot()
+  const politicaDistinta = source.replace('WEB_ENLAZAR_SIN_NINGUN_OWNER_PREVIO', 'WEB_POLITICA_DISTINTA_PARA_QA')
+  assert.notEqual(conFuente(politicaDistinta, vacio).hash, plan(vacio).hash, 'política firmada incluso sin candidatas')
+})
+
+test('snapshot empresaContacto obligatorio y completo: ausente, no array y payload incompleto fallan cerrado', () => {
+  for (const value of [undefined, null, {}]) cerrado({ ...snapshot(), empresaContacto: value } as unknown as IspMandaSnapshot, 'SNAPSHOT_INVALIDO')
+  for (const campo of ['principal', 'papel', 'origen', 'activo', 'etiquetas', 'createdAt', 'updatedAt'] as const) {
+    const s = snapshot({ empresaContacto: [relacionContacto()] })
+    delete (s.empresaContacto[0] as unknown as Record<string, unknown>)[campo]
+    cerrado(s, 'SNAPSHOT_INVALIDO')
+  }
+  for (const o of [{ principal: 'true' }, { activo: null }, { papel: 12 }, { origen: null }, { createdAt: 'inválida' }, { updatedAt: 'inválida' }]) {
+    cerrado(snapshot({ empresaContacto: [relacionContacto(o as never)] }), 'SNAPSHOT_INVALIDO')
+  }
+})
+
+test('empresaContacto valida ambos IDs y rechaza pares duplicados incluso con metadata distinta', () => {
+  for (const campo of ['empresaId', 'contactoId'] as const) {
+    for (const value of ['', ' ', ' id ', null, 7]) {
+      cerrado(snapshot({ empresaContacto: [relacionContacto({ [campo]: value } as never)] }), 'ID_INVALIDO')
+    }
+  }
+  cerrado(snapshot({ empresaContacto: [relacionContacto(), relacionContacto({ principal: true, papel: 'TITULAR' })] }), 'ID_DUPLICADO')
+})
+
+test('orden compuesto de todas las tablas y claves JSON de metadata no cambia plan ni hash', () => {
+  const s = snapshot({ clientes: [cliente(), cliente('r2', { cif: 'B87654321', docNormalizado: 'B87654321' })],
+    empresas: [destino(), destino('e2')], contactos: [contacto(), contacto('ct2')], web: [destino('11'), destino('12')],
+    propuestas: [propuesta(), propuesta('e2', 'CREAR_EMPRESA', 'NUEVO', 'r2')],
+    empresaWeb: [{ empresaId: 'old', clienteId: 12 }, { empresaId: 'old', clienteId: 11 }],
+    empresaContacto: [relacionContacto({ empresaId: 'z', contactoId: 'a' }), relacionContacto({ empresaId: 'a', contactoId: 'z' }),
+      relacionContacto({ empresaId: 'a', contactoId: 'a', etiquetas: { z: 1, a: { z: true, a: null } } })],
+  })
+  const inverso = structuredClone(s)
+  for (const k of ['clientes', 'empresas', 'contactos', 'web', 'empresaWeb', 'empresaContacto', 'propuestas'] as const) inverso[k].reverse()
+  const clavesInversas = JSON.parse(JSON.stringify(inverso, (_key, value) => value && typeof value === 'object' && !Array.isArray(value)
+    ? Object.fromEntries(Object.entries(value).reverse()) : value)) as IspMandaSnapshot
+  assert.deepEqual(plan(clavesInversas), plan(s))
 })
 
 console.log(`\n${casos} casos sintéticos OK; 0 BD/red/proveedores, sin datos privados.`)

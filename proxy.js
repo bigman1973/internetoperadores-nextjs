@@ -508,11 +508,11 @@ async function area4RegisteredAdminApiBoundary(request) {
     const surfaceMatch = registry.area4RegisteredSurface(pathname, isApi ? 'api' : 'page');
     if (!surfaceMatch) return privateBoundary({ error: 'Superficie administrativa no registrada' }, 403);
     const isImpersonating = token.impersonation !== undefined && token.impersonation !== null;
-    // Víctor 30/11: ISP manda no tiene excepción Production, aunque el propietario
-    // tenga acceso al CRM o estén abiertos los interruptores de cargas/bloque previo.
+    // Víctor 01/12: sólo ISP manda, con puerta independiente y dueño vivo.
+    // Los interruptores de cargas y bloque previo NO habilitan esta regla.
     if (pathname === '/api/admin/crm/isp/regla-isp-manda') {
       const manda = await import('@/lib/area4/crm-isp-manda');
-      if (!manda.ispMandaStagingEnabled(process.env) || !manda.ispMandaSurface(request)) {
+      if (!manda.ispMandaEnabled(process.env) || !manda.ispMandaSurface(request)) {
         return privateBoundary({ error: 'No disponible.' }, 404);
       }
       if (isImpersonating || !policy.isArea4Owner(principal)) {
@@ -520,6 +520,16 @@ async function area4RegisteredAdminApiBoundary(request) {
       }
       if (!manda.ispMandaOriginAllowed(request)) {
         return privateBoundary({ error: 'La regla requiere HTTPS y esta misma página.', codigo: 'ORIGIN_NOT_ALLOWED' }, 403);
+      }
+    }
+    if (process.env.VERCEL_ENV === 'production' && pathname === '/admin/crm/isp'
+      && process.env.AREA1_ISP_MANDA_PRODUCCION === '1') {
+      const manda = await import('@/lib/area4/crm-isp-manda');
+      if (!manda.ispMandaProductionEnabled(process.env) || !manda.ispMandaPageSurface(request)) {
+        return privateBoundary({ error: 'No disponible.' }, 404);
+      }
+      if (isImpersonating || !policy.isArea4Owner(principal)) {
+        return privateBoundary({ error: 'Solo el propietario real, sin actuación.' }, 403);
       }
     }
     // TANDA 3c: the shared import flag must NOT open manual links or HubSpot reads.
@@ -577,8 +587,11 @@ async function area4RegisteredAdminApiBoundary(request) {
       // HubSpot and Stage keep their existing contract; no owner/legacy bypass.
       const productionImport = process.env.VERCEL_ENV === 'production' && pathname === '/api/admin/crm/isp/importar'
         ? await import('@/lib/area4/crm-isp-production-import') : null;
+      const productionManda = process.env.VERCEL_ENV === 'production' && contract === 'isp-manda-v1'
+        ? await import('@/lib/area4/crm-isp-manda') : null;
       const enabled = productionImport
         ? productionImport.area4IspProductionImportSurface(request) && productionImport.area4IspProductionImportEnabled(process.env)
+        : productionManda ? productionManda.ispMandaSurface(request) && productionManda.ispMandaProductionEnabled(process.env)
         : imports.area4CrmStagingImportEnabled(process.env);
       if (!contract || !enabled) {
         return privateBoundary({ error: 'Esta importación solo está habilitada en el staging aislado.' }, 403);

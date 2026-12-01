@@ -2515,9 +2515,9 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         path: "/api/admin/crm/isp/regla-isp-manda",
         kind: "api",
         actions: ["V", "C"],
-        availability: { stagingOnly: true },
         request: { commandBodyLimit: 16384, stagingImport: "isp-manda-v1", requiredActions: { GET: ["V"], POST: ["V", "C"] } },
-        // Víctor 30/11/2026: SOLO staging. Sin baseline ni apertura de Production.
+        // Víctor 01/12/2026: Production sólo con puerta ISP manda independiente.
+        // Sin baseline, adopción automática ni apertura de cargas/bloque anteriores.
       },
       {
         path: "/admin/crm/isp/vinculos-bloque",

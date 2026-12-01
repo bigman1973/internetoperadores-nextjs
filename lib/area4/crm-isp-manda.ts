@@ -1,14 +1,39 @@
 import { rawRequestPathBeforeNormalization, strictSameOrigin } from '../impersonation-policy'
 import { area4CrmStagingImportEnabled } from './crm-staging-import'
 import { area4RegisteredSurface } from './section-registry'
+import { financeEnvironment } from '../finanzas/finance-environment'
 
 export const ISP_MANDA_API = '/api/admin/crm/isp/regla-isp-manda'
 export const ISP_MANDA_BYTES = 16384
 export const ISP_MANDA_CONFIRMACION = 'CONFIRMAR_ISP_MANDA'
 
-/** Sin variable nueva ni excepción Production: sólo el staging realmente aislado. */
+/** La excepción de staging queda idéntica. */
 export function ispMandaStagingEnabled(env: Record<string, string | undefined> = process.env): boolean {
   return area4CrmStagingImportEnabled(env)
+}
+/** Víctor 01/12: puerta independiente, literal 1. No crea ni modifica la variable.
+ * No abre el importador, HubSpot, vínculos manuales ni el bloque anterior.
+ */
+export function ispMandaProductionEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  if (env.VERCEL_ENV !== 'production' || env.AREA1_ISP_MANDA_PRODUCCION !== '1'
+    || env.FINANCE_STAGING_SANDBOX === '1' || env.FINANCE_DEPLOYMENT_READ_ONLY === '1'
+    || env.IO_PRODUCTION_READ_ONLY === '1') return false
+  try {
+    return financeEnvironment({ vercelEnvironment: env.VERCEL_ENV, databaseUrl: env.DATABASE_URL,
+      productionEnabled: '1', automaticLinksDisabled: '1' }) === 'production'
+  } catch { return false }
+}
+export function ispMandaEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return ispMandaStagingEnabled(env) || ispMandaProductionEnabled(env)
+}
+/** Entrada directa al mismo panel, sin ofrecer la carga cuando su puerta está cerrada. */
+export function ispMandaPageSurface(request: Request): boolean {
+  try {
+    const url = new URL(request.url)
+    return rawRequestPathBeforeNormalization(request.url) === '/admin/crm/isp'
+      && url.pathname === '/admin/crm/isp' && url.protocol === 'https:' && !url.search && !url.hash
+      && !request.headers.has('next-action') && ['GET', 'HEAD'].includes(request.method)
+  } catch { return false }
 }
 export function ispMandaSurface(request: Request): boolean {
   try {

@@ -1,9 +1,9 @@
-/** ISP manda: sólo copia local aislada. Sin singleton, proveedores ni refrescos ISP. */
+/** ISP manda: copia local autorizada. Sin proveedores ni refrescos ISP. */
 import { createHash } from 'node:crypto'
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { normalizarDocumento, planificarReglaIspManda } from './area1-isp-manda-core'
 import type { IspMandaAccion, IspMandaCliente, IspMandaPlan, IspMandaSnapshot } from './area1-isp-manda-types'
-import { area4CrmStagingImportEnabled } from './area4/crm-staging-import'
+import { ispMandaEnabled } from './area4/crm-isp-manda'
 import { isArea4Owner } from './area4/policy'
 import type { Area4Authorization } from './area4/live-admin'
 import { appendArea4Audit } from './area4/audit'
@@ -67,6 +67,10 @@ export async function cargarSnapshotIspManda(db: Db): Promise<IspMandaSnapshot> 
   // Este modelo no tiene id: su clave primaria compuesta es el orden estable equivalente.
   const empresaWeb = await paginar(skip => db.crmEmpresaCliente.findMany({ select: { empresaId: true, clienteId: true },
     take: ISP_MANDA_TAKE, skip, orderBy: [{ empresaId: 'asc' }, { clienteId: 'asc' }] }))
+  const empresaContacto = await paginar(skip => db.crmEmpresaContacto.findMany({ select: {
+    empresaId: true, contactoId: true, principal: true, papel: true, origen: true,
+    activo: true, etiquetas: true, createdAt: true, updatedAt: true,
+  }, take: ISP_MANDA_TAKE, skip, orderBy: [{ empresaId: 'asc' }, { contactoId: 'asc' }] }))
   return {
     fechaReferencia,
     clientes: clientes.map(c => ({ ...c, fechaFin: iso(c.fechaFin), updatedAt: c.updatedAt.toISOString(), bajaMarketingAt: iso(c.bajaMarketingAt) })),
@@ -80,14 +84,15 @@ export async function cargarSnapshotIspManda(db: Db): Promise<IspMandaSnapshot> 
       segmentoCrm: w.segmentoCrm, activo: w.activo === true, ispClienteId: w.ispGestionId,
       codigo: w.codigo, updatedAt: w.updatedAt.toISOString() })),
     propuestas: propuestas.map(p => ({ ...p, updatedAt: p.updatedAt.toISOString() })), empresaWeb,
+    empresaContacto: empresaContacto.map(r => ({ ...r, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString() })),
   }
 }
 
-function exigirStaging() {
-  if (typeof window !== 'undefined' || !area4CrmStagingImportEnabled()) throw new ErrorReglaIspManda('STAGING_AISLADO_REQUERIDO', 403)
+function exigirEntorno() {
+  if (typeof window !== 'undefined' || !ispMandaEnabled()) throw new ErrorReglaIspManda('ENTORNO_ISP_MANDA_REQUERIDO', 403)
 }
 async function autorizar(db: Db, injection?: IspMandaAuthorization, input?: { actorId: number; actor: string }) {
-  exigirStaging()
+  exigirEntorno()
   if (injection && process.env.NODE_ENV !== 'test') throw new ErrorReglaIspManda('INYECCION_NO_PERMITIDA', 403)
   const authorization = injection ?? (await import('./area4/live-admin')).requireArea4Owner
   const resolved = await authorization(db as PrismaClient)
@@ -102,7 +107,7 @@ async function autorizar(db: Db, injection?: IspMandaAuthorization, input?: { ac
     || typeof session.user.email !== 'string' || !session.user.email || input.actor !== session.user.email)) {
     throw new ErrorReglaIspManda('ACTOR_DISTINTO', 403)
   }
-  exigirStaging()
+  exigirEntorno()
   return resolved
 }
 
@@ -125,6 +130,12 @@ const ceros = (): IspMandaConteos => ({ empresasCreadas: 0, contactosCreados: 0,
   enlacesEmpresa: 0, enlacesContacto: 0, enlacesWeb: 0, enlacesEmpresaWeb: 0, titularesAutonomosCreados: 0,
   propuestasConfirmadas: 0, propuestasDescartadas: 0 })
 const fieldByCategory = { EMPRESA: 'crmEmpresaId', CONTACTO: 'crmContactoId', WEB: 'clienteWebId' } as const
+/** Sólo hashes de postimágenes en el recibo: no copiar payload de nombres/NIF/emails. */
+function huellaPostimagen(value: unknown): string {
+  const canonical = (v: any): any => v instanceof Date ? v.toISOString() : Array.isArray(v) ? v.map(canonical)
+    : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, canonical(v[k])])) : v
+  return createHash('sha256').update(JSON.stringify(canonical(value))).digest('hex')
+}
 
 /** Una sola SERIALIZABLE: fence → owner vivo → EXITO previo → snapshot/huella → negocio → recibo.
  * La sesión no procede del input y el principal se relee dentro de la TX. No hay reintento automático.
@@ -148,6 +159,22 @@ export async function confirmarReglaIspManda(db: PrismaClient, input: { actorId:
       const plan = planificarReglaIspManda(snapshot)
       if (plan.hash !== input.hashEsperado) throw new ErrorReglaIspManda('HASH_DISTINTO')
       const counts = ceros(), ahora = new Date()
+      const lote = plan.hash
+      const manifest = { version: 1, lote,
+        fichas: [] as Array<{ modelo: string; id: string; huellaPost: string }>,
+        enlaces: [] as Array<{ ispClienteRowId: string; campo: string; antes: null; despues: string | number }>,
+        relaciones: [] as Array<{ modelo: string; empresaId: string; clienteId?: number; contactoId?: string; huellaPost: string }>,
+        fuentesPost: [] as Array<{ id: string; huellaPost: string }>,
+        propuestas: [] as Array<{ id: string; antes: { estado: string; destinoId: string; revisadoPor: string | null; revisadoAt: string | null }; huellaPost: string }>,
+      }
+      // Sólo se conserva la preimagen de los campos que esta regla modifica.
+      const proposalIds = plan.decisiones.map(d => d.id)
+      const originales = new Map((await paginar(skip => tx.ispVinculoArea1.findMany({
+        where: { id: { in: proposalIds } }, orderBy: { id: 'asc' }, take: ISP_MANDA_TAKE, skip,
+        select: { id: true, estado: true, destinoId: true, revisadoPor: true, revisadoAt: true },
+      }))).map(p => [p.id, { estado: p.estado, destinoId: p.destinoId, revisadoPor: p.revisadoPor ?? null,
+        revisadoAt: p.revisadoAt ? p.revisadoAt.toISOString() : null }]))
+      if (originales.size !== proposalIds.length) throw new ErrorReglaIspManda('PROPUESTA_CONFLICTIVA')
       const sources = new Map(snapshot.clientes.map(c => [c.id, { ...c } as Source]))
       const created = new Map<string, string>()
       const perSource = new Map<string, IspMandaAccion>()
@@ -157,6 +184,42 @@ export async function confirmarReglaIspManda(db: PrismaClient, input: { actorId:
         if (prev && (prev.key !== a.key || prev.accion !== a.accion || prev.destinoId !== a.destinoId)) throw new ErrorReglaIspManda('PLAN_CONFLICTIVO')
         if (!prev) perSource.set(key, a)
       }
+      // Validar todas las referencias antes de crear fichas o relaciones. Nunca inferir
+      // elegibilidad a partir de las FK finales ni de una lectura posterior a la huella.
+      const excludedSources = new Set(plan.excluidas.map(e => e.ispClienteRowId))
+      const relationKeys = new Set<string>()
+      const plannedWeb = new Set<string>()
+      const relaciones = plan.relaciones.map(r => {
+        const c = sources.get(r.ispClienteRowId)
+        const empresa = perSource.get(`${r.ispClienteRowId}:EMPRESA`)
+        const destino = perSource.get(`${r.ispClienteRowId}:${r.tipo === 'TITULAR' ? 'CONTACTO' : 'WEB'}`)
+        if (!c || excludedSources.has(c.id) || r.accion !== 'CREAR' || (r.tipo !== 'TITULAR' && r.tipo !== 'EMPRESA_WEB')
+          || r.key !== `${c.id}:RELACION:${r.tipo}` || relationKeys.has(r.key)
+          || r.codigoIsp !== c.codigo || r.nombreIsp !== c.nombre
+          || !empresa || empresa.key !== r.empresaAccionKey || empresa.categoria !== 'EMPRESA'
+          || empresa.ispClienteRowId !== c.id || (empresa.accion !== 'CREAR' && empresa.accion !== 'ENLAZAR')
+          || !destino || destino.key !== r.destinoAccionKey || destino.ispClienteRowId !== c.id) {
+          throw new ErrorReglaIspManda('RELACION_PLAN_INVALIDA')
+        }
+        if (r.tipo === 'TITULAR') {
+          const fueraServicio = c.baneado || !c.presenteEnUltimoFichero
+            || Boolean(c.fechaFin && Date.parse(c.fechaFin) <= Date.parse(snapshot.fechaReferencia))
+          if (c.segmentoCrm !== 'EMPRESA' || !c.personaFisica || destino.categoria !== 'CONTACTO' || destino.accion !== 'CREAR'
+            || (fueraServicio && empresa.accion !== 'CREAR')
+            || snapshot.empresaContacto.some(l => l.empresaId === empresa.destinoId && l.contactoId === destino.destinoId)) {
+            throw new ErrorReglaIspManda('RELACION_PLAN_INVALIDA')
+          }
+        } else {
+          if (destino.categoria !== 'WEB' || destino.accion !== 'ENLAZAR' || !destino.destinoId
+            || plannedWeb.has(destino.destinoId)
+            || snapshot.empresaWeb.some(l => l.clienteId === Number(destino.destinoId))) {
+            throw new ErrorReglaIspManda('RELACION_PLAN_INVALIDA')
+          }
+          plannedWeb.add(destino.destinoId)
+        }
+        relationKeys.add(r.key)
+        return { relacion: r, empresa, destino }
+      })
       // WEB primero: un contacto nuevo puede contener la relación WEB desde su propia creación.
       const order = { WEB: 0, EMPRESA: 1, CONTACTO: 2 }
       const actions = [...perSource.values()].sort((a, b) => order[a.categoria] - order[b.categoria] || a.key.localeCompare(b.key) || a.ispClienteRowId.localeCompare(b.ispClienteRowId))
@@ -178,9 +241,10 @@ export async function confirmarReglaIspManda(db: PrismaClient, input: { actorId:
               telefono: c.telefono || c.movil || null, email: c.email || null,
               direccion: [c.domicilio, c.numero, c.piso, c.puerta].filter(Boolean).join(' ') || null,
               codigoPostal: c.codigoPostal || null, localidad: c.municipio || null, provincia: c.provincia || null,
-              pais: c.pais || 'ES', origen: 'ISP', actualizadoPor: ORIGEN_REGLA_ISP_MANDA,
-            }, select: { id: true } })
+              pais: c.pais || 'ES', origen: 'ISP', actualizadoPor: `${ORIGEN_REGLA_ISP_MANDA}:lote:${lote}`,
+            } })
             destino = empresa.id; created.set(createKey, destino); counts.empresasCreadas++; counts.fichasCreadas++
+            manifest.fichas.push({ modelo: 'CrmEmpresa', id: destino, huellaPost: huellaPostimagen(empresa) })
           } else if (!destino) {
             const contact = await tx.crmRegistroHubspot.create({ data: {
               objectTypeId: '0-1', hubspotId: `local:isp-manda:${createHash('sha256').update(createKey).digest('hex')}`,
@@ -193,10 +257,11 @@ export async function confirmarReglaIspManda(db: PrismaClient, input: { actorId:
               convertidoAt: perSource.get(`${c.id}:WEB`)?.accion === 'ENLAZAR' ? ahora : null,
               propiedadesLocales: { origen: 'ISP_GESTION', codigoIsp: c.codigo,
                 estadoMarketing: c.estadoMarketing || 'SIN_CONSENTIMIENTO', bajaMarketingMotivo: c.bajaMarketingMotivo ?? null,
-                bajaMarketingAt: c.bajaMarketingAt ?? null },
+                bajaMarketingAt: c.bajaMarketingAt ?? null, ispManda: { lote, version: plan.version, estado: 'APLICADO' } },
               datosActualizadoAt: ahora, datosActualizadoPor: ORIGEN_REGLA_ISP_MANDA,
-            }, select: { id: true } })
+            } })
             destino = contact.id; created.set(createKey, destino); counts.contactosCreados++; counts.fichasCreadas++
+            manifest.fichas.push({ modelo: 'CrmRegistroHubspot', id: destino, huellaPost: huellaPostimagen(contact) })
           }
         }
         if (!destino) throw new ErrorReglaIspManda('DESTINO_NO_EXISTE')
@@ -205,25 +270,31 @@ export async function confirmarReglaIspManda(db: PrismaClient, input: { actorId:
         if (c[field] != null) throw new ErrorReglaIspManda('ENLACE_YA_EXISTENTE')
         const changed = await tx.ispClienteArea1.updateMany({ where: { id: c.id, [field]: null }, data: { [field]: value } })
         if (changed.count !== 1) throw new ErrorReglaIspManda('ENLACE_CONFLICTIVO')
+        manifest.enlaces.push({ ispClienteRowId: c.id, campo: field, antes: null, despues: value })
         if (a.categoria === 'WEB') { c.clienteWebId = Number(value); counts.enlacesWeb++ }
         else if (a.categoria === 'EMPRESA') { c.crmEmpresaId = String(value); counts.enlacesEmpresa++ }
         else { c.crmContactoId = String(value); counts.enlacesContacto++ }
       }
-      const webOwners = new Map(snapshot.empresaWeb.map(e => [e.clienteId, e.empresaId]))
-      for (const id of new Set(actions.map(a => a.ispClienteRowId))) {
-        const c = sources.get(id)!
-        if (perSource.get(`${id}:WEB`)?.accion === 'ENLAZAR' && c.crmEmpresaId && c.clienteWebId != null && !webOwners.has(c.clienteWebId)) {
-          await tx.crmEmpresaCliente.create({ data: { empresaId: c.crmEmpresaId, clienteId: c.clienteWebId, origen: 'ISP_CONFIRMADO' } })
-          webOwners.set(c.clienteWebId, c.crmEmpresaId); counts.enlacesEmpresaWeb++
-        }
-        // Nunca se cambia un dueño histórico WEB, ni el payload de una empresa/contacto previo.
-        // El titular sólo existe si hay acción CONTACTO explícita; no se crea otro implícitamente.
-        if (c.personaFisica && c.segmentoCrm === 'EMPRESA' && c.crmEmpresaId && c.crmContactoId && perSource.has(`${c.id}:CONTACTO`)) {
-          const existing = await tx.crmEmpresaContacto.findUnique({ where: { empresaId_contactoId: { empresaId: c.crmEmpresaId, contactoId: c.crmContactoId } }, select: { empresaId: true } })
-          if (!existing) {
-            await tx.crmEmpresaContacto.create({ data: { empresaId: c.crmEmpresaId, contactoId: c.crmContactoId, principal: true, papel: 'TITULAR', origen: 'ISP' } })
-            counts.titularesAutonomosCreados++
-          }
+      // Ejecutar exclusivamente operaciones firmadas. Las refs CREAR resuelven los IDs
+      // reales recién creados; CONSERVAR no participa ni escribe payload histórico.
+      const resolverRelacion = (a: IspMandaAccion): string => {
+        const c = sources.get(a.ispClienteRowId)
+        const id = a.accion === 'CREAR' ? created.get(`${a.categoria}:${a.key}`) : a.accion === 'ENLAZAR' ? a.destinoId : null
+        if (!c || !id || String(c[fieldByCategory[a.categoria]]) !== id) throw new ErrorReglaIspManda('RELACION_DESTINO_INVALIDO')
+        return id
+      }
+      for (const { relacion, empresa, destino } of relaciones) {
+        const empresaId = resolverRelacion(empresa), destinoId = resolverRelacion(destino)
+        if (relacion.tipo === 'TITULAR') {
+          const relation = await tx.crmEmpresaContacto.create({ data: { empresaId, contactoId: destinoId, principal: true, papel: 'TITULAR', origen: 'ISP' } })
+          manifest.relaciones.push({ modelo: 'CrmEmpresaContacto', empresaId, contactoId: destinoId, huellaPost: huellaPostimagen(relation) })
+          counts.titularesAutonomosCreados++
+        } else {
+          const clienteId = Number(destinoId)
+          if (!Number.isSafeInteger(clienteId) || clienteId < 1) throw new ErrorReglaIspManda('RELACION_DESTINO_INVALIDO')
+          const relation = await tx.crmEmpresaCliente.create({ data: { empresaId, clienteId, origen: 'ISP_CONFIRMADO' } })
+          manifest.relaciones.push({ modelo: 'CrmEmpresaCliente', empresaId, clienteId, huellaPost: huellaPostimagen(relation) })
+          counts.enlacesEmpresaWeb++
         }
       }
       const decisions = new Map(plan.decisiones.map(d => [d.id, d]))
@@ -243,10 +314,25 @@ export async function confirmarReglaIspManda(db: PrismaClient, input: { actorId:
         if (changed.count !== 1) throw new ErrorReglaIspManda('PROPUESTA_CONFLICTIVA')
         if (d.accion === 'CONFIRMAR') counts.propuestasConfirmadas++; else counts.propuestasDescartadas++
       }
-      exigirStaging()
+      for (const p of await paginar(skip => tx.ispVinculoArea1.findMany({ where: { id: { in: proposalIds } },
+        orderBy: { id: 'asc' }, take: ISP_MANDA_TAKE, skip }))) {
+        manifest.propuestas.push({ id: p.id, antes: originales.get(p.id)!, huellaPost: huellaPostimagen(p) })
+      }
+      const changedSources = [...new Set(manifest.enlaces.map(e => e.ispClienteRowId))]
+      for (const c of await paginar(skip => tx.ispClienteArea1.findMany({ where: { id: { in: changedSources } },
+        orderBy: { id: 'asc' }, take: ISP_MANDA_TAKE, skip }))) {
+        manifest.fuentesPost.push({ id: c.id, huellaPost: huellaPostimagen(c) })
+      }
+      if (manifest.fichas.length !== counts.fichasCreadas || manifest.propuestas.length !== plan.decisiones.length
+        || manifest.fuentesPost.length !== changedSources.length || manifest.relaciones.length !== plan.relaciones.length
+        || counts.titularesAutonomosCreados !== plan.relaciones.filter(r => r.tipo === 'TITULAR').length
+        || counts.enlacesEmpresaWeb !== plan.relaciones.filter(r => r.tipo === 'EMPRESA_WEB').length
+        || counts.titularesAutonomosCreados !== plan.resumen.relacionesTitularCrear
+        || counts.enlacesEmpresaWeb !== plan.resumen.relacionesEmpresaWebCrear) throw new ErrorReglaIspManda('MANIFIESTO_INCOMPLETO')
+      exigirEntorno()
       const duracionMs = Date.now() - t0
       await appendArea4Audit(tx, { actorId: input.actorId, operacion: 'CRM_IMPORTACION_ISP', areaCodigo: 'admin.crm', origen: ORIGEN_REGLA_ISP_MANDA,
-        despues: { resultado: 'EXITO', hash: plan.hash, version: plan.version, conteos: counts, duracionMs } })
+        despues: { resultado: 'EXITO', hash: plan.hash, version: plan.version, conteos: counts, duracionMs, lote, manifest } })
       return { ok: true, duplicado: false, hash: plan.hash, version: plan.version, conteos: counts, duracionMs, avisos: plan.avisos }
     // La cohorte completa incluye cientos de altas y decisiones, no sólo 48 enlaces.
     // Margen acotado dentro del presupuesto HTTP; cualquier timeout revierte todo.

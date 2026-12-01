@@ -22,17 +22,33 @@ export type IspMandaPropuesta = {
 export type IspMandaSnapshot = {
   clientes: IspMandaCliente[]; empresas: IspMandaDestino[]; contactos: IspMandaDestino[]; web: IspMandaDestino[]
   propuestas: IspMandaPropuesta[]; empresaWeb: Array<{ empresaId: string; clienteId: number }>; fechaReferencia: string
+  empresaContacto: Array<{ empresaId: string; contactoId: string; principal: boolean; papel: string | null; origen: string
+    activo: boolean; etiquetas: unknown; createdAt: string; updatedAt: string }>
 }
 export type IspMandaAccion = {
   key: string; ispClienteRowId: string; codigoIsp: string; nombreIsp: string
   categoria: 'EMPRESA' | 'CONTACTO' | 'WEB'; accion: 'CREAR' | 'ENLAZAR' | 'CONSERVAR'
   destinoId: string | null; propuestaId: string | null; motivos: string[]
 }
+/** Referencias a acciones de la misma cuenta; nunca reinterpretan una FK CONSERVAR. */
+export type IspMandaRelacion = {
+  key: string; ispClienteRowId: string; codigoIsp: string; nombreIsp: string
+  tipo: 'TITULAR' | 'EMPRESA_WEB'; accion: 'CREAR'
+  empresaAccionKey: string; destinoAccionKey: string; motivos: string[]
+}
 export type IspMandaDecision = { id: string; accion: 'CONFIRMAR' | 'DESCARTAR'; motivo: string }
+/** Sólo cuentas de la cohorte PENDIENTE; una baja no es por sí misma una exclusión. */
+export type IspMandaExclusion = {
+  ispClienteRowId: string; codigoIsp: string; nombreIsp: string
+  motivo: 'CODIGO_ISP_COMODIN_000000' | 'NOMBRE_FISCAL_COMODIN_CLIENTE_GENERAL' | 'NOMBRE_FISCAL_DEMO_PRUEBA_EXACTO'
+}
 export type IspMandaPlan = {
   version: 'isp-manda-v1'; hash: string; acciones: IspMandaAccion[]; decisiones: IspMandaDecision[]
-  resumen: { propuestasPendientes: number; cuentasIsp: number; crearEmpresas: number; crearContactos: number; fichasCrear: number
+  relaciones: IspMandaRelacion[]
+  excluidas: IspMandaExclusion[]
+  resumen: { propuestasPendientes: number; cuentasIsp: number; cuentasExcluidas: number; crearEmpresas: number; crearContactos: number; fichasCrear: number
     enlazarEmpresas: number; enlazarContactos: number; enlazarWeb: number; enlaces: number; conservarEnlaces: number
-    propuestasConfirmar: number; propuestasDescartar: number; titularesAutonomosCrear: number }
+    propuestasConfirmar: number; propuestasDescartar: number; titularesAutonomosCrear: number
+    relacionesTitularCrear: number; relacionesEmpresaWebCrear: number }
   avisos: string[]
 }

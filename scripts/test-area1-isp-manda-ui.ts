@@ -50,19 +50,33 @@ function fixturePlan(hash = 'a'.repeat(64), size = 37): IspMandaPlan {
     motivos: ['FICHA_PROPIA_POR_ID_ISP', ...(i === 2 ? ['razon@example.test'] : [])],
   }))
   acciones.push(
-    { key: 'ficticia-titular:CONTACTO', ispClienteRowId: 'ficticia-0', codigoIsp: 'AUTONOMO-FICTICIO', nombreIsp: 'Titular ficticio', categoria: 'CONTACTO', accion: 'CREAR', destinoId: null, propuestaId: null, motivos: ['TITULAR_AUTONOMO_EXPLICITO'] },
+    { key: 'ficticia-titular:CONTACTO', ispClienteRowId: 'ficticia-0', codigoIsp: 'ISP-FICTICIO-0', nombreIsp: 'Empresa ficticia 0', categoria: 'CONTACTO', accion: 'CREAR', destinoId: null, propuestaId: null, motivos: ['TITULAR_AUTONOMO_EXPLICITO'] },
     { key: 'ficticia-enlace:EMPRESA', ispClienteRowId: 'ficticia-enlace', codigoIsp: 'ENLACE-FICTICIO', nombreIsp: 'Enlace ficticio', categoria: 'EMPRESA', accion: 'ENLAZAR', destinoId: 'empresa-destino-ficticia', propuestaId: null, motivos: ['EXACTO_NIF_NOMBRE', 'UNICIDAD_BILATERAL'] },
-    { key: 'ficticia-web:WEB', ispClienteRowId: 'ficticia-web', codigoIsp: 'WEB-FICTICIO', nombreIsp: 'Web ficticia', categoria: 'WEB', accion: 'ENLAZAR', destinoId: '321', propuestaId: null, motivos: ['EXACTO_ID_ISP_NOMBRE'] },
+    { key: 'ficticia-web:WEB', ispClienteRowId: 'ficticia-enlace', codigoIsp: 'ENLACE-FICTICIO', nombreIsp: 'Enlace ficticio', categoria: 'WEB', accion: 'ENLAZAR', destinoId: '321', propuestaId: null, motivos: ['EXACTO_ID_ISP_NOMBRE'] },
     { key: 'ficticia-previa:CONTACTO', ispClienteRowId: 'ficticia-previa', codigoIsp: 'PREVIO-FICTICIO', nombreIsp: 'Previa ficticia', categoria: 'CONTACTO', accion: 'CONSERVAR', destinoId: 'contacto-historico-ficticio', propuestaId: null, motivos: ['ENLACE_PREVIO_INALTERADO'] },
   )
+  for (const empresa of acciones.filter(a => a.categoria === 'EMPRESA' && a.accion === 'CREAR')) {
+    acciones.push({ ...empresa, key: `${empresa.ispClienteRowId}:WEB`, categoria: 'WEB', accion: 'ENLAZAR',
+      destinoId: String(1000 + acciones.length), propuestaId: null, motivos: ['EXACTO_ID_ISP_NOMBRE'] })
+  }
+  const relaciones: IspMandaPlan['relaciones'] = [{
+    key: 'ficticia-0:TITULAR', ispClienteRowId: 'ficticia-0', codigoIsp: 'ISP-FICTICIO-0', nombreIsp: 'Empresa ficticia 0',
+    tipo: 'TITULAR', accion: 'CREAR', empresaAccionKey: 'ficticia-0:EMPRESA', destinoAccionKey: 'ficticia-titular:CONTACTO',
+    motivos: ['RELACION_TITULAR_EXPLICITA', 'motivo-relacion@example.test'],
+  }, ...acciones.filter(a => a.categoria === 'WEB').map(web => ({
+    key: `${web.ispClienteRowId}:EMPRESA_WEB`, ispClienteRowId: web.ispClienteRowId, codigoIsp: web.codigoIsp, nombreIsp: web.nombreIsp,
+    tipo: 'EMPRESA_WEB' as const, accion: 'CREAR' as const, empresaAccionKey: `${web.ispClienteRowId}:EMPRESA`, destinoAccionKey: web.key,
+    motivos: ['RELACION_EMPRESA_WEB_EXPLICITA'],
+  }))]
   const decisiones: IspMandaPlan['decisiones'] = Array.from({ length: size + 11 }, (_, i) => ({
     id: `propuesta-ficticia-${i}`, accion: i < size ? 'CONFIRMAR' : 'DESCARTAR',
     motivo: i < size ? 'CREAR_FICHA_PROPIA_ISP' : 'NOMBRE_FISCAL_DISTINTO_O_INVALIDO',
   }))
-  return { version: 'isp-manda-v1', hash, acciones, decisiones, avisos: ['AVISO_FICTICIO', 'oculto@example.test'], resumen: {
-    propuestasPendientes: size + 11, cuentasIsp: size + 3, crearEmpresas: size, crearContactos: 1, fichasCrear: size + 1,
-    enlazarEmpresas: 1, enlazarContactos: 0, enlazarWeb: 1, enlaces: 2, conservarEnlaces: 1,
-    propuestasConfirmar: size, propuestasDescartar: 11, titularesAutonomosCrear: 1,
+  return { version: 'isp-manda-v1', hash, acciones, relaciones, decisiones, excluidas: [], avisos: ['AVISO_FICTICIO', 'oculto@example.test'], resumen: {
+    propuestasPendientes: size + 11, cuentasIsp: size + 2, crearEmpresas: size, crearContactos: 1, fichasCrear: size + 1,
+    enlazarEmpresas: 1, enlazarContactos: 0, enlazarWeb: size + 1, enlaces: size + 2, conservarEnlaces: 1,
+    propuestasConfirmar: size, propuestasDescartar: 11, titularesAutonomosCrear: 1, cuentasExcluidas: 0,
+    relacionesTitularCrear: 1, relacionesEmpresaWebCrear: size + 1,
   } }
 }
 function fixtureResult(hash: string, duplicado = false): ResultadoReglaIspManda {
@@ -71,6 +85,20 @@ function fixtureResult(hash: string, duplicado = false): ResultadoReglaIspManda 
     enlacesEmpresa: 0, enlacesContacto: 0, enlacesWeb: 0, enlacesEmpresaWeb: 0, titularesAutonomosCreados: 0,
     propuestasConfirmadas: 0, propuestasDescartadas: 0,
   } }
+}
+/** Aísla los negativos semánticos: los totales de acciones/relaciones siguen siendo coherentes. */
+function recount(plan: IspMandaPlan) {
+  const count = (categoria: string, accion: string) => plan.acciones.filter(a => a.categoria === categoria && a.accion === accion).length
+  const r = plan.resumen
+  r.crearEmpresas = count('EMPRESA', 'CREAR'); r.crearContactos = count('CONTACTO', 'CREAR')
+  r.fichasCrear = r.crearEmpresas + r.crearContactos
+  r.enlazarEmpresas = count('EMPRESA', 'ENLAZAR'); r.enlazarContactos = count('CONTACTO', 'ENLAZAR'); r.enlazarWeb = count('WEB', 'ENLAZAR')
+  r.enlaces = r.enlazarEmpresas + r.enlazarContactos + r.enlazarWeb
+  r.conservarEnlaces = plan.acciones.filter(a => a.accion === 'CONSERVAR').length
+  r.titularesAutonomosCrear = plan.acciones.filter(a => a.categoria === 'CONTACTO' && a.accion === 'CREAR' && a.motivos.includes('TITULAR_AUTONOMO_EXPLICITO')).length
+  r.relacionesTitularCrear = plan.relaciones.filter(rel => rel.tipo === 'TITULAR').length
+  r.relacionesEmpresaWebCrear = plan.relaciones.filter(rel => rel.tipo === 'EMPRESA_WEB').length
+  r.cuentasExcluidas = plan.excluidas.length
 }
 function nodes(tree: any, predicate: (node: any) => boolean): any[] {
   if (Array.isArray(tree)) return tree.flatMap(t => nodes(t, predicate))
@@ -115,7 +143,7 @@ function harness() {
   let tree: any
   const h = {
     requests,
-    render() { cursor = 0; tree = Panel(); return tree },
+    render(entorno: 'staging' | 'producción' = 'staging') { cursor = 0; tree = Panel({ entorno }); return tree },
     tree: () => tree,
     markup: () => renderToStaticMarkup(tree),
     button(label: string) {
@@ -149,6 +177,18 @@ async function simulated(h: ReturnType<typeof harness>, plan = fixturePlan()) {
   await pending
   h.render()
   return plan
+}
+async function rejectedPlan(plan: IspMandaPlan, name: string) {
+  const h = harness()
+  await simulated(h, plan)
+  const html = h.markup()
+  assert.match(html, /Simulación incompleta o no verificable/, name)
+  assert.doesNotMatch(html, /Lista completa|Huella de esta simulación|Confirmar y aplicar/, name)
+  assert.ok(!html.includes(plan.hash), name)
+  assert.equal(nodes(h.tree(), n => n.type === 'input' || n.type === 'tbody').length, 0, name)
+  assert.equal(h.requests.length, 1, name)
+  assert.equal(h.requests.filter(req => req.options.method === 'POST').length, 0, name)
+  assert.equal(h.simulateButton().props.disabled, false, name)
 }
 let checks = 0
 async function test(name: string, run: () => unknown) {
@@ -190,18 +230,33 @@ async function main() {
   await test('Listas completas (>10 filas), todos los totales separados y nombres/razones/avisos con @ ocultos', async () => {
     const h = harness(), plan = await simulated(h)
     const bodies = nodes(h.tree(), n => n.type === 'tbody')
-    assert.equal(bodies.length, 2)
+    assert.equal(bodies.length, 3)
     assert.equal(nodes(bodies[0], n => n.type === 'tr').length, plan.acciones.length)
-    assert.equal(nodes(bodies[1], n => n.type === 'tr').length, plan.decisiones.length)
+    assert.equal(nodes(bodies[1], n => n.type === 'tr').length, plan.relaciones.length)
+    assert.equal(nodes(bodies[2], n => n.type === 'tr').length, plan.decisiones.length)
+    assert.ok(plan.relaciones.length > 10)
+    assert.ok(plan.relaciones.some(rel => rel.tipo === 'TITULAR'))
+    assert.ok(plan.relaciones.some(rel => rel.tipo === 'EMPRESA_WEB'))
     const html = h.markup()
     for (const a of plan.acciones) {
+      assert.ok(html.includes(a.key))
       assert.ok(html.includes(a.codigoIsp))
       if (!a.nombreIsp.includes('@')) assert.ok(html.includes(a.nombreIsp))
       if (a.destinoId) assert.ok(html.includes(a.destinoId))
       for (const reason of a.motivos) if (!reason.includes('@')) assert.ok(html.includes(reason))
     }
+    const relationRows = nodes(bodies[1], n => n.type === 'tr')
+    for (const [i, rel] of plan.relaciones.entries()) {
+      const row = text(relationRows[i])
+      for (const value of [rel.key, rel.ispClienteRowId, rel.codigoIsp, rel.nombreIsp, rel.tipo, rel.accion, rel.empresaAccionKey, rel.destinoAccionKey, ...rel.motivos]) {
+        if (!value.includes('@')) assert.ok(row.includes(value), `Relación completa: ${rel.key} / ${value}`)
+      }
+      assert.equal(nodes(relationRows[i], n => n.type === 'td').length, 9)
+      assert.doesNotMatch(row, /@/)
+    }
+    assert.match(text(relationRows[0]), /Dato oculto/)
     for (const d of plan.decisiones) { assert.ok(html.includes(d.id)); assert.ok(html.includes(d.accion)); assert.ok(html.includes(d.motivo)) }
-    for (const key of ['fichasCrear', 'crearEmpresas', 'crearContactos', 'titularesAutonomosCrear', 'enlaces', 'enlazarEmpresas', 'enlazarContactos', 'enlazarWeb', 'propuestasConfirmar', 'propuestasDescartar', 'conservarEnlaces'] as const) {
+    for (const key of ['fichasCrear', 'crearEmpresas', 'crearContactos', 'titularesAutonomosCrear', 'enlaces', 'enlazarEmpresas', 'enlazarContactos', 'enlazarWeb', 'propuestasConfirmar', 'propuestasDescartar', 'conservarEnlaces', 'cuentasExcluidas', 'relacionesTitularCrear', 'relacionesEmpresaWebCrear'] as const) {
       const totals = nodes(h.tree(), n => n.props['data-resumen'] === key)
       assert.equal(totals.length, 1)
       assert.equal(text(nodes(totals[0], n => n.type === 'dd')[0]), String(plan.resumen[key]))
@@ -210,6 +265,8 @@ async function main() {
     assert.match(html, /Dato oculto/)
     assert.match(html, /Nueva ficha local \(sin ID todavía\)/)
     assert.match(html, /Sin propuesta asociada/)
+    assert.match(html, /claves de acción \(actionKey\)/)
+    assert.match(html, /He revisado la lista completa de acciones, relaciones y decisiones/)
   })
   await test('No POST sin checkbox y frase literal exacta (sin trim, sin equivalencias)', async () => {
     const h = harness()
@@ -257,6 +314,8 @@ async function main() {
     h.render()
     assert.match(h.markup(), /El servidor ha confirmado/)
     assert.match(h.markup(), /38 fichas creadas/)
+    assert.doesNotMatch(h.markup(), /pueden usar un contacto ya existente|pueden usar.*conservad/i)
+    assert.match(h.markup(), /nunca mediante contactos históricos CONSERVAR/)
     assert.doesNotMatch(h.markup(), /@|Confirmar y aplicar/)
     await confirm() // Handler capturado antes de confirmar: no puede reutilizar la huella.
     assert.equal(h.requests.length, 2)
@@ -374,7 +433,7 @@ async function main() {
   })
   await test('Plan vacío: revisión y confirmar deshabilitados, sin POST', async () => {
     const h = harness(), plan = fixturePlan()
-    plan.acciones = []; plan.decisiones = []
+    plan.acciones = []; plan.decisiones = []; plan.relaciones = []
     for (const key of Object.keys(plan.resumen)) plan.resumen[key] = 0
     await simulated(h, plan)
     assert.match(h.markup(), /No hay cambios que aplicar/)
@@ -446,6 +505,168 @@ async function main() {
       assert.equal(h.requests.filter(r => r.options.method === 'POST').length, 1)
       assert.equal(h.simulateButton().props.disabled, false)
     }
+  })
+  await test('Exclusiones completas sin PII, sin acciones nuevas y marcador de lote explícito', async () => {
+    const h = harness(), plan = fixturePlan()
+    plan.excluidas = [{ ispClienteRowId: 'general', codigoIsp: '000000', nombreIsp: 'CLIENTE GENERAL', motivo: 'CODIGO_ISP_COMODIN_000000' },
+      { ispClienteRowId: 'demo', codigoIsp: '999999', nombreIsp: 'DEMO DEMO', motivo: 'NOMBRE_FISCAL_DEMO_PRUEBA_EXACTO' }]
+    plan.resumen.cuentasExcluidas = 2
+    await simulated(h, plan)
+    assert.equal(nodes(h.tree(), n => n.props['data-exclusion']).length, 2)
+    assert.match(h.markup(), /000000.*CLIENTE GENERAL/)
+    assert.match(h.markup(), /DEMO DEMO/)
+    assert.match(h.markup(), /marcador de lote/)
+    assert.equal(h.button('Confirmar y aplicar regla ISP manda').props.disabled, true)
+    const malformed = fixturePlan()
+    malformed.excluidas = [{ ispClienteRowId: malformed.acciones[0].ispClienteRowId, codigoIsp: '000000', nombreIsp: 'CLIENTE GENERAL', motivo: 'CODIGO_ISP_COMODIN_000000' }]
+    malformed.resumen.cuentasExcluidas = 1
+    const other = harness()
+    await simulated(other, malformed)
+    assert.match(other.markup(), /Simulación incompleta o no verificable/)
+  })
+  await test('Entorno de producción explícito en información y confirmación, sin cambiar la API ni enviar', async () => {
+    const h = harness()
+    await simulated(h)
+    h.render('producción')
+    assert.match(h.markup(), /base local de producción/)
+    assert.match(h.markup(), /autorizo aplicar este plan en producción/)
+    assert.doesNotMatch(h.markup(), /autorizo aplicar este plan en staging/)
+    assert.equal(h.requests.length, 1)
+  })
+  await test('Relaciones obligatorias: esquema completo y tipos cerrados; no acepta referencias por ID futuro', async () => {
+    const cases: Array<[string, (p: IspMandaPlan) => void]> = [
+      ['sin relaciones', p => { delete (p as any).relaciones }],
+      ['relaciones null', p => { (p as any).relaciones = null }],
+      ['relaciones objeto', p => { (p as any).relaciones = {} }],
+      ['relación null', p => { (p.relaciones as any)[0] = null }],
+      ['key vacía', p => { p.relaciones[0].key = '' }],
+      ['source vacío', p => { p.relaciones[0].ispClienteRowId = '' }],
+      ['código no textual', p => { (p.relaciones[0] as any).codigoIsp = 10 }],
+      ['nombre ausente', p => { delete (p.relaciones[0] as any).nombreIsp }],
+      ['tipo desconocido', p => { (p.relaciones[0] as any).tipo = 'CONTACTO' }],
+      ['acción no crear', p => { (p.relaciones[0] as any).accion = 'ENLAZAR' }],
+      ['acción conservar', p => { (p.relaciones[0] as any).accion = 'CONSERVAR' }],
+      ['empresa key ausente', p => { delete (p.relaciones[0] as any).empresaAccionKey }],
+      ['destino key vacía', p => { p.relaciones[0].destinoAccionKey = '' }],
+      ['motivos ausentes', p => { delete (p.relaciones[0] as any).motivos }],
+      ['motivos no lista', p => { (p.relaciones[0] as any).motivos = 'razón' }],
+      ['motivo no textual', p => { (p.relaciones[0] as any).motivos = [42] }],
+      ['ID destino en vez de actionKey', p => { p.relaciones[1].destinoAccionKey = '321' }],
+      ['ID empresa en vez de actionKey', p => { p.relaciones[1].empresaAccionKey = 'empresa-destino-ficticia' }],
+    ]
+    for (const [name, modify] of cases) {
+      const plan = fixturePlan()
+      modify(plan)
+      await rejectedPlan(plan, name)
+    }
+  })
+  await test('Relaciones truncadas, duplicadas o resumen discordante fallan cerradas, incluso con conteos reparados', async () => {
+    const cases: Array<[string, (p: IspMandaPlan) => void]> = [
+      ['lista vacía truncada', p => { p.relaciones = [] }],
+      ['titular truncado', p => { p.relaciones.shift() }],
+      ['empresa web truncada', p => { p.relaciones.pop() }],
+      ['duplicado exacto', p => { p.relaciones.push({ ...p.relaciones[0] }); recount(p) }],
+      ['misma key con otro destino válido', p => { p.relaciones[2].key = p.relaciones[1].key }],
+      ['mismo par con otra key titular', p => { p.relaciones.push({ ...p.relaciones[0], key: 'duplicado-titular' }); recount(p) }],
+      ['mismo par con otra key web', p => { p.relaciones.push({ ...p.relaciones[1], key: 'duplicado-web' }); recount(p) }],
+      ['total titular ausente', p => { delete (p.resumen as any).relacionesTitularCrear }],
+      ['total web ausente', p => { delete (p.resumen as any).relacionesEmpresaWebCrear }],
+      ['total titular negativo', p => { p.resumen.relacionesTitularCrear = -1 }],
+      ['total web fraccional', p => { p.resumen.relacionesEmpresaWebCrear = 0.5 }],
+      ['total titular discordante', p => { p.resumen.relacionesTitularCrear++ }],
+      ['total web discordante', p => { p.resumen.relacionesEmpresaWebCrear-- }],
+    ]
+    for (const [name, modify] of cases) {
+      const plan = fixturePlan()
+      modify(plan)
+      await rejectedPlan(plan, name)
+    }
+  })
+  await test('Relaciones rechazan referencias ausentes, categoría incorrecta y source discordante con ambas acciones', async () => {
+    const cases: Array<[string, (p: IspMandaPlan) => void]> = [
+      ['empresa inexistente', p => { p.relaciones[0].empresaAccionKey = 'empresa-ausente' }],
+      ['destino inexistente', p => { p.relaciones[0].destinoAccionKey = 'contacto-ausente' }],
+      ['referencias intercambiadas', p => { const r = p.relaciones[0]; [r.empresaAccionKey, r.destinoAccionKey] = [r.destinoAccionKey, r.empresaAccionKey] }],
+      ['titular apunta web misma cuenta', p => { p.relaciones[0].destinoAccionKey = 'ficticia-0:WEB' }],
+      ['web apunta contacto misma cuenta', p => { p.relaciones[2].destinoAccionKey = 'ficticia-titular:CONTACTO' }],
+      ['empresa apunta mismo contacto', p => { p.relaciones[0].empresaAccionKey = p.relaciones[0].destinoAccionKey }],
+      ['empresa otra source', p => { p.relaciones[0].empresaAccionKey = 'ficticia-1:EMPRESA' }],
+      ['web otra source', p => { p.relaciones[2].destinoAccionKey = 'ficticia-1:WEB' }],
+      ['source relación distinta', p => { p.relaciones[0].ispClienteRowId = 'cuenta-ajena' }],
+      ['source empresa distinta', p => { p.acciones[0].ispClienteRowId = 'cuenta-ajena' }],
+      ['source contacto distinta', p => { p.acciones.find(a => a.key === p.relaciones[0].destinoAccionKey)!.ispClienteRowId = 'cuenta-ajena' }],
+      ['source web distinta', p => { p.acciones.find(a => a.key === p.relaciones[1].destinoAccionKey)!.ispClienteRowId = 'cuenta-ajena' }],
+      ['código relación distinto', p => { p.relaciones[0].codigoIsp = 'OTRO-CODIGO' }],
+      ['nombre relación distinto', p => { p.relaciones[0].nombreIsp = 'Otro nombre' }],
+      ['código destino distinto', p => { p.acciones.find(a => a.key === p.relaciones[0].destinoAccionKey)!.codigoIsp = 'OTRO-CODIGO' }],
+      ['nombre empresa distinto', p => { p.acciones[0].nombreIsp = 'Otro nombre' }],
+    ]
+    for (const [name, modify] of cases) {
+      const plan = fixturePlan()
+      modify(plan)
+      recount(plan)
+      await rejectedPlan(plan, name)
+    }
+  })
+  await test('Ninguna relación puede usar EMPRESA, CONTACTO o WEB CONSERVAR ni una cuenta excluida', async () => {
+    for (const tipo of ['TITULAR', 'EMPRESA_WEB'] as const) {
+      for (const extremo of ['empresaAccionKey', 'destinoAccionKey'] as const) {
+        const plan = fixturePlan()
+        const rel = plan.relaciones.find(r => r.tipo === tipo)!
+        const accion = plan.acciones.find(a => a.key === rel[extremo])!
+        accion.accion = 'CONSERVAR'; accion.destinoId = 'historico-no-reinterpretable'
+        recount(plan)
+        await rejectedPlan(plan, `${tipo} ${extremo} CONSERVAR con totales coherentes`)
+      }
+      const plan = fixturePlan()
+      const rel = plan.relaciones.find(r => r.tipo === tipo)!
+      plan.excluidas = [{ ispClienteRowId: rel.ispClienteRowId, codigoIsp: rel.codigoIsp, nombreIsp: rel.nombreIsp,
+        motivo: 'CODIGO_ISP_COMODIN_000000' }]
+      recount(plan)
+      await rejectedPlan(plan, `${tipo} cuenta excluida`)
+    }
+  })
+  await test('Relaciones válidas aceptan ambos extremos CREAR/ENLAZAR y muestran actionKey sin inventar IDs', async () => {
+    for (const empresaAccion of ['CREAR', 'ENLAZAR'] as const) {
+      for (const contactoAccion of ['CREAR', 'ENLAZAR'] as const) {
+        const plan = fixturePlan()
+        const rel = plan.relaciones[0]
+        const empresa = plan.acciones.find(a => a.key === rel.empresaAccionKey)!
+        const contacto = plan.acciones.find(a => a.key === rel.destinoAccionKey)!
+        empresa.accion = empresaAccion; empresa.destinoId = empresaAccion === 'CREAR' ? null : 'empresa-local-revisada'
+        contacto.accion = contactoAccion; contacto.destinoId = contactoAccion === 'CREAR' ? null : 'contacto-local-revisado'
+        recount(plan)
+        const h = harness()
+        await simulated(h, plan)
+        assert.doesNotMatch(h.markup(), /Simulación incompleta|role="alert"/)
+        const relations = nodes(h.tree(), n => n.type === 'tbody')[1]
+        assert.equal(nodes(relations, n => n.type === 'tr').length, plan.relaciones.length)
+        assert.ok(text(relations).includes(rel.empresaAccionKey))
+        assert.ok(text(relations).includes(rel.destinoAccionKey))
+        assert.doesNotMatch(text(relations), /empresa-local-revisada|contacto-local-revisado|contacto-historico-ficticio/)
+        assert.equal(h.button('Confirmar y aplicar regla ISP manda').props.disabled, true)
+        h.review()
+        assert.equal(h.button('Confirmar y aplicar regla ISP manda').props.disabled, false)
+        assert.equal(h.requests.length, 1)
+      }
+    }
+  })
+  await test('Plan sin relaciones pendientes válido conserva tablas completas y cero conteos, sin reinterpretar históricos', async () => {
+    const h = harness(), plan = fixturePlan()
+    plan.relaciones = []
+    recount(plan)
+    await simulated(h, plan)
+    assert.doesNotMatch(h.markup(), /Simulación incompleta|role="alert"/)
+    assert.match(h.markup(), /Lista completa de relaciones a crear \(0\)/)
+    assert.match(h.markup(), /No hay relaciones a crear en este plan/)
+    assert.equal(nodes(nodes(h.tree(), n => n.type === 'tbody')[1], n => n.type === 'tr').length, 0)
+    for (const key of ['relacionesTitularCrear', 'relacionesEmpresaWebCrear']) {
+      const summary = nodes(h.tree(), n => n.props['data-resumen'] === key)
+      assert.equal(summary.length, 1)
+      assert.equal(text(nodes(summary[0], n => n.type === 'dd')[0]), '0')
+    }
+    assert.match(h.markup(), /contacto-historico-ficticio/)
+    assert.equal(h.requests.length, 1)
   })
   console.log(JSON.stringify({ ok: true, checks, evidence: 'REAL_PANEL_SSR_AND_SYNTHETIC_HOOK_RUNTIME', browser: false,
     realHttp: false, databaseWrites: false, externalProviders: false, login: false, credentials: false }))
