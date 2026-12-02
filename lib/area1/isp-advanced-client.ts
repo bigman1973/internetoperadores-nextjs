@@ -281,6 +281,8 @@ export type IspAdvancedClientOptions = Readonly<{
 export type IspAdvancedClient = Readonly<{
   read(operation: IspAdvancedOperation, request?: IspAdvancedRequest): Promise<IspAdvancedDiagnosticResult>;
   readComparisonPage(operation: IspComparisonOperation, page: IspComparisonPage): Promise<IspAdvancedDiagnosticResult>;
+  /** Decisión Víctor 02/12: libro completo 2026. Una página RO, no sincroniza ni escribe. */
+  readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: Readonly<{ pagina:number; periodo?:string }>): Promise<IspAdvancedDiagnosticResult>;
   healthz(request?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ operation: 'healthz'; status: 'TRANSPORT_OK'; attempts: number }>>;
 }>
 /** Inactive by default. Flag=1 + exact Preview/staging + existing isolated DSN
@@ -373,6 +375,34 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
     } finally { clearTimeout(timer); callerSignal?.removeEventListener('abort', callerAbort); release?.() }
   }
   return Object.freeze({
+    readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: Readonly<{ pagina:number; periodo?:string }>) {
+      if (!['clientes','contratos_todos','facturas_avanzadas'].includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      exactKeys(page,['pagina','periodo'])
+      if (!Number.isSafeInteger(page.pagina)||page.pagina<0||page.pagina>200) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      if (operation==='facturas_avanzadas' ? !/^2026-(0[1-9]|1[0-2])$/.test(page.periodo||'') : page.periodo!==undefined) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      const query:Record<string,string|number>={mostrar:100,pagina:page.pagina,orden:'ASC'}
+      if(operation==='facturas_avanzadas') {
+        const [year,month]=page.periodo!.split('-').map(Number)
+        query.fecha_inicio=`${page.periodo}-01`
+        query.fecha_fin=`${page.periodo}-${new Date(Date.UTC(year,month,0)).getUTCDate()}`
+      }
+      const url=target(operation,{query},100,true)
+      return execute(url,undefined,(text,type,attempts,httpStatus)=>{
+        try {
+          if(type!=='application/json'&&!/^application\/[a-z0-9.+_-]+\+json$/.test(type)&&type!=='text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')
+          // Mismo marcador RO acreditado que en contraste. No acredita por sí
+          // solo el fin del libro: el consumidor debe corroborar páginas y estabilidad.
+          const terminalText=text.replace(/<\/?(?:br|b|strong|p)\s*\/?>/gi,'').trim()
+          const empty=terminalText.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
+          if (/^(?:no (?:hay|existen|se han encontrado|se encontraron) (?:datos|resultados|registros)(?: (?:que mostrar|para mostrar)| (?:para|con) (?:los |la |el )?(?:parametros|criterios|busqueda|consulta)(?: (?:de busqueda|especificados|indicados|realizada))?| para el (?:filtro|listado|rango|periodo) (?:solicitado|seleccionado|indicado|actual|aplicado))?|la consulta no ha devuelto (?:ningun )?resultado)[.!]?$/.test(empty)) return result(operation,[],'TERMINAL_MESSAGE',attempts,100)
+          const extracted=extract(JSON.parse(text),operation)
+          if(extracted.records.length>100) fail('ISP_ADVANCED_RESPONSE_INVALID')
+          return result(operation,extracted.records,extracted.envelope,attempts,100)
+        } catch(error) {
+          throw new IspAdvancedError(error instanceof IspAdvancedError?error.code:'ISP_ADVANCED_RESPONSE_INVALID',responseEvidence(text,type,httpStatus))
+        }
+      })
+    },
     readComparisonPage(operation: IspComparisonOperation, page: IspComparisonPage) {
       if (!(ISP_COMPARISON_OPERATIONS as readonly unknown[]).includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       exactKeys(page, ['pagina', 'periodo'])

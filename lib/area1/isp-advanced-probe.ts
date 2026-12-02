@@ -20,7 +20,11 @@ export function probeRequestGate(request: Request, env: Env = process.env): { st
   if (request.method !== 'GET' || u.pathname !== '/api/cron/rentabilidad-daily' || u.searchParams.get('diagnostico') !== ISP_ADVANCED_DIAGNOSTIC) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   if ([...u.searchParams.keys()].some(k => !['diagnostico', 'modo', 'operacion', 'pagina', 'periodo'].includes(k)) || [...u.searchParams.keys()].some(k => u.searchParams.getAll(k).length !== 1)) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   const mode = u.searchParams.get('modo') || 'puente'
-  if (mode === 'contraste') {
+  if (mode === 'libro') {
+    const operation=u.searchParams.get('operacion')||'',page=u.searchParams.get('pagina')||'0',period=u.searchParams.get('periodo')
+    if(!['clientes','contratos_todos','facturas_avanzadas'].includes(operation)||!/^(0|[1-9]\d{0,2})$/.test(page)||Number(page)>200
+      ||(operation==='facturas_avanzadas'?!/^2026-(0[1-9]|1[0-2])$/.test(period||''):period!==null))return {status:400,code:'INVALID_DIAGNOSTIC'}
+  } else if (mode === 'contraste') {
     const operation = u.searchParams.get('operacion') || '', page = u.searchParams.get('pagina') || '0', period = u.searchParams.get('periodo')
     if (!(SAMPLE_OPERATIONS as readonly string[]).includes(operation) || !/^(0|[1-9]\d{0,2})$/.test(page) || Number(page) > 200
       || (['clientes', 'contratos_todos'].includes(operation) ? period !== null : !['2026-10', '2026-11'].includes(period || ''))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
@@ -78,10 +82,22 @@ export function projectComparisonRecords(records: readonly Readonly<Record<strin
 }
 
 export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env: Env = process.env, fetcher: typeof fetch = fetch,
-  compare?: (operation: SampleOperation, page: IspComparisonPage) => Promise<{ records: readonly Readonly<Record<string, unknown>>[]; receivedRecords?: number; envelope?: string }>) {
+  compare?: (operation: SampleOperation, page: IspComparisonPage) => Promise<{ records: readonly Readonly<Record<string, unknown>>[]; receivedRecords?: number; envelope?: string }>,
+  book?: (operation:'clientes'|'contratos_todos'|'facturas_avanzadas',page:Readonly<{pagina:number;periodo?:string}>)=>Promise<{records:readonly Readonly<Record<string,unknown>>[];receivedRecords?:number;envelope?:string}>) {
   const gate = probeRequestGate(request, env)
   if (gate) return { status: gate.status, body: { codigo: gate.code } }
   const u = new URL(request.url)
+  if(u.searchParams.get('modo')==='libro') {
+    if(!book)return {status:503,body:{codigo:'BOOK_READER_REQUIRED'}}
+    const operation=u.searchParams.get('operacion') as 'clientes'|'contratos_todos'|'facturas_avanzadas'
+    const page={pagina:Number(u.searchParams.get('pagina')||'0'),...(u.searchParams.has('periodo')?{periodo:u.searchParams.get('periodo')!}:{})}
+    const result=await book(operation,page)
+    if(result.records.length>100||(result.receivedRecords??result.records.length)!==result.records.length)throw Error('BOOK_TRUNCATED')
+    const {projectBookInspection}=await import('./isp-book-probe')
+    return {status:200,body:{diagnostico:ISP_ADVANCED_DIAGNOSTIC,modo:'libro',operacion:operation,...page,mostrar:100,recibidos:result.records.length,
+      ...projectBookInspection(result.records),formato:result.envelope??'UNVERIFIED',huellaPagina:createHash('sha256').update(JSON.stringify(result.records)).digest('hex'),
+      cobertura:'PAGINA_NO_TOTAL',escriturasISP:0,importaciones:0,recalculos:0}}
+  }
   if (u.searchParams.get('modo') === 'contraste') {
     if (!compare) return { status: 503, body: { codigo: 'COMPARISON_READER_REQUIRED' } }
     const operation = u.searchParams.get('operacion') as SampleOperation
