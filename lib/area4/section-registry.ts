@@ -2185,6 +2185,27 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersRow: {"key":"rentabilidad","label":"Rentabilidad","order":14},
     surfaces: [
       {
+        path: "/api/admin/rentabilidad/imputaciones",
+        kind: "api",
+        actions: ["V","E","C"],
+        availability: { stagingOnly: true },
+        request: { commandBodyLimit: 65536, confirmCommands: ["GUARDAR"], requiredActions: { GET: ["V"], POST: ["V","E"] } },
+      },
+      {
+        path: "/api/admin/rentabilidad/plazas",
+        kind: "api",
+        actions: ["V","E","C"],
+        availability: { stagingOnly: true },
+        request: { commandBodyLimit: 16384, confirmCommands: ["GUARDAR"], requiredActions: { GET: ["V"], POST: ["V","E"] } },
+      },
+      {
+        path: "/api/admin/rentabilidad/draxton-comision",
+        kind: "api",
+        actions: ["V"],
+        availability: { stagingOnly: true },
+        request: { requiredActions: { GET: ["V"] } },
+      },
+      {
         path: "/admin/rentabilidad",
         kind: "page",
         actions: ["V"],

@@ -8,10 +8,13 @@ import { Chip, Heat, Rank, Spark, Trend, mg, type HeatRow, type MV, type RankRow
 import { TIPO_NOMBRE, clientTipo, compareRows, groupAlerts, monthProducts, monthsOf, productMonthMargin, rowTotals, totalsOf, type AlertGroup } from './io-model';
 import { array, financialColumns, numeric, type Mode, type Report, type Row } from './view-model';
 import PersonalLibro from './PersonalLibro';
+import ReglasImputacion from './ReglasImputacion';
+import DraxtonGrupo from './DraxtonGrupo';
+import EscenarioPlantilla from './EscenarioPlantilla';
 
 const VIEWS = ['resumen', 'productos', 'clientes', 'meses', 'alertas', 'excel'] as const;
 const LABELS: Record<(typeof VIEWS)[number], string> = { resumen: 'Resumen', productos: 'Por producto', clientes: 'Por cliente', meses: 'Mes a mes', alertas: 'Alertas', excel: 'Comparar con Excel' };
-type View = (typeof VIEWS)[number] | 'reglas' | 'estado';
+type View = (typeof VIEWS)[number] | 'reglas' | 'estado' | 'imputaciones' | 'draxton';
 const shiftMonth = (ym: string, d: number) => { const t = Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1 + d; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`; };
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const mlong = (ym: string) => `${cap(MESES_LARGO[Number(ym.slice(5, 7)) - 1])} ${ym.slice(0, 4)}`;
@@ -33,8 +36,8 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
   const period = report.period; const months = useMemo(() => monthsOf(period), [period]); const mi = Number(period.slice(5, 7)) - 1;
   useEffect(() => { if (!message) return; const t = setTimeout(() => setMessage(''), 7000); return () => clearTimeout(t); }, [message]);
   /* Enlaces #resumen, #alertas… como en la maqueta */
-  useEffect(() => { const read = () => { const h = window.location.hash.slice(1); if ((VIEWS as readonly string[]).includes(h)) setView(h as View); }; read(); window.addEventListener('hashchange', read); return () => window.removeEventListener('hashchange', read); }, []);
-  const go = (v: View) => { setView(v); try { window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${(VIEWS as readonly string[]).includes(v) ? `#${v}` : ''}`); } catch { /* sin historial */ } };
+  useEffect(() => { const read = () => { const h = window.location.hash.slice(1); if ([...VIEWS,'imputaciones','draxton'].includes(h as any)) setView(h as View); }; read(); window.addEventListener('hashchange', read); return () => window.removeEventListener('hashchange', read); }, []);
+  const go = (v: View) => { setView(v); try { window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${[...VIEWS,'imputaciones','draxton'].includes(v as any) ? `#${v}` : ''}`); } catch { /* sin historial */ } };
 
   /* ── Lógica de datos: la misma de antes (mismas APIs, mismas confirmaciones) ── */
   async function request(path: string, body?: Row) {
@@ -79,7 +82,7 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
   function action(v: string) {
     setAcc('');
     if (v === 'recalc') void recalculate(); else if (v === 'cierre') void recalculate('CIERRE'); else if (v === 'excel') void exportXlsx();
-    else if (v === 'sync') void sync(); else if (v === 'reglas') go('reglas'); else if (v === 'estado') go('estado');
+    else if (v === 'sync') void sync(); else if (v === 'reglas') go('reglas'); else if (v === 'estado') go('estado'); else if (v === 'imputaciones') go('imputaciones');
   }
 
   /* ── Datos derivados ── */
@@ -104,9 +107,9 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
           <button type="button" aria-pressed={mode === 'contratado'} disabled={!!busy} onClick={() => mode !== 'contratado' && void load(period, 'contratado')} title="Lo que dicen los contratos firmados">Contratado</button></div>
         <button type="button" className={pill.c} onClick={() => showAlerts(pend.length ? 'FACTURA_PROVEEDOR_PENDIENTE' : undefined)}>{pill.t}</button>
         <select className="f" aria-label="Acciones" value={acc} disabled={!!busy} onChange={e => action(e.target.value)}>
-          <option value="">Acciones</option><option value="recalc">Recalcular el mes</option><option value="cierre">Guardar cierre del mes</option><option value="excel">Exportar a Excel</option><option value="sync">Comprobar sincronizaciones</option><option value="reglas">Reglas y costes de proveedor</option><option value="estado">Estado de las sincronizaciones</option></select>
+          <option value="">Acciones</option><option value="imputaciones">Reglas de imputación</option><option value="recalc">Recalcular el mes</option><option value="cierre">Guardar cierre del mes</option><option value="excel">Exportar a Excel</option><option value="sync">Comprobar sincronizaciones</option><option value="reglas">Reglas y costes de proveedor</option><option value="estado">Estado de las sincronizaciones</option></select>
       </>}
-      tabs={<nav className="tabs" aria-label="Vistas">{VIEWS.map(v => <a key={v} href={`#${v}`} data-v={v} aria-current={view === v ? 'page' : undefined} onClick={e => { e.preventDefault(); go(v); }}>{LABELS[v]}{v === 'alertas' && <> <span className="tag">{groups.length}</span></>}</a>)}</nav>}>
+      tabs={<nav className="tabs" aria-label="Vistas">{VIEWS.map(v => <a key={v} href={`#${v}`} data-v={v} aria-current={view === v ? 'page' : undefined} onClick={e => { e.preventDefault(); go(v); }}>{LABELS[v]}{v === 'alertas' && <> <span className="tag">{groups.length}</span></>}</a>)}<a href="#imputaciones" aria-current={view === 'imputaciones'?'page':undefined} onClick={e=>{e.preventDefault();go('imputaciones');}}>Reglas de imputación</a><a href="#draxton" aria-current={view === 'draxton'?'page':undefined} onClick={e=>{e.preventDefault();go('draxton');}}>Draxton (grupo)</a></nav>}>
       <div className="kpis">
         {([
           ['Ingreso', eur(cur.income), mode === 'real' ? 'facturado en el mes' : 'cuota contratada'],
@@ -121,7 +124,10 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
     <main className="wrap">
       {busy && <Note>{busy}</Note>}
       {error && <Note tone="bad"><b>No se ha podido completar.</b> {error}</Note>}
+      {view === 'imputaciones' && <ReglasImputacion key={period} month={period} />}
+      {view === 'draxton' && <DraxtonGrupo key={period} month={period} />}
       {view === 'resumen' && <PersonalLibro month={period} />}
+      {view === 'resumen' && mode === 'real' && <EscenarioPlantilla key={period} month={period} income={cur.income} contribution={cur.margin} personalCents={report.summary?.month?.allocatedPersonalCents ?? null} afterPersonalCents={report.summary?.month?.afterPersonalCents ?? null} personalState={report.summary?.month?.personalState} />}
       {view === 'resumen' && <Resumen report={report} mode={mode} groups={groups} months={months} mi={mi} showAlerts={showAlerts} showClients={showClients} goProduct={p => { setOpenProd(p); go('productos'); }} />}
       {view === 'productos' && <Productos report={report} mode={mode} months={months} mi={mi} openProd={openProd} setOpenProd={setOpenProd} showClients={showClients} abrir={setDesg} />}
       {view === 'clientes' && <Clientes key={preset.n} report={report} mode={mode} preset={preset} abrir={setDesg} />}

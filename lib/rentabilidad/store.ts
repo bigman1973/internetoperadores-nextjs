@@ -78,7 +78,8 @@ export async function readInputs(): Promise<RentabilidadInputs> {
       const rows = await tx.$queryRaw<SavedVersion[]>(Prisma.sql`
         SELECT kind, stable_key AS key, version, source_hash AS "sourceHash", payload, created_at AS "observedAt"
         FROM (SELECT DISTINCT ON (kind, stable_key) kind, stable_key, version, source_hash, payload, created_at
-          FROM rentabilidad_versiones ORDER BY kind, stable_key, version DESC) latest
+          FROM rentabilidad_versiones WHERE kind IN ('contract','product','tariffRule','costRule','externalCost','cost','reference','exception','decision')
+          ORDER BY kind, stable_key, version DESC) latest
         ORDER BY kind, stable_key LIMIT 500 OFFSET ${offset}`)
       versions.push(...rows); if (rows.length < 500) break
     }

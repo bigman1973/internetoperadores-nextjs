@@ -2,6 +2,7 @@
 
 import { useState, useEffect, Fragment } from 'react'
 import { DocumentDuplicateIcon, PlusIcon, XMarkIcon, ArrowPathIcon, DocumentArrowUpIcon, TrashIcon, EyeIcon, PencilIcon, BuildingOfficeIcon, UserGroupIcon, CheckCircleIcon } from '@heroicons/react/24/outline'
+import PlazasPendientes from '../PlazasPendientes'
 
 interface Servicio {
   ubicacion: string;
@@ -1007,6 +1008,8 @@ export default function DraxtonContratosPage() {
           </button>
         </div>
       </div>
+
+      <PlazasPendientes />
 
       {/* KPIs mejorados */}
       {loading ? (

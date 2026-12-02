@@ -783,6 +783,9 @@ export async function proxy(request) {
         || (path !== '/api/admin/finanzas/documentos/comparacion' && /^\/api\/admin\/finanzas\/documentos\/[A-Za-z0-9_-]{1,100}$/.test(path))
         || path === '/api/admin/finanzas/conciliar/confirming-documentos'))
       || (['/api/admin/rentabilidad/recalculate', '/api/admin/rentabilidad/rules', '/api/admin/rentabilidad/exceptions', '/api/admin/rentabilidad/external-costs', '/api/admin/rentabilidad/sync'].includes(path) && request.method === 'POST')
+      // 02/12 Víctor: configuración privada y plazas previstas, sólo dos POSTs internos.
+      // Los handlers repiten staging exacto, SUPER_ADMIN vivo, sin actuación y simulación.
+      || (['/api/admin/rentabilidad/imputaciones', '/api/admin/rentabilidad/plazas'].includes(path) && request.method === 'POST')
       || (path === '/api/cron/rentabilidad-daily' && request.method === 'GET')
       || (path === '/api/admin/finanzas/impuestos/presentados' && ['POST', 'DELETE'].includes(request.method))
       || (/^\/api\/admin\/finanzas\/presupuesto\/versiones(\/[^/]{1,100}(\/(lineas|aprobar))?)?$/.test(path) && ['POST', 'PATCH', 'DELETE'].includes(request.method))
