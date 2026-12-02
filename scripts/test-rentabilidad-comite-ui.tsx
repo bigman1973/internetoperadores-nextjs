@@ -68,11 +68,11 @@ test('titular consolidado real-component: antes de personal, estado estimado, co
   assert.match(top, /Margen % consolidado/); assert.match(top, /30,0 %/);
   assert.match(top, /15 pts/); assert.match(top, /mes anterior 300,00 €/);
   assert.doesNotMatch(top, /59,2|99,0|Cerrado|Fiabilidad del dato/);
-  assert.match(top, /ESTIMADO/);
+  assert.match(top, /Estimado/);
   assert.match(summaryTable(html), /IO telecom/); assert.match(summaryTable(html), /Draxton \(grupo\)/);
   assert.match(summaryTable(html), /Consolidado/); assert.match(summaryTable(html), /22,5 %/);
   assert.match(summaryTable(html), /150,00 €/); assert.match(summaryTable(html), /450,00 €/);
-  assert.match(html, /NO libro completo de ISP/); assert.match(html, /guardia REF/); assert.match(html, /subtotal incluido una sola vez/);
+  assert.match(html, /NO libro completo de ISP/); assert.match(html, /guardias de referencia/); assert.match(html, /subtotal incluido una sola vez/);
   assert.match(html, /Desglose anterior\/proveedor/);
   assert.ok(html.indexOf('Resumen consolidado para comité') < html.indexOf('Escenario de Rentabilidad con personal'));
   assert.doesNotMatch(html, /Coste mensual privado|Persona Ficticia|PRIVATE_SALARY_MARKER/);
@@ -99,7 +99,7 @@ test('null y fields ausentes son pendiente; cero es un valor conocido', () => {
   const zero = report(); zero.summary.consolidated = metric({ income: 0, cost: 0, margin: 0, marginPct: null, personalPool: 0, afterPersonal: 0, afterPersonalMarginPct: null, state: 'REAL' });
   assert.match(summaryTable(renderReport(zero)), />0,00 €/);
   assert.match(summaryTable(renderReport(zero)), /pendiente/);
-  assert.match(header(renderReport(zero)), /REAL · fuentes del mes/);
+  assert.match(header(renderReport(zero)), /Real · fuentes del mes/);
 });
 
 test('costes positivos conocidos visibles sin acreditar margen completo ni atribuir IT ajeno a Draxton', () => {

@@ -8,7 +8,7 @@ import { compactReportPresentation } from './presentation';
 import { rentabilidadAutomationStatus } from './status';
 import { calculateImputaciones, imputacionesLinesFromReport, attachImputacionesAggregates, imputacionesSimulationForReport } from './imputaciones';
 import { moneyToCents } from './types';
-import { buildConsolidatedPersonal, CONSOLIDADO_PERSONAL_ENGINE, hasConsolidatedPersonalContext } from './consolidado-personal';
+import { buildConsolidatedPersonal, CONSOLIDADO_PERSONAL_ENGINE, hasConsolidatedPersonalContext, isDraxtonMonthlyContract } from './consolidado-personal';
 
 const MONTH = /^20\d{2}-(0[1-9]|1[0-2])$/;
 export function checkedMonth(value?: string): string {
@@ -310,7 +310,13 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     clients.sort((a,b)=>b.income-a.income||a.clientCode.localeCompare(b.clientCode));
     const monthResult:any={month:m,products:products.filter(p=>p.contracts||p.income||p.cost||p.estimatedCost||p.pending),contracts:rows,clients,vigenciaGgcc:draxtonGgcc?{codigoContrato:draxtonGgcc.codigoContrato,estado:draxtonGgcc.estado,fechaFin:draxtonGgcc.fechaFin?String(draxtonGgcc.fechaFin).slice(0,10):null,contratosForzados:[...overridden].sort()}:null};
     const personal=extra.imputacionesByMonth?.[m];
-    if(personal){const projection=calculateImputaciones(personal.config,m,personal.costs,imputacionesLinesFromReport(monthResult,personal.config,input.contracts||[]));attachImputacionesAggregates(monthResult,projection);}
+    if(personal){
+      // Documentary coverage is independent of income amount: an explicit zero or credit is still a line.
+      const expected=rows.some((r:any)=>r.active&&isDraxtonMonthlyContract(r,extra))||(extra.ggcc||[]).some((g:any)=>/draxton|drx/.test(normalize(`${g.codigoContrato} ${g.titulo}`))&&normalize(g.estado)==='activo'&&costActive({startDate:g.fechaInicioServicio||g.fechaInicio,endDate:g.fechaFin,active:true},m));
+      const sourceLineCount=lines.filter((l:any)=>{const r=map.get(l.contractCode);return r&&isDraxtonMonthlyContract(r,extra)&&l.month<=m&&m<shiftMonth(l.month,Number(l.periodicityMonths)>1?Number(l.periodicityMonths):1);}).length;
+      monthResult.draxtonBilling={expected,sourceLineCount};
+      const projection=calculateImputaciones(personal.config,m,personal.costs,imputacionesLinesFromReport(monthResult,personal.config,input.contracts||[]));attachImputacionesAggregates(monthResult,projection);
+    }
     return monthResult;
   });
   const selected=monthResults.find(m=>m.month===month)!;
@@ -358,7 +364,7 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     const ytdMargin=report.summary.ytd.margin,ytdIncome=report.summary.ytd.income,ytdAfter=ytdPool!==null&&ytdMargin!==null&&!report.summary.ytd.pending&&!report.summary.ytd.estimatedCost?BigInt(moneyToCents(String(ytdMargin)))-ytdPool:null;
     Object.assign(report.summary.ytd,{allocatedPersonalCents:ytdPool?.toString()??null,afterPersonalCents:ytdAfter?.toString()??null,afterPersonalMarginPct:ytdAfter===null||!ytdIncome?null:money(Number(ytdAfter)/ytdIncome),personalState:known?(ytd.some(m=>m.imputaciones.state==='ESTIMADO')?'ESTIMADO':'CALCULADO'):'PENDIENTE'});
   }
-  const consolidated=mode==='contratado'?undefined:buildConsolidatedPersonal(report,{...extra,consolidadoContractsByMonth:Object.fromEntries(monthResults.map(m=>[m.month,m.contracts]))});
+  const consolidated=mode==='contratado'?undefined:buildConsolidatedPersonal(report,{...extra,consolidadoContractsByMonth:Object.fromEntries(monthResults.map(m=>[m.month,m.contracts])),draxtonBillingByMonth:Object.fromEntries(monthResults.map(m=>[m.month,m.draxtonBilling]))});
   if(consolidated){
     Object.assign(report.summary,{consolidated:consolidated.month,ioTelecom:consolidated.ioTelecom,draxtonGroup:consolidated.draxtonGroup,consolidatedAnnual:consolidated.annual,consolidatedYtd:consolidated.ytd});
     (report as any).consolidated=consolidated;

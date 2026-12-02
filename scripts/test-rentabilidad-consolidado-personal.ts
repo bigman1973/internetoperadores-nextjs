@@ -11,7 +11,7 @@ function report(patch: any = {}) {
     period: '2026-10', mode: 'real',
     monthly: months.map(month => {
       const m: any = {
-        month, imputaciones: { state: 'CALCULADO', totals: { poolCents: '1000' } },
+        month, imputaciones: { state: 'CALCULADO', totals: { poolCents: '1000' }, blockPools: { ioTelecomCents: '800', draxtonGroupCents: '200' } },
         products: [product('Aire Networks', 100, 20), product('Draxton telecomunicaciones', 50, 10), product('Servicios IT', 70, 30)],
       };
       const itRaw = (field: string) => m.products.filter((p: any) => p.product === 'Servicios IT').reduce((sum: number, p: any) => sum + (p[`raw${field[0].toUpperCase()}${field.slice(1)}`] ?? p[field] ?? 0), 0);
@@ -48,7 +48,9 @@ test('reemplaza coste IT completo y reúne IT + Internet sin doblar nómina ni I
   assert.equal(result.month.afterPersonalMarginPct, money(140 / 220 * 100));
   assert.equal(result.ioTelecom.income, 100); assert.equal(result.ioTelecom.cost, 20);
   assert.equal(result.draxtonGroup.income, 120); assert.equal(result.draxtonGroup.cost, 50);
-  assert.equal(result.ioTelecom.personalPool, 0); assert.equal(result.draxtonGroup.personalPool, 0);
+  assert.equal(result.ioTelecom.personalPool, 8); assert.equal(result.draxtonGroup.personalPool, 2);
+  assert.equal(result.ioTelecom.afterPersonal, 72); assert.equal(result.draxtonGroup.afterPersonal, 68);
+  assert.equal(result.ioTelecom.afterPersonal! + result.draxtonGroup.afterPersonal!, result.month.afterPersonal);
 });
 
 test('agregar coste externo positivo reduce margen aunque IT legado tenía cero', () => {
@@ -243,7 +245,7 @@ test('calculateReport legacy no publica campos nuevos y contratado elimina métr
 test('v3 pendiente genérico conserva coste REAL positivo conocido sin afirmar cobertura completa', () => {
   const r = report(); Object.assign(selected(r).products[0], { rawCost: 100, cost: 999, rawEstimatedCost: 0, pending: true, status: 'PENDIENTE' });
   const result = consolidated(r); const io = result.ioTelecom;
-  assert.match(result.engine, /v3-partial-known$/);
+  assert.equal(result.engine, CONSOLIDADO_PERSONAL_ENGINE);
   assert.equal(io.income, 100); assert.equal(io.knownCost, 100);
   assert.equal(io.cost, null); assert.equal(io.margin, null); assert.equal(io.marginPct, null);
   assert.equal(io.state, 'PENDIENTE'); assert.deepEqual(io.gaps, ['PRODUCT_COST_PENDING:Aire Networks']);
@@ -428,11 +430,15 @@ test('noviembre sólo ingreso IT ajeno mantiene total 27k y no atribuye 425,48 a
   m.products = [product('Aire Networks', 26670.94, 100, { estimatedCost: 20, pending: true }), product('Servicios IT', 425.48, 0, { pending: true }), product('Draxton telecomunicaciones', 0, 0, { estimatedCost: 4796.14, pending: true })];
   const extra = context({ consolidadoContractsByMonth: { '2026-11': [{ product: 'Servicios IT', clientName: 'SYNTH-PRIVATE-AJENO', income: 425.48, cost: 0, hasCost: false, pendingCost: true }] } });
   extra.draxtonCostsByMonth['2026-11'].externalCost = 5000; extra.draxtonCostsByMonth['2026-11'].state = 'ESTIMADO';
+  m.draxtonBilling = { expected: true, sourceLineCount: 0 };
   const result = consolidated(r, extra);
   assert.equal(result.month.income, 27096.42); assert.equal(result.ioTelecom.income, 27096.42); assert.equal(result.draxtonGroup.income, 0);
-  assert.equal(result.draxtonGroup.cost, 9796.14); assert.equal(result.draxtonGroup.margin, -9796.14);
+  assert.equal(result.draxtonGroup.cost, 9796.14); assert.equal(result.draxtonGroup.margin, null);
   assert.equal(result.draxtonGroup.marginPct, null); assert.equal(result.month.cost, null); assert.equal(result.month.margin, null);
-  assert.equal(result.month.knownCost, 9916.14); assert.equal(result.month.provisionalMargin, 17180.28);
+  assert.equal(result.month.knownCost, 9916.14); assert.equal(result.month.provisionalMargin, null);
+  assert.equal(result.month.afterPersonalProvisional, null); assert.equal(result.month.billingPending, true);
+  assert.equal(result.month.billingMessage, 'Mes abierto: falta facturación de Draxton');
+  assert.equal(result.ioTelecom.personalPool, null); assert.equal(result.draxtonGroup.personalPool, null);
   assert.equal(result.month.state, 'PENDIENTE'); assert(result.month.gaps.includes('PRODUCT_COST_PENDING:Servicios IT'));
 });
 

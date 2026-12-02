@@ -2,7 +2,7 @@ import { money, normalize, PRODUCT_LABELS } from './engine';
 import { monthSchema, sourceHash } from './types';
 
 /** Private staging engine: canonical income, complete external IT replacement, one personal deduction. */
-export const CONSOLIDADO_PERSONAL_ENGINE = '2026-12-02.consolidado-personal-v3-partial-known';
+export const CONSOLIDADO_PERSONAL_ENGINE = '2026-12-02.consolidado-personal-v4-billing-and-block-pools';
 export type ConsolidatedState = 'REAL' | 'ESTIMADO' | 'PENDIENTE';
 export type DraxtonMonthlyExternalCost = {
   /** Payroll assignments + non-Internet suppliers + guards. Internet is already canonical. */
@@ -33,6 +33,9 @@ export type ConsolidatedMetric = {
   afterPersonalMarginPct: number | null;
   state: ConsolidatedState;
   sourceBasis: string[];
+  /** Missing billing is not a documented loss. Income/cost loaded remain visible separately. */
+  billingPending: boolean;
+  billingMessage: string | null;
 };
 export type ConsolidatedOutput = {
   engine: string;
@@ -66,7 +69,7 @@ const raw = (p: any, field: string): number | null => {
   return finite(value) ? value : null;
 };
 const mergeState = (states: ConsolidatedState[]): ConsolidatedState => states.includes('PENDIENTE') ? 'PENDIENTE' : states.includes('ESTIMADO') ? 'ESTIMADO' : 'REAL';
-const blocksProvisional = (gaps: string[]): boolean => gaps.includes('DRAXTON_EXTERNAL_COST_PENDING') || gaps.includes('SERVICIOS_IT_EXTERNAL_COST_SCOPE_UNKNOWN') || gaps.includes('SERVICIOS_IT_INCOME_RECONCILIATION_PENDING');
+const blocksProvisional = (gaps: string[]): boolean => gaps.includes('DRAXTON_EXTERNAL_COST_PENDING') || gaps.includes('SERVICIOS_IT_EXTERNAL_COST_SCOPE_UNKNOWN') || gaps.includes('SERVICIOS_IT_INCOME_RECONCILIATION_PENDING') || gaps.includes('DRAXTON_BILLING_MISSING');
 
 function component(income: number | null, cost: number | null, knownCost: number | null, state: ConsolidatedState, basis: string[], gaps: string[]): Component {
   const uniqueGaps = [...new Set(gaps)];
@@ -101,6 +104,8 @@ function metric(c: Component, pool: number | null, poolState: ConsolidatedState 
     afterPersonalMarginPct: after === null || !income ? null : money(100 * (income - cost! - pool!) / income),
     state: mergeState([c.state, pool === null ? 'PENDIENTE' : poolState]),
     sourceBasis: [...new Set([...c.basis, ...poolBasis, ...(c.gaps.length ? ['PROVISIONAL_MARGIN:KNOWN_COSTS_ONLY_INCOMPLETE_UPPER_LIMIT'] : [])])],
+    billingPending: c.gaps.includes('DRAXTON_BILLING_MISSING'),
+    billingMessage: c.gaps.includes('DRAXTON_BILLING_MISSING') ? 'Mes abierto: falta facturación de Draxton' : null,
   };
 }
 
@@ -147,6 +152,11 @@ function itIdentity(c: any, extra: any): 'DRAXTON' | 'OTHER' | 'UNKNOWN' {
   return !!client && !/^(cliente sin identificar|sin identificar|desconocido|unknown)$/.test(client) ? 'OTHER' : 'UNKNOWN';
 }
 
+/** Shared private classification for documentary coverage; never returns identifiers in DTO. */
+export function isDraxtonMonthlyContract(contract: any, extra: any): boolean {
+  return isInternet(contract) || isIT(contract) && itIdentity(contract, extra) === 'DRAXTON';
+}
+
 function partitionIT(monthResult: any, report: any, extra: any): { draxton: Component; other: Component } {
   const products = (monthResult.products ?? []).filter(isIT);
   const itIncome = sumKnown(products.map((p: any) => p.incomePending ? null : raw(p, 'income')));
@@ -188,13 +198,15 @@ function draxton(monthResult: any, extra: any, identifiedIT: Component): Compone
   const cost = known && canonicalGroup.cost !== null ? canonicalGroup.cost + external!.externalCost! : null;
   const partialExternal = finite(external?.knownExternalCost) && external.knownExternalCost >= 0 ? external.knownExternalCost : null;
   const knownCost = sumPartial([canonicalGroup.knownCost, known ? external!.externalCost! : partialExternal]);
+  const billing = extra.draxtonBillingByMonth?.[monthResult.month] ?? monthResult.draxtonBilling;
+  const missingBilling = billing?.expected === true && billing?.sourceLineCount === 0;
   return component(canonicalGroup.income, cost, knownCost,
-    cost === null ? 'PENDIENTE' : mergeState([canonicalGroup.state, external!.state]),
+    cost === null || missingBilling ? 'PENDIENTE' : mergeState([canonicalGroup.state, external!.state]),
     // External basis may contain private documentary locators. Hash it, never publish its strings.
     [...canonicalGroup.basis, 'SERVICIOS_IT_SCOPE:DRAXTON_IDENTIFIED_MONTHLY_CONTRACTS_ONLY',
       'COST_IT:DRAXTON_LEGACY_REPLACEMENT_BY_EXTERNAL_AGGREGATE', 'INTERNET_DRAXTON:CANONICAL_ONCE',
       known ? `DRAXTON_EXTERNAL:${external!.state}` : 'DRAXTON_EXTERNAL:PENDIENTE'],
-    [...canonicalGroup.gaps, ...(!known ? ['DRAXTON_EXTERNAL_COST_PENDING'] : [])]);
+    [...canonicalGroup.gaps, ...(!known ? ['DRAXTON_EXTERNAL_COST_PENDING'] : []), ...(missingBilling ? ['DRAXTON_BILLING_MISSING'] : [])]);
 }
 
 function personalPool(monthResult: any, context: any): { amount: number | null; state: ConsolidatedState; basis: string[] } {
@@ -205,6 +217,18 @@ function personalPool(monthResult: any, context: any): { amount: number | null; 
   const estimated = monthResult.imputaciones?.state === 'ESTIMADO' || (context?.costs ?? []).some((c: any) => c.estimated === true || c.costBasis === 'ESTIMATED_AREA5' || c.costSource === 'MANUAL');
   const state: ConsolidatedState = amount === null ? 'PENDIENTE' : estimated ? 'ESTIMADO' : 'REAL';
   return { amount, state, basis: [`PERSONAL_POOL:REPORT_MONTHLY_AGGREGATE:${state}`, 'PERSONAL_POOL:DEDUCTED_ONCE'] };
+}
+
+function personalBlocks(monthResult: any, pool: number | null, billingPending: boolean): { io: number | null; draxton: number | null } {
+  // Total pool may be known while its revenue-weighted allocation is not yet credible.
+  if (pool === null || billingPending) return { io: null, draxton: null };
+  if (pool === 0) return { io: 0, draxton: 0 };
+  const blocks = monthResult.imputaciones?.blockPools;
+  const text = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value) : '';
+  const io = text(blocks?.ioTelecomCents), draxton = text(blocks?.draxtonGroupCents);
+  if (![io, draxton].every(v => /^-?\d+$/.test(v) && Number.isSafeInteger(Number(v)))) return { io: null, draxton: null };
+  if (BigInt(io) + BigInt(draxton) !== BigInt(Math.round(pool * 100))) return { io: null, draxton: null };
+  return { io: Number(io) / 100, draxton: Number(draxton) / 100 };
 }
 
 function combine(metrics: ConsolidatedMetric[], label: string): ConsolidatedMetric {
@@ -226,7 +250,9 @@ export function buildConsolidatedPersonal(report: any, extra: any = {}): Consoli
     // Product income remains authoritative even when private contract attribution is unavailable or inconsistent.
     const canonicalIncome = sumKnown((m.products ?? []).map((p: any) => p.incomePending ? null : raw(p, 'income')));
     const total = component(canonicalIncome, combined.cost, combined.knownCost, canonicalIncome === null ? 'PENDIENTE' : combined.state, combined.basis, combined.gaps);
-    return { month: m.month, consolidated: metric(total, pool.amount, pool.state, pool.basis), io: metric(io, 0), draxton: metric(group, 0) };
+    const blocks = personalBlocks(m, pool.amount, group.gaps.includes('DRAXTON_BILLING_MISSING'));
+    const blockBasis = [...pool.basis, 'PERSONAL_ALLOCATION:REPORT_CLIENTS_CONFIGURED_WEIGHTS'];
+    return { month: m.month, consolidated: metric(total, pool.amount, pool.state, pool.basis), io: metric(io, blocks.io, pool.state, blockBasis), draxton: metric(group, blocks.draxton, pool.state, blockBasis) };
   });
   const selected = rows.find((r: any) => r.month === period);
   if (!selected) throw new Error('CONSOLIDADO_MONTH_UNAVAILABLE');
@@ -251,7 +277,8 @@ export function buildConsolidatedPersonal(report: any, extra: any = {}): Consoli
       'Estimaciones con importe permiten margen provisional ESTIMADO; una obligación crítica sin coste mantiene null/PENDIENTE.',
       'Margen sobre costes conocidos · incompleto: límite superior estimado, no margen confirmado; las brechas no se convierten en coste cero.',
       'Sin agregado externo IT conocido o con alcance IT ajeno incierto no se publica margen provisional consolidado, aunque haya otros costes conocidos.',
-      'La bolsa agregada mensual se resta una sola vez, también del límite provisional, aunque el reparto o contribución estén pendientes. Área 5 de referencia sigue siendo ESTIMADO.',
+      'La bolsa mensual se reparte por las mismas imputaciones de clientes y pesos vigentes: Internet Draxton en Draxton grupo; resto en IO telecom. Los bloques suman la bolsa consolidada, que se resta una sola vez. Área 5 de referencia sigue siendo ESTIMADO.',
+      'Un mes activo sin líneas de facturación Draxton permanece abierto: no publica pérdidas ni márgenes consolidados ni completa ingresos con cuota contratada. El reparto ponderado queda pendiente hasta cargar facturación.',
     ],
   };
 }

@@ -26,13 +26,16 @@ export type ImputacionesPerson = ImputacionesConfig['people'][number];
 export type ImputacionesStaff = { id: string; label: string };
 export type ImputacionesVersion = { id: string; version: number; actorId: number; createdAt: string; config: ImputacionesConfig; changes: string[]; simulationToken?: string; requestHash?: string; simulation?: ImputacionesSimulation };
 export type ImputacionesCost = { employeeId: string; monthlyCostCents: string | null; costSource: 'AREA5' | 'MANUAL' | 'PENDING'; percentageDraxton: number | null; alreadyIncludedInScope?: boolean; costBasis?: string; sourceMonth?: string | null; estimated?: boolean };
-export type ImputacionesLine = { key: string; clientCode: string; incomeCents: string | null; contributionCents: string | null; contractCount: number; contractsKnown: boolean };
+export type ImputacionesBlock = 'ioTelecom' | 'draxtonGroup';
+export type ImputacionesLine = { key: string; clientCode: string; block?: ImputacionesBlock; incomeCents: string | null; contributionCents: string | null; contractCount: number; contractsKnown: boolean };
 export type ImputacionesSimulation = {
   state: 'CALCULADO' | 'ESTIMADO' | 'PENDIENTE'; sourceBasis: 'FUENTE_ACTUAL_299'; month: string;
   totals: { incomeCents: string | null; contributionCents: string | null; poolCents: string | null; afterPersonalCents: string | null; afterMarginPct: number | null };
   top10: { clientCode: string; incomeCents: string | null; contributionCents: string | null; allocatedCents: string | null; afterPersonalCents: string | null }[];
   notes: string[];
   scopeTotals?: ImputacionesSimulation['totals'];
+  /** Aggregate only: exact sum of the same client allocations, never employee costs. */
+  blockPools?: { ioTelecomCents: string | null; draxtonGroupCents: string | null };
 };
 export type ImputacionesProjection = ImputacionesSimulation & { clients: ImputacionesSimulation['top10'] };
 export function basisPoints(v: number): bigint {
@@ -106,6 +109,36 @@ function marginPercent(after: bigint | null, income: bigint | null): number | nu
   const n = after * BP, sign = n * income < ZERO ? -1 : 1, abs = (v: bigint) => v < ZERO ? -v : v;
   return sign * Number((abs(n) + abs(income) / BigInt(2)) / abs(income)) / 100;
 }
+/** Preserve client rounding; split mixed clients by their global revenue/contract weights. */
+export function imputacionesBlockPools(config: ImputacionesConfig, lines: readonly ImputacionesLine[], allocations: readonly { clientCode: string; allocatedCents: string | null }[]) {
+  const pending = { ioTelecomCents: null, draxtonGroupCents: null };
+  const rw = basisPoints(config.revenueWeight), cw = basisPoints(config.contractsWeight);
+  if (!lines.length || lines.some(l => !l.block || rw > ZERO && integer(l.incomeCents) === null || cw > ZERO && (!l.contractsKnown || !Number.isSafeInteger(l.contractCount) || l.contractCount < 0)) || allocations.some(c => integer(c.allocatedCents) === null)) return pending;
+  const revenue = (l: ImputacionesLine) => rw > ZERO ? integer(l.incomeCents)! : ZERO;
+  const income = lines.reduce((sum, l) => sum + revenue(l), ZERO);
+  const count = (l: ImputacionesLine) => cw > ZERO ? BigInt(l.contractCount) : ZERO;
+  const contracts = lines.reduce((sum, l) => sum + count(l), ZERO);
+  if (rw > ZERO && income === ZERO || cw > ZERO && contracts === ZERO) return pending;
+  const revenueDen = rw > ZERO ? income : ONE, contractDen = cw > ZERO ? contracts : ONE;
+  const totals: Record<ImputacionesBlock, bigint> = { ioTelecom: ZERO, draxtonGroup: ZERO };
+  for (const client of allocations) {
+    const parts = lines.filter(l => l.clientCode === client.clientCode);
+    if (!parts.length) return pending;
+    const blocks = (['ioTelecom', 'draxtonGroup'] as const).filter(block => parts.some(l => l.block === block));
+    const amount = integer(client.allocatedCents)!;
+    if (blocks.length === 1) { totals[blocks[0]] += amount; continue; }
+    const weights = blocks.map(block => ({ block, weight: parts.filter(l => l.block === block).reduce((sum, l) => sum + rw * revenue(l) * contractDen + cw * count(l) * revenueDen, ZERO) }));
+    const weight = weights.reduce((sum, p) => sum + p.weight, ZERO);
+    if (weight === ZERO) { if (amount !== ZERO) return pending; continue; }
+    const sign = weight < ZERO ? -ONE : ONE;
+    const shares = weights.map(p => ({ block: p.block, ...floorShare(amount * p.weight * sign, weight * sign) }));
+    const missing = amount - shares.reduce((sum, p) => sum + p.amount, ZERO);
+    const ordered = shares.slice().sort((a, b) => a.remainder === b.remainder ? compare(a.block, b.block) : a.remainder > b.remainder ? -1 : 1);
+    for (let i = ZERO; i < missing; i++) ordered[Number(i)].amount += ONE;
+    for (const share of shares) totals[share.block] += share.amount;
+  }
+  return { ioTelecomCents: totals.ioTelecom.toString(), draxtonGroupCents: totals.draxtonGroup.toString() };
+}
 export function calculateImputaciones(configRaw: ImputacionesConfig, month: string, costs: readonly ImputacionesCost[], lines: readonly ImputacionesLine[], sourceNotes: readonly string[] = []): ImputacionesProjection {
   const config = canonicalImputacionesConfig(configRaw); monthSchema.parse(month);
   const notes = new Set<string>(sourceNotes);
@@ -165,7 +198,8 @@ export function calculateImputaciones(configRaw: ImputacionesConfig, month: stri
     return av === bv ? compare(a.clientCode, b.clientCode) : av > bv ? -1 : 1;
   }).slice(0, 10);
   return { state: after === null ? 'PENDIENTE' : estimated ? 'ESTIMADO' : 'CALCULADO', sourceBasis: 'FUENTE_ACTUAL_299', month,
-    totals: { incomeCents: income?.toString() ?? null, contributionCents: contribution?.toString() ?? null, poolCents: poolKnown ? pool.toString() : null, afterPersonalCents: after?.toString() ?? null, afterMarginPct: marginPercent(after, income) }, top10, notes: [...notes], clients: resultClients };
+    totals: { incomeCents: income?.toString() ?? null, contributionCents: contribution?.toString() ?? null, poolCents: poolKnown ? pool.toString() : null, afterPersonalCents: after?.toString() ?? null, afterMarginPct: marginPercent(after, income) }, top10, notes: [...notes], clients: resultClients,
+    blockPools: allocationKnown ? imputacionesBlockPools(config, raw, resultClients) : { ioTelecomCents: null, draxtonGroupCents: null } };
 }
 const TELECOM_PRODUCTS = new Set(['Red propia', 'Telefónica', 'Aire Networks', 'Comisiones Aire', 'Cablemóvil/Xfera', 'Comisiones Xfera', 'Hotspot', 'Wildix', 'Wildix Borges', 'Google Workspace', 'Cloud 101', 'Acens', 'Starlink', 'Adamo', 'Dacast', 'Dominios', 'Zoom', 'Sheetgo', 'Servicios IO sin coste de proveedor']);
 /** Clasificación restrictiva: un cliente mixto sólo aporta filas dentro del ámbito. */
@@ -186,35 +220,70 @@ function monetaryCents(value: unknown): string | null {
 /** Snapshot real existente, con céntimos calculados al final de la agregación por cliente. */
 export function imputacionesLinesFromReport(report: any, config: ImputacionesConfig, contracts: readonly any[]): ImputacionesLine[] {
   if (!report) return [];
-  const grouped = new Map<string, { income: number; cost: number; incomeKnown: boolean; contributionKnown: boolean; count: number; contractsKnown: boolean }>();
-  const bucket = (code: string) => { let b = grouped.get(code); if (!b) { b = { income: 0, cost: 0, incomeKnown: true, contributionKnown: true, count: 0, contractsKnown: true }; grouped.set(code, b); } return b; };
+  const grouped = new Map<string, { code: string; block: ImputacionesBlock; income: number; cost: number; incomeKnown: boolean; contributionKnown: boolean; count: number; contractsKnown: boolean }>();
+  const clientTotals = new Map<string, { income: number; cost: number }>();
+  const blockFor = (row: any): ImputacionesBlock => {
+    const explicit = row.ambito ?? row.scope;
+    if (explicit === 'TELECOM_INTERNET_OPERADORES') return 'ioTelecom';
+    return explicit === 'INTERNET_DRAXTON_EUROPA' || explicit === 'INTERNET_DRAXTON_ASIA' || canonicalProduct(row.product ?? row.productoId ?? row.producto) === 'Draxton telecomunicaciones' ? 'draxtonGroup' : 'ioTelecom';
+  };
+  const keyFor = (code: string, block: ImputacionesBlock) => JSON.stringify([code, block]);
+  const bucket = (code: string, block: ImputacionesBlock) => { const key = keyFor(code, block); let b = grouped.get(key); if (!b) { b = { code, block, income: 0, cost: 0, incomeKnown: true, contributionKnown: true, count: 0, contractsKnown: true }; grouped.set(key, b); } return b; };
   const observedClients = new Set<string>();
   const reportContracts = new Map<string,any>((report.contracts ?? []).map((r:any) => [String(r.contractCode),r]));
   for (const r of report.contracts ?? []) {
     if (!imputacionesInScope(r, config.scope)) continue;
     const code = String(r.clientCode ?? ''); if (!code) continue;
-    observedClients.add(code);
-    const b = bucket(code), income = r.rawIncome ?? r.income, cost = r.rawCost ?? r.cost;
+    const block = blockFor(r); observedClients.add(keyFor(code, block));
+    const b = bucket(code, block), income = Object.prototype.hasOwnProperty.call(r,'rawIncome') ? r.rawIncome : r.income, cost = Object.prototype.hasOwnProperty.call(r,'rawCost') ? r.rawCost : r.cost;
     b.incomeKnown &&= monetaryCents(income) !== null; b.contributionKnown &&= monetaryCents(income) !== null && monetaryCents(cost) !== null && !r.pendingCost && !r.pending && !Number(r.estimatedCost ?? 0);
     b.income += Number(income ?? 0); b.cost += Number(cost ?? 0);
+    const total = clientTotals.get(code) ?? { income: 0, cost: 0 };
+    total.income += Number(income ?? 0); total.cost += Number(cost ?? 0); clientTotals.set(code, total);
   }
   const seen = new Set<string>();
   for (const c of contracts) {
     const key = String(c.contractCode ?? c.codigoContratoIsp ?? ''), code = String(c.clientCode ?? c.codigoCliente ?? '');
     const classified = reportContracts.get(key);
-    if (!imputacionesInScope({ ...c, product: classified?.product ?? c.product ?? c.productoId ?? c.provider ?? c.proveedor, description: c.description ?? c.descripcion ?? classified?.description, tariff: c.tariff ?? c.tarifa ?? classified?.tariff }, config.scope)) continue;
+    const row = { ...c, ambito: c.ambito ?? classified?.ambito, scope: c.scope ?? classified?.scope, product: classified?.product ?? c.product ?? c.productoId ?? c.provider ?? c.proveedor, description: c.description ?? c.descripcion ?? classified?.description, tariff: c.tariff ?? c.tarifa ?? classified?.tariff };
+    if (!imputacionesInScope(row, config.scope)) continue;
     if (!key || !code || seen.has(key)) continue; seen.add(key);
     const endField = ['endDate', 'fechaBaja', 'fechaFin'].find(k => Object.prototype.hasOwnProperty.call(c, k));
     const end = endField ? c[endField] : undefined;
     const suppliedEnd = !!endField;
-    const b = bucket(code);
     // Una baja informada no cuenta, aunque el motor legado fuerce vigencia por GGCC.
+    // No crear un cliente sin ingreso observado a partir de un contrato fuera de vigencia.
     if (end !== null && end !== undefined && end !== '') continue;
-    if (!suppliedEnd || end === undefined || end === '') { b.contractsKnown = false; continue; }
     if (c.active === false || c.activo === false || /baja|inactiv/.test(normalize(c.state ?? c.estado ?? c.estadoOriginal))) continue;
+    const start = String(c.startDate ?? c.fechaAlta ?? c.fechaInicio ?? '').slice(0,10);
+    const last = /^20\d{2}-(0[1-9]|1[0-2])$/.test(String(report.month ?? report.period ?? '')) ? new Date(Date.UTC(Number(String(report.month ?? report.period).slice(0,4)),Number(String(report.month ?? report.period).slice(5,7)),0)).toISOString().slice(0,10) : null;
+    if (last && start && start > last) continue;
+    const b = bucket(code, blockFor(row));
+    if (!suppliedEnd || end === undefined || end === '') { b.contractsKnown = false; continue; }
     b.count++;
   }
-  return [...grouped.entries()].sort(([a], [b]) => compare(a, b)).map(([clientCode, b]) => ({ key: clientCode, clientCode, incomeCents: observedClients.has(clientCode) && b.incomeKnown ? monetaryCents(b.income) : null, contributionCents: observedClients.has(clientCode) && b.contributionKnown ? monetaryCents(b.income - b.cost) : null, contractCount: b.count, contractsKnown: b.contractsKnown }));
+  const result = [...grouped.entries()].sort(([a], [b]) => compare(a, b)).map(([key, b]) => ({ key, clientCode: b.code, block: b.block, incomeCents: observedClients.has(key) && b.incomeKnown ? monetaryCents(b.income) : null, contributionCents: observedClients.has(key) && b.contributionKnown ? monetaryCents(b.income - b.cost) : null, contractCount: b.count, contractsKnown: b.contractsKnown }));
+  // Partir un cliente mixto no cambia su neto ni su peso histórico: redondeo único por cliente.
+  // Sólo se distribuye el residual entre bloques; datos desconocidos permanecen null.
+  for (const [code, total] of clientTotals) {
+    const parts = result.filter(r => r.clientCode === code);
+    for (const field of ['incomeCents', 'contributionCents'] as const) {
+      const target = monetaryCents(field === 'incomeCents' ? total.income : total.income - total.cost);
+      if (target === null || parts.some(r => r[field] === null)) continue;
+      const delta = BigInt(target) - parts.reduce((sum, r) => sum + BigInt(r[field]!), ZERO);
+      const direction = delta < ZERO ? -ONE : ONE;
+      const residual = (r: typeof parts[number]) => {
+        const b = grouped.get(r.key)!;
+        return (field === 'incomeCents' ? b.income : b.income - b.cost) * 100 - Number(r[field]);
+      };
+      const ordered = parts.slice().sort((a, b) => Number(direction) * (residual(b) - residual(a)) || compare(a.key, b.key));
+      for (let i = ZERO; i < delta * direction; i++) {
+        const row = ordered[Number(i % BigInt(ordered.length))];
+        row[field] = (BigInt(row[field]!) + direction).toString();
+      }
+    }
+  }
+  return result;
 }
 export function publicImputacionesProjection(value: ImputacionesProjection): ImputacionesSimulation {
   const { clients: ignored, ...simulation } = value; return simulation;
