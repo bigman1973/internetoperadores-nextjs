@@ -5,7 +5,8 @@ const original=(Module as any)._load
 let api:typeof import('../lib/area1/isp-advanced-client')
 let projectBookInspection:typeof import('../lib/area1/isp-book-probe').projectBookInspection
 let probeRequestGate:typeof import('../lib/area1/isp-advanced-probe').probeRequestGate
-try{(Module as any)._load=function(id:string,parent:unknown,isMain:boolean){return id==='server-only'?{}:original.call(this,id,parent,isMain)};api=require('../lib/area1/isp-advanced-client');({projectBookInspection}=require('../lib/area1/isp-book-probe'));({probeRequestGate}=require('../lib/area1/isp-advanced-probe'))}finally{(Module as any)._load=original}
+let runIspAdvancedProbe:typeof import('../lib/area1/isp-advanced-probe').runIspAdvancedProbe
+try{(Module as any)._load=function(id:string,parent:unknown,isMain:boolean){return id==='server-only'?{}:original.call(this,id,parent,isMain)};api=require('../lib/area1/isp-advanced-client');({projectBookInspection}=require('../lib/area1/isp-book-probe'));({probeRequestGate,runIspAdvancedProbe}=require('../lib/area1/isp-advanced-probe'))}finally{(Module as any)._load=original}
 const env={VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',FINANCE_STAGING_SANDBOX:'1',DATABASE_URL:'postgresql://io_staging_finanzas:fixture@127.0.0.1:9/io_staging_finanzas',ISPGESTION_ADVANCED_STAGING_READ_ENABLED:'1',ISPGESTION_ADVANCED_USER:'fixture',ISPGESTION_ADVANCED_PASSWORD:'fixture',ISPGESTION_CF_ACCESS_CLIENT_ID:'fixture',ISPGESTION_CF_ACCESS_CLIENT_SECRET:'fixture',RENTABILIDAD_STAGING_CRON_SECRET:'fixture'}
 const request=(extra='')=>new Request(`https://staging.fixture.invalid/api/cron/rentabilidad-daily?diagnostico=isp-avanzada&modo=libro&operacion=facturas_avanzadas&pagina=0&periodo=2026-10${extra}`,{headers:{authorization:'Bearer fixture'}})
 for(let m=1;m<=12;m++)test(`libro 2026 mes ${m}: sólo GET, mismo puente y página íntegra`,async()=>{
@@ -32,3 +33,14 @@ test('metadatos acotados aunque el proveedor entregue muchos campos',()=>{const 
 test('preset de detalle fijo sólo en libro/facturas',async()=>{let query='';const client=api.createIspAdvancedClient({env,fetch:(async(input)=>{query=new URL(String(input)).searchParams.get('campos_detalle')||'';return Response.json([{factura:'CLL26/1',detalle:[{id_linea:1}]}])}) as typeof fetch});await client.readBookPage('facturas_avanzadas',{pagina:0,periodo:'2026-10',campos:'detalle-v1'});assert.ok(query.startsWith('id,id_factura,id_linea,contrato'));assert.equal(/password|token|iban|\*/.test(query),false);assert.equal(probeRequestGate(request('&campos=detalle-v1'),env),null)})
 for(const campos of ['*','password','SELECT','detalle-v2'])test('preset desconocido rechazado '+campos,async()=>{let calls=0;const client=api.createIspAdvancedClient({env,fetch:(async()=>{calls++;throw Error('NO_NETWORK')}) as typeof fetch});await assert.rejects(async()=>client.readBookPage('facturas_avanzadas',{pagina:0,periodo:'2026-10',campos:campos as any}));assert.equal(calls,0);assert.equal(probeRequestGate(request('&campos='+campos),env)?.status,400)})
 test('preset cerrado en modos previos',()=>{const r=new Request('https://staging.fixture.invalid/api/cron/rentabilidad-daily?diagnostico=isp-avanzada&modo=contraste&operacion=facturas_avanzadas&periodo=2026-10&campos=detalle-v1',{headers:{authorization:'Bearer fixture'}});assert.equal(probeRequestGate(r,env)?.status,400)})
+for(const preset of [false,true])test('inspector separa preset solicitado y catálogo observado '+preset,async()=>{
+ let calls=0
+ const forbidden=async()=>{throw Error('NO_REAL_TRANSPORT')}
+ const result=await runIspAdvancedProbe(request(preset?'&campos=detalle-v1':''),forbidden,env,forbidden as typeof fetch,undefined,async(operation,page)=>{
+  calls++;assert.equal(operation,'facturas_avanzadas');assert.equal(page.campos,preset?'detalle-v1':undefined);assert.equal(page.periodo,'2026-10');assert.equal(page.pagina,0)
+  return {records:[{factura:'SYNTH26/1',serie:'SYNTH',detalle:[{id_linea:1,periodo:'2026-10'}]}],receivedRecords:1,envelope:'ARRAY'}
+ })
+ assert.equal(calls,1);assert.equal(result.status,200)
+ const body=result.body as any
+ assert.equal(body.camposSolicitados,preset?'detalle-v1':undefined);assert.equal(Object.hasOwn(body,'camposSolicitados'),preset);assert.ok(Array.isArray(body.campos));assert.ok(body.campos.includes('detalle'));assert.equal(body.periodo,'2026-10');assert.equal(body.cobertura,'PAGINA_NO_TOTAL');assert.equal(body.escriturasISP,0);assert.equal(body.importaciones,0);assert.equal(body.recalculos,0)
+})

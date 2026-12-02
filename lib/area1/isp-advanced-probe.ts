@@ -95,7 +95,9 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
     const result=await book(operation,page)
     if(result.records.length>100||(result.receivedRecords??result.records.length)!==result.records.length)throw Error('BOOK_TRUNCATED')
     const {projectBookInspection}=await import('./isp-book-probe')
-    return {status:200,body:{diagnostico:ISP_ADVANCED_DIAGNOSTIC,modo:'libro',operacion:operation,...page,mostrar:100,recibidos:result.records.length,
+    // El catálogo observado usa `campos`; no debe borrar el preset del ensayo.
+    const {campos:camposSolicitados,...pageMetadata}=page
+    return {status:200,body:{diagnostico:ISP_ADVANCED_DIAGNOSTIC,modo:'libro',operacion:operation,...pageMetadata,...(camposSolicitados?{camposSolicitados}:{}),mostrar:100,recibidos:result.records.length,
       ...projectBookInspection(result.records),formato:result.envelope??'UNVERIFIED',huellaPagina:createHash('sha256').update(JSON.stringify(result.records)).digest('hex'),
       cobertura:'PAGINA_NO_TOTAL',escriturasISP:0,importaciones:0,recalculos:0}}
   }
