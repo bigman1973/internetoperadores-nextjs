@@ -4,7 +4,7 @@ import { canonicalProduct, classifyIncomeLine, normalize } from './engine';
 
 export const IMPUTACIONES_PRIVATE_KIND = 'imputacionesConfigPrivado';
 export const IMPUTACIONES_PRIVATE_KEY = 'imputaciones:config:v1';
-export const IMPUTACIONES_ENGINE = '2026-12-02.imputaciones-versionadas-v1';
+export const IMPUTACIONES_ENGINE = '2026-12-02.imputaciones-area5-mensual-v2';
 const ZERO = BigInt(0), ONE = BigInt(1), HUNDRED = BigInt(100), BP = BigInt(10000);
 const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
 const percentage = z.number().finite().min(0).max(100).refine(v => /^\d+(?:\.\d{1,2})?$/.test(String(v)), 'PERCENTAGE_INVALID');
@@ -25,7 +25,7 @@ export type ImputacionesConfig = z.infer<typeof imputacionesConfigSchema>;
 export type ImputacionesPerson = ImputacionesConfig['people'][number];
 export type ImputacionesStaff = { id: string; label: string };
 export type ImputacionesVersion = { id: string; version: number; actorId: number; createdAt: string; config: ImputacionesConfig; changes: string[]; simulationToken?: string; requestHash?: string; simulation?: ImputacionesSimulation };
-export type ImputacionesCost = { employeeId: string; monthlyCostCents: string | null; costSource: 'AREA5' | 'MANUAL' | 'PENDING'; percentageDraxton: number | null; alreadyIncludedInScope?: boolean };
+export type ImputacionesCost = { employeeId: string; monthlyCostCents: string | null; costSource: 'AREA5' | 'MANUAL' | 'PENDING'; percentageDraxton: number | null; alreadyIncludedInScope?: boolean; costBasis?: string; sourceMonth?: string | null; estimated?: boolean };
 export type ImputacionesLine = { key: string; clientCode: string; incomeCents: string | null; contributionCents: string | null; contractCount: number; contractsKnown: boolean };
 export type ImputacionesSimulation = {
   state: 'CALCULADO' | 'ESTIMADO' | 'PENDIENTE'; sourceBasis: 'FUENTE_ACTUAL_299'; month: string;
@@ -131,10 +131,11 @@ export function calculateImputaciones(configRaw: ImputacionesConfig, month: stri
     const common = denominator > poolDenominator ? denominator : poolDenominator;
     poolNumerator = poolNumerator * (common / poolDenominator) + numerator * (common / denominator);
     poolDenominator = common;
-    estimated ||= c.costSource === 'MANUAL';
+    estimated ||= c.costSource === 'MANUAL' || c.estimated === true;
+    if (c.estimated && c.costSource === 'AREA5') notes.add('ESTIMADO_AREA5: coste empresa mensual de referencia del ejercicio hasta el mes solicitado; falta nómina exacta. No usa nóminas futuras ni modifica Personal.');
   }
   pool = (poolNumerator + poolDenominator / BigInt(2)) / poolDenominator;
-  if (estimated) notes.add('MANUAL: previsión recurrente elegida explícitamente por SA desde effectiveFrom; no modifica la nómina. Campo vacío usa Área 5 del mes exacto.');
+  if (config.people.some(p => p.classification === 'CLIENTES' && costMap.get(p.employeeId)?.costSource === 'MANUAL')) notes.add('MANUAL: previsión recurrente elegida explícitamente por SA desde effectiveFrom; no modifica la nómina. Campo vacío usa coste empresa mensual de Área 5, con referencia estimada si falta el mes exacto.');
   const incomeKnown = clients.length > 0 && clients.every(([, c]) => c.incomeKnown), contributionKnown = clients.length > 0 && clients.every(([, c]) => c.contributionKnown);
   const income = incomeKnown ? clients.reduce((s, [, c]) => s + c.income, ZERO) : null;
   const contribution = contributionKnown ? clients.reduce((s, [, c]) => s + c.contribution, ZERO) : null;
@@ -220,11 +221,23 @@ export function publicImputacionesProjection(value: ImputacionesProjection): Imp
 }
 /** API: totales del snapshot completo; el núcleo conserva sus totales exclusivos de ámbito. */
 export function imputacionesSimulationForReport(projection: ImputacionesProjection, report:any): ImputacionesSimulation {
+  const consolidated=report?.mode!=='contratado'?report?.summary?.consolidated:null;
+  if(consolidated){
+    const income=monetaryCents(consolidated.income), contribution=monetaryCents(consolidated.margin);
+    const after=projection.totals.poolCents!==null&&contribution!==null?(BigInt(contribution)-BigInt(projection.totals.poolCents)).toString():null;
+    return {...publicImputacionesProjection(projection),state:after===null?'PENDIENTE':consolidated.state==='REAL'&&projection.state==='CALCULADO'?'CALCULADO':'ESTIMADO',scopeTotals:projection.totals,
+      totals:{incomeCents:income,contributionCents:contribution,poolCents:projection.totals.poolCents,afterPersonalCents:after,afterMarginPct:marginPercent(integer(after),integer(income))},
+      notes:[...projection.notes,'TOTALS_CONSOLIDADO: incluye externalización Draxton una sola vez. Las referencias de Personal/proveedor/guardias siguen ESTIMADO; top10 y scopeTotals conservan su cobertura y los valores pendientes.']};
+  }
   const summary=report?.summary?.month, income=monetaryCents(summary?.income), contribution=summary&&!summary.pending&&!Number(summary.estimatedCost??0)?monetaryCents(summary.margin):null;
   const after=projection.state!=='PENDIENTE'&&projection.totals.poolCents!==null&&contribution!==null?(BigInt(contribution)-BigInt(projection.totals.poolCents)).toString():null;
   return {...publicImputacionesProjection(projection),state:after===null?'PENDIENTE':projection.state,scopeTotals:projection.totals,
     totals:{incomeCents:income,contributionCents:contribution,poolCents:projection.totals.poolCents,afterPersonalCents:after,afterMarginPct:marginPercent(integer(after),integer(income))},
     notes:[...projection.notes,'TOTALS: snapshot completo; scopeTotals/top10: sólo clientes y líneas del ámbito configurado.']};
+}
+/** Whole private fingerprint of the monthly costs/dedications that can change external Draxton cost. */
+export function draxtonPersonalCostsFingerprint(costs: readonly ImputacionesCost[]): string {
+  return sourceHash(JSON.parse(JSON.stringify({ engine: IMPUTACIONES_ENGINE, costs: costs.filter(c => c.percentageDraxton === null || c.percentageDraxton > 0).slice().sort((a,b) => compare(a.employeeId,b.employeeId)) })));
 }
 export function imputacionesPrivateFingerprint(config: ImputacionesConfig, costs: readonly ImputacionesCost[]): string {
   return sourceHash({ engine: IMPUTACIONES_ENGINE, config, costs: costs.slice().sort((a, b) => compare(a.employeeId, b.employeeId)) });

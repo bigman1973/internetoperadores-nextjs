@@ -7,6 +7,11 @@ export function exactMoney(value: unknown): number | null {
 export function sumDraxtonMoney(values: unknown[]): number | null {
   const parsed = values.map(exactMoney); return parsed.some(v => v === null) ? null : parsed.reduce<number>((sum, v) => sum + Math.round(v! * 100), 0) / 100;
 }
+export type DraxtonDeclaration = { companyProvider:'EmpresaConsultora'; declaredIdentity:'JosepVerdura'; declaredAt:'2026-12-02'; actor:'Víctor'; relation:'DECLARED_BY_VICTOR' };
+/** Pure staging-only declaration; it is not a fiscal/documentary verification. */
+export function draxtonDeclaration(stage: string|undefined, declared = false): DraxtonDeclaration|null {
+  return stage === 'staging' && declared ? {companyProvider:'EmpresaConsultora',declaredIdentity:'JosepVerdura',declaredAt:'2026-12-02',actor:'Víctor',relation:'DECLARED_BY_VICTOR'} : null;
+}
 export function overlapsMonth(start: string | null, end: string | null, month: string): boolean | null {
   if (!start) return null;
   const last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);

@@ -8,6 +8,7 @@ import { Prisma } from '@prisma/client';
 import * as core from './imputaciones';
 import * as types from './types';
 import * as store from './store';
+import * as area5 from './personal-area5-cost';
 const local=createRequire(import.meta.url);
 const transpile=(file:string)=>ts.transpileModule(readFileSync(file,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
 const env={DATABASE_URL:'postgresql://io_staging_finanzas:fixture@localhost/io_staging_finanzas',FINANCE_STAGING_SANDBOX:'1',VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',RENTABILIDAD_ENABLED:'1',NEXTAUTH_SECRET:'synthetic-secret-not-real-minimum32characters'};
@@ -56,7 +57,7 @@ test('POST origin bloquea; DTO percentageDraxton inyectado no llega a servicio; 
  assert.equal(p.count().services,0);assert.equal((await p.route.POST(p.req('',body))).status,200);assert.equal(p.count().services,1);
 });
 function backendProbe(patch:any={}) {
- const statements:string[]=[],writes:string[]=[],versions:any[]=[],staff=[{id:'synthetic-person',label:'Persona Sintética'}];let snapshotHash='a'.repeat(64);let sourceHash='c'.repeat(64);
+ const statements:string[]=[],writes:string[]=[],versions:any[]=[...(patch.versions??[])],staff=patch.staff??[{id:'synthetic-person',label:'Persona Sintética'}];let snapshotHash='a'.repeat(64);let sourceHash='c'.repeat(64);
  const query=async(sql:any)=>{
   const text=sql.strings?.join('?')??String(sql);statements.push(text);
   if(text.includes('current_database'))return [{db:'io_staging_finanzas',usuario:'io_staging_finanzas'}];
@@ -67,8 +68,9 @@ function backendProbe(patch:any={}) {
   if(text.includes('FROM rentabilidad_versiones_privadas'))return versions;
   if(text.includes('FROM empleados'))return staff;
   if(text.includes('FROM nominas'))return [];
-  if(text.includes('FROM personal_contratos_draxton'))return [];
-  if(text.includes('FROM rentabilidad_snapshots'))return [{id:'snap',version:1,sourceHash:snapshotHash,payload:{summary:{month:{income:50,margin:30,pending:false,estimatedCost:0}},contracts:[{contractCode:'1',clientCode:'client',product:'Aire Networks',income:5,cost:1,pending:false}]}}];
+  if(text.includes('FROM movimientos_bancarios'))return [];
+  if(text.includes('FROM personal_contratos_draxton'))return patch.assignments??[];
+  if(text.includes('FROM rentabilidad_snapshots'))return [{id:'snap',version:1,sourceHash:snapshotHash,payload:patch.snapshot??{summary:{month:{income:50,margin:30,pending:false,estimatedCost:0}},contracts:[{contractCode:'1',clientCode:'client',product:'Aire Networks',income:5,cost:1,pending:false}]}}];
   if(text.includes('FROM rentabilidad_versiones'))return [{kind:'contract',key:'1',sourceHash,payload:{contractCode:'1',clientCode:'client',product:'Aire Networks',fechaBaja:null}}];
   if(text.includes('FROM rentabilidad_lineas')||text.includes('FROM facturas_recibidas')||text.includes('FROM contratos_draxton')||text.includes('FROM contratos_proveedor_draxton')||text.includes('FROM facturas '))return [];
   throw Error('UNEXPECTED_QUERY');
@@ -81,10 +83,84 @@ function backendProbe(patch:any={}) {
  };
  const db={$transaction:async(cb:any)=>cb({$queryRaw:query,$executeRaw:execute})};
  const service=load('lib/rentabilidad/imputaciones-store.ts',(n)=>{
-  if(n==='@prisma/client')return {Prisma};if(n==='node:crypto')return local(n);if(n==='./store')return store;if(n==='./types')return {...types,sourceHash:(v:any)=>types.sourceHash(JSON.parse(JSON.stringify(v)))};if(n==='./imputaciones')return core;if(n==='../prisma')return {prisma:db};throw Error('UNEXPECTED_SERVICE_IMPORT');
+  if(n==='@prisma/client')return {Prisma};if(n==='node:crypto')return local(n);if(n==='./store')return store;if(n==='./types')return {...types,sourceHash:(v:any)=>types.sourceHash(JSON.parse(JSON.stringify(v)))};if(n==='./imputaciones')return core;if(n==='./personal-area5-cost')return area5;if(n==='../prisma')return {prisma:db};throw Error('UNEXPECTED_SERVICE_IMPORT');
  });
  return {service,writes,statements,versions,changeSource:()=>{sourceHash='d'.repeat(64)},changeSnapshot:()=>{snapshotHash='e'.repeat(64)}};
 }
+// Importes y personas exclusivamente sintéticos: no consulta ni análisis de costes reales.
+function draxtonSimulationFixture(consolidated=true) {
+ const current=core.canonicalImputacionesConfig({...config,people:[...config.people,{employeeId:'synthetic-unassigned',classification:'CLIENTES',clientsPercentage:100,monthlyCostCents:'100'}]});
+ const future=core.canonicalImputacionesConfig({...current,effectiveFrom:'2026-11',people:current.people.map(p=>({...p,monthlyCostCents:'900'}))});
+ const versions=[{id:'synthetic-future',version:2,actorId:7,createdAt:new Date('2026-12-02T00:00:00Z'),payload:{config:future,changes:[]}},{id:'synthetic-current',version:1,actorId:7,createdAt:new Date('2026-12-01T00:00:00Z'),payload:{config:current,changes:[]}}];
+ const staff=current.people.map(p=>({id:p.employeeId,label:'Persona Sintética'}));
+ const assignments=[{id:'synthetic-assignment',employeeId:'synthetic-person',percentage:'50',contractId:'synthetic-draxton',title:'Contrato Sintético',code:'synthetic-draxton',type:'EXTERNALIZACION'}];
+ const snapshot={summary:{month:{income:50,margin:30,pending:false,estimatedCost:0},...(consolidated?{consolidated:{income:90,margin:60,state:'REAL'}}:{})},contracts:[{contractCode:'1',clientCode:'client',product:'Aire Networks',income:5,cost:1,pending:false}]};
+ const draftCost=(employeeId:string)=>core.canonicalImputacionesConfig({...current,people:current.people.map(p=>p.employeeId===employeeId?{...p,monthlyCostCents:'200'}:p)});
+ const poolFor=(draft:typeof current)=>(BigInt(draft.people.find(p=>p.employeeId==='synthetic-person')!.monthlyCostCents!)/BigInt(2)+BigInt(draft.people.find(p=>p.employeeId==='synthetic-unassigned')!.monthlyCostCents!)).toString();
+ const fingerprint=(service:any,c:typeof current)=>core.draxtonPersonalCostsFingerprint(service.resolveImputacionesCosts(c,month,[],assignments));
+ return {current,snapshot,draftCost,poolFor,fingerprint,probe:()=>{const p=backendProbe({versions,staff,assignments,snapshot});if(consolidated)Object.assign(snapshot,{consolidated:{sourcePrivate:{draxtonPersonalHash:fingerprint(p.service,current)}}});return p;}};
+}
+function assertSyntheticPoolAndTop10(simulation:any,poolCents:string) {
+ assert.equal(simulation.totals.poolCents,poolCents);
+ assert.equal(simulation.scopeTotals.incomeCents,'500');
+ assert.equal(simulation.scopeTotals.contributionCents,'400');
+ assert.equal(simulation.scopeTotals.poolCents,poolCents);
+ assert.equal(simulation.scopeTotals.afterPersonalCents,(BigInt(400)-BigInt(poolCents)).toString());
+ assert.deepEqual(simulation.top10,[{clientCode:'client',incomeCents:'500',contributionCents:'400',allocatedCents:poolCents,afterPersonalCents:(BigInt(400)-BigInt(poolCents)).toString()}]);
+}
+const hasDraxtonRecalculationNote=(simulation:any)=>simulation.notes.some((note:string)=>note.startsWith('COSTE_DRAXTON_PENDIENTE_RECALCULO:'));
+test('SIMULAR coste Draxton editado con consolidado bloquea margen antiguo menos bolsa y conserva pool/top10',async()=>{
+ const f=draxtonSimulationFixture(),p=f.probe(),draft=f.draftCost('synthetic-person'),{simulation}=await p.service.simulateImputaciones(month,draft,7),pool=f.poolFor(draft);
+ assert.equal(simulation.state,'PENDIENTE');assert.equal(simulation.totals.incomeCents,'9000');
+ assert.equal(simulation.totals.contributionCents,null);assert.equal(simulation.totals.afterPersonalCents,null);assert.equal(simulation.totals.afterMarginPct,null);
+ assert.notEqual(simulation.totals.afterPersonalCents,(BigInt(6000)-BigInt(pool)).toString());assert(hasDraxtonRecalculationNote(simulation));
+ assertSyntheticPoolAndTop10(simulation,pool);assert.equal(p.writes.length,0);
+});
+test('SIMULAR misma config vigente Draxton no se bloquea por versión futura ni falso cambio de coste',async()=>{
+ const f=draxtonSimulationFixture(),p=f.probe(),{simulation}=await p.service.simulateImputaciones(month,f.current,7),pool=f.poolFor(f.current);
+ assert.equal(simulation.state,'ESTIMADO');assert.equal(simulation.totals.incomeCents,'9000');assert.equal(simulation.totals.contributionCents,'6000');
+ const after=BigInt(6000)-BigInt(pool);assert.equal(simulation.totals.afterPersonalCents,after.toString());assert.equal(simulation.totals.afterMarginPct,Number((after*BigInt(10000)+BigInt(9000)/BigInt(2))/BigInt(9000))/100);
+ assert(!hasDraxtonRecalculationNote(simulation));assertSyntheticPoolAndTop10(simulation,pool);assert.equal(p.writes.length,0);
+});
+test('SIMULAR cambio de coste no asignado a Draxton mantiene cálculo compatible de bolsa y consolidado',async()=>{
+ const f=draxtonSimulationFixture(),p=f.probe(),draft=f.draftCost('synthetic-unassigned'),{simulation}=await p.service.simulateImputaciones(month,draft,7),pool=f.poolFor(draft);
+ assert.equal(simulation.state,'ESTIMADO');assert.equal(simulation.totals.incomeCents,'9000');assert.equal(simulation.totals.contributionCents,'6000');
+ assert.equal(simulation.totals.afterPersonalCents,(BigInt(6000)-BigInt(pool)).toString());assert.notEqual(simulation.totals.afterMarginPct,null);assert(!hasDraxtonRecalculationNote(simulation));
+ assertSyntheticPoolAndTop10(simulation,pool);assert.equal(p.writes.length,0);
+});
+test('SIMULAR snapshot legacy sin consolidado conserva salida legacy aunque se edite coste Draxton',async()=>{
+ const f=draxtonSimulationFixture(false),p=f.probe(),draft=f.draftCost('synthetic-person'),{simulation}=await p.service.simulateImputaciones(month,draft,7),pool=f.poolFor(draft);
+ assert.equal(simulation.state,'ESTIMADO');assert.equal(simulation.totals.incomeCents,'5000');assert.equal(simulation.totals.contributionCents,'3000');
+ assert.equal(simulation.totals.afterPersonalCents,(BigInt(3000)-BigInt(pool)).toString());assert.notEqual(simulation.totals.afterMarginPct,null);assert(!hasDraxtonRecalculationNote(simulation));
+ assertSyntheticPoolAndTop10(simulation,pool);assert.equal(p.writes.length,0);
+});
+test('SIMULAR snapshot contratado ignora el consolidado aditivo y no activa el bloqueo Draxton',async()=>{
+ const f=draxtonSimulationFixture(),draft=f.draftCost('synthetic-person');(f.snapshot as any).mode='contratado';
+ const p=f.probe(),{simulation}=await p.service.simulateImputaciones(month,draft,7),pool=f.poolFor(draft);
+ assert.equal(simulation.totals.incomeCents,'5000');assert.equal(simulation.totals.contributionCents,'3000');
+ assert.equal(simulation.totals.afterPersonalCents,(BigInt(3000)-BigInt(pool)).toString());assert(!hasDraxtonRecalculationNote(simulation));
+ assert.equal(p.writes.length,0);
+});
+test('GUARDAR coste Draxton sin recalcular mantiene el bloqueo al volver a SIMULAR la misma versión',async()=>{
+ const f=draxtonSimulationFixture(),p=f.probe(),draft=f.draftCost('synthetic-person');
+ const before=await p.service.simulateImputaciones(month,draft,7);
+ await p.service.saveImputaciones(month,draft,before.simulationToken,'GUARDAR_IMPUTACIONES',7);
+ const pending=await p.service.simulateImputaciones(month,draft,7);
+ assert.equal(pending.simulation.state,'PENDIENTE');assert.equal(pending.simulation.totals.afterPersonalCents,null);
+ assert.equal(pending.simulation.totals.contributionCents,null);assert.equal(pending.simulation.totals.afterMarginPct,null);
+ assert(hasDraxtonRecalculationNote(pending.simulation));assertSyntheticPoolAndTop10(pending.simulation,f.poolFor(draft));
+ (f.snapshot as any).consolidated.sourcePrivate.draxtonPersonalHash=f.fingerprint(p.service,draft);
+ const rebuilt=await p.service.simulateImputaciones(month,draft,7);
+ assert(!hasDraxtonRecalculationNote(rebuilt.simulation));assert.equal(rebuilt.simulation.totals.contributionCents,'6000');
+ assert.equal(rebuilt.simulation.totals.afterPersonalCents,(BigInt(6000)-BigInt(f.poolFor(draft))).toString());
+ assert.equal(p.writes.length,1);
+});
+test('SIMULAR consolidado sin huella mensual Draxton mantiene margen pendiente, no asume coste vigente',async()=>{
+ const f=draxtonSimulationFixture(),p=f.probe();delete (f.snapshot as any).consolidated.sourcePrivate.draxtonPersonalHash;
+ const {simulation}=await p.service.simulateImputaciones(month,f.current,7);
+ assert.equal(simulation.state,'PENDIENTE');assert.equal(simulation.totals.afterPersonalCents,null);
+ assert(hasDraxtonRecalculationNote(simulation));assert.equal(p.writes.length,0);
+});
 test('SIMULAR BD mock sólo lectura; GUARDAR append privado; replay no segundo insert',async()=>{
  const p=backendProbe(),s=await p.service.simulateImputaciones(month,config,7);assert.equal(s.simulation.state,'ESTIMADO');assert.equal(p.writes.length,0);assert(p.statements.some(s=>s.includes('SET TRANSACTION READ ONLY')));
  assert.equal(s.simulation.totals.incomeCents,'5000');assert.equal(s.simulation.totals.contributionCents,'3000');assert.equal(s.simulation.totals.afterPersonalCents,'2900');assert.equal(s.simulation.scopeTotals.incomeCents,'500');

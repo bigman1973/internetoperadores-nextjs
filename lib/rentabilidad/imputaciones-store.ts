@@ -2,13 +2,14 @@ import { Prisma } from '@prisma/client';
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { assertRentabilidadConfiguration } from './store';
 import { RentabilidadError, actorSchema, monthSchema, sourceHash } from './types';
-import { IMPUTACIONES_PRIVATE_KIND, IMPUTACIONES_PRIVATE_KEY, IMPUTACIONES_ENGINE, canonicalImputacionesConfig, defaultImputacionesConfig, completeImputacionesConfig, effectiveImputacionesVersion, validateImputacionesCensus, imputacionesChanges, calculateImputaciones, imputacionesLinesFromReport, imputacionesSimulationForReport, imputacionesPrivateFingerprint, payrollToCents, sumDraxtonPercent,
+import { resolvePersonalArea5Costs, type PersonalArea5Delivery } from './personal-area5-cost';
+import { IMPUTACIONES_PRIVATE_KIND, IMPUTACIONES_PRIVATE_KEY, IMPUTACIONES_ENGINE, canonicalImputacionesConfig, defaultImputacionesConfig, completeImputacionesConfig, effectiveImputacionesVersion, validateImputacionesCensus, imputacionesChanges, calculateImputaciones, imputacionesLinesFromReport, imputacionesSimulationForReport, imputacionesPrivateFingerprint, draxtonPersonalCostsFingerprint, payrollToCents, sumDraxtonPercent,
   type ImputacionesConfig, type ImputacionesVersion, type ImputacionesCost, type ImputacionesStaff, type ImputacionesSimulation } from './imputaciones';
 
 type Tx = Prisma.TransactionClient;
-type Payroll = { employeeId: string; cost: string | null };
+type Payroll = { employeeId: string; cost: string | null; month?: string };
 type Assignment = { id: string; employeeId: string; percentage: string; contractId: string; title: string; code: string; type: string };
-export type ImputacionesMonthContext = { config: ImputacionesConfig; costs: ImputacionesCost[]; fingerprint: string };
+export type ImputacionesMonthContext = { config: ImputacionesConfig; costs: ImputacionesCost[]; fingerprint: string; draxtonPersonalFingerprint: string };
 export function assertImputacionesRuntime(env: Record<string, string | undefined> = process.env): void {
   assertRentabilidadConfiguration(env);
   if (env.VERCEL_ENV !== 'preview' || env.VERCEL_GIT_COMMIT_REF !== 'staging' || env.RENTABILIDAD_ENABLED !== '1') throw new RentabilidadError('RENTABILIDAD_STAGING_REQUIRED', 404);
@@ -57,9 +58,21 @@ async function monthlySource(tx: Tx, month: string, staff: ImputacionesStaff[]) 
   const payroll: Payroll[] = [], assignments: Assignment[] = [];
   const start = `${month}-01`, end = new Date(Date.UTC(Number(month.slice(0,4)), Number(month.slice(5,7)), 0)).toISOString().slice(0,10);
   for (let offset = 0;; offset += 100) {
-    const rows = await tx.$queryRaw<Payroll[]>(Prisma.sql`SELECT empleado_id AS "employeeId",coste_total_empresa::text AS cost FROM nominas WHERE anio=${Number(month.slice(0,4))} AND mes=${Number(month.slice(5,7))} ORDER BY empleado_id,id LIMIT 100 OFFSET ${offset}`);
+    const rows = await tx.$queryRaw<Payroll[]>(Prisma.sql`SELECT empleado_id AS "employeeId",coste_total_empresa::text AS cost,concat(anio,'-',lpad(mes::text,2,'0')) AS month FROM nominas WHERE anio=${Number(month.slice(0,4))} AND mes<=${Number(month.slice(5,7))} ORDER BY empleado_id,anio,mes,id LIMIT 100 OFFSET ${offset}`);
     payroll.push(...rows); if (rows.length < 100) break;
     if (offset >= 10_000) throw new RentabilidadError('IMPUTACIONES_PAYROLL_COVERAGE_PENDING', 409);
+  }
+  const deliveries: PersonalArea5Delivery[] = [];
+  for (let offset = 0;; offset += 100) {
+    const rows = await tx.$queryRaw<PersonalArea5Delivery[]>(Prisma.sql`
+      SELECT entrega_a_cuenta_empleado_id AS "employeeId",to_char(fecha_operacion,'YYYY-MM') AS month,abs(importe)::text AS "costCents"
+      FROM movimientos_bancarios
+      WHERE entrega_a_cuenta_empleado_id IS NOT NULL AND tipo_entrega='coste_empresa'
+        AND fecha_operacion >= (${month.slice(0,4)} || '-01-01')::date
+        AND fecha_operacion < (${end}::date + INTERVAL '1 day')
+      ORDER BY entrega_a_cuenta_empleado_id,fecha_operacion,id LIMIT 100 OFFSET ${offset}`);
+    deliveries.push(...rows); if (rows.length < 100) break;
+    if (offset >= 10_000) throw new RentabilidadError('IMPUTACIONES_DELIVERIES_COVERAGE_PENDING', 409);
   }
   for (let offset = 0;; offset += 100) {
     const rows = await tx.$queryRaw<Assignment[]>(Prisma.sql`
@@ -72,20 +85,11 @@ async function monthlySource(tx: Tx, month: string, staff: ImputacionesStaff[]) 
     if (offset >= 10_000) throw new RentabilidadError('IMPUTACIONES_ASSIGNMENTS_COVERAGE_PENDING', 409);
   }
   const known = new Set(staff.map(s => s.id));
-  return { payroll: payroll.filter(p => known.has(p.employeeId)), assignments: assignments.filter(p => known.has(p.employeeId)) };
+  return { payroll: payroll.filter(p => known.has(p.employeeId)), deliveries: deliveries.filter(p => known.has(p.employeeId)), assignments: assignments.filter(p => known.has(p.employeeId)) };
 }
-export function resolveImputacionesCosts(config: ImputacionesConfig, month: string, payroll: Payroll[], assignments: Assignment[]): ImputacionesCost[] {
-  return config.people.map(p => {
-    const rows = payroll.filter(r => r.employeeId === p.employeeId), links = assignments.filter(a => a.employeeId === p.employeeId);
-    const percentageDraxton = sumDraxtonPercent(links.map(a => a.percentage));
-    const company = rows.length === 1 ? payrollToCents(rows[0].cost) : null;
-    // El override requiere edición explícita SA. Vacío sigue leyendo sólo nómina exacta del mes.
-    const manual = config.effectiveFrom <= month ? p.monthlyCostCents : null;
-    const costSource: ImputacionesCost['costSource'] = manual !== null ? 'MANUAL' : company !== null ? 'AREA5' : 'PENDING';
-    // GGCC legado sólo incorpora nóminas en IT/externalización, fuera de nuestro ámbito.
-    // Si una asignación de personal pudiera caer en telecom, la porción YA Draxton se resta y nunca vuelve a entrar en bolsa.
-    return { employeeId: p.employeeId, monthlyCostCents: manual ?? company, costSource, percentageDraxton };
-  });
+export function resolveImputacionesCosts(config: ImputacionesConfig, month: string, payroll: Payroll[], assignments: Assignment[], deliveries: PersonalArea5Delivery[] = []): ImputacionesCost[] {
+  return resolvePersonalArea5Costs({ month, employeeIds: config.people.map(p => p.employeeId), payroll: payroll.map(r => ({ employeeId: r.employeeId, month: r.month ?? month, costCents: payrollToCents(r.cost) })), deliveries: deliveries.map(r => ({ ...r, costCents: payrollToCents(r.costCents) })), overrides: Object.fromEntries(config.people.map(p => [p.employeeId, p.monthlyCostCents])), overrideEffectiveFrom: config.effectiveFrom })
+    .map(c => ({ ...c, percentageDraxton: sumDraxtonPercent(assignments.filter(a => a.employeeId === c.employeeId).map(a => a.percentage)) }));
 }
 function chooseConfig(versions: ImputacionesVersion[], staff: ImputacionesStaff[], month: string) {
   const effective = effectiveImputacionesVersion(versions, month);
@@ -95,8 +99,8 @@ export async function getImputacionesConfig(month: string, actorId: number) {
   monthSchema.parse(month);
   return readTransaction(actorId, async tx => {
     const [versions, staff] = await Promise.all([readVersions(tx), staffCensus(tx)]), config = chooseConfig(versions, staff, month), source = await monthlySource(tx, month, staff);
-    const costs = new Map(resolveImputacionesCosts(config, month, source.payroll, source.assignments).map(c => [c.employeeId, c])), labels = new Map(staff.map(s => [s.id, s.label]));
-    return { month, currentConfig: { ...config, people: config.people.map(p => ({ ...p, label: labels.get(p.employeeId) ?? 'Empleado', monthlyCostCents: costs.get(p.employeeId)!.monthlyCostCents, costSource: costs.get(p.employeeId)!.costSource, percentageDraxton: costs.get(p.employeeId)!.percentageDraxton })) }, history: versions.slice(0,100).map(v => ({ id: v.id, version: v.version, effectiveFrom: v.config.effectiveFrom, actorId: v.actorId, createdAt: v.createdAt, changes: v.changes })), headVersion: versions.reduce((n,v) => Math.max(n,v.version),0) };
+    const costs = new Map(resolveImputacionesCosts(config, month, source.payroll, source.assignments, source.deliveries).map(c => [c.employeeId, c])), labels = new Map(staff.map(s => [s.id, s.label]));
+    return { month, currentConfig: { ...config, people: config.people.map(p => ({ ...p, label: labels.get(p.employeeId) ?? 'Empleado', monthlyCostCents: costs.get(p.employeeId)!.monthlyCostCents, costSource: costs.get(p.employeeId)!.costSource, costBasis: costs.get(p.employeeId)!.costBasis, sourceMonth: costs.get(p.employeeId)!.sourceMonth, estimated: costs.get(p.employeeId)!.estimated === true, percentageDraxton: costs.get(p.employeeId)!.percentageDraxton })) }, history: versions.slice(0,100).map(v => ({ id: v.id, version: v.version, effectiveFrom: v.config.effectiveFrom, actorId: v.actorId, createdAt: v.createdAt, changes: v.changes })), headVersion: versions.reduce((n,v) => Math.max(n,v.version),0) };
   });
 }
 /** Sólo coste/hash privado para rebuild; nunca se mete el contexto en el payload del informe. */
@@ -105,8 +109,8 @@ export async function readImputacionesYear(month: string, actorId: number): Prom
   return readTransaction(actorId, async tx => {
     const [versions, staff] = await Promise.all([readVersions(tx), staffCensus(tx)]), result: Record<string, ImputacionesMonthContext> = {};
     for (let i=1;i<=12;i++) {
-      const m = `${month.slice(0,4)}-${String(i).padStart(2,'0')}`, config = chooseConfig(versions,staff,m), source = await monthlySource(tx,m,staff), costs = resolveImputacionesCosts(config,m,source.payroll,source.assignments);
-      result[m] = { config, costs, fingerprint: sourceHash({ effective: imputacionesPrivateFingerprint(config,costs), assignments: source.assignments, payroll: source.payroll }) };
+      const m = `${month.slice(0,4)}-${String(i).padStart(2,'0')}`, config = chooseConfig(versions,staff,m), source = await monthlySource(tx,m,staff), costs = resolveImputacionesCosts(config,m,source.payroll,source.assignments,source.deliveries);
+      result[m] = { config, costs, fingerprint: sourceHash({ effective: imputacionesPrivateFingerprint(config,costs), assignments: source.assignments, payroll: source.payroll }), draxtonPersonalFingerprint: draxtonPersonalCostsFingerprint(costs) };
     }
     return result;
   });
@@ -162,10 +166,20 @@ export function findImputacionesReplay(versions:ImputacionesVersion[], token:str
 async function prepareSimulation(tx:Tx,month:string,config:ImputacionesConfig,actorId:number,versions:ImputacionesVersion[],staff:ImputacionesStaff[]) {
   validateImputacionesCensus(config,staff);
   if(config.effectiveFrom>month)throw new RentabilidadError('IMPUTACIONES_EFFECTIVE_AFTER_MONTH',400);
-  const source=await monthlySource(tx,month,staff), costs=resolveImputacionesCosts(config,month,source.payroll,source.assignments), basis=await sourceBasis(tx,month);
+  const source=await monthlySource(tx,month,staff), costs=resolveImputacionesCosts(config,month,source.payroll,source.assignments,source.deliveries), basis=await sourceBasis(tx,month);
   const lines=imputacionesLinesFromReport(basis.snapshot?.payload,config,basis.contracts);
   const notes=basis.snapshot?['SIMULACION_SOBRE_SNAPSHOT_ACTUAL: cambios económicos sin rebuild no sustituyen esa foto.']:['SNAPSHOT_ACTUAL_NO_DISPONIBLE'];
   const simulation=imputacionesSimulationForReport(calculateImputaciones(config,month,costs,lines,notes),basis.snapshot?.payload);
+  const hasDraxtonCost=costs.some(c=>c.percentageDraxton===null||c.percentageDraxton>0);
+  const snapshotDraxtonHash=basis.snapshot?.payload?.consolidated?.sourcePrivate?.draxtonPersonalHash;
+  const draxtonCostPending=hasDraxtonCost&&snapshotDraxtonHash!==draxtonPersonalCostsFingerprint(costs);
+  if(draxtonCostPending&&basis.snapshot?.payload?.mode!=='contratado'&&basis.snapshot?.payload?.summary?.consolidated){
+    simulation.state='PENDIENTE';
+    simulation.totals.contributionCents=null;
+    simulation.totals.afterPersonalCents=null;
+    simulation.totals.afterMarginPct=null;
+    simulation.notes.push('COSTE_DRAXTON_PENDIENTE_RECALCULO: el snapshot no acredita el coste personal Draxton de esta simulación. La bolsa/top10 son simulables, pero el margen anterior no incorpora ese impacto. Guardar la versión no lo desbloquea: recalcula el mes para obtener el nuevo consolidado.');
+  }
   const commitment={month,actorId,config,staff,source,costs,currentSourceHash:basis.currentHash,snapshot:basis.snapshot?{id:basis.snapshot.id,version:basis.snapshot.version,sourceHash:basis.snapshot.sourceHash}:null,configHead:versions.map(v=>({id:v.id,version:v.version,effectiveFrom:v.config.effectiveFrom,hash:sourceHash(v.config)}))};
   return {simulationToken:signImputacionesToken(commitment,tokenSecret()),simulation};
 }
@@ -196,7 +210,7 @@ export async function saveImputaciones(month:string,raw:unknown,simulationToken:
     // Guardar reglas no acredita datos faltantes: conserva simulación PENDIENTE y sus nulls.
     await assertPrivateSchema(tx);
     const head=versions.slice().sort((a,b)=>b.version-a.version)[0]??null,version=(head?.version??0)+1,id=randomUUID();
-    const payload={config,simulationToken,requestHash,simulation:prepared.simulation,changes:imputacionesChanges(head?.config??null,config),costSourceBasis:'EXACT_MONTH_AREA5_OR_RECURRENT_MANUAL_ESTIMATE'};
+    const payload={config,simulationToken,requestHash,simulation:prepared.simulation,changes:imputacionesChanges(head?.config??null,config),costSourceBasis:'EXACT_MONTH_AREA5_OR_DATED_MONTHLY_AREA5_REFERENCE_OR_RECURRENT_MANUAL_ESTIMATE'};
     await tx.$executeRaw(Prisma.sql`INSERT INTO rentabilidad_versiones_privadas (id,kind,stable_key,version,source_hash,payload,actor_id) VALUES (${id},${IMPUTACIONES_PRIVATE_KIND},${IMPUTACIONES_PRIVATE_KEY},${version},${sourceHash(payload)},${JSON.stringify(payload)}::jsonb,${actorId})`);
     return {saved:true,version,simulation:prepared.simulation};
   },{isolationLevel:Prisma.TransactionIsolationLevel.Serializable,timeout:60_000,maxWait:15_000});

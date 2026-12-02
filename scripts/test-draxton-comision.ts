@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import {normalizeDraxtonExact, selectUniqueStaffToken, summarizeDraxtonCommission, reclassifyCommissionCost, draxtonCommissionPieceKey, type CommissionSupplier, type CommissionSource} from '../lib/rentabilidad/draxton-comision';
+import {draxtonDeclaration, normalizeDraxtonExact, selectUniqueStaffToken, summarizeDraxtonCommission, reclassifyCommissionCost, draxtonCommissionPieceKey, type CommissionSupplier, type CommissionSource} from '../lib/rentabilidad/draxton-comision';
 import {publicDraxtonCommissionDto, readDraxtonCommissionSource, type DraxtonReadQuery} from '../lib/rentabilidad/draxton-comision-reader';
 const supplier:CommissionSupplier={id:'synthetic-supplier',contractId:'synthetic-contract',contractCode:'SYNTH-1',provider:'Empresa Consultora',fiscalName:null,identityVerified:false,amount:'123.45',active:true,start:'2026-01-01',end:null,clientActive:true,clientStart:'2026-01-01',clientEnd:null};
 const locator='factura:synthetic-invoice:linea:0';
 const source:CommissionSource={sourceKey:locator,pieceKey:draxtonCommissionPieceKey('synthetic-invoice',locator,'2026-10',supplier.contractId),supplierId:supplier.id,contractId:supplier.contractId,invoiceId:'synthetic-invoice',amount:'123.45',status:'REAL',month:'2026-10',includedInReport:true};
+assert.deepEqual(draxtonDeclaration('staging',true),{companyProvider:'EmpresaConsultora',declaredIdentity:'JosepVerdura',declaredAt:'2026-12-02',actor:'Víctor',relation:'DECLARED_BY_VICTOR'}); assert.equal(draxtonDeclaration('production',true),null); assert.equal(draxtonDeclaration('staging',false),null);
 assert.equal(normalizeDraxtonExact(' ÉMPRESA   Consultora '),'empresa consultora');
 assert.equal(selectUniqueStaffToken([{id:'1',name:'Input Aléjandro Test'},{id:'2',name:'Alejandra Test'}],'alejandro').candidates,1);
 assert.equal(selectUniqueStaffToken([{id:'1',name:'Test David'},{id:'2',name:'David Test'}],'david').row,null);
@@ -96,12 +97,13 @@ async function main() {
   assert.equal(absent.personalByContract[0].actualMonthlyPersonal,8765.43);assert.equal(absent.personalByContract[0].modulePersonalEstimate,8765.43);
   const hostile={...absent,aggregates:{...absent.aggregates,payroll:'synthetic-secret'},rows:absent.rows.map(r=>({...r,assignmentInputs:'synthetic-secret'})),availability:{...absent.availability,personalDiagnostic:'synthetic-secret'}};
   const dto=publicDraxtonCommissionDto(hostile);
-  assert.deepEqual(Object.keys(dto).sort(),['aggregates','availability','month','rows']);
+  assert.deepEqual(Object.keys(dto).sort(),['aggregates','availability','declaration','month','rows']);
   assert.deepEqual(Object.keys(dto.aggregates).sort(),['actual','additionalCost','commissionContratada','coverage']);
   assert.deepEqual(Object.keys(dto.rows[0]).sort(),['action','actual','additionalCost','commissionContratada','companyProvider','contractCode','coverage','documentedPieces','includedPieces','providerIdentity']);
   const json=JSON.stringify(dto);
   for(const forbidden of ['personalByContract','Polcoverage','moduleForecast','supplierCoverage','assignmentInputs','actualMonthlyPersonal','modulePersonalEstimate','personalDiagnostic','payroll','synthetic-secret','8765.43','synthetic-staff','synthetic-assignment'])assert.ok(!json.includes(forbidden),forbidden);
-  assert.equal(dto.availability.josepIdentityRelation,'unknown');assert.equal(dto.availability.reportSnapshotPresent,false);assert.equal(dto.aggregates.additionalCost,0);
+  assert.equal(dto.availability.josepIdentityRelation,'unknown'); assert.equal(dto.declaration,null);
+  const declaredDto=publicDraxtonCommissionDto(await readDraxtonCommissionSource(fixtureQuery([]),'2026-10',{stage:'staging',declarationDeclared:true})); assert.equal(declaredDto.declaration?.relation,'DECLARED_BY_VICTOR'); assert.equal(declaredDto.declaration?.actor,'Víctor'); assert.equal(declaredDto.declaration?.declaredAt,'2026-12-02'); assert.equal(declaredDto.aggregates.additionalCost,0); assert.equal(declaredDto.aggregates.actual,dto.aggregates.actual); assert.deepEqual(declaredDto.rows.map(r=>r.coverage),dto.rows.map(r=>r.coverage));assert.equal(dto.availability.reportSnapshotPresent,false);assert.equal(dto.aggregates.additionalCost,0);
   const changed={...hostile,personalByContract:[],Polcoverage:{...hostile.Polcoverage,actualMonthlyPersonal:1},moduleForecast:{...hostile.moduleForecast,personalEstimated:1}};
   assert.deepEqual(publicDraxtonCommissionDto(changed),dto);
   assert.notEqual(dto.rows,absent.rows);assert.notEqual(dto.aggregates,absent.aggregates);assert.notEqual(dto.availability,absent.availability);
