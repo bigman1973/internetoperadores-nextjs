@@ -26,6 +26,7 @@ const tabs = [
   { name: 'Personal', href: '/admin/clientes/ggcc/draxton/personal', icon: UserGroupIcon, area: 'admin.clientes.ggcc.draxton.personal' },
   { name: 'Contrato Guardias', href: '/admin/clientes/ggcc/draxton/contrato-guardias', icon: ShieldCheckIcon, area: 'admin.clientes.ggcc.draxton.contrato_guardias' },
   { name: 'Actualizaciones', href: '/admin/clientes/ggcc/draxton/actualizaciones', icon: ArrowPathIcon, area: 'admin.clientes.ggcc.draxton.actualizaciones' },
+  { name: 'Actuaciones facturables', href: '/admin/clientes/ggcc/draxton/actuaciones-facturables', icon: DocumentChartBarIcon, area: 'admin.clientes.ggcc.draxton.actuaciones_facturables' },
   { name: 'Seguimiento', href: '/admin/clientes/ggcc/draxton/seguimiento', icon: ClockIcon, area: 'admin.clientes.ggcc.draxton.seguimiento' },
   { name: 'KPIs', href: '/admin/clientes/ggcc/draxton/kpis', icon: ChartBarSquareIcon, area: 'admin.clientes.ggcc.draxton.kpis' },
   { name: 'Informes', href: '/admin/clientes/ggcc/draxton/informes', icon: DocumentChartBarIcon, area: 'admin.clientes.ggcc.draxton.informes' },
@@ -34,10 +35,10 @@ const tabs = [
 
 export default function DraxtonLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
-  const { hasAreaAccess, isSuperAdmin, isViewingAs } = useRole()
+  const { hasAreaAccess, hasSurfaceAccess, isSuperAdmin, isViewingAs } = useRole()
 
   // Filtrar tabs según permisos granulares
-  const visibleTabs = tabs.filter(tab => hasAreaAccess(tab.area, 'lectura'))
+  const visibleTabs = tabs.filter(tab => hasAreaAccess(tab.area, 'lectura') && (tab.area !== 'admin.clientes.ggcc.draxton.actuaciones_facturables' || hasSurfaceAccess(tab.href)))
 
   return (
     <div className="space-y-6">

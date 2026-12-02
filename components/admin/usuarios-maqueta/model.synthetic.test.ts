@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { APPROVED_ROLES, USERS_SECTIONS } from '@/lib/area4/approved-roles'
+import { area4UsersRowIsBaseline } from '@/lib/area4/section-registry'
 import type { UsersPerson, UsersSnapshot } from '@/lib/area4/users-contract'
 import { cleanExtras, currentRoleKey, effectivePermissions, expandedPermissions, initialDrafts, localRows, normalizeActions, safeDrafts } from './model'
 
@@ -95,9 +96,10 @@ test('Clientes V se expande a Draxton, Exagrid e hijos con el mismo helper del s
   const next = expandedPermissions(snapshot, 'contabilidad', { clientes: 'V', personal: 'VEC', nominas: 'VECX' })
   assert.equal(next.draxton, 'V')
   assert.equal(next.exagrid, 'V')
-  const technical = USERS_SECTIONS.filter(section => section.key.startsWith('draxton-'))
+  const technical = USERS_SECTIONS.filter(section => section.key.startsWith('draxton-') && area4UsersRowIsBaseline(section))
   assert.equal(technical.length, 8)
   assert.ok(technical.every(section => next[section.key] === 'V'))
+  assert.equal(next['draxton-actuaciones-facturables'], '', 'Clientes V nunca abre la sección nueva pendiente')
   assert.equal(next.nominas, '')
 })
 
@@ -105,8 +107,9 @@ test('Técnico Draxton tiene ocho hijos VE pero no padre; Gastos sin código no 
   const snapshot = { ...fixture(), sections: USERS_SECTIONS }
   const next = expandedPermissions(snapshot, 'draxton', {})
   assert.equal(next.draxton, '')
-  const technical = USERS_SECTIONS.filter(section => section.key.startsWith('draxton-'))
+  const technical = USERS_SECTIONS.filter(section => section.key.startsWith('draxton-') && area4UsersRowIsBaseline(section))
   assert.equal(technical.length, 8)
   assert.ok(technical.every(section => next[section.key] === 'VE'))
+  assert.equal(next['draxton-actuaciones-facturables'], '', 'La plantilla técnica no concede la nueva sección')
   if (!USERS_SECTIONS.find(section => section.key === 'gastos')!.codes.length) assert.equal(next.gastos, '')
 })

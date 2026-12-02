@@ -12,7 +12,7 @@ import {
   AREA4_HISTORICAL_MENU, AREA4_MENU_GROUPS, AREA4_REGISTRY_USERS_SECTIONS,
   AREA4_REQUEST_CONTRACT, AREA4_SECTION_REGISTRY, area4CodeIsBaseline,
   area4RegisteredSurface, area4RegistrySurfaceMatches, area4RegistryUsersSections,
-  area4SectionByKey, area4SurfaceDescriptor, area4UsersRowIsBaseline,
+  area4SectionByKey, area4SectionIsBaseline, area4SurfaceDescriptor, area4UsersRowIsBaseline,
   type Area4Section, type Area4Surface,
 } from '../lib/area4/section-registry'
 import { APPROVED_ROLES, USERS_SECTIONS, approvedCodePermissions, mergeRolePermissions } from '../lib/area4/approved-roles'
@@ -46,7 +46,8 @@ test('source4d03 exacto: 439 descriptores y 79 identidades literales, SHA256 loc
   const allMatches = area4RegistrySurfaceMatches()
   const matches = allMatches.filter(match => match.surface.baselineDescriptor !== undefined)
   assert.equal(matches.length, 439)
-  assert.equal(AREA4_SECTION_REGISTRY.length, 79)
+  const baselineSections = AREA4_SECTION_REGISTRY.filter(area4SectionIsBaseline)
+  assert.equal(baselineSections.length, 79)
   const changedContracts = ['/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar', '/api/admin/crm/isp/vinculos']
   assert.deepEqual(matches.filter(match => !match.baseline).map(match => match.surface.path).sort(), changedContracts)
   assert.equal(matches.filter(match => match.baseline).length, 436)
@@ -56,7 +57,7 @@ test('source4d03 exacto: 439 descriptores y 79 identidades literales, SHA256 loc
   assert.equal(AREA4_BASELINE_DESCRIPTORS_SHA256, expectedSurfaces)
   assert.equal(AREA4_BASELINE_IDENTITIES_SHA256, expectedIdentities)
   assert.equal(digest(matches.map(match => match.surface.baselineDescriptor).sort()), expectedSurfaces)
-  assert.equal(digest(AREA4_SECTION_REGISTRY.map(section => section.baselineIdentity).sort()), expectedIdentities)
+  assert.equal(digest(baselineSections.map(section => section.baselineIdentity).sort()), expectedIdentities)
   for (const match of matches) {
     assert.deepEqual(Object.keys(match).sort(), ['baseline', 'descriptor', 'id', 'section', 'surface'])
     assert.equal(match.id, `${match.surface.kind}:${match.surface.path}`)
@@ -82,20 +83,22 @@ test('inventario físico exacto, sin duplicados ni rutas ausentes registradas co
 test('Usuarios es un alias derivado: conserva 41 claves/nombres/membresías exactas, con grupos canónicos', () => {
   assert.equal(USERS_SECTIONS, AREA4_REGISTRY_USERS_SECTIONS)
   assert.deepEqual(USERS_SECTIONS, area4RegistryUsersSections())
-  assert.equal(USERS_SECTIONS.length, 41)
-  assert.equal(digest(USERS_SECTIONS.map(({ key, label, codes }) => ({ key, label, codes }))),
+  // Las altas NEW tienen fila propia; jamás se incorporan a la evidencia histórica.
+  const baselineRows = USERS_SECTIONS.filter(area4UsersRowIsBaseline)
+  assert.equal(baselineRows.length, 41)
+  assert.equal(digest(baselineRows.map(({ key, label, codes }) => ({ key, label, codes }))),
     '57c158ff63a8d85c8ee9f628d3d9ed9ec057c730b91cbb4e7c9decab4d583536')
   for (const section of AREA4_SECTION_REGISTRY) {
     const row = USERS_SECTIONS.find(candidate => candidate.codes.includes(section.areaCode))
     assert.ok(row, section.key)
     const anchor = AREA4_SECTION_REGISTRY.find(candidate => candidate.usersRow?.key === row.key)
-    assert.equal(row.group, anchor?.group)
+    assert.equal(row.group, area4SectionIsBaseline(section) ? anchor?.group : section.group)
   }
   assert.deepEqual(USERS_SECTIONS.find(row => row.key === 'gastos')?.codes, [], 'no se fabrica un código Gastos inexistente')
 })
 
 test('el baseline por código incluye variantes vacías actuales, no un descendiente futuro', () => {
-  for (const section of AREA4_SECTION_REGISTRY) assert.equal(area4CodeIsBaseline(section.areaCode), true, section.key)
+  for (const section of AREA4_SECTION_REGISTRY) assert.equal(area4CodeIsBaseline(section.areaCode), area4SectionIsBaseline(section), section.key)
   for (const code of ['admin.crm.particulares', 'admin.certificaciones.iso_27001', 'admin.certificaciones.tisax']) {
     assert.equal(area4CodeIsBaseline(code), true)
   }
@@ -191,16 +194,21 @@ test('ocho técnicos exactos sin Clientes/Draxton padre; Lorena Clientes V y sal
   assert.equal(draxton['admin.clientes.ggcc.draxton.proyectos_singulares'], '')
   for (const code of technical) assert.equal(draxton[code], 'VE', code)
   const lorena = approvedCodePermissions('contabilidad', { clientes: 'V', personal: 'VEC', imputaciones: 'VEC' }, codes)
-  for (const code of codes.filter(code => code === 'admin.clientes' || code.startsWith('admin.clientes.'))) assert.equal(lorena[code], 'V', code)
+  for (const code of codes.filter(code => code === 'admin.clientes' || code.startsWith('admin.clientes.'))) assert.equal(lorena[code], area4CodeIsBaseline(code) ? 'V' : '', code)
+  assert.equal(draxton['admin.clientes.ggcc.draxton.actuaciones_facturables'], '')
   for (const code of codes.filter(code => /nomina|salari/i.test(code))) assert.equal(lorena[code], '', code)
 })
 
-test('las dos proyecciones y todas sus variantes se apoyan en superficies reales baseline', () => {
+test('las dos proyecciones usan superficies reales; Actuaciones figura como NEW, nunca baseline', () => {
   assert.deepEqual(Object.keys(AREA4_GROUPED_MENU), AREA4_MENU_GROUPS)
   assert.equal(AREA4_HISTORICAL_MENU.length, 26)
   for (const presentation of ['historico', 'agrupado'] as const) {
     const items = leaves(getSidebarNavigation('staging', true, presentation))
-    for (const item of items) assert.equal(area4RegisteredSurface(item.href, 'page')?.baseline, true, item.href)
+    for (const item of items) {
+      const match = area4RegisteredSurface(item.href, 'page')
+      assert.ok(match, item.href)
+      assert.equal(match.baseline, item.href !== '/admin/clientes/ggcc/draxton/actuaciones-facturables', item.href)
+    }
     assert.equal(items.find(item => item.href === '/admin/clientes?segmento=PARTICULAR')?.section, 'admin.crm.particulares')
     assert.equal(items.find(item => item.href === '/admin/certificaciones/iso-27001')?.section, 'admin.certificaciones.iso_27001')
     assert.equal(items.find(item => item.href === '/admin/certificaciones/tisax')?.section, 'admin.certificaciones.tisax')

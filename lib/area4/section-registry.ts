@@ -748,6 +748,29 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     ],
   },
   {
+    key: "draxton-actuaciones-facturables",
+    areaCode: "admin.clientes.ggcc.draxton.actuaciones_facturables",
+    label: "Actuaciones facturables",
+    group: "Clientes y contratos",
+    surfaces: [
+      {
+        path: "/admin/clientes/ggcc/draxton/actuaciones-facturables",
+        kind: "page", actions: ["V"], availability: { stagingOnly: true },
+        menu: [{ id: "draxton-actuaciones-facturables:0:0", label: "Actuaciones facturables", icon: "clipboardDocumentList", appearances: [{ presentation: "agrupado", order: 2, parent: "clientes.ggcc.draxton:0:0" }, { presentation: "historico", order: 2, parent: "clientes.ggcc.draxton:0:0" }] }],
+      },
+      {
+        path: "/api/admin/clientes/ggcc/draxton/actuaciones-facturables",
+        kind: "api", actions: ["V", "E", "C", "X"], availability: { stagingOnly: true },
+        request: { commandBodyLimit: 65536, confirmCommands: ["albaran", "facturar"] },
+      },
+      {
+        path: "/api/admin/clientes/ggcc/draxton/actuaciones-facturables/albaranes/[id]/exportar",
+        kind: "api", actions: ["V", "X"], availability: { stagingOnly: true },
+        request: { requiredActions: { GET: ["V", "X"], HEAD: ["V", "X"] } },
+      },
+    ],
+  },
+  {
     key: "draxton-contrato-guardias",
     areaCode: "admin.clientes.ggcc.draxton.contrato_guardias",
     label: "Draxton · Contrato guardias",

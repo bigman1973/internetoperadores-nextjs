@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { AREA4_CAPABILITIES, evaluateArea4Capability, isArea4OwnerOnlyArea, isArea4MissingAdoptionColumn } from '../lib/area4/policy'
 import { AREA4_TEMPLATES } from '../lib/area4/templates'
-import { AREA4_SECTION_REGISTRY } from '../lib/area4/section-registry'
+import { AREA4_SECTION_REGISTRY, area4CodeIsBaseline } from '../lib/area4/section-registry'
 
 const owner = { id: 3, activo: true, rol: 'SUPER_ADMIN' }
 const gerente = { id: 8, activo: true, rol: 'GERENTE' }
@@ -13,7 +13,8 @@ test('cada página y API registrada admite al propietario canónico y niega las 
   assert.ok(allSurfaces.length > 300)
   for (const surface of allSurfaces) {
     assert.equal(evaluateArea4Capability({ principal: owner, grants: [], codigoArea: surface.areaCode, capability: 'lectura', ownerId: 3 }), true, surface.path)
-    const expectedGerente = !isArea4OwnerOnlyArea(surface.areaCode)
+    // Una sección NEW sin consentimiento auditado no se abre por el rol ni el padre.
+    const expectedGerente = area4CodeIsBaseline(surface.areaCode) && !isArea4OwnerOnlyArea(surface.areaCode)
     assert.equal(evaluateArea4Capability({ principal: gerente, grants: [], codigoArea: surface.areaCode, capability: 'lectura', ownerId: 3 }), expectedGerente, `${surface.kind} ${surface.path}`)
   }
 })
@@ -26,7 +27,7 @@ test('cada plantilla carga o deniega de acuerdo con sus grants en todas las supe
       // Este test aísla los grants con principal VISOR: Finanzas no delega los
       // módulos nuevos que requieren rol real. Los perfiles reales se prueban en runtime.
       const restrictedRoleModule = /^admin\.finanzas\.(?:impuestos|presupuesto)(?:\.|$)/.test(surface.areaCode)
-      const expected = !restrictedRoleModule && grants.some(grant => surface.areaCode === grant.codigo || surface.areaCode.startsWith(`${grant.codigo}.`))
+      const expected = area4CodeIsBaseline(surface.areaCode) && !restrictedRoleModule && grants.some(grant => surface.areaCode === grant.codigo || surface.areaCode.startsWith(`${grant.codigo}.`))
         && grants.some(grant => (surface.areaCode === grant.codigo || surface.areaCode.startsWith(`${grant.codigo}.`)) && grant.lectura)
       const actual = evaluateArea4Capability({ principal: plantillaPrincipal, grants, codigoArea: surface.areaCode, capability: 'lectura', ownerId: 3 })
       assert.equal(actual, expected, `${template.id}: ${surface.kind} ${surface.path}`)

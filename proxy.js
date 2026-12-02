@@ -786,6 +786,9 @@ export async function proxy(request) {
       // 02/12 Víctor: configuración privada y plazas previstas, sólo dos POSTs internos.
       // Los handlers repiten staging exacto, SUPER_ADMIN vivo, sin actuación y simulación.
       || (['/api/admin/rentabilidad/imputaciones', '/api/admin/rentabilidad/plazas'].includes(path) && request.method === 'POST')
+      // 02/12 Víctor: actuaciones fuera de contrato. Ruta exacta, sin envíos;
+      // el handler repite staging, V/E/C/X vivos, origen y versiones/idempotencia.
+      || (path === '/api/admin/clientes/ggcc/draxton/actuaciones-facturables' && request.method === 'POST')
       || (path === '/api/cron/rentabilidad-daily' && request.method === 'GET')
       || (path === '/api/admin/finanzas/impuestos/presentados' && ['POST', 'DELETE'].includes(request.method))
       || (/^\/api\/admin\/finanzas\/presupuesto\/versiones(\/[^/]{1,100}(\/(lineas|aprobar))?)?$/.test(path) && ['POST', 'PATCH', 'DELETE'].includes(request.method))
