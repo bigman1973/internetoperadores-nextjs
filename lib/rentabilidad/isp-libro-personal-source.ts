@@ -30,6 +30,10 @@ export class PersonalSourceError extends Error {
 const fail = (code: string): never => { throw new PersonalSourceError(code); };
 const monthPattern = /^2026-(0[1-9]|1[0-2])$/;
 const normal = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
+/** Proyección PRIVADA tras censar el maestro completo y acotado, sin filtro SQL distinto. */
+export function selectPersonalStaffCandidates(rows: readonly PersonalStaffRow[]): PersonalStaffRow[] {
+  return rows.filter(row => normal(row.nombreCompleto).split(/\s+/).some(token => token === 'david' || token === 'esteve'));
+}
 function decimalParts(value: unknown): { n: bigint; scale: bigint } | null {
   if (value === null || value === undefined || !['string', 'number'].includes(typeof value)) return null;
   const text = String(value);

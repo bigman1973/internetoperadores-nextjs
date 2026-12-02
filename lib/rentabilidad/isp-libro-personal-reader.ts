@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import { assertRentabilidadConfiguration } from './store';
 import { RentabilidadError } from './types';
-import { summarizeMonthlyPersonalSource, type PersonalStaffRow, type PersonalPayrollRow, type PersonalAssignmentRow } from './isp-libro-personal-source';
+import { summarizeMonthlyPersonalSource, selectPersonalStaffCandidates, type PersonalStaffRow, type PersonalPayrollRow, type PersonalAssignmentRow } from './isp-libro-personal-source';
 
 /** Lectura acotada, sólo staging; nunca nóminas individuales en el DTO de salida. */
 export async function readMonthlyPersonalLibro(month: string, actorId: number) {
@@ -20,10 +20,11 @@ export async function readMonthlyPersonalLibro(month: string, actorId: number) {
     const actor = await tx.$queryRaw<{ id:number }[]>(Prisma.sql`
       SELECT id FROM usuarios_admin WHERE id=${actorId} AND activo=true AND rol::text='SUPER_ADMIN' LIMIT 1`);
     if (actor.length !== 1) throw new RentabilidadError('RENTABILIDAD_SUPERADMIN_REQUIRED', 403);
-    const staff = await tx.$queryRaw<PersonalStaffRow[]>(Prisma.sql`
+    const staffCensus = await tx.$queryRaw<PersonalStaffRow[]>(Prisma.sql`
       SELECT id,nombre_completo AS "nombreCompleto" FROM empleados
-      WHERE lower(nombre_completo) ~ '(^|[[:space:]])(david|esteve)([[:space:]]|$)'
-      ORDER BY id LIMIT 21`);
+      ORDER BY id LIMIT 501`);
+    if (staffCensus.length >= 501) throw new RentabilidadError('PERSONAL_STAFF_COVERAGE_PENDING', 409);
+    const staff = selectPersonalStaffCandidates(staffCensus);
     if (staff.length >= 21) throw new RentabilidadError('PERSONAL_STAFF_COVERAGE_PENDING', 409);
     const ids = staff.map(row => row.id);
     let payroll: PersonalPayrollRow[] = [], assignments: PersonalAssignmentRow[] = [];

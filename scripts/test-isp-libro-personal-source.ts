@@ -3,7 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
-import { parsePersonalLibroQuery, summarizeMonthlyPersonalSource, PersonalSourceError, type PersonalMonthlyPrivateSource } from '../lib/rentabilidad/isp-libro-personal-source';
+import { parsePersonalLibroQuery, summarizeMonthlyPersonalSource, selectPersonalStaffCandidates, PersonalSourceError, type PersonalMonthlyPrivateSource } from '../lib/rentabilidad/isp-libro-personal-source';
 const fixture = (patch:Partial<PersonalMonthlyPrivateSource> = {}):PersonalMonthlyPrivateSource => ({month:'2026-10',
   staff:[{id:'fixture-a',nombreCompleto:'David Fixture'},{id:'fixture-b',nombreCompleto:'Esteve Fixture'}],
   payroll:[{empleadoId:'fixture-a',costeTotalEmpresa:'11.25'},{empleadoId:'fixture-b',costeTotalEmpresa:'2.00'}],
@@ -49,7 +49,7 @@ async function reader(patch:any={}) {
     if(name==='@prisma/client')return {Prisma:{sql:(parts:TemplateStringsArray,...values:any[])=>({text:parts.join('?'),values}),join:(values:any[])=>values,TransactionIsolationLevel:{RepeatableRead:'FIXTURE_RR'}}};
     if(name==='./store')return {assertRentabilidadConfiguration:()=>{if(env.VERCEL_ENV==='production'||patch.configDenied)throw new FixedError('RENTABILIDAD_STAGING_REQUIRED',404);}};
     if(name==='./types')return {RentabilidadError:FixedError};
-    if(name==='./isp-libro-personal-source')return {summarizeMonthlyPersonalSource};
+    if(name==='./isp-libro-personal-source')return {summarizeMonthlyPersonalSource,selectPersonalStaffCandidates};
     if(name==='../prisma'){imports++;return {prisma:{$transaction:async(fn:any,options:any)=>{assert.equal(options.isolationLevel,'FIXTURE_RR');return fn(tx);}}};}
     throw Error('UNEXPECTED_IMPORT');
   },fetch:()=>{throw Error('NO_NETWORK');}});
@@ -79,3 +79,6 @@ test('panel sólo GET, no recálculos, no salarios individuales ni escritura',()
 test('apellidos antes del nombre: token exacto en cualquier posición, misma bolsa',()=>{const input=fixture();input.staff=[{id:'fixture-a',nombreCompleto:'Apellido David Otro'},{id:'fixture-b',nombreCompleto:'Apellido Esteve'}];assert.deepEqual(summarizeMonthlyPersonalSource(input),summarizeMonthlyPersonalSource(fixture()));});
 test('Davidson no es David por parecido de texto',()=>{const input=fixture();input.staff=[{id:'fixture-a',nombreCompleto:'Davidson Fixture'},input.staff[1]];assert.equal(summarizeMonthlyPersonalSource(input).state,'PENDING');});
 test('una sola persona con ambos tokens no cuenta como dos empleados',()=>{const input=fixture();input.staff=[{id:'fixture-a',nombreCompleto:'David Esteve Fixture'}];const result=summarizeMonthlyPersonalSource(input);assert.equal(result.employeeIdentitiesResolved,1);assert.equal(result.combinedPoolCents,null);});
+
+test('David y Dávid compiten en el mismo universo normalizado, no falsa unicidad SQL',async()=>{const staff=[...fixture().staff,{id:'fixture-c',nombreCompleto:'Dávid Other'}];assert.equal(selectPersonalStaffCandidates(staff).length,3);const r=await reader({staff});assert.equal(r.error,null);assert.equal(r.result.state,'PENDING');assert.equal(r.result.employeeIdentitiesResolved,1);assert.equal(r.result.combinedPoolCents,null);assert.ok(!r.queries[2].text.includes('WHERE'));assert.ok(r.queries[2].text.includes('LIMIT 501'));});
+test('censo de empleados truncado no llega a nóminas ni acredita candidato único',async()=>{const staff=Array.from({length:501},(_,i)=>({id:`fixture-${i}`,nombreCompleto:'Other Fixture'}));const r=await reader({staff});assert.equal(r.error!.status,409);assert.equal(r.queries.length,3);assert.equal(r.result,null);});
