@@ -7,7 +7,7 @@ export const DRAXTON_COSTE_MENSUAL_ENGINE = '2026-12-02.draxton-monthly-area5-pr
 // Existing GGCC business rule (contratos/page.tsx and draxton-plazas-server.ts), not a new wage assumption.
 const UNASSIGNED_WEEKLY_MODULE_REFERENCE_CENTS = 20000;
 type GuardWeek = { id:string; contractId:string; start:string; finish:string; amount:string|null };
-export type DraxtonMonthlyCost = { externalCost:number|null; knownExternalCost:number; state:'ESTIMADO'|'REAL'|'PENDIENTE'; basis:string[]; sourceHash:string };
+export type DraxtonMonthlyCost = { externalCost:number|null; knownExternalCost:number; state:'ESTIMADO'|'REAL'|'PENDIENTE'; basis:string[]; sourceHash:string; commercialCommission: { externalAmount:number|null; internetAmount:number|null; contractedAmount:number|null; contracts:number; state:'ESTIMADO'|'PENDIENTE' } };
 const iso=(v:unknown):string|null=>v==null?null:v instanceof Date?v.toISOString().slice(0,10):String(v).slice(0,10);
 const normal=(v:unknown)=>String(v??'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
 const days=(a:string,b:string)=>Math.round((Date.parse(b+'T00:00:00Z')-Date.parse(a+'T00:00:00Z'))/86400000)+1;
@@ -40,12 +40,14 @@ export function calculateDraxtonMonthlyCost(ggcc:any[],month:string,costs:readon
   const active=ggcc.filter(g=>normal(g.estado)==='activo'&&!/internet|teleco/.test(normal(g.tipo))&&inMonth(g,month));
   const privateCost=new Map(costs.map(c=>[c.employeeId,c]));
   let total=0,known=true;
+  let externalCommission=0,internetCommission=0,commissionKnown=true,commissionContracts=0;
+  const seenSuppliers=new Set<string>();
   for(const g of active){
     const suppliers=(g.contratosProveedor??[]).filter((p:any)=>normal(p.estado)==='activo'&&inMonth(p,month));
-    const seenSuppliers=new Set<string>();
     for(const p of suppliers){
-      if(!p.id||seenSuppliers.has(p.id)){known=false;basis.add('PENDIENTE_PROVEEDOR_DUPLICADO_O_SIN_IDENTIDAD');continue;}seenSuppliers.add(p.id);
+      if(!p.id||seenSuppliers.has(p.id)){known=false;commissionKnown=false;basis.add('PENDIENTE_PROVEEDOR_DUPLICADO_O_SIN_IDENTIDAD');continue;}seenSuppliers.add(p.id);
       const amount=cents(p.importeMensual);if(amount===null){known=false;basis.add('PENDIENTE_COSTE_PROVEEDOR');}else total+=amount;
+      if(normal(p.proveedor).trim()==='empresa consultora'){commissionContracts++;if(amount===null)commissionKnown=false;else externalCommission+=amount;}
     }
     const seenAssignments=new Set<string>();
     for(const a of (g.personalAsignado??[]).filter((p:any)=>p.activo&&inMonth(p,month))){
@@ -62,8 +64,16 @@ export function calculateDraxtonMonthlyCost(ggcc:any[],month:string,costs:readon
   }
   if(!active.length){known=false;basis.add('PENDIENTE_CENSO_EXTERNALIZACION_DRAXTON');}
   const externalCost=known?Math.round(total)/100:null;
+  // Internet operating costs remain canonical. Its consultant component is reconciled by the consolidator.
+  for(const g of ggcc.filter(g=>normal(g.estado)==='activo'&&/internet|teleco/.test(normal(g.tipo))&&inMonth(g,month))){
+    for(const p of (g.contratosProveedor??[]).filter((p:any)=>normal(p.estado)==='activo'&&normal(p.proveedor).trim()==='empresa consultora'&&inMonth(p,month))){
+      if(!p.id||seenSuppliers.has(p.id)){commissionKnown=false;continue;}seenSuppliers.add(p.id);commissionContracts++;
+      const amount=cents(p.importeMensual);if(amount===null)commissionKnown=false;else internetCommission+=amount;
+    }
+  }
+  const commercialCommission={externalAmount:commissionKnown?externalCommission/100:null,internetAmount:commissionKnown?internetCommission/100:null,contractedAmount:commissionKnown?(externalCommission+internetCommission)/100:null,contracts:commissionContracts,state:commissionKnown?'ESTIMADO' as const:'PENDIENTE' as const};
   const source=sourceHash({engine:DRAXTON_COSTE_MENSUAL_ENGINE,month,contracts:active,costs,weeks:weeks.filter(w=>{const b=bounds(month);return iso(w.start)!<=b.end&&iso(w.finish)!>=b.start;})});
-  return {externalCost,knownExternalCost:Math.round(total)/100,state:known?'ESTIMADO':'PENDIENTE',basis:[...basis].sort(),sourceHash:source};
+  return {externalCost,knownExternalCost:Math.round(total)/100,state:known?'ESTIMADO':'PENDIENTE',basis:[...basis].sort(),sourceHash:sourceHash({source,commercialCommission}) ,commercialCommission};
 }
 
 /** Stage-only SELECT with living SA and database identity; no source values persist. */

@@ -384,6 +384,19 @@ export async function saveRule(rule: any, actorId: number) {
   await transaction(actorId, tx => applyVersions(tx, [candidate], actorId, report))
   return { key: candidate.key, ...report }
 }
+/** Narrow reviewed book supplement. No operational import, line replacement or provider call. */
+export async function saveReviewedDraxtonBillingSupplement(raw: unknown, expectedHash: string, actorId: number) {
+  assertRentabilidadConfiguration()
+  const { assertImputacionesRuntime } = await import('./imputaciones-store')
+  assertImputacionesRuntime()
+  const { validateDraxtonBillingSupplement } = await import('./draxton-facturacion-suplemento')
+  const payload = validateDraxtonBillingSupplement(raw)
+  if (sourceHash(payload) !== expectedHash) throw new RentabilidadError('DRAXTON_BILLING_REVIEW_CHANGED', 409)
+  const candidate = prepareVersion('reference', payload, 'ISP_BOOK_REVIEWED_STAGING')
+  const report = emptyReport(candidate.sourceHash)
+  await transaction(actorId, async tx => { assertImputacionesRuntime(); await applyVersions(tx, [candidate], actorId, report) })
+  return { key: candidate.key, ...report }
+}
 /** Rebuild-owned materialisation of review cases. A resolved case is not silently reopened. */
 export async function ensureExceptions(alerts: any[], actorId: number) {
   if (!Array.isArray(alerts) || alerts.length > 100_000) throw new RentabilidadError('INVALID_EXCEPTION_BATCH')

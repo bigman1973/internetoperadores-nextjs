@@ -11,7 +11,7 @@ import PersonalLibro from './PersonalLibro';
 import ReglasImputacion from './ReglasImputacion';
 import DraxtonGrupo from './DraxtonGrupo';
 import EscenarioPlantilla from './EscenarioPlantilla';
-import { committeeState, committeeStateLabel, committeeBasisLabel, committeeGap, technicalBasis, technicalGaps, DRAXTON_SCOPE_TEXT, type CommitteeMetric } from './committee-presentation';
+import { committeeState, committeeStateLabel, committeeBasisLabel, committeeGap, technicalBasis, technicalGaps, DRAXTON_SCOPE_TEXT, draxtonBillingNotice, type CommitteeMetric } from './committee-presentation';
 
 const VIEWS = ['resumen', 'productos', 'clientes', 'meses', 'alertas', 'excel'] as const;
 const LABELS: Record<(typeof VIEWS)[number], string> = { resumen: 'Resumen', productos: 'Por producto', clientes: 'Por cliente', meses: 'Mes a mes', alertas: 'Alertas', excel: 'Comparar con Excel' };
@@ -162,7 +162,7 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
       {busy && <Note>{busy}</Note>}
       {error && <Note tone="bad"><b>No se ha podido completar.</b> {error}</Note>}
       {view === 'imputaciones' && <ReglasImputacion key={period} month={period} />}
-      {view === 'draxton' && <DraxtonGrupo key={period} month={period} consolidated={committee} groupMetric={committee ? report.summary?.draxtonGroup ?? null : null} />}
+      {view === 'draxton' && <DraxtonGrupo key={period} month={period} consolidated={committee} groupMetric={committee ? report.summary?.draxtonGroup ?? null : null} projects={mode === 'real' ? report.draxtonProjects ?? null : null} billingSource={mode === 'real' ? report.draxtonBillingSource ?? null : null} />}
       {view === 'resumen' && committee && <CommitteeResumen report={report} metric={committee} />}
       {view === 'resumen' && !committee && <PersonalLibro month={period} />}
       {view === 'resumen' && committee && mode === 'real' && <EscenarioPlantilla key={`${period}-consolidated`} month={period} income={known(committee.income)} contribution={billingPending ? null : known(committee.margin)} personalCents={reportEurosToCents(committee.personalPool)} afterPersonalCents={billingPending ? null : reportEurosToCents(committee.afterPersonal)} personalState={state} basis="CONSOLIDATED" />}
@@ -193,6 +193,7 @@ function AlertRow({ g, label, onClick, open }: { g: AlertGroup; label: string; o
 function CommitteeResumen({ report, metric }: { report: Report; metric: CommitteeMetric }) {
   const rows: [string, CommitteeMetric | null][] = [['IO telecom y otros', report.summary?.ioTelecom ?? null], ['Draxton (grupo)', report.summary?.draxtonGroup ?? null], ['Consolidado', metric]];
   const gaps = [...new Set(technicalGaps(metric).map(committeeGap))];
+  const billingNotice = draxtonBillingNotice(report.period, report.draxtonBillingSource);
   return <section className="view" aria-label="Resumen consolidado para comité"><div className="panel">
     <h2>IO telecom y otros + Draxton (grupo) · {monthLabel(report.period)}</h2>
     <p className="help">Margen antes de personal. La bolsa se reparte con los pesos vigentes de facturación y contratos: Internet Draxton en su grupo y el resto en IO telecom. Las dos partes suman la bolsa consolidada y se restan una sola vez, fuera del coste.</p>
@@ -203,8 +204,11 @@ function CommitteeResumen({ report, metric }: { report: Report; metric: Committe
     <div className="tablewrap"><table aria-label="IO telecom, Draxton grupo y consolidado"><thead><tr><th>Ámbito</th><th className="n">Ingreso</th><th className="n">Coste</th><th className="n">Margen antes de personal</th><th className="n">Margen %</th><th>Estado / fuente</th><th className="n">Bolsa de personal</th><th className="n">Después de personal</th><th className="n">Después de personal %</th></tr></thead><tbody>
       {rows.map(([label, row]) => <tr key={label} className={label === 'Consolidado' ? 'tot' : undefined}><td>{label}</td><td className="n">{committeeMoney(row?.income)}{row?.billingPending && <div className="small muted">Carga parcial</div>}</td><td className="n">{row?.billingPending ? <>{committeeMoney(row.knownCost ?? row.cost)}<div className="small muted">Costes conocidos · carga parcial</div></> : committeeValue(row, 'cost', 'knownCost')}</td><td className="n">{committeeValue(row, 'margin', 'provisionalMargin')}</td><td className="n">{committeeValue(row, 'marginPct', 'provisionalMarginPct', true)}</td><td style={{ whiteSpace: 'normal', minWidth: 180 }}><span className={`pill ${committeeState(row) === 'REAL' && !row?.billingPending ? 'ok' : 'mod'}`}>{committeeStateLabel(row)}</span><div className="small muted">{committeeBasisLabel(row)}</div><details className="small"><summary>Detalle técnico</summary><div>Estado: <code>{row?.state ?? 'PENDIENTE'}</code></div><div>Fuente:</div><ul>{technicalBasis(row).map((code, i) => <li key={i}><code>{code}</code></li>)}</ul><div>Brechas:</div><ul>{technicalGaps(row).map((code, i) => <li key={i}><code>{code}</code></li>)}</ul></details></td><td className="n">{committeeMoney(row?.personalPool)}</td><td className="n">{committeeValue(row, 'afterPersonal', 'afterPersonalProvisional')}</td><td className="n">{committeeValue(row, 'afterPersonalMarginPct', 'afterPersonalProvisionalMarginPct', true)}</td></tr>)}
     </tbody></table></div>
+    {billingNotice && <p className="small" role="note" aria-label="Fuente de facturación Draxton">{billingNotice}</p>}
+    {billingNotice && <details className="small"><summary>Detalle técnico</summary><div>Mes de cabeceras: {report.draxtonBillingSource.month}</div><div>Base de periodo: <code>{report.draxtonBillingSource.periodBasis}</code></div><div>Detalle de líneas: <code>{report.draxtonBillingSource.detailStatus}</code></div><div>Libro general activado: No</div></details>}
     <p className="small muted">{DRAXTON_SCOPE_TEXT}</p>
-    <p className="small muted">Ingreso: fuente actual 299/devengo, NO libro completo de ISP. Coste Draxton (grupo): personal del módulo, proveedores y guardias de referencia estimadas. Estas guardias no son un coste real documentado. La comisión es un subtotal incluido una sola vez, no otro ingreso que sumar.</p>
+    <p className="small muted">Proyectos de Draxton se muestran aparte y no entran en margen recurrente ni bolsa.</p>
+    <p className="small muted">Ingreso: fuente actual 299/devengo{billingNotice ? ' más la asignación mensual declarada de cabeceras Draxton de noviembre, como referencia desactivable' : ''}; NO libro completo de ISP como fuente general. Coste Draxton (grupo): personal del módulo, proveedores y guardias de referencia estimadas. Estas guardias no son un coste real documentado. La comisión comercial se presenta según el informe del grupo; no es otro ingreso que sumar.</p>
     <p className="small muted">IO telecom y otros conserva todos los demás productos canónicos, incluidos los servicios IT ajenos a Draxton. Ningún ingreso se excluye para mejorar el porcentaje. Las referencias de Personal, proveedores y guardias siguen estimadas cuando no existe documento exacto del mes.</p>
     <p className="small muted">Sólo bolsas agregadas, sin costes individuales. El desglose anterior por producto/proveedor se mantiene para contraste y no es el titular consolidado.</p>
   </div></section>;

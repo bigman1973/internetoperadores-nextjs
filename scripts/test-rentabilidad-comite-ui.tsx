@@ -72,7 +72,8 @@ test('titular consolidado real-component: antes de personal, estado estimado, co
   assert.match(summaryTable(html), /IO telecom/); assert.match(summaryTable(html), /Draxton \(grupo\)/);
   assert.match(summaryTable(html), /Consolidado/); assert.match(summaryTable(html), /22,5 %/);
   assert.match(summaryTable(html), /150,00 €/); assert.match(summaryTable(html), /450,00 €/);
-  assert.match(html, /NO libro completo de ISP/); assert.match(html, /guardias de referencia/); assert.match(html, /subtotal incluido una sola vez/);
+  // A legacy DTO without the new component proof must not claim the full commission is included.
+  assert.match(html, /NO libro completo de ISP/); assert.match(html, /guardias de referencia/); assert.match(html, /comisión comercial se presenta según el informe/);
   assert.match(html, /Desglose anterior\/proveedor/);
   assert.ok(html.indexOf('Resumen consolidado para comité') < html.indexOf('Escenario de Rentabilidad con personal'));
   assert.doesNotMatch(html, /Coste mensual privado|Persona Ficticia|PRIVATE_SALARY_MARKER/);
@@ -230,4 +231,45 @@ test('edición que afecta a Draxton: simulación privada mantiene la bolsa, marg
   assert.match(html, /PENDIENTE · fuente actual/); assert.match(html, /150,00 €/);
   assert.match(html, /Margen después de personal[\s\S]*?Pendiente/); assert.match(html, /también cambia el personal asignado/);
   assert.doesNotMatch(html, /22,5 %|450,00 €/);
+});
+
+const syntheticBillingSource = (): any => ({ month: '2026-11', documents: 12, source: 'Libro ISP · cabeceras verificadas', generalBookEnabled: false, detailStatus: 'PENDING', periodBasis: 'MONTHLY_QUOTAS_DECLARED_BY_VICTOR', notice: 'Cuotas mensuales de noviembre declaradas por Víctor 02/12; cabeceras ISP verificadas. Detalle de líneas y periodo de servicio ISP pendientes.', privateMarker: 'PRIVATE_BILLING_MARKER' });
+const visible = (html: string) => html.replace(/<details\b[^>]*>[\s\S]*?<\/details>/g, '');
+
+test('Resumen noviembre con doce cabeceras: facturación disponible no implica cierre ni cambia importes del informe', () => {
+  const data = report(), baseline = report();
+  data.summary.consolidated.billingPending = false; data.summary.draxtonGroup.billingPending = false;
+  baseline.summary.consolidated.billingPending = false; baseline.summary.draxtonGroup.billingPending = false;
+  data.draxtonBillingSource = syntheticBillingSource();
+  const before = JSON.stringify(data), html = renderReport(data), normal = visible(html), top = header(normal);
+  assert.equal(header(html), header(renderReport(baseline))); assert.equal(summaryTable(html), summaryTable(renderReport(baseline)));
+  assert.match(top, /Estimado/); assert.match(top, /600,00 €/); assert.match(top, /mes anterior 300,00 €/);
+  assert.doesNotMatch(normal, /Mes abierto|Carga parcial|falta facturación de Draxton|Cerrado|PRIVATE_BILLING_MARKER|MONTHLY_QUOTAS_DECLARED_BY_VICTOR|PENDING/);
+  assert.ok(normal.includes(data.draxtonBillingSource.notice)); assert.match(normal, /12 facturas · Libro ISP · cabeceras verificadas/);
+  assert.match(normal, /Asignación mensual de cabeceras por declaración, no líneas fiscales verificadas/);
+  assert.match(normal, /Referencia desactivable/); assert.match(normal, /no activa el libro completo de ISP como fuente general ni acredita cierre fiscal/);
+  assert.match(html, /<code>MONTHLY_QUOTAS_DECLARED_BY_VICTOR<\/code>/); assert.match(html, /<code>PENDING<\/code>/);
+  assert.equal(JSON.stringify(data), before); assert.equal(data.draxtonBillingSource.generalBookEnabled, false);
+});
+
+test('Referencia de noviembre no se filtra a octubre, diciembre, contratado ni al fallback legacy', () => {
+  for (const month of ['2026-10', '2026-12']) {
+    const data = report(); data.period = month; data.draxtonBillingSource = syntheticBillingSource();
+    const html = visible(renderReport(data));
+    assert.doesNotMatch(html, /Fuente de facturación Draxton|Cuotas mensuales de noviembre declaradas|doce facturas|asignación mensual declarada de cabeceras Draxton de noviembre/);
+  }
+  const contracted = report(), clean = report(); contracted.mode = 'contratado'; clean.mode = 'contratado'; contracted.draxtonBillingSource = syntheticBillingSource();
+  assert.equal(renderReport(contracted), renderReport(clean));
+  const legacy = report(false); legacy.draxtonBillingSource = syntheticBillingSource();
+  assert.doesNotMatch(visible(renderReport(legacy)), /Fuente de facturación Draxton|Cuotas mensuales de noviembre declaradas/);
+});
+
+test('Escenario de personal no convierte cabeceras declaradas en líneas fiscales ni recupera resultado null', () => {
+  const props = { month: '2026-11', income: 2000, contribution: 600, personalCents: '15000', afterPersonalCents: null, personalState: 'ESTIMADO', basis: 'CONSOLIDATED' };
+  const html = renderToStaticMarkup(React.createElement(ui.scenario.default, props));
+  assert.match(html, /Consolidado · antes de personal<\/div><div class="v">600 €/);
+  assert.match(html, /Después de personal<\/div><div class="v">Pendiente/);
+  assert.match(html, /Una asignación mensual declarada de cabeceras no acredita líneas fiscales ni el periodo de servicio ISP/);
+  assert.match(html, /referencias desactivables/); assert.match(html, /Este escenario no acredita cierre fiscal/);
+  assert.doesNotMatch(html, /450 €/); assert.equal(props.afterPersonalCents, null);
 });

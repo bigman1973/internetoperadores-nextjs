@@ -2,7 +2,7 @@ import { money, normalize, PRODUCT_LABELS } from './engine';
 import { monthSchema, sourceHash } from './types';
 
 /** Private staging engine: canonical income, complete external IT replacement, one personal deduction. */
-export const CONSOLIDADO_PERSONAL_ENGINE = '2026-12-02.consolidado-personal-v4-billing-and-block-pools';
+export const CONSOLIDADO_PERSONAL_ENGINE = '2026-12-02.consolidado-personal-v5-commission-once';
 export type ConsolidatedState = 'REAL' | 'ESTIMADO' | 'PENDIENTE';
 export type DraxtonMonthlyExternalCost = {
   /** Payroll assignments + non-Internet suppliers + guards. Internet is already canonical. */
@@ -12,6 +12,7 @@ export type DraxtonMonthlyExternalCost = {
   state: ConsolidatedState;
   basis: string[];
   sourceHash: string;
+  commercialCommission?: { externalAmount:number|null; internetAmount:number|null; contractedAmount:number|null; contracts:number; state:'ESTIMADO'|'PENDIENTE' };
 };
 export type ConsolidatedMetric = {
   income: number | null;
@@ -36,6 +37,7 @@ export type ConsolidatedMetric = {
   /** Missing billing is not a documented loss. Income/cost loaded remain visible separately. */
   billingPending: boolean;
   billingMessage: string | null;
+  commercialCommission?: { amount:number|null; includedOnce:boolean; state:'ESTIMADO'|'PENDIENTE'; additionalCost:0 };
 };
 export type ConsolidatedOutput = {
   engine: string;
@@ -52,7 +54,7 @@ export type ConsolidatedOutput = {
   notes: string[];
 };
 
-type Component = Pick<ConsolidatedMetric, 'income' | 'cost' | 'knownCost' | 'provisionalMargin' | 'provisionalMarginPct' | 'afterPersonalProvisional' | 'afterPersonalProvisionalMarginPct' | 'gaps' | 'state'> & { basis: string[] };
+type Component = Pick<ConsolidatedMetric, 'income' | 'cost' | 'knownCost' | 'provisionalMargin' | 'provisionalMarginPct' | 'afterPersonalProvisional' | 'afterPersonalProvisionalMarginPct' | 'gaps' | 'state'> & { basis: string[]; commercialCommission?:ConsolidatedMetric['commercialCommission'] };
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const sumKnown = (values: Array<number | null>): number | null => values.some(v => v === null) ? null : values.reduce<number>((sum, v) => sum + (v ?? 0), 0);
 // Missing fragments add nothing to this lower bound, but never make the complete cost zero.
@@ -69,7 +71,7 @@ const raw = (p: any, field: string): number | null => {
   return finite(value) ? value : null;
 };
 const mergeState = (states: ConsolidatedState[]): ConsolidatedState => states.includes('PENDIENTE') ? 'PENDIENTE' : states.includes('ESTIMADO') ? 'ESTIMADO' : 'REAL';
-const blocksProvisional = (gaps: string[]): boolean => gaps.includes('DRAXTON_EXTERNAL_COST_PENDING') || gaps.includes('SERVICIOS_IT_EXTERNAL_COST_SCOPE_UNKNOWN') || gaps.includes('SERVICIOS_IT_INCOME_RECONCILIATION_PENDING') || gaps.includes('DRAXTON_BILLING_MISSING');
+const blocksProvisional = (gaps: string[]): boolean => gaps.includes('DRAXTON_EXTERNAL_COST_PENDING') || gaps.includes('SERVICIOS_IT_EXTERNAL_COST_SCOPE_UNKNOWN') || gaps.includes('SERVICIOS_IT_INCOME_RECONCILIATION_PENDING') || gaps.includes('DRAXTON_BILLING_MISSING') || gaps.includes('DRAXTON_COMMISSION_PENDING');
 
 function component(income: number | null, cost: number | null, knownCost: number | null, state: ConsolidatedState, basis: string[], gaps: string[]): Component {
   const uniqueGaps = [...new Set(gaps)];
@@ -106,6 +108,7 @@ function metric(c: Component, pool: number | null, poolState: ConsolidatedState 
     sourceBasis: [...new Set([...c.basis, ...poolBasis, ...(c.gaps.length ? ['PROVISIONAL_MARGIN:KNOWN_COSTS_ONLY_INCOMPLETE_UPPER_LIMIT'] : [])])],
     billingPending: c.gaps.includes('DRAXTON_BILLING_MISSING'),
     billingMessage: c.gaps.includes('DRAXTON_BILLING_MISSING') ? 'Mes abierto: falta facturación de Draxton' : null,
+    ...(c.commercialCommission ? {commercialCommission:c.commercialCommission} : {}),
   };
 }
 
@@ -195,18 +198,27 @@ function draxton(monthResult: any, extra: any, identifiedIT: Component): Compone
   const canonicalGroup = add([identifiedIT, internet], 'DRAXTON_IDENTIFIED_IT_PLUS_INTERNET');
   const external: DraxtonMonthlyExternalCost | undefined = extra.draxtonCostsByMonth?.[monthResult.month];
   const known = !!external && finite(external.externalCost) && external.externalCost >= 0 && ['REAL', 'ESTIMADO'].includes(external.state);
-  const cost = known && canonicalGroup.cost !== null ? canonicalGroup.cost + external!.externalCost! : null;
+  const commission=external?.commercialCommission;
+  const canonicalCommission=(monthResult.products??[]).filter(isInternet).flatMap((p:any)=>p.sources??[]).filter((s:any)=>normalize(s.provider)==='empresa consultora');
+  const sourceKeys=canonicalCommission.map((s:any)=>s.source);
+  const commissionCovered=!commission || commission.state==='ESTIMADO' && finite(commission.externalAmount) && finite(commission.internetAmount) && commission.externalAmount>=0 && commission.internetAmount>=0 && known && commission.externalAmount<=external!.externalCost! && canonicalCommission.every((s:any)=>typeof s.source==='string'&&finite(s.amount)&&['REAL','ESTIMADO'].includes(s.status)) && new Set(sourceKeys).size===sourceKeys.length;
+  // The external consultant subtotal is already included. Only absent Internet consultant cost is added.
+  const commissionAddon=commissionCovered&&commission&&!canonicalCommission.length?commission.internetAmount!:0;
+  const includedCommission=commissionCovered&&commission?money(commission.externalAmount!+(canonicalCommission.length?canonicalCommission.reduce((sum:number,s:any)=>sum+s.amount,0):commission.internetAmount!)):null;
+  const cost = known && canonicalGroup.cost !== null && commissionCovered ? canonicalGroup.cost + external!.externalCost! + commissionAddon : null;
   const partialExternal = finite(external?.knownExternalCost) && external.knownExternalCost >= 0 ? external.knownExternalCost : null;
-  const knownCost = sumPartial([canonicalGroup.knownCost, known ? external!.externalCost! : partialExternal]);
+  const knownCost = sumPartial([canonicalGroup.knownCost, known ? external!.externalCost! : partialExternal,commissionAddon]);
   const billing = extra.draxtonBillingByMonth?.[monthResult.month] ?? monthResult.draxtonBilling;
   const missingBilling = billing?.expected === true && billing?.sourceLineCount === 0;
-  return component(canonicalGroup.income, cost, knownCost,
+  const result=component(canonicalGroup.income, cost, knownCost,
     cost === null || missingBilling ? 'PENDIENTE' : mergeState([canonicalGroup.state, external!.state]),
     // External basis may contain private documentary locators. Hash it, never publish its strings.
     [...canonicalGroup.basis, 'SERVICIOS_IT_SCOPE:DRAXTON_IDENTIFIED_MONTHLY_CONTRACTS_ONLY',
       'COST_IT:DRAXTON_LEGACY_REPLACEMENT_BY_EXTERNAL_AGGREGATE', 'INTERNET_DRAXTON:CANONICAL_ONCE',
-      known ? `DRAXTON_EXTERNAL:${external!.state}` : 'DRAXTON_EXTERNAL:PENDIENTE'],
-    [...canonicalGroup.gaps, ...(!known ? ['DRAXTON_EXTERNAL_COST_PENDING'] : []), ...(missingBilling ? ['DRAXTON_BILLING_MISSING'] : [])]);
+      known ? `DRAXTON_EXTERNAL:${external!.state}` : 'DRAXTON_EXTERNAL:PENDIENTE',...(commission?['COMMISSION_COMMERCIAL:INCLUDED_ONCE_ESTIMATED_CONTRACT_REFERENCE']:[])],
+    [...canonicalGroup.gaps, ...(!known ? ['DRAXTON_EXTERNAL_COST_PENDING'] : []), ...(!commissionCovered?['DRAXTON_COMMISSION_PENDING']:[]), ...(missingBilling ? ['DRAXTON_BILLING_MISSING'] : [])]);
+  if(commission)result.commercialCommission={amount:includedCommission,includedOnce:commissionCovered&&commission.contracts>0,state:commissionCovered?'ESTIMADO':'PENDIENTE',additionalCost:0};
+  return result;
 }
 
 function personalPool(monthResult: any, context: any): { amount: number | null; state: ConsolidatedState; basis: string[] } {

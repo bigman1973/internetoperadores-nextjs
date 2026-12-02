@@ -7,6 +7,26 @@ export type CommitteeMetric = {
   afterPersonalProvisional?: number | null; afterPersonalProvisionalMarginPct?: number | null;
   gaps?: string[]; state?: 'REAL' | 'ESTIMADO' | 'PENDIENTE'; sourceBasis?: string | string[];
   billingPending?: boolean; billingMessage?: string | null;
+  commercialCommission?: { amount: number | null; includedOnce: boolean; state: 'ESTIMADO' | 'PENDIENTE'; additionalCost: 0 };
+};
+export type DraxtonBillingSource = {
+  month: string; documents: number; source: 'Libro ISP · cabeceras verificadas'; generalBookEnabled: false;
+  detailStatus: 'PENDING'; periodBasis: 'MONTHLY_QUOTAS_DECLARED_BY_VICTOR'; notice: string;
+};
+/** El aviso no convierte cabeceras en líneas ni altera el flag de facturación del informe. */
+export function draxtonBillingNotice(month: string, source: DraxtonBillingSource | null | undefined): string | null {
+  if (month !== '2026-11' || source?.month !== month || !Number.isSafeInteger(source.documents) || source.documents <= 0
+    || source.source !== 'Libro ISP · cabeceras verificadas' || source.generalBookEnabled !== false
+    || source.detailStatus !== 'PENDING' || source.periodBasis !== 'MONTHLY_QUOTAS_DECLARED_BY_VICTOR'
+    || typeof source.notice !== 'string' || !source.notice.trim()) return null;
+  return `${source.documents} facturas · ${source.source}. ${source.notice} Asignación mensual de cabeceras por declaración, no líneas fiscales verificadas. Referencia desactivable; no activa el libro completo de ISP como fuente general ni acredita cierre fiscal.`;
+}
+export type DraxtonProjects = {
+  month: string; income: number; cost: number | null; margin: number | null; marginPct: number | null;
+  state: 'REAL' | 'PENDIENTE'; excludedFromRecurring: true;
+  rows: { invoiceNumber: string; date: string; title: string; base: number; vat: number; total: number;
+    cost: number | null; costState: 'REAL' | 'PENDIENTE'; classificationEvidence: string;
+    lineEvidenceStatus: 'VERIFIED' | 'PENDING'; costSource?: string }[];
 };
 export const committeeState = (metric: CommitteeMetric | null | undefined) => metric?.billingPending === true ? 'PENDIENTE' : metric?.state === 'REAL' || metric?.state === 'ESTIMADO' ? metric.state : 'PENDIENTE';
 export const technicalBasis = (metric: CommitteeMetric | null | undefined): string[] => typeof metric?.sourceBasis === 'string' ? [metric.sourceBasis] : Array.isArray(metric?.sourceBasis) ? metric.sourceBasis.filter(s => typeof s === 'string') : [];
