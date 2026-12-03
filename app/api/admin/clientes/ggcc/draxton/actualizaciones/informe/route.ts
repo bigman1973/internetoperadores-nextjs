@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { requireArea4Capability } from '@/lib/area4/live-admin'
+import { area4RegisteredSurface } from '@/lib/area4/section-registry'
+import { actualizacionesPrivateDataAllowed, actualizacionesPrivateHeaders, projectActualizacionEjecucion } from '@/lib/draxton-actualizaciones-privacy'
 export const dynamic = 'force-dynamic'
 
 const HORAS_NETAS_MES = 128.67
@@ -21,9 +24,35 @@ function diasLaborablesActivos(a: number, m: number, fi: Date | null, ff: Date |
 
 export async function GET(req: NextRequest) {
   try {
+    const headers = actualizacionesPrivateHeaders
+    if (req.headers.has('x-io-acting-session') || req.headers.has('next-action')) {
+      return NextResponse.json({ error: 'Sal de Actuar como para acceder al informe.' }, { status: 403, headers })
+    }
+    const path = req.nextUrl.pathname
+    const match = area4RegisteredSurface(path, 'api')
+    if (!match || match.section.key !== 'draxton-actualizaciones' || !match.surface.actions.includes('V') || !match.surface.actions.includes('X')) {
+      return NextResponse.json({ error: 'Sin permiso para el informe.' }, { status: 403, headers })
+    }
+    const auth = await requireArea4Capability(prisma, match.section.areaCode, 'lectura', path)
+    if ('response' in auth) {
+      return NextResponse.json({ error: auth.response.status === 401 ? 'No autorizado.' : 'Sin permiso para el informe.' }, { status: auth.response.status, headers })
+    }
+    if (auth.session.impersonation) {
+      return NextResponse.json({ error: 'Sal de Actuar como para acceder al informe.' }, { status: 403, headers })
+    }
     const { searchParams } = new URL(req.url)
     const anio = parseInt(searchParams.get('anio') || new Date().getFullYear().toString())
     const tipoInforme = searchParams.get('tipo') || 'interno' // 'interno' o 'cliente'
+    if (tipoInforme !== 'cliente' && !actualizacionesPrivateDataAllowed(auth.principal)) {
+      return NextResponse.json({ error: 'El informe interno está reservado a SUPER_ADMIN.' }, { status: 403, headers })
+    }
+    const exportAuth = await requireArea4Capability(prisma, match.section.areaCode, 'exportar', path)
+    if ('response' in exportAuth) {
+      return NextResponse.json({ error: 'Sin permiso para exportar el informe.' }, { status: exportAuth.response.status, headers })
+    }
+    if (exportAuth.session.impersonation || exportAuth.principal.id !== auth.principal.id || (tipoInforme !== 'cliente' && !actualizacionesPrivateDataAllowed(exportAuth.principal))) {
+      return NextResponse.json({ error: 'Sin permiso para el informe.' }, { status: 403, headers })
+    }
 
     const inicioAnio = new Date(anio, 0, 1)
     const finAnio = new Date(anio, 11, 31)
@@ -156,8 +185,10 @@ export async function GET(req: NextRequest) {
 
     // Si es informe para cliente, generar versión sin costes internos
     if (tipoInforme === 'cliente') {
-      const htmlCliente = generarInformeCliente({ anio, ejecuciones, factorConversion, totalHorasReales, totalHorasContrato, horasPendientesReales, horasPendientesContrato, balanceContratos, sugerencias, logoUrl, fechaGeneracion, horaGeneracion, porMes })
-      return new NextResponse(htmlCliente, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+      const ejecucionesCliente = ejecuciones.map(e => projectActualizacionEjecucion(e))
+      const porMesCliente = Object.fromEntries(Object.entries(porMes).map(([mes, d]) => [mes, { horas: d.horas, horasContrato: d.horasContrato, count: d.count }]))
+      const htmlCliente = generarInformeCliente({ anio, ejecuciones: ejecucionesCliente, factorConversion, totalHorasReales, totalHorasContrato, horasPendientesReales, horasPendientesContrato, balanceContratos, sugerencias, logoUrl, fechaGeneracion, horaGeneracion, porMes: porMesCliente })
+      return new NextResponse(htmlCliente, { headers: { ...actualizacionesPrivateHeaders, 'Content-Type': 'text/html; charset=utf-8' } })
     }
 
     const html = `<!DOCTYPE html>
@@ -447,10 +478,10 @@ export async function GET(req: NextRequest) {
 </body>
 </html>`
 
-    return new NextResponse(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } })
+    return new NextResponse(html, { headers: { ...actualizacionesPrivateHeaders, 'Content-Type': 'text/html; charset=utf-8' } })
   } catch (error: any) {
     console.error('Error informe actualizaciones:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: 'No se pudo generar el informe de actualizaciones.' }, { status: 500, headers: actualizacionesPrivateHeaders })
   }
 }
 

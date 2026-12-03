@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { verificarPermisoServer } from './permisos'
 import { ACTUACIONES_AREA, type ActuacionRow, type ActuacionRate, type ActuacionDelivery, type ActuacionDraftInput, type ActuacionesData } from './draxton-actuaciones-contract'
-import { buildActuacion, selectRate, pendingTotals, validateDate } from './draxton-actuaciones-core'
+import { buildActuacion, selectRate, pendingTotals, validateDate, eligibleForDelivery } from './draxton-actuaciones-core'
 import { actuacionesPrivateDataAllowed, hasPrivateActuacionFields, prepareActuacionPrivateDraft, projectActuacionRow, projectActuacionRate, projectActuacionDeliverySummary, projectActuacionesMutation } from './draxton-actuaciones-privacy'
 
 type Tx = Prisma.TransactionClient
@@ -66,23 +66,28 @@ export async function appendActuacionEvent(tx:Tx,kind:string,key:string,version:
 }
 export async function readActuaciones(actorId:number,filters:{anio?:string;estado?:string;tecnico?:string}={}):Promise<ActuacionesData> {
   if (filters.anio && !/^(20\d{2})$/.test(filters.anio))throw new ActuacionesError('Año no válido.')
-  if(filters.estado && !['pendiente','en_albaran','facturado'].includes(filters.estado))throw new ActuacionesError('Estado no válido.')
+  if(filters.estado && !['pendiente','en_albaran','facturado','informativo'].includes(filters.estado))throw new ActuacionesError('Estado no válido.')
   return readActuacionesTransaction(actorId,async tx=>{
     const permissions=await actuacionesPermissions(tx,actorId)
     const privateData=await canManagePrivateData(tx,actorId)
     const [allRows,rates,deliveries,imports,staff,incidents]=await Promise.all([
-      latestActuaciones<ActuacionRow>(tx,'actuacion'),latestActuaciones<ActuacionRate>(tx,'tarifa'),latestActuaciones<ActuacionDelivery>(tx,'albaran'),latestActuaciones<{status:string}>(tx,'importacion'),
+      latestActuaciones<ActuacionRow>(tx,'actuacion'),latestActuaciones<ActuacionRate>(tx,'tarifa'),latestActuaciones<ActuacionDelivery>(tx,'albaran'),latestActuaciones<{status:string;initialImport?:ActuacionesData['initialImport']}>(tx,'importacion'),
       tx.empleado.findMany({where:{estado:'ACTIVO'},select:{id:true,nombreCompleto:true},orderBy:{nombreCompleto:'asc'},take:501}),
       tx.guardiaIncidencia.findMany({where:{config:{contratoId:'8d5e4790-cf71-4047-a286-9b0d6e6e8cef'}},select:{id:true,fechaHora:true,resumen:true},orderBy:{fechaHora:'desc'},take:200})
     ])
     if(staff.length>500)throw new ActuacionesError('Censo incompleto; se rechaza la lista.',409)
-    const rows=allRows.filter(r=>(!filters.anio||r.fecha.startsWith(filters.anio+'-'))&&(!filters.estado||r.estado===filters.estado)&&(!filters.tecnico||r.tecnicoId===filters.tecnico)).sort((a,b)=>b.fecha.localeCompare(a.fecha)||a.id.localeCompare(b.id))
-    return {rows:rows.map(row=>projectActuacionRow(row,privateData)),rates:rates.sort((a,b)=>b.version-a.version).map(rate=>projectActuacionRate(rate,privateData)),deliveries:deliveries.sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(projectActuacionDeliverySummary),tecnicos:staff.map(s=>({id:s.id,nombre:s.nombreCompleto||''})),incidencias:incidents.map(i=>({id:i.id,fecha:i.fechaHora.toISOString(),resumen:i.resumen.slice(0,140)})),permissions:{read:permissions.lectura,write:permissions.escritura,confirm:permissions.confirmar,export:permissions.exportar},canManagePrivateData:privateData,readOnly:process.env.FINANCE_DEPLOYMENT_READ_ONLY==='1'||process.env.IO_PRODUCTION_READ_ONLY==='1',totals:pendingTotals(rows),importStatus:imports[0]?.status||'Carga inicial pendiente del Excel; no se han inventado datos.'}
+    // La regla de 03/12 prevalece también ante una fila histórica antigua pendiente.
+    // Es una proyección informativa: no se borra ni reescribe el evento original.
+    const publicRows=allRows.map(r=>r.fecha<'2026-01-01'&&r.estado==='pendiente'?{...r,estado:'informativo' as const}:r)
+    const rows=publicRows.filter(r=>(!filters.anio||r.fecha.startsWith(filters.anio+'-'))&&(!filters.estado||r.estado===filters.estado)&&(!filters.tecnico||r.tecnicoId===filters.tecnico)).sort((a,b)=>b.fecha.localeCompare(a.fecha)||a.id.localeCompare(b.id))
+    const imported=imports.find(item=>item.initialImport)?.initialImport
+    const initialImport=imported?{status:imported.status,fileSha256:imported.fileSha256,year:imported.year,subtotalCents:imported.subtotalCents,fonolleresCents:imported.fonolleresCents,totalDeclaredCents:imported.totalDeclaredCents,historical:{minutes:imported.historical.minutes,contractMinutes:imported.historical.contractMinutes,valueCents:imported.historical.valueCents},roundingAdjustmentCents:imported.roundingAdjustmentCents,parkingReceiptPending:imported.parkingReceiptPending,rowsCount:imported.rowsCount,linkedUpdates:imported.linkedUpdates,newUpdates:imported.newUpdates}:undefined
+    return {rows:rows.map(row=>projectActuacionRow(row,privateData)),rates:rates.sort((a,b)=>b.version-a.version).map(rate=>projectActuacionRate(rate,privateData)),deliveries:deliveries.sort((a,b)=>b.fecha.localeCompare(a.fecha)).map(projectActuacionDeliverySummary),tecnicos:staff.map(s=>({id:s.id,nombre:s.nombreCompleto||''})),incidencias:incidents.map(i=>({id:i.id,fecha:i.fechaHora.toISOString(),resumen:i.resumen.slice(0,140)})),permissions:{read:permissions.lectura,write:permissions.escritura,confirm:permissions.confirmar,export:permissions.exportar},canManagePrivateData:privateData,readOnly:process.env.FINANCE_DEPLOYMENT_READ_ONLY==='1'||process.env.IO_PRODUCTION_READ_ONLY==='1',totals:pendingTotals(rows),importStatus:imports[0]?.status||'Carga inicial pendiente del Excel; no se han inventado datos.',...(initialImport?{initialImport}:{})}
   })
 }
 const requestSchema=z.string().uuid()
 const idSchema=z.string().uuid()
-const rateSchema=z.object({from:z.string(),hourCents:z.number().int().min(0).max(100_000_000),kmCents:z.number().int().min(0).max(100_000),fixedCents:z.number().int().min(0).max(100_000_000),travelMode:z.enum(['pendiente','fijo_km','horas_km','fijo_horas_km']),notes:z.string().max(2000)}).strict()
+const rateSchema=z.object({from:z.string(),hourCents:z.number().int().min(0).max(100_000_000),kmCents:z.literal(0).default(0),fixedCents:z.number().int().min(0).max(100_000_000),travelMode:z.enum(['pendiente','fijo_km','horas_km','fijo_horas_km']),notes:z.string().max(2000)}).strict()
 function requirePermission(p:{escritura:boolean;confirmar:boolean;exportar:boolean},action:string) {
   if(!p.escritura)throw new ActuacionesError('Sin permiso de edición.',403)
   if(['albaran','facturar'].includes(action)&&!p.confirmar)throw new ActuacionesError('Sin permiso de confirmación.',403)
@@ -124,14 +129,21 @@ export async function mutateActuaciones(actorId:number,raw:unknown) {
       if(draft.aplicarTarifaVigente!==undefined&&typeof draft.aplicarTarifaVigente!=='boolean')throw new ActuacionesError('Selección de tarifa no válida.')
       const rate=old&&!draft.aplicarTarifaVigente?old.rate:selectRate(rates,draft.fecha)
       const row=buildActuacion(draft,rate,{id:tecnico.id,nombre:tecnico.nombreCompleto||''},old)
+      if(row.fecha<'2026-01-01')throw new ActuacionesError('2023–2025 son históricos informativos, no pendientes de facturar.',409)
+      // Los vínculos de importación son inmutables: un formulario no crea ni
+      // cambia una ejecución de Actualizaciones ni permite cobrarla dos veces.
+      if(input.actualizacionId!==undefined&&input.actualizacionId!==old?.actualizacionId)throw new ActuacionesError('El vínculo de Actualizaciones sólo se establece mediante la carga verificada.',403)
+      if(old?.actualizacionId){row.actualizacionId=old.actualizacionId;if(row.tipo!=='actualizacion'||row.fecha!==old.fecha||row.minutos!==old.minutos)throw new ActuacionesError('La ejecución enlazada no se modifica desde Actuaciones.',409)}
+      if(old?.roundingGroup&&(row.minutos!==old.minutos||row.hourRateCents!==old.hourRateCents||row.tipo!==old.tipo||row.gastoCents!==old.gastoCents||row.rate.fixedCents!==old.rate.fixedCents))throw new ActuacionesError('La línea pertenece a un cuadre importado; sus importes requieren un nuevo ensayo del conjunto.',409)
       // Identidad de tarifa congelada; editar horas no aplica retroactivamente una tarifa nueva.
       row.rate={...rate};row.createdAt=old?.createdAt||new Date().toISOString();row.updatedAt=new Date().toISOString()
-      if(!privateData&&old){row.pagadoNomina=old.pagadoNomina;row.mesNomina=old.mesNomina;row.observaciones=old.observaciones}
+      if(old?.roundingGroup){row.roundingGroup=old.roundingGroup;row.roundingAdjustmentCents=old.roundingAdjustmentCents;row.amountCents=old.amountCents}
+      if(!privateData&&old){row.pagadoNomina=old.pagadoNomina;row.mesNomina=old.mesNomina;row.observaciones=old.observaciones;row.privateCost=old.privateCost;row.kmHundredths=old.kmHundredths}
       await appendActuacionEvent(tx,'actuacion',row.id,row.version,row,actorId);result={success:true,row}
     }else if(action==='albaran'){
       const selection=z.array(z.object({id:idSchema,version:z.number().int().positive()}).strict()).min(1).max(200).parse(body.selection)
       if(new Set(selection.map(s=>s.id)).size!==selection.length)throw new ActuacionesError('La selección contiene líneas duplicadas.')
-      const lines=selection.map(s=>{const r=rows.find(r=>r.id===s.id);if(!r||r.version!==s.version||r.estado!=='pendiente')throw new ActuacionesError('La selección ha cambiado; no se genera ningún albarán.',409);if(r.amountCents===null||r.pendingReasons.length)throw new ActuacionesError('Completa horas y tarifas antes de incluir esta actuación.',409);return r})
+      const lines=selection.map(s=>{const r=rows.find(r=>r.id===s.id);if(!r||r.version!==s.version||r.estado!=='pendiente')throw new ActuacionesError('La selección ha cambiado; no se genera ningún albarán.',409);if(!eligibleForDelivery(r))throw new ActuacionesError('Completa horas, tarifas y justificantes; los históricos no se incluyen en albaranes.',409);return r})
       const totalCents=lines.reduce((s,r)=>s+r.amountCents!,0);if(!Number.isSafeInteger(totalCents))throw new ActuacionesError('Importe total no válido.')
       const deliveries=await latestActuaciones<ActuacionDelivery>(tx,'albaran')
       const fecha=new Date().toISOString().slice(0,10),year=fecha.slice(0,4)

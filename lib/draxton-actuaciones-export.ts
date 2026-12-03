@@ -7,12 +7,13 @@ const DISCLAIMER = 'Base: suma de importes de las actuaciones. IVA no calculado.
 const MONEY_FORMAT = '#,##0.00 "€"'
 const MAX_LINES = 200
 const TYPE_LABELS: Record<ActuacionType, string> = {
-  presencial: 'Presencial', remoto: 'Remoto', desplazamiento: 'Desplazamiento', gasto: 'Gasto',
+  presencial: 'Presencial', remoto: 'Remoto', desplazamiento: 'Desplazamiento', gasto: 'Gasto', actualizacion: 'Actualización',
 }
 const MODE_LABELS: Record<TravelMode, string> = {
-  pendiente: 'Pendiente', fijo_km: 'Fijo + km', horas_km: 'Horas + km', fijo_horas_km: 'Fijo + horas + km',
+  pendiente: 'Pendiente', fijo_km: 'Fijo', horas_km: 'Horas', fijo_horas_km: 'Fijo + horas',
 }
-const HEADERS = ['Fecha', 'Técnico', 'Descripción', 'Tipo', 'Horas hh:mm', 'Tarifa €/h', 'Fijo €', 'Km', 'Precio €/km', 'Gasto €', 'Importe €']
+const HEADERS = ['Fecha', 'Técnico', 'Descripción', 'Tipo', 'Horas hh:mm', 'Tarifa €/h', 'Fijo €', 'Gasto €', 'Ajuste €', 'Importe €']
+const ROUNDING_NOTE = 'Ajuste: redondeo facturable documentado, ya incluido en el importe de la línea. No se suma de nuevo.'
 
 // An allowlist, not object spreading/serialization: no payroll, internal notes, actor,
 // source fingerprint/hash, request identifiers or registration fields reach the documents.
@@ -24,13 +25,9 @@ interface ExportLine {
   minutos: number | null
   hourRateCents: number | null
   fixedCents: number | null
-  kmHundredths: number | null
-  kmRateCents: number | null
   gastoCents: number
+  roundingAdjustmentCents: number
   amountCents: number
-  rateFrom: string
-  rateVersion: number
-  travelMode: TravelMode | null
 }
 interface ExportDelivery { numero: string; fecha: string; lines: ExportLine[]; totalCents: number }
 
@@ -73,6 +70,15 @@ function projectDelivery(delivery: ActuacionDelivery): ExportDelivery {
     if (row.amountCents === null || !Array.isArray(row.pendingReasons) || row.pendingReasons.length !== 0) {
       throw new Error('Exportación: no se admiten líneas pendientes de calcular.')
     }
+    if (!['pendiente', 'en_albaran'].includes(row.estado) || isoDate(row.fecha) < '2026-01-01') {
+      throw new Error('Exportación: los históricos e informativos no son elegibles para albarán.')
+    }
+    if (row.tipo === 'actualizacion' && (typeof row.actualizacionId !== 'string' || !row.actualizacionId.trim() || row.hourRateCents !== 10652)) {
+      throw new Error('Exportación: Actualización pendiente de vinculación o tarifa confirmada de 106,52 €/h.')
+    }
+    if ((row.tipo === 'gasto' || row.gastoCents > 0) && (typeof row.expenseReceiptRef !== 'string' || !row.expenseReceiptRef.trim())) {
+      throw new Error('Exportación: gasto pendiente de justificante.')
+    }
     const amountCents = integer(row.amountCents, 'importe de línea en céntimos')
     sum += amountCents
     if (!Number.isSafeInteger(sum)) throw new Error('Exportación: la suma supera el rango entero seguro.')
@@ -80,24 +86,22 @@ function projectDelivery(delivery: ActuacionDelivery): ExportDelivery {
     if (!row.rate || !Object.prototype.hasOwnProperty.call(MODE_LABELS, row.rate.travelMode)) throw new Error('Exportación: tarifa no válida.')
     const travel = row.tipo === 'desplazamiento'
     if (travel && row.rate.travelMode === 'pendiente') throw new Error('Exportación: desplazamiento pendiente de tarifa.')
-    const hours = row.tipo === 'presencial' || row.tipo === 'remoto' || (travel && ['horas_km', 'fijo_horas_km'].includes(row.rate.travelMode))
+    const hours = row.tipo === 'presencial' || row.tipo === 'remoto' || row.tipo === 'actualizacion' || (travel && ['horas_km', 'fijo_horas_km'].includes(row.rate.travelMode))
     const fixed = travel && ['fijo_km', 'fijo_horas_km'].includes(row.rate.travelMode)
     if (hours && row.minutos === null) throw new Error('Exportación: horas pendientes de completar.')
     const minutos = row.minutos === null ? null : integer(row.minutos, 'minutos')
-    const km = integer(row.kmHundredths, 'kilómetros en centésimas')
     const expense = integer(row.gastoCents, 'gasto en céntimos')
     const hourRate = integer(row.hourRateCents, 'tarifa por hora en céntimos')
-    const kmRate = integer(row.rate.kmCents, 'precio por km en céntimos')
     const fixedRate = integer(row.rate.fixedCents, 'importe fijo en céntimos')
-    if (row.tipo === 'gasto' && ((minutos !== null && minutos !== 0) || km !== 0)) throw new Error('Exportación: gasto con horas o kilómetros incompatibles.')
-    const rateVersion = integer(row.rate.version, 'versión de tarifa')
-    if (rateVersion < 1) throw new Error('Exportación: versión de tarifa no válida.')
+    if (row.tipo === 'gasto' && minutos !== null && minutos !== 0) throw new Error('Exportación: gasto con horas incompatibles.')
+    const adjustment = row.roundingAdjustmentCents ?? 0
+    if (!Number.isSafeInteger(adjustment) || (adjustment !== 0 && (typeof row.roundingGroup !== 'string' || !row.roundingGroup.trim()))) {
+      throw new Error('Exportación: ajuste de redondeo facturable no documentado o no válido.')
+    }
     return {
       fecha: isoDate(row.fecha), tecnico: cleanText(row.tecnicoNombre), descripcion: cleanText(row.descripcion), tipo: row.tipo,
       minutos: hours ? minutos : null, hourRateCents: hours ? hourRate : null, fixedCents: fixed ? fixedRate : null,
-      kmHundredths: row.tipo === 'gasto' ? null : km, kmRateCents: row.tipo === 'gasto' ? null : kmRate,
-      gastoCents: expense, amountCents, rateFrom: isoDate(row.rate.from), rateVersion,
-      travelMode: travel ? row.rate.travelMode : null,
+      gastoCents: expense, roundingAdjustmentCents: adjustment, amountCents,
     }
   })
   // Both formats use the very same validated stored amounts. Do not recalculate
@@ -107,7 +111,8 @@ function projectDelivery(delivery: ActuacionDelivery): ExportDelivery {
 }
 function dateLabel(value: string): string { return `${value.slice(8, 10)}/${value.slice(5, 7)}/${value.slice(0, 4)}` }
 function decimalHundredths(value: number): string {
-  return `${Math.floor(value / 100)},${(value % 100).toString().padStart(2, '0')}`
+  const absolute = Math.abs(value)
+  return `${value < 0 ? '-' : ''}${Math.floor(absolute / 100)},${(absolute % 100).toString().padStart(2, '0')}`
 }
 function money(value: number): string { return `${decimalHundredths(value)} €` }
 function hoursLabel(value: number): string {
@@ -156,7 +161,7 @@ export async function buildDeliveryPdf(delivery: ActuacionDelivery): Promise<Uin
     return lines.length ? lines : ['']
   }
   const pageWidth = 595.28, pageHeight = 841.89, margin = 36
-  const widths = [45, 49, 119, 59, 32, 38, 32, 30, 38, 33, 48]
+  const widths = [45, 51, 112, 64, 34, 43, 38, 39, 46, 51]
   const tableWidth = widths.reduce((sum, width) => sum + width, 0)
   const ink = rgb(0.12, 0.16, 0.21), light = rgb(0.86, 0.88, 0.90)
   const size = 7, leading = 10, padding = 4, bottom = 74
@@ -206,8 +211,7 @@ export async function buildDeliveryPdf(delivery: ActuacionDelivery): Promise<Uin
       line.minutos === null ? '-' : hoursLabel(line.minutos),
       line.hourRateCents === null ? '-' : money(line.hourRateCents),
       line.fixedCents === null ? '-' : money(line.fixedCents),
-      line.kmHundredths === null ? '-' : decimalHundredths(line.kmHundredths),
-      line.kmRateCents === null ? '-' : money(line.kmRateCents), money(line.gastoCents), money(line.amountCents),
+      money(line.gastoCents), line.roundingAdjustmentCents === 0 ? '-' : money(line.roundingAdjustmentCents), money(line.amountCents),
     ]
     const cells = values.map((value, col) => wrap(value, widths[col] - padding * 2, regular, size))
     const count = Math.max(...cells.map(cell => cell.length))
@@ -225,7 +229,7 @@ export async function buildDeliveryPdf(delivery: ActuacionDelivery): Promise<Uin
     }
   })
   const totalLines = wrap(`Total base: ${money(data.totalCents)}`, tableWidth, bold, 12)
-  const notes = wrap(DISCLAIMER, tableWidth, regular, 8)
+  const notes = wrap(`${DISCLAIMER}${data.lines.some(line => line.roundingAdjustmentCents !== 0) ? `\n${ROUNDING_NOTE}` : ''}`, tableWidth, regular, 8)
   const totalHeight = 20 + totalLines.length * 16 + notes.length * 12
   if (y - totalHeight < bottom) newPage()
   y -= 20
@@ -285,38 +289,22 @@ export function buildDeliveryXlsx(delivery: ActuacionDelivery): Uint8Array {
     ...data.lines.map(line => [
       dateCell(line.fecha), stringCell(line.tecnico), stringCell(line.descripcion), stringCell(TYPE_LABELS[line.tipo]),
       line.minutos === null ? null : numberCell(line.minutos / 1440, '[h]:mm'),
-      moneyCell(line.hourRateCents), moneyCell(line.fixedCents),
-      line.kmHundredths === null ? null : numberCell(line.kmHundredths / 100, '0.00'),
-      moneyCell(line.kmRateCents), moneyCell(line.gastoCents), moneyCell(line.amountCents),
+      moneyCell(line.hourRateCents), moneyCell(line.fixedCents), moneyCell(line.gastoCents),
+      line.roundingAdjustmentCents === 0 ? null : moneyCell(line.roundingAdjustmentCents), moneyCell(line.amountCents),
     ]),
-    [], [stringCell('Total base'), null, null, null, null, null, null, null, null, null, moneyCell(data.totalCents)],
+    [], [stringCell('Total base'), null, null, null, null, null, null, null, null, moneyCell(data.totalCents)],
     [stringCell('IVA'), stringCell('No calculado')], rowOfStrings(['No es factura']),
   ]
+  if (data.lines.some(line => line.roundingAdjustmentCents !== 0)) rows.push(rowOfStrings([ROUNDING_NOTE]))
   const sheet = XLSX.utils.aoa_to_sheet(rows)
-  sheet['!cols'] = [14, 25, 68, 20, 15, 17, 16, 12, 18, 17, 20].map(wch => ({ wch }))
+  sheet['!cols'] = [14, 25, 68, 20, 15, 17, 16, 17, 17, 20].map(wch => ({ wch }))
   sheet['!rows'] = rows.map((_, index) => index >= 7 && index < 7 + data.lines.length ? { hpt: 30 } : { hpt: 18 })
-  sheet['!autofilter'] = { ref: `A7:K${7 + data.lines.length}` }
-  sheet['!merges'] = [0, 1, 2, 4].map(row => ({ s: { r: row, c: 0 }, e: { r: row, c: 10 } }))
-  const informationRows: (XLSX.CellObject | null)[][] = [
-    rowOfStrings(['Internet Operadores / Draxton']), rowOfStrings([TITLE]),
-    [stringCell('Número'), stringCell(data.numero)], [stringCell('Fecha'), dateCell(data.fecha)],
-    [stringCell('Total base'), moneyCell(data.totalCents)], [stringCell('IVA'), stringCell('No calculado')],
-    rowOfStrings(['No es factura']), rowOfStrings(['Tarifas aplicadas: copia histórica por línea. Solo conceptos aplicables.']), [],
-    rowOfStrings(['Línea', 'Vigente desde', 'Versión', 'Tarifa €/h', 'Precio €/km', 'Fijo €', 'Modo de desplazamiento']),
-    ...data.lines.map((line, index) => [
-      numberCell(index + 1, '0'), dateCell(line.rateFrom), numberCell(line.rateVersion, '0'),
-      moneyCell(line.hourRateCents), moneyCell(line.kmRateCents), moneyCell(line.fixedCents),
-      line.travelMode === null ? null : stringCell(MODE_LABELS[line.travelMode]),
-    ]),
-  ]
-  const information = XLSX.utils.aoa_to_sheet(informationRows)
-  information['!cols'] = [24, 32, 12, 19, 19, 19, 32].map(wch => ({ wch }))
-  information['!merges'] = [0, 1, 6, 7].map(row => ({ s: { r: row, c: 0 }, e: { r: row, c: 6 } }))
-  information['!autofilter'] = { ref: `A10:G${10 + data.lines.length}` }
+  sheet['!autofilter'] = { ref: `A7:J${7 + data.lines.length}` }
+  sheet['!merges'] = [0, 1, 2, 4].map(row => ({ s: { r: row, c: 0 }, e: { r: row, c: 9 } }))
+  if (data.lines.some(line => line.roundingAdjustmentCents !== 0)) sheet['!merges'].push({ s: { r: rows.length - 1, c: 0 }, e: { r: rows.length - 1, c: 9 } })
   const workbook = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(workbook, sheet, 'Albarán')
-  XLSX.utils.book_append_sheet(workbook, information, 'Información')
   workbook.Props = { Title: `${TITLE} - ${data.numero}`, Author: 'Internet Operadores', Subject: 'Draxton - No es factura' }
   const bytes = XLSX.write(workbook, { bookType: 'xlsx', type: 'buffer', compression: true, bookSST: false }) as Uint8Array
-  return withFrozenHeaders(bytes, [7, 10])
+  return withFrozenHeaders(bytes, [7])
 }

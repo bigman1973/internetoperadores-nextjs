@@ -8,7 +8,7 @@ import tls from 'node:tls'
 import type { ActuacionDraft, ActuacionRate, ActuacionRow, ActuacionDelivery } from '../lib/draxton-actuaciones-contract'
 
 /**
- * Run: pnpm exec tsx scripts/test-draxton-actuaciones-store.ts
+ * Run: ./node_modules/.bin/tsx scripts/test-draxton-actuaciones-store.ts
  * Entirely synthetic, opt-in child process. Never load .env, connect Prisma,
  * seed users, obtain sessions, call a provider, or write payroll/business tables.
  * The shared Prisma instance is replaced BEFORE any application runtime import.
@@ -227,7 +227,7 @@ class MemoryPrisma {
 
 function draft(changes: Partial<ActuacionDraft> = {}): ActuacionDraft {
   return {
-    tecnicoId: TECH.id, tecnicoNombre: 'Nombre enviado no autorizado', fecha: '2025-05-02',
+    tecnicoId: TECH.id, tecnicoNombre: 'Nombre enviado no autorizado', fecha: '2026-05-02',
     horas: '01:00', tipo: 'presencial', km: '0', gasto: '0', tarifaHora: '',
     descripcion: 'Actuación SINTÉTICA; nunca persistir en DB', solicitadoPor: 'Solicitante sintético',
     incidenciaId: null, pagadoNomina: false, mesNomina: null, observaciones: '', ...changes,
@@ -283,8 +283,9 @@ async function run() {
     assert.equal(result.success, true)
     return result.row
   }
-  const rateDraft = { from: '2025-05-01', hourCents: 5166, kmCents: 28, fixedCents: 2500, travelMode: 'pendiente' as const, notes: '[SYNTHETIC TEST ONLY] No datos ni tarifa de producción' }
+  const rateDraft = { from: '2025-05-01', hourCents: 5166, kmCents: 0, fixedCents: 2500, travelMode: 'pendiente' as const, notes: '[SYNTHETIC TEST ONLY] No datos ni tarifa de producción' }
   let rate1: ActuacionRate, rate2: ActuacionRate
+  // "historical" means a 2026 row on the older v1 tariff, not an informative 2023–2025 row.
   let first: ActuacionRow, second: ActuacionRow, historical: ActuacionRow, unknown: ActuacionRow, override: ActuacionRow
   let delivery: ActuacionDelivery, secondDelivery: ActuacionDelivery
   let deliveryRequest: ReturnType<typeof command>
@@ -393,11 +394,27 @@ async function run() {
   await check('tariff before initial cutoff rejects without append', async () => {
     await noWrites(() => store.mutateActuaciones(OWNER, command('tarifa', { draft: { ...rateDraft, from: '2025-04-30' } })), 400)
   })
+  await check('new kmCents 28 tariff is genuinely rejected by literal-zero validation with zero writes', async () => {
+    const before = clone(memory.events), receiptCount = memory.receipts.length
+    await assert.rejects(() => store.mutateActuaciones(OWNER, command('tarifa', { draft: { ...rateDraft, kmCents: 28 } })), error => {
+      assert.ok(error instanceof Error)
+      assert.equal(error.name, 'ZodError')
+      assert.ok((error as any).issues.some((issue: any) => issue.code === 'invalid_literal' && issue.expected === 0 && issue.received === 28 && issue.path.join('.') === 'kmCents'))
+      return true
+    })
+    assert.deepEqual(memory.events, before)
+    assert.equal(memory.receipts.slice(receiptCount).reduce((sum, r) => sum + r.attemptedInserts, 0), 0)
+  })
+  await check('manual guardar in 2025 returns 409 and zero attempted business/audit writes', async () => {
+    for (const fecha of ['2025-05-02', '2025-12-31']) {
+      await noWrites(() => store.mutateActuaciones(OWNER, command('guardar', { draft: draft({ fecha }) })), 409)
+    }
+  })
   await check('native create uses authoritative technician and append-only row/request pair', async () => {
-    first = await save(draft({ incidenciaId: INCIDENT.id, pagadoNomina: true, mesNomina: '2025-05' }))
+    first = await save(draft({ incidenciaId: INCIDENT.id, pagadoNomina: true, mesNomina: '2026-05' }))
     assert.equal(first.version, 1); assert.equal(first.estado, 'pendiente'); assert.match(first.id, UUID)
     assert.equal(first.tecnicoNombre, TECH.nombreCompleto); assert.equal(first.amountCents, 5166)
-    assert.equal(first.pagadoNomina, true); assert.equal(first.mesNomina, '2025-05')
+    assert.equal(first.pagadoNomina, true); assert.equal(first.mesNomina, '2026-05')
     assert.deepEqual(first.rate, rate1)
     assert.deepEqual(memory.receipts.at(-1)!.events.map(e => e.kind), ['actuacion', 'request'])
   })
@@ -410,19 +427,19 @@ async function run() {
   })
   await check('native tariff v2 never mutates earlier row/rate events', async () => {
     const before = clone(memory.events)
-    const result = await store.mutateActuaciones(OWNER, command('tarifa', { draft: { ...rateDraft, from: '2026-01-01', hourCents: 6000, notes: '[SYNTHETIC TEST ONLY] versión 2' } })) as { rate: ActuacionRate }
+    const result = await store.mutateActuaciones(OWNER, command('tarifa', { draft: { ...rateDraft, from: '2026-07-01', hourCents: 6000, notes: '[SYNTHETIC TEST ONLY] versión 2' } })) as { rate: ActuacionRate }
     rate2 = result.rate
     assert.equal(rate2.version, 2); assert.notEqual(rate2.id, rate1.id)
     assert.deepEqual(memory.events.slice(0, before.length), before)
     assert.deepEqual(first.rate, rate1)
   })
-  await check('editing old row in new period still freezes old hourly/km/fixed tariff', async () => {
+  await check('editing old-rate 2026 row in new period freezes tariff; km stay nonbillable', async () => {
     first = await save(draft({ fecha: '2026-12-01', horas: '03:00' }), first)
     assert.equal(first.version, 3); assert.equal(first.amountCents, 15498)
     assert.equal(first.hourRateCents, 5166); assert.deepEqual(first.rate, rate1)
   })
-  await check('new historical row uses v1; new current-period row uses v2', async () => {
-    historical = await save(draft({ fecha: '2025-06-01' }))
+  await check('new earlier-period 2026 row uses v1; new current-period row uses v2', async () => {
+    historical = await save(draft({ fecha: '2026-06-01' }))
     second = await save(draft({ fecha: '2026-12-01', horas: '02:00' }))
     assert.deepEqual(historical.rate, rate1); assert.equal(historical.amountCents, 5166)
     assert.deepEqual(second.rate, rate2); assert.equal(second.amountCents, 12000)
@@ -549,8 +566,8 @@ async function run() {
     await noWrites(() => store.readActuaciones(OWNER, { anio: '2026 OR 1=1' }), 400)
     assert.equal(memory.receipts.length, before)
     const data = await store.readActuaciones(OWNER, { anio: '2026', estado: 'pendiente', tecnico: TECH.id })
-    assert.deepEqual(data.rows.map(r => r.id), [override.id])
-    assert.deepEqual(data.totals, { pendingCount: 1, pendingKnownCents: 9800, pendingUnknownCount: 0 })
+    assert.deepEqual(new Set(data.rows.map(r => r.id)), new Set([override.id, unknown.id]))
+    assert.deepEqual(data.totals, { pendingCount: 2, pendingKnownCents: 9800, pendingUnknownCount: 1 })
     const pending = await store.readActuaciones(OWNER, { estado: 'pendiente' })
     assert.equal(pending.totals.pendingUnknownCount, 1)
   })
@@ -584,7 +601,10 @@ async function run() {
       assert.deepEqual(travel.rate, explicit.rate)
       assert.notEqual(travel.rate.id, future.rate.id)
       assert.equal(travel.rate.travelMode, 'horas_km'); assert.equal(travel.hourRateCents, 6000)
-      assert.equal(travel.amountCents, 12280); assert.deepEqual(travel.pendingReasons, [])
+      assert.equal(travel.kmHundredths, 1000)
+      assert.equal(travel.rate.kmCents, 0)
+      assert.equal(travel.amountCents, 12000); assert.deepEqual(travel.pendingReasons, [])
+      assert.deepEqual(travel.privateCost, { hourCents: 1800, kmCents: 28, totalCents: 3880 })
       assert.deepEqual(memory.events.find(e => e.kind === 'actuacion' && e.key === travel.id && e.version === 1)!.payload, originalTravel)
       assert.deepEqual(originalTravel.rate, initial.rate); assert.equal(originalTravel.amountCents, null)
     })
@@ -604,6 +624,124 @@ async function run() {
     })
   } finally {
     memory.events = mainEvents
+  }
+  // Archived/imported events are seeded ONLY into this local double. They are
+  // intentionally not created through guardar, which must reject 2023–2025.
+  try {
+    const legacy: ActuacionRow = {
+      ...clone(historical), id: randomUUID(), fecha: '2025-06-01', estado: 'pendiente',
+      kmHundredths: 1000, rate: { ...rate1, kmCents: 28 }, amountCents: 5446,
+      privateCost: { hourCents: 1800, kmCents: 28, totalCents: 2080 },
+      descripcion: 'ARCHIVED SYNTHETIC 2025; old stored amount is not a current invoice',
+    }
+    const legacyUnknown: ActuacionRow = {
+      ...clone(legacy), id: randomUUID(), fecha: '2025-12-31', minutos: null,
+      amountCents: null, pendingReasons: ['Horas pendientes'],
+      privateCost: { hourCents: 1800, kmCents: 28, totalCents: null },
+    }
+    const seeds: Event[] = [legacy, legacyUnknown].map(row => ({
+      id: randomUUID(), kind: 'actuacion', key: row.id, version: row.version, payload: clone(row), actorId: OWNER,
+    }))
+    memory.events.push(...seeds)
+    await check('old stored pending 2025 rows read as informative, excluded from known/unknown pending totals without rewrites', async () => {
+      const before = clone(memory.events), receiptCount = memory.receipts.length
+      const data = await store.readActuaciones(OWNER, { anio: '2025' })
+      assert.equal(data.rows.length, 2)
+      assert.ok(data.rows.every(row => row.estado === 'informativo'))
+      assert.equal(data.rows.find(row => row.id === legacy.id)!.amountCents, 5446)
+      assert.equal(data.rows.find(row => row.id === legacyUnknown.id)!.amountCents, null)
+      assert.deepEqual(data.totals, { pendingCount: 0, pendingKnownCents: 0, pendingUnknownCount: 0 })
+      const informative = await store.readActuaciones(OWNER, { anio: '2025', estado: 'informativo' })
+      assert.deepEqual(new Set(informative.rows.map(row => row.id)), new Set([legacy.id, legacyUnknown.id]))
+      const pending = await store.readActuaciones(OWNER, { estado: 'pendiente' })
+      assert.deepEqual(new Set(pending.rows.map(row => row.id)), new Set([override.id, unknown.id]))
+      assert.deepEqual(pending.totals, { pendingCount: 2, pendingKnownCents: 9800, pendingUnknownCount: 1 })
+      assert.deepEqual(memory.events, before)
+      assert.ok(memory.receipts.slice(receiptCount).every(receipt => receipt.readOnly && receipt.attemptedInserts === 0))
+      assert.equal(memory.events.find(event => event.id === seeds[0].id)!.payload.estado, 'pendiente')
+    })
+    await check('old stored 2025 pending row cannot enter any single/mixed albaran or be manually rewritten', async () => {
+      for (const archived of [legacy, legacyUnknown]) {
+        await noWrites(() => store.mutateActuaciones(OWNER, command('albaran', { selection: [{ id: archived.id, version: archived.version }] })), 409)
+      }
+      await noWrites(() => store.mutateActuaciones(OWNER, command('albaran', { selection: [{ id: override.id, version: override.version }, { id: legacy.id, version: legacy.version }] })), 409)
+      await noWrites(() => store.mutateActuaciones(OWNER, command('guardar', { id: legacy.id, expectedVersion: legacy.version, draft: draft({ fecha: legacy.fecha }) })), 409)
+      // Select v1 explicitly so the rejection is the historical policy, not v2's future effective date.
+      await noWrites(() => store.mutateActuaciones(OWNER, command('guardar', { id: override.id, expectedVersion: override.version, draft: draft({ fecha: '2025-12-31', aplicarTarifaVigente: true }) })), 409)
+    })
+  } finally {
+    memory.events = clone(mainEvents)
+  }
+  try {
+    let parking: ActuacionRow
+    await check('parking 9.80 without receipt remains a known 980-cent amount but blocks single/mixed delivery', async () => {
+      parking = await save(draft({ tipo: 'gasto', horas: '00:00', km: '0', gasto: '9,80', expenseReceiptRef: null }))
+      assert.equal(parking.amountCents, 980)
+      assert.deepEqual(parking.pendingReasons, ['Pendiente de justificante'])
+      const data = await store.readActuaciones(OWNER, { estado: 'pendiente' })
+      assert.deepEqual(data.totals, { pendingCount: 3, pendingKnownCents: 10780, pendingUnknownCount: 1 })
+      await noWrites(() => store.mutateActuaciones(OWNER, command('albaran', { selection: [{ id: parking.id, version: parking.version }] })), 409)
+      await noWrites(() => store.mutateActuaciones(OWNER, command('albaran', { selection: [{ id: override.id, version: override.version }, { id: parking.id, version: parking.version }] })), 409)
+    })
+    await check('verified receipt resolves parking without changing its amount and allows delivery', async () => {
+      parking = await save(draft({ tipo: 'gasto', horas: '00:00', km: '0', gasto: '9,80', expenseReceiptRef: 'SYNTHETIC RECEIPT ONLY' }), parking)
+      assert.equal(parking.amountCents, 980); assert.deepEqual(parking.pendingReasons, [])
+      const result = await store.mutateActuaciones(OWNER, command('albaran', { selection: [{ id: parking.id, version: parking.version }] })) as { delivery: ActuacionDelivery }
+      assert.equal(result.delivery.totalCents, 980)
+      assert.equal(result.delivery.lines[0].expenseReceiptRef, 'SYNTHETIC RECEIPT ONLY')
+    })
+    await check('actualizacion bills 10652 per real hour, ignores hourly override/km for billing and keeps private real cost', async () => {
+      const update = await save(draft({ tipo: 'actualizacion', horas: '01:00', km: '10', tarifaHora: '49,00' }))
+      assert.equal(update.hourRateCents, 10652); assert.equal(update.amountCents, 10652)
+      assert.equal(update.minutos, 60); assert.equal(update.kmHundredths, 1000)
+      assert.deepEqual(update.privateCost, { hourCents: 1800, kmCents: 28, totalCents: 2080 })
+      assert.deepEqual(update.pendingReasons, [])
+      const data = await store.readActuaciones(OWNER)
+      assert.equal(data.canManagePrivateData, true)
+      assert.deepEqual(data.rows.find(row => row.id === update.id)!.privateCost, update.privateCost)
+      await noWrites(() => store.mutateActuaciones(OWNER, command('guardar', { draft: draft({ tipo: 'actualizacion', actualizacionId: randomUUID() }) })), 403)
+    })
+  } finally {
+    memory.events = clone(mainEvents)
+  }
+  try {
+    const core = await import('../lib/draxton-actuaciones-core')
+    const importedDraft = draft({ horas: '00:03', km: '12,50', pagadoNomina: true, mesNomina: '2026-05', observaciones: 'PRIVATE SYNTHETIC OBSERVATIONS', expenseReceiptRef: 'SYNTHETIC RECEIPT', descripcion: 'SYNTHETIC IMPORT GROUP' })
+    const source = { sheet: 'SYNTHETIC ONLY', row: 2, fingerprint: core.sourceFingerprint({ synthetic: true, duration: '00:03' }), fileSha256: createHash('sha256').update('SYNTHETIC; no source file read').digest('hex') }
+    const imported = core.reconcileBillingGroup([2, 3].map(row => ({
+      ...core.buildActuacion(importedDraft, rate1, { id: TECH.id, nombre: TECH.nombreCompleto }),
+      source: { ...source, row }, declaredBy: 'SYNTHETIC DECLARANT',
+    })))
+    const importedOriginal = imported.find(row => row.roundingAdjustmentCents === 1)!
+    assert.ok(importedOriginal, 'The actual reconciler must allocate the authentic group rounding cent')
+    memory.events.push(...imported.map(row => ({ id: randomUUID(), kind: 'actuacion', key: row.id, version: row.version, payload: clone(row), actorId: OWNER })))
+    await check('imported rounding group rejects edits to economic inputs with 409 and zero writes', async () => {
+      assert.equal(imported.reduce((total, row) => total + row.amountCents!, 0), 517)
+      assert.equal(importedOriginal.amountCents, 259)
+      assert.equal(core.calcAmount(importedOriginal).amountCents, 258)
+      for (const changes of [
+        { horas: '00:04' }, { tarifaHora: '52,00' }, { tipo: 'remoto' as const }, { gasto: '1,00' },
+        { fecha: '2026-12-01', aplicarTarifaVigente: true },
+      ]) {
+        await noWrites(() => store.mutateActuaciones(OWNER, command('guardar', { id: importedOriginal.id, expectedVersion: importedOriginal.version, draft: { ...importedDraft, ...changes } })), 409)
+      }
+    })
+    await check('imported group description-only edit preserves adjustment, snapshot, source and all private fields', async () => {
+      const originalEvent = clone(memory.events.find(event => event.kind === 'actuacion' && event.key === importedOriginal.id)!)
+      const edited = await save({ ...importedDraft, descripcion: 'EDITED SYNTHETIC DESCRIPTION' }, importedOriginal)
+      assert.equal(edited.version, importedOriginal.version + 1)
+      assert.equal(edited.descripcion, 'EDITED SYNTHETIC DESCRIPTION')
+      for (const field of ['minutos', 'tipo', 'hourRateCents', 'gastoCents', 'amountCents', 'roundingAdjustmentCents', 'roundingGroup', 'rate', 'source', 'declaredBy', 'expenseReceiptRef', 'pagadoNomina', 'mesNomina', 'observaciones', 'kmHundredths', 'privateCost'] as const) {
+        assert.deepEqual(edited[field], importedOriginal[field], field)
+      }
+      assert.deepEqual(edited.privateCost, { hourCents: 1800, kmCents: 28, totalCents: 440 })
+      assert.deepEqual(memory.events.find(event => event.id === originalEvent.id), originalEvent)
+      assert.deepEqual(memory.receipts.at(-1)!.events.map(event => event.kind), ['actuacion', 'request'])
+      const data = await store.readActuaciones(OWNER)
+      assert.deepEqual(data.rows.find(row => row.id === edited.id), edited)
+    })
+  } finally {
+    memory.events = clone(mainEvents)
   }
   await check('parameterized tariff pagination retains all versions, not just common entity head', async () => {
     for (let n = 3; n <= 101; n += 1) {

@@ -31,18 +31,21 @@ const rate: ActuacionRate = {
 }
 const row: ActuacionRow = {
   id: randomUUID(), version: 1, tecnicoId: TECH.id, tecnicoNombre: TECH.nombreCompleto,
-  fecha: '2026-12-01', minutos: 60, tipo: 'presencial', kmHundredths: 0, gastoCents: 0,
+  fecha: '2026-12-01', minutos: 60, tipo: 'presencial', kmHundredths: 12345, gastoCents: 0,
   rate, hourRateCents: 5166, amountCents: 5166, pendingReasons: [], descripcion: 'Trabajo sintético',
   solicitadoPor: 'Solicitante sintético', incidenciaId: null, pagadoNomina: true, mesNomina: '2026-12',
   observaciones: ' PRIVATE_OBSERVATIONS \n', estado: 'pendiente', albaranId: null, albaranNumero: null, facturaNumero: null,
   source: { sheet: 'PRIVATE_SOURCE', row: 1, fingerprint: 'PRIVATE_FINGERPRINT', fileSha256: 'PRIVATE_HASH' },
+  privateCost: { hourCents: 1800, kmCents: 28, totalCents: 9876 },
+  expenseReceiptRef: null, declaredBy: 'Víctor',
+  roundingAdjustmentCents: 0,
 }
 const draft: ActuacionDraft = {
-  tecnicoId: TECH.id, fecha: row.fecha, horas: '01:00', tipo: 'presencial', km: '0', gasto: '0', tarifaHora: '',
+  tecnicoId: TECH.id, fecha: row.fecha, horas: '01:00', tipo: 'presencial', km: '123.45', gasto: '0', tarifaHora: '',
   descripcion: row.descripcion, solicitadoPor: row.solicitadoPor, incidenciaId: null,
   pagadoNomina: true, mesNomina: row.mesNomina, observaciones: row.observaciones,
 }
-const { pagadoNomina: _paid, mesNomina: _month, observaciones: _notes, ...publicDraft } = draft
+const { pagadoNomina: _paid, mesNomina: _month, observaciones: _notes, km: _km, ...publicDraft } = draft
 const delivery: ActuacionDelivery = {
   id: randomUUID(), version: 1, numero: 'BOR-DRAX-2026-00001', fecha: row.fecha, estado: 'borrador',
   lines: [structuredClone(row)], totalCents: 5166, requestId: randomUUID(),
@@ -54,7 +57,7 @@ const seed: Event[] = [
 ]
 function assertNoPrivate(value: unknown) {
   const encoded = JSON.stringify(value)
-  for (const secret of ['pagadoNomina', 'mesNomina', 'observaciones', 'notes', 'PRIVATE_', 'unreviewedField']) assert.ok(!encoded.includes(secret), secret)
+  for (const secret of ['pagadoNomina', 'mesNomina', 'observaciones', 'notes', 'kmHundredths', 'kmCents', 'privateCost', 'PRIVATE_', 'unreviewedField']) assert.ok(!encoded.includes(secret), secret)
 }
 const command = (action: string, fields: Record<string, unknown> = {}) => ({ action, requestId: randomUUID(), ...fields })
 
@@ -73,7 +76,8 @@ async function run() {
     for (const principal of [null, undefined, {}, { activo: false, rol: 'SUPER_ADMIN' }, { activo: true, rol: 'ADMIN', roles: ['SUPER_ADMIN'] }, { activo: true, rol: 'super_admin' }]) assert.equal(actuacionesPrivateDataAllowed(principal), false)
   })
   await check('pure allowlist strips payroll/observations/rate notes/source and unknown future fields recursively', () => {
-    const broadRow = { ...row, unreviewedField: 'PRIVATE_FUTURE', rate: { ...rate, unreviewedField: 'PRIVATE_FUTURE' } }
+    const broadRow = { ...row, unreviewedField: 'PRIVATE_FUTURE', rate: { ...rate, unreviewedField: 'PRIVATE_FUTURE' },
+      privateCost: { ...row.privateCost!, unreviewedField: 'PRIVATE_FUTURE' } }
     const broadDelivery = { ...delivery, lines: [broadRow], unreviewedField: 'PRIVATE_FUTURE' }
     assertNoPrivate(projectActuacionRow(broadRow))
     assertNoPrivate(projectActuacionRate(broadRow.rate))
@@ -83,6 +87,15 @@ async function run() {
     assert.equal(projected.row!.amountCents, row.amountCents)
     assert.equal(projected.delivery!.totalCents, delivery.totalCents)
     assert.equal(projected.row!.rate.hourCents, rate.hourCents)
+    assert.equal(projected.row!.actualizacionId, row.actualizacionId)
+    assert.equal(projected.row!.declaredBy, row.declaredBy)
+    assert.equal(projectActuacionRow({ ...row, actualizacionId: 'synthetic-reviewed-link' }).actualizacionId, 'synthetic-reviewed-link')
+    assert.equal(projected.row!.expenseReceiptRef, null)
+    assert.equal(projected.row!.roundingAdjustmentCents, 0)
+    assert.equal('kmHundredths' in projected.row!, false)
+    assert.equal('kmCents' in projected.row!.rate, false)
+    assert.equal('privateCost' in projected.row!, false)
+    assert.deepEqual(projectActuacionRow(broadRow, true), row)
     projected.row!.pendingReasons.push('Test mutation')
     assert.deepEqual(row.pendingReasons, [])
   })
@@ -90,16 +103,27 @@ async function run() {
     assert.deepEqual(projectActuacionRow(row, true), row)
     assert.deepEqual(projectActuacionDelivery(delivery, true), delivery)
     const projected = projectActuacionRow(row, true)
-    projected.rate.notes = 'CHANGED'; projected.source!.sheet = 'CHANGED'
+    projected.rate.notes = 'CHANGED'; projected.source!.sheet = 'CHANGED'; projected.privateCost!.totalCents = 1
     assert.equal(row.rate.notes, 'PRIVATE_RATE_NOTES'); assert.equal(row.source!.sheet, 'PRIVATE_SOURCE')
+    assert.equal(row.privateCost!.totalCents, 9876)
+    assert.equal(projected.kmHundredths, row.kmHundredths)
+    assert.equal(projected.rate.kmCents, rate.kmCents)
   })
   await check('non-SA draft preparation preserves exact previous private values and ignores hostile overwrites', () => {
-    const prepared = prepareActuacionPrivateDraft({ ...draft, pagadoNomina: false, mesNomina: null, observaciones: '' }, false, row)
+    const prepared = prepareActuacionPrivateDraft({ ...draft, pagadoNomina: false, mesNomina: null, observaciones: '', km: '0' }, false, row)
     assert.equal(prepared.pagadoNomina, true); assert.equal(prepared.mesNomina, row.mesNomina)
     assert.equal(prepared.observaciones, row.observaciones)
-    assert.deepEqual(prepareActuacionPrivateDraft(publicDraft, false), { ...publicDraft, pagadoNomina: false, mesNomina: null, observaciones: '' })
+    assert.equal(prepared.km, '123.45')
+    assert.equal(prepareActuacionPrivateDraft(publicDraft, false, { ...row, kmHundredths: 100000000 }).km, '1000000.00')
+    assert.equal(prepareActuacionPrivateDraft(publicDraft, false, { ...row, kmHundredths: 1 }).km, '0.01')
+    assert.deepEqual(prepareActuacionPrivateDraft(publicDraft, false), { ...publicDraft, km: '0', pagadoNomina: false, mesNomina: null, observaciones: '' })
     assert.deepEqual(prepareActuacionPrivateDraft(draft, true, row), draft)
-    for (const field of ['pagadoNomina', 'mesNomina', 'observaciones']) assert.equal(hasPrivateActuacionFields({ [field]: undefined }), true)
+    for (const field of ['pagadoNomina', 'mesNomina', 'observaciones', 'km', 'kmCents', 'kmHundredths', 'privateCost', 'source', 'notes']) {
+      assert.equal(hasPrivateActuacionFields({ [field]: undefined }), true)
+      assert.equal(hasPrivateActuacionFields({ nested: [{ [field]: undefined }] }), true)
+    }
+    const circular = { nested: null as unknown }; circular.nested = circular
+    assert.equal(hasPrivateActuacionFields(circular), false)
     assert.equal(hasPrivateActuacionFields(publicDraft), false)
   })
 
@@ -198,9 +222,10 @@ async function run() {
     assert.deepEqual(events, before)
   })
   await check('non-SA cannot forge each private field, including false/null/empty reset values', async () => {
-    for (const [field, value] of [['pagadoNomina', false], ['mesNomina', null], ['observaciones', '']]) {
+    for (const [field, value] of [['pagadoNomina', false], ['mesNomina', null], ['observaciones', ''], ['km', '0'], ['kmHundredths', 0], ['kmCents', 0], ['privateCost', null]]) {
       await status(() => store.mutateActuaciones(ACTOR, command('guardar', { id: row.id, expectedVersion: 1, draft: { ...publicDraft, [field as string]: value } })), 403)
     }
+    await status(() => store.mutateActuaciones(ACTOR, command('guardar', { id: row.id, expectedVersion: 1, draft: { ...publicDraft, nested: [{ privateCost: { totalCents: 1 } }] } })), 403)
     await status(() => store.mutateActuaciones(ACTOR, command('tarifa', { draft: { ...rate, notes: '' } })), 403)
   })
   let editCommand: ReturnType<typeof command>
@@ -211,6 +236,8 @@ async function run() {
     assert.equal(result.row!.amountCents, 10332); assert.equal(result.row!.version, 2)
     assert.equal(savedRow().pagadoNomina, true); assert.equal(savedRow().mesNomina, row.mesNomina)
     assert.equal(savedRow().observaciones, row.observaciones); assert.deepEqual(savedRow().rate, rate)
+    assert.equal(savedRow().kmHundredths, row.kmHundredths)
+    assert.deepEqual(savedRow().privateCost, row.privateCost)
     const before = structuredClone(events)
     assert.deepEqual(await store.mutateActuaciones(ACTOR, editCommand), result)
     assert.deepEqual(events, before)
@@ -221,6 +248,7 @@ async function run() {
     assertNoPrivate(result)
     const stored = heads('actuacion', events).find(item => item.payload.id === result.row!.id)!.payload
     assert.equal(stored.pagadoNomina, false); assert.equal(stored.mesNomina, null); assert.equal(stored.observaciones, '')
+    assert.equal(stored.kmHundredths, 0)
   })
   let albaranCommand: ReturnType<typeof command>, deliveryId: string
   await check('non-SA albaran response and replay strip frozen delivery.lines without altering stored snapshots', async () => {
@@ -247,7 +275,7 @@ async function run() {
     assertNoPrivate(await store.mutateActuaciones(ACTOR, cmd))
   })
   await check('non-SA tariff version omits private notes in result, nested rows, list and replay', async () => {
-    const { id, version, actorId, notes, ...publicRate } = rate
+    const { id, version, actorId, notes, kmCents, ...publicRate } = rate
     const cmd = command('tarifa', { draft: publicRate })
     const result = await store.mutateActuaciones(ACTOR, cmd)
     assertNoPrivate(result); assert.equal(result.rate!.hourCents, rate.hourCents)
@@ -259,6 +287,8 @@ async function run() {
     const cmd = command('guardar', { draft })
     const full = await store.mutateActuaciones(ACTOR, cmd)
     assert.equal(full.row!.pagadoNomina, true); assert.equal(full.row!.observaciones!.trim(), row.observaciones.trim())
+    assert.equal(full.row!.kmHundredths, row.kmHundredths)
+    assert.ok(full.row!.privateCost)
     const data = await store.readActuaciones(ACTOR)
     assert.equal(data.canManagePrivateData, true)
     const before = structuredClone(events)
@@ -277,6 +307,8 @@ async function run() {
     const replay = await store.mutateActuaciones(ACTOR, legacy)
     assert.equal(replay.delivery!.lines[0].pagadoNomina, true)
     assert.equal(replay.delivery!.lines[0].rate.notes, rate.notes)
+    assert.equal(replay.delivery!.lines[0].kmHundredths, row.kmHundredths)
+    assert.deepEqual(replay.delivery!.lines[0].privateCost, row.privateCost)
     role = 'ADMIN'
   })
   await check('ACL/inactive user checks still run before cached replays; no access is granted by DTO code', async () => {
