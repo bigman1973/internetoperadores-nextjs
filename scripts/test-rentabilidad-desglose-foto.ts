@@ -37,6 +37,7 @@ function fixture(options: { snapshots?: any[]; lines?: any[]; versions?: any[]; 
     calls.push(sql)
     assert.equal(classifyPrisma5RawSqlStatement([sql]), 'read_only', sql.text)
     if (/current_database/.test(sql.text)) return options.profile ?? [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas' }]
+    if (sql.text === "SELECT to_regclass('public.rentabilidad_publicaciones_analiticas') IS NOT NULL AS available LIMIT 1") return [{ available: false }]
     if (/FROM rentabilidad_snapshots/.test(sql.text)) {
       if (/WHERE id =/.test(sql.text)) return snapshots.filter(s => s.id === sql.values[0] && s.month === sql.values[1]).slice(0, 1)
       const month = sql.values.find(v => typeof v === 'string' && /^20\d{2}-\d{2}$/.test(v))
@@ -62,11 +63,36 @@ function fixture(options: { snapshots?: any[]; lines?: any[]; versions?: any[]; 
 }
 function useDb(t: any, options: Parameters<typeof fixture>[0] = {}) {
   const db = fixture(options)
+  const transactions: { options: { isolationLevel: Prisma.TransactionIsolationLevel; timeout: number }; statements: Prisma.Sql[] }[] = []
   t.mock.method(prisma, '$queryRaw', db.query)
   t.mock.method(prisma, '$executeRaw', () => { throw new Error('TEST_WRITE_FORBIDDEN') })
   t.mock.method(prisma, '$queryRawUnsafe', () => { throw new Error('TEST_UNSAFE_FORBIDDEN') })
   t.mock.method(prisma, '$executeRawUnsafe', () => { throw new Error('TEST_WRITE_FORBIDDEN') })
-  return db
+  t.mock.method(prisma, '$transaction', async (callback: (tx: Pick<Prisma.TransactionClient, '$queryRaw' | '$executeRaw' | '$queryRawUnsafe' | '$executeRawUnsafe'>) => Promise<unknown>, options: typeof transactions[number]['options']) => {
+    assert.equal(typeof callback, 'function', 'solo transacciones callback en memoria')
+    assert.deepEqual(options, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000 })
+    const transaction = { options, statements: [] as Prisma.Sql[] }
+    transactions.push(transaction)
+    const tx = {
+      $queryRaw: async (sql: Prisma.Sql) => {
+        assert.ok(transaction.statements.length > 0, 'SET TRANSACTION READ ONLY debe preceder cualquier SELECT')
+        transaction.statements.push(sql)
+        return db.query(sql)
+      },
+      $executeRaw: async (sql: Prisma.Sql) => {
+        assert.equal(transaction.statements.length, 0, 'SET readonly debe ser la primera sentencia')
+        assert.equal(sql.text, 'SET TRANSACTION READ ONLY', 'ninguna escritura ni otro SET permitido')
+        assert.deepEqual(sql.values, [])
+        assert.equal(classifyPrisma5RawSqlStatement([sql]), 'transaction_read_only')
+        transaction.statements.push(sql)
+        return 0
+      },
+      $queryRawUnsafe: () => { throw new Error('TEST_UNSAFE_FORBIDDEN') },
+      $executeRawUnsafe: () => { throw new Error('TEST_WRITE_FORBIDDEN') },
+    } as Pick<Prisma.TransactionClient, '$queryRaw' | '$executeRaw' | '$queryRawUnsafe' | '$executeRawUnsafe'>
+    return callback(tx)
+  })
+  return { ...db, transactions }
 }
 const snapshotCalls = (db: ReturnType<typeof fixture>) => db.calls.filter(q => /FROM rentabilidad_snapshots/.test(q.text))
 
@@ -249,6 +275,38 @@ test('Production readonly admite UUID viejo exacto, deniega mes ajeno y excluye 
     const report = await getRentabilidadReport(MONTH)
     assert.equal(report.readOnly, true)
     assert.equal(report.snapshot.id, NEW)
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value
+    }
+  }
+})
+test('Production usa callback RepeatableRead/60000 y SET readonly primero; tabla no disponible usa foto exacta sin BD', async t => {
+  const env = {
+    VERCEL_ENV: 'production', FINANCE_STAGING_SANDBOX: '0',
+    DATABASE_URL: 'postgresql://postgres@127.0.0.1:9/railway',
+    RENTABILIDAD_PRODUCTION_READ_ONLY: '1', IO_PRODUCTION_READ_ONLY: '1',
+  }
+  const previous = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]))
+  Object.assign(process.env, env)
+  try {
+    const db = useDb(t, { profile: [{ db: 'railway', usuario: 'postgres' }] })
+    const foto = await leerFoto(MONTH, OLD)
+    assert.equal(foto?.snapshot.id, OLD)
+    assert.equal(foto?.payload.clients[0].income, 100)
+    assert.equal(db.transactions.length, 1)
+    const transaction = db.transactions[0]
+    assert.deepEqual(transaction.options, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000 })
+    assert.equal(transaction.statements.length, 3)
+    assert.equal(transaction.statements[0].text, 'SET TRANSACTION READ ONLY')
+    assert.deepEqual(transaction.statements[0].values, [])
+    assert.match(transaction.statements[1].text, /SELECT current_database\(\) AS db, current_user AS usuario LIMIT 1/)
+    assert.equal(transaction.statements[2].text, "SELECT to_regclass('public.rentabilidad_publicaciones_analiticas') IS NOT NULL AS available LIMIT 1")
+    assert.ok(transaction.statements.slice(1).every(sql => classifyPrisma5RawSqlStatement([sql]) === 'read_only'))
+    assert.equal(snapshotCalls(db).length, 1)
+    assert.deepEqual(snapshotCalls(db)[0].values, [OLD, MONTH])
+    assert.doesNotMatch(snapshotCalls(db)[0].text, /ORDER BY/)
+    assert.ok(!db.calls.some(sql => /FROM rentabilidad_publicaciones_analiticas/.test(sql.text)))
   } finally {
     for (const [key, value] of Object.entries(previous)) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value

@@ -1,10 +1,48 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
+import { requireArea4Capability } from '@/lib/area4/live-admin'
+import { area4RegisteredSurface } from '@/lib/area4/section-registry'
+import {
+  actualizacionesPrivateDataAllowed, actualizacionesPrivateHeaders,
+  projectActualizacionEjecucion, projectActualizacionPlanificacion, projectActualizacionTarifa,
+} from '@/lib/draxton-actualizaciones-privacy'
 export const dynamic = 'force-dynamic'
+
+async function requireMutationAccess(req: NextRequest) {
+  const headers = actualizacionesPrivateHeaders
+  if (req.headers.has('x-io-acting-session') || req.headers.has('next-action')) return { response: NextResponse.json({ error: 'Sal de Actuar como para acceder a Actualizaciones.' }, { status: 403, headers }) }
+  const path = req.nextUrl.pathname
+  const match = area4RegisteredSurface(path, 'api')
+  if (!match || match.section.key !== 'draxton-actualizaciones' || !match.surface.actions.includes('V') || !match.surface.actions.includes('E')) return { response: NextResponse.json({ error: 'Sin permiso para Actualizaciones.' }, { status: 403, headers }) }
+  const lectura = await requireArea4Capability(prisma, match.section.areaCode, 'lectura', path)
+  if ('response' in lectura) return { response: NextResponse.json({ error: lectura.response.status === 401 ? 'No autorizado.' : 'Sin permiso para Actualizaciones.' }, { status: lectura.response.status, headers }) }
+  if (lectura.session.impersonation) return { response: NextResponse.json({ error: 'Sal de Actuar como para acceder a Actualizaciones.' }, { status: 403, headers }) }
+  const escritura = await requireArea4Capability(prisma, match.section.areaCode, 'escritura', path)
+  if ('response' in escritura) return { response: NextResponse.json({ error: escritura.response.status === 401 ? 'No autorizado.' : 'Sin permiso para Actualizaciones.' }, { status: escritura.response.status, headers }) }
+  if (escritura.session.impersonation || escritura.principal.id !== lectura.principal.id) return { response: NextResponse.json({ error: 'Sin permiso para Actualizaciones.' }, { status: 403, headers }) }
+  return { principal: escritura.principal }
+}
 
 // GET: Obtener planificaciones, ejecuciones, imputaciones, tarifas y balance
 export async function GET(req: NextRequest) {
   try {
+    const headers = actualizacionesPrivateHeaders
+    if (req.headers.has('x-io-acting-session') || req.headers.has('next-action')) {
+      return NextResponse.json({ error: 'Sal de Actuar como para acceder a Actualizaciones.' }, { status: 403, headers })
+    }
+    const path = req.nextUrl.pathname
+    const match = area4RegisteredSurface(path, 'api')
+    if (!match || match.section.key !== 'draxton-actualizaciones' || !match.surface.actions.includes('V')) {
+      return NextResponse.json({ error: 'Sin permiso para Actualizaciones.' }, { status: 403, headers })
+    }
+    const auth = await requireArea4Capability(prisma, match.section.areaCode, 'lectura', path)
+    if ('response' in auth) {
+      return NextResponse.json({ error: auth.response.status === 401 ? 'No autorizado.' : 'Sin permiso para Actualizaciones.' }, { status: auth.response.status, headers })
+    }
+    if (auth.session.impersonation) {
+      return NextResponse.json({ error: 'Sal de Actuar como para acceder a Actualizaciones.' }, { status: 403, headers })
+    }
+    const canSeeCosts = actualizacionesPrivateDataAllowed(auth.principal)
     const { searchParams } = new URL(req.url)
     const anio = parseInt(searchParams.get('anio') || new Date().getFullYear().toString())
     const section = searchParams.get('section') || 'all'
@@ -183,18 +221,18 @@ export async function GET(req: NextRequest) {
     const contratoSugerido = balanceContratos.sort((a, b) => b.horasDisponibles - a.horasDisponibles)[0] || null
 
     return NextResponse.json({
-      planificaciones,
-      planificacionesHistorico,
-      ejecuciones,
+      planificaciones: planificaciones.map(p => projectActualizacionPlanificacion(p, canSeeCosts)),
+      planificacionesHistorico: planificacionesHistorico.map(p => projectActualizacionPlanificacion(p, canSeeCosts)),
+      ejecuciones: ejecuciones.map(e => projectActualizacionEjecucion(e, canSeeCosts)),
       contratos: balanceContratos,
       tecnicos,
       factorVigente,
-      tarifasConversion: tarifasConversion.map(t => ({ ...t, vigente: t.fechaHasta === null })),
+      tarifasConversion: tarifasConversion.map(t => projectActualizacionTarifa({ ...t, vigente: t.fechaHasta === null }, canSeeCosts)),
       contratoSugerido,
       kpis: {
         totalHoras: Math.round(totalHoras * 10) / 10,
         totalHorasContrato: Math.round(totalHorasContrato * 10) / 10,
-        totalCoste: Math.round(totalCoste * 100) / 100,
+        ...(canSeeCosts ? { totalCoste: Math.round(totalCoste * 100) / 100 } : {}),
         horasImputadas: Math.round(horasImputadas * 10) / 10,
         horasImputadasContrato: Math.round(horasImputadasContrato * 10) / 10,
         horasPendientes: Math.round(horasPendientes * 10) / 10,
@@ -203,18 +241,22 @@ export async function GET(req: NextRequest) {
         planificacionesPendientes: planificaciones.filter(p => p.estado === 'pendiente').length,
         factorVigente,
       }
-    })
+    }, { headers: actualizacionesPrivateHeaders })
   } catch (error: any) {
     console.error('Error GET actualizaciones:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: 'No se pudieron obtener las actualizaciones.' }, { status: 500, headers: actualizacionesPrivateHeaders })
   }
 }
 
 // POST: CRUD de planificaciones, ejecuciones, imputaciones y tarifas
 export async function POST(req: NextRequest) {
   try {
+    const access = await requireMutationAccess(req)
+    if ('response' in access) return access.response
+    const canSeeCosts = actualizacionesPrivateDataAllowed(access.principal)
     const body = await req.json()
     const { action } = body
+    if (!canSeeCosts && body.costeHora !== undefined) return NextResponse.json({ error: 'No puedes modificar costes.' }, { status: 403, headers: actualizacionesPrivateHeaders })
 
     switch (action) {
       // === PLANIFICACIONES ===
@@ -286,7 +328,7 @@ export async function POST(req: NextRequest) {
           })
         }
 
-        return NextResponse.json({ success: true, ejecucion: ejec })
+        return NextResponse.json({ success: true, ejecucion: projectActualizacionEjecucion(ejec, canSeeCosts) }, { headers: actualizacionesPrivateHeaders })
       }
 
       case 'actualizarEjecucion': {
@@ -319,7 +361,7 @@ export async function POST(req: NextRequest) {
             pendienteImputar,
           }
         })
-        return NextResponse.json({ success: true, ejecucion: ejec })
+        return NextResponse.json({ success: true, ejecucion: projectActualizacionEjecucion(ejec, canSeeCosts) }, { headers: actualizacionesPrivateHeaders })
       }
 
       // === IMPUTACIONES ===
@@ -445,7 +487,7 @@ export async function POST(req: NextRequest) {
             notas: body.notas || null,
           }
         })
-        return NextResponse.json({ success: true, tarifa })
+        return NextResponse.json({ success: true, tarifa: projectActualizacionTarifa(tarifa, canSeeCosts) }, { headers: actualizacionesPrivateHeaders })
       }
 
       case 'updateTarifaConversion': {
@@ -458,7 +500,7 @@ export async function POST(req: NextRequest) {
             ...(body.notas !== undefined && { notas: body.notas || null }),
           }
         })
-        return NextResponse.json({ success: true, tarifa: updated })
+        return NextResponse.json({ success: true, tarifa: projectActualizacionTarifa(updated, canSeeCosts) }, { headers: actualizacionesPrivateHeaders })
       }
 
       case 'deleteTarifaConversion': {
@@ -471,18 +513,20 @@ export async function POST(req: NextRequest) {
     }
   } catch (error: any) {
     console.error('Error POST actualizaciones:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: 'No se pudo completar la operación de Actualizaciones.' }, { status: 500, headers: actualizacionesPrivateHeaders })
   }
 }
 
 // DELETE
 export async function DELETE(req: NextRequest) {
   try {
+    const access = await requireMutationAccess(req)
+    if ('response' in access) return access.response
     const { searchParams } = new URL(req.url)
     const type = searchParams.get('type')
     const id = searchParams.get('id')
 
-    if (!type || !id) return NextResponse.json({ error: 'Faltan type e id' }, { status: 400 })
+    if (!type || !id) return NextResponse.json({ error: 'Faltan type e id' }, { status: 400, headers: actualizacionesPrivateHeaders })
 
     switch (type) {
       case 'planificacion':
@@ -492,12 +536,12 @@ export async function DELETE(req: NextRequest) {
         await prisma.actualizacionEjecucion.delete({ where: { id } })
         break
       default:
-        return NextResponse.json({ error: `Tipo no reconocido: ${type}` }, { status: 400 })
+        return NextResponse.json({ error: `Tipo no reconocido: ${type}` }, { status: 400, headers: actualizacionesPrivateHeaders })
     }
 
-    return NextResponse.json({ success: true })
+    return NextResponse.json({ success: true }, { headers: actualizacionesPrivateHeaders })
   } catch (error: any) {
     console.error('Error DELETE actualizaciones:', error)
-    return NextResponse.json({ error: error.message }, { status: 500 })
+    return NextResponse.json({ error: 'No se pudo completar la operación de Actualizaciones.' }, { status: 500, headers: actualizacionesPrivateHeaders })
   }
 }

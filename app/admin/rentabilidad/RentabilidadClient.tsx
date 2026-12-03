@@ -8,9 +8,14 @@ import { Chip, Heat, Rank, Spark, Trend, mg, type HeatRow, type MV, type RankRow
 import { TIPO_NOMBRE, clientTipo, compareRows, groupAlerts, monthProducts, monthsOf, productMonthMargin, rowTotals, totalsOf, type AlertGroup } from './io-model';
 import { array, financialColumns, numeric, type Mode, type Report, type Row } from './view-model';
 
+import ReglasImputacion from './ReglasImputacion';
+import DraxtonGrupo from './DraxtonGrupo';
+import EscenarioPlantilla from './EscenarioPlantilla';
+import { committeeState, committeeStateLabel, committeeBasisLabel, committeeGap, technicalBasis, technicalGaps, DRAXTON_SCOPE_TEXT, draxtonBillingNotice, type CommitteeMetric } from './committee-presentation';
+
 const VIEWS = ['resumen', 'productos', 'clientes', 'meses', 'alertas', 'excel'] as const;
 const LABELS: Record<(typeof VIEWS)[number], string> = { resumen: 'Resumen', productos: 'Por producto', clientes: 'Por cliente', meses: 'Mes a mes', alertas: 'Alertas', excel: 'Comparar con Excel' };
-type View = (typeof VIEWS)[number] | 'reglas' | 'estado';
+type View = (typeof VIEWS)[number] | 'reglas' | 'estado' | 'imputaciones' | 'draxton';
 const shiftMonth = (ym: string, d: number) => { const t = Number(ym.slice(0, 4)) * 12 + Number(ym.slice(5, 7)) - 1 + d; return `${Math.floor(t / 12)}-${String(t % 12 + 1).padStart(2, '0')}`; };
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 const mlong = (ym: string) => `${cap(MESES_LARGO[Number(ym.slice(5, 7)) - 1])} ${ym.slice(0, 4)}`;
@@ -20,6 +25,29 @@ const Dot = () => <span className="dot" title="Incluye coste estimado" />;
 type Abrir = (s: DesgloseSel) => void;
 const Lnk = ({ onClick, title, children }: { onClick: () => void; title: string; children: React.ReactNode }) => <button type="button" className="lnk" title={title} onClick={e => { e.stopPropagation(); onClick(); }}>{children}</button>;
 type Preset = { prod?: string; flag?: string; n: number };
+
+/** Contrato económico agregado del informe guardado. No reconstruye cifras ni costes individuales. */
+const committeeOf = (report: Report, mode: Mode): CommitteeMetric | null => mode === 'real' && report.summary?.consolidated && typeof report.summary.consolidated === 'object' ? report.summary.consolidated : null;
+const known = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
+const committeeMoney = (value: unknown) => known(value) === null ? 'pendiente' : eur(known(value), 2);
+const committeePct = (value: unknown) => known(value) === null ? 'pendiente' : pctF(f100(known(value)));
+function committeeValue(metric: CommitteeMetric | null | undefined, field: keyof CommitteeMetric, fallback: keyof CommitteeMetric, pct = false) {
+  if (metric?.billingPending === true && /margin|afterPersonal/i.test(field)) return 'pendiente · mes abierto';
+  const full = known(metric?.[field]), partial = known(metric?.[fallback]), format = pct ? committeePct : committeeMoney;
+  return full !== null ? format(full) : partial !== null ? <>{format(partial)}<div className="small muted">incompleto</div></> : 'pendiente';
+}
+
+/** Redondeo decimal a céntimos, sin truncar ni convertir ausencias en cero. */
+export function reportEurosToCents(value: unknown): string | null {
+  const n = known(value); if (n === null) return null;
+  const [mantissa, exponent = '0'] = Math.abs(n).toString().split('e');
+  const [whole, fraction = ''] = mantissa.split('.');
+  const digits = BigInt(whole + fraction), scale = fraction.length - Number(exponent);
+  const divisor = scale > 2 ? BigInt(10) ** BigInt(scale - 2) : BigInt(1);
+  const rounded = scale > 2 ? (digits + divisor / BigInt(2)) / divisor : digits * BigInt(10) ** BigInt(2 - scale);
+  const signed = n < 0 ? -rounded : rounded;
+  return Number.isSafeInteger(Number(signed)) ? signed.toString() : null;
+}
 
 export default function RentabilidadClient({ initialReport }: { initialReport: Report }) {
   const [report, setReport] = useState(initialReport); const [view, setView] = useState<View>('resumen');
@@ -34,8 +62,8 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
   const period = report.period; const months = useMemo(() => monthsOf(period), [period]); const mi = Number(period.slice(5, 7)) - 1;
   useEffect(() => { if (!message) return; const t = setTimeout(() => setMessage(''), 7000); return () => clearTimeout(t); }, [message]);
   /* Enlaces #resumen, #alertas… como en la maqueta */
-  useEffect(() => { const read = () => { const h = window.location.hash.slice(1); if ((VIEWS as readonly string[]).includes(h)) setView(h as View); }; read(); window.addEventListener('hashchange', read); return () => window.removeEventListener('hashchange', read); }, []);
-  const go = (v: View) => { setView(v); try { window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${(VIEWS as readonly string[]).includes(v) ? `#${v}` : ''}`); } catch { /* sin historial */ } };
+  useEffect(() => { const read = () => { const h = window.location.hash.slice(1); if ([...VIEWS,'imputaciones','draxton'].includes(h as any)) setView(h as View); }; read(); window.addEventListener('hashchange', read); return () => window.removeEventListener('hashchange', read); }, []);
+  const go = (v: View) => { setView(v); try { window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}${[...VIEWS,'imputaciones','draxton'].includes(v as any) ? `#${v}` : ''}`); } catch { /* sin historial */ } };
 
   /* ── Lógica de datos: la misma de antes (mismas APIs, mismas confirmaciones) ── */
   async function request(path: string, body?: Row) {
@@ -84,7 +112,7 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
   function action(v: string) {
     setAcc('');
     if (v === 'recalc') void recalculate(); else if (v === 'cierre') void recalculate('CIERRE'); else if (v === 'excel') void exportXlsx();
-    else if (v === 'sync') void sync(); else if (v === 'reglas') go('reglas'); else if (v === 'estado') go('estado');
+    else if (v === 'sync') void sync(); else if (v === 'reglas') go('reglas'); else if (v === 'estado') go('estado'); else if (v === 'imputaciones') go('imputaciones');
   }
 
   /* ── Datos derivados ── */
@@ -100,20 +128,34 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
   const showAlerts = (type?: string) => { setFocusType(type ?? null); go('alertas'); };
   const showClients = (p: { prod?: string; flag?: string }) => { setPreset({ ...p, n: preset.n + 1 }); go('clientes'); };
 
+  const committee = committeeOf(report, mode), state = committeeState(committee);
+  const committeePrev: CommitteeMetric | null = committee ? report.consolidated?.byMonth?.[shiftMonth(period, -1)] ?? null : null;
+  const cm = known(committee?.marginPct), pm = known(committeePrev?.marginPct);
+  const billingPending = committee?.billingPending === true;
+  const headerPill = committee ? { c: state === 'REAL' && !billingPending ? 'pill ok status' : 'pill mod status', t: committeeStateLabel(committee) } : pill;
+  const incomplete = committee !== null && known(committee.cost) === null;
+
   return <IoShell>
-    <TopBar eyebrow="Rentabilidad · margen de contribución"
+    <TopBar eyebrow={committee ? billingPending ? 'Rentabilidad · consolidado · mes abierto' : 'Rentabilidad · consolidado antes de personal' : 'Rentabilidad · margen de contribución'}
       controls={<>
         <div className="mnav" aria-label="Mes"><button type="button" aria-label="Mes anterior" disabled={!!busy || period <= '2026-01'} onClick={() => void load(shiftMonth(period, -1), mode)}>◂</button><strong>{mlong(period)}</strong><button type="button" aria-label="Mes siguiente" disabled={!!busy || period >= '2026-12'} onClick={() => void load(shiftMonth(period, 1), mode)}>▸</button></div>
         <div className="seg" role="group" aria-label="Vista">
           <button type="button" aria-pressed={mode === 'real'} disabled={!!busy} onClick={() => mode !== 'real' && void load(period, 'real')} title="Lo que realmente se ha facturado y pagado">Facturado</button>
           <button type="button" aria-pressed={mode === 'contratado'} disabled={!!busy} onClick={() => mode !== 'contratado' && void load(period, 'contratado')} title="Lo que dicen los contratos firmados">Contratado</button></div>
-        <button type="button" className={pill.c} onClick={() => showAlerts(pend.length ? 'FACTURA_PROVEEDOR_PENDIENTE' : undefined)}>{pill.t}</button>
+        <button type="button" className={headerPill.c} onClick={() => showAlerts(pend.length ? 'FACTURA_PROVEEDOR_PENDIENTE' : undefined)}>{headerPill.t}</button>
         <select className="f" aria-label="Acciones" value={acc} disabled={!!busy} onChange={e => action(e.target.value)}>
-          <option value="">Acciones</option>{!readOnly && <><option value="recalc">Recalcular el mes</option><option value="cierre">Guardar cierre del mes</option><option value="sync">Comprobar sincronizaciones</option></>}<option value="excel">Exportar a Excel</option><option value="reglas">Reglas y costes de proveedor</option><option value="estado">Estado de las sincronizaciones</option></select>
+          <option value="">Acciones</option><option value="imputaciones">Reglas de imputación</option>{!readOnly && <><option value="recalc">Recalcular el mes</option><option value="cierre">Guardar cierre del mes</option><option value="sync">Comprobar sincronizaciones</option></>}<option value="excel">Exportar a Excel</option><option value="reglas">Reglas y costes de proveedor</option><option value="estado">Estado de las sincronizaciones</option></select>
       </>}
-      tabs={<nav className="tabs" aria-label="Vistas">{VIEWS.map(v => <a key={v} href={`#${v}`} data-v={v} aria-current={view === v ? 'page' : undefined} onClick={e => { e.preventDefault(); go(v); }}>{LABELS[v]}{v === 'alertas' && <> <span className="tag">{groups.length}</span></>}</a>)}</nav>}>
+      tabs={<nav className="tabs" aria-label="Vistas">{VIEWS.map(v => <a key={v} href={`#${v}`} data-v={v} aria-current={view === v ? 'page' : undefined} onClick={e => { e.preventDefault(); go(v); }}>{LABELS[v]}{v === 'alertas' && <> <span className="tag">{groups.length}</span></>}</a>)}<a href="#imputaciones" aria-current={view === 'imputaciones'?'page':undefined} onClick={e=>{e.preventDefault();go('imputaciones');}}>Reglas de imputación</a><a href="#draxton" aria-current={view === 'draxton'?'page':undefined} onClick={e=>{e.preventDefault();go('draxton');}}>Draxton (grupo)</a></nav>}>
       <div className="kpis">
-        {([
+        {(committee ? [
+          ['Ingreso consolidado', committeeMoney(committee.income), billingPending ? 'Carga parcial · falta facturación de Draxton' : 'fuente actual 299/devengo · no libro completo'],
+          [incomplete || billingPending ? 'Coste conocido consolidado' : 'Coste consolidado', <>{billingPending ? committeeMoney(committee.knownCost ?? committee.cost) : committeeValue(committee, 'cost', 'knownCost')}{state === 'ESTIMADO' && <Dot />}</>, billingPending ? 'Carga parcial · costes conocidos, no cierre' : 'Draxton (grupo) incluido · bolsa aparte'],
+          ['Margen antes de personal', committeeValue(committee, 'margin', 'provisionalMargin'), billingPending ? 'Sin margen hasta completar la facturación' : incomplete ? 'Sobre costes conocidos · incompleto, no REAL' : committeePrev && !committeePrev.billingPending ? `mes anterior ${committeeMoney(committeePrev.margin)} · ${committeeStateLabel(committeePrev)}` : 'mes anterior pendiente'],
+          ['Margen % consolidado', committeeValue(committee, 'marginPct', 'provisionalMarginPct', true), billingPending ? 'Mes abierto · no comparable' : incomplete ? 'Sobre costes conocidos · faltan costes' : `antes de personal · vs mes anterior${cm !== null && pm !== null && !committeePrev?.billingPending ? ` · ${cm >= pm ? '▲' : '▼'} ${Math.abs(cm - pm).toLocaleString('es-ES', { maximumFractionDigits: 1 })} pts` : ' pendiente'}`],
+          ['Margen acumulado consolidado', billingPending ? 'pendiente · mes abierto' : committeeValue(report.summary?.consolidatedYtd, 'margin', 'provisionalMargin'), `enero–${MESES_LARGO[mi]} · antes de personal`],
+          ['Estado del consolidado', committeeStateLabel(committee), billingPending ? 'Ingreso cargado y costes conocidos · carga parcial' : state === 'ESTIMADO' ? 'Incluye costes estimados; no acredita cierre' : state === 'PENDIENTE' ? 'Faltan datos; no se interpretan como cero' : 'No acredita el libro completo de ISP'],
+        ] : [
           ['Ingreso', eur(cur.income), mode === 'real' ? 'facturado en el mes' : 'cuota contratada'],
           ['Coste', <>{eur(cur.cost)}{est && <Dot />}</>, est ? `${eur(cur.costEst)} estimado` : mode === 'real' ? 'todo con factura' : 'coste de proveedor firmado'],
           ['Margen', eur(cur.margin), prev ? `mes anterior ${eur(prev.margin)}` : ''],
@@ -128,6 +170,11 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
       {!report.summary && <Note>{readOnly ? 'Aún no hay una proyección preparada para este mes. En producción no se recalcula.' : 'Aún no hay una proyección preparada para este mes.'}</Note>}
       {busy && <Note>{busy}</Note>}
       {error && <Note tone="bad"><b>No se ha podido completar.</b> {error}</Note>}
+      {view === 'imputaciones' && <ReglasImputacion key={period} month={period} readOnly={readOnly} />}
+      {view === 'draxton' && <DraxtonGrupo key={period} month={period} consolidated={committee} groupMetric={committee ? report.summary?.draxtonGroup ?? null : null} projects={mode === 'real' ? report.draxtonProjects ?? null : null} billingSource={mode === 'real' ? report.draxtonBillingSource ?? null : null} />}
+      {view === 'resumen' && committee && <CommitteeResumen report={report} metric={committee} />}
+      {view === 'resumen' && committee && mode === 'real' && <EscenarioPlantilla key={`${period}-consolidated`} month={period} income={known(committee.income)} contribution={billingPending ? null : known(committee.margin)} personalCents={reportEurosToCents(committee.personalPool)} afterPersonalCents={billingPending ? null : reportEurosToCents(committee.afterPersonal)} personalState={state} basis="CONSOLIDATED" />}
+      {view === 'resumen' && !committee && mode === 'real' && <EscenarioPlantilla key={period} month={period} income={cur.income} contribution={cur.margin} personalCents={report.summary?.month?.allocatedPersonalCents ?? null} afterPersonalCents={report.summary?.month?.afterPersonalCents ?? null} personalState={report.summary?.month?.personalState} />}
       {view === 'resumen' && <Resumen report={report} mode={mode} groups={groups} months={months} mi={mi} showAlerts={showAlerts} showClients={showClients} goProduct={p => { setOpenProd(p); go('productos'); }} />}
       {view === 'productos' && <Productos report={report} mode={mode} months={months} mi={mi} openProd={openProd} setOpenProd={setOpenProd} showClients={showClients} abrir={setDesg} />}
       {view === 'clientes' && <Clientes key={preset.n} report={report} mode={mode} preset={preset} abrir={setDesg} />}
@@ -170,8 +217,33 @@ function AlertRow({ g, label, onClick, open }: { g: AlertGroup; label: string; o
 }
 
 /* ───────────── Resumen ───────────── */
+function CommitteeResumen({ report, metric }: { report: Report; metric: CommitteeMetric }) {
+  const rows: [string, CommitteeMetric | null][] = [['IO telecom y otros', report.summary?.ioTelecom ?? null], ['Draxton (grupo)', report.summary?.draxtonGroup ?? null], ['Consolidado', metric]];
+  const gaps = [...new Set(technicalGaps(metric).map(committeeGap))];
+  const billingNotice = draxtonBillingNotice(report.period, report.draxtonBillingSource);
+  return <section className="view" aria-label="Resumen consolidado para comité"><div className="panel">
+    <h2>IO telecom y otros + Draxton (grupo) · {monthLabel(report.period)}</h2>
+    <p className="help">Margen antes de personal. La bolsa se reparte con los pesos vigentes de facturación y contratos: Internet Draxton en su grupo y el resto en IO telecom. Las dos partes suman la bolsa consolidada y se restan una sola vez, fuera del coste.</p>
+    {metric.billingPending === true && <Note><b>Mes abierto: falta facturación de Draxton.</b> Ingreso cargado y costes conocidos: carga parcial. El margen y el resultado después de personal quedan pendientes hasta completar la facturación; no se interpretan como pérdidas del mes.</Note>}
+    {committeeState(metric) === 'ESTIMADO' && <Note><b>ESTIMADO, no REAL.</b> Si falta el coste empresa exacto del mes, Área 5 aporta el promedio disponible hasta ese mes. Octubre y noviembre sin nómina exacta no acreditan coste real.</Note>}
+    {committeeState(metric) === 'PENDIENTE' && !metric.billingPending && <Note><b>Pendiente · cifras incompletas.</b> Se muestran costes conocidos y márgenes provisionales sobre esos costes, no un margen REAL. Los datos ausentes permanecen pendientes; no se sustituyen por cero. El margen definitivo puede cambiar al cubrir los huecos.</Note>}
+    {gaps.length > 0 && <div className="small" role="note"><b>Falta por cubrir:</b><ul>{gaps.map(gap => <li key={gap}>{gap}</li>)}</ul></div>}
+    <div className="tablewrap"><table aria-label="IO telecom, Draxton grupo y consolidado"><thead><tr><th>Ámbito</th><th className="n">Ingreso</th><th className="n">Coste</th><th className="n">Margen antes de personal</th><th className="n">Margen %</th><th>Estado / fuente</th><th className="n">Bolsa de personal</th><th className="n">Después de personal</th><th className="n">Después de personal %</th></tr></thead><tbody>
+      {rows.map(([label, row]) => <tr key={label} className={label === 'Consolidado' ? 'tot' : undefined}><td>{label}</td><td className="n">{committeeMoney(row?.income)}{row?.billingPending && <div className="small muted">Carga parcial</div>}</td><td className="n">{row?.billingPending ? <>{committeeMoney(row.knownCost ?? row.cost)}<div className="small muted">Costes conocidos · carga parcial</div></> : committeeValue(row, 'cost', 'knownCost')}</td><td className="n">{committeeValue(row, 'margin', 'provisionalMargin')}</td><td className="n">{committeeValue(row, 'marginPct', 'provisionalMarginPct', true)}</td><td style={{ whiteSpace: 'normal', minWidth: 180 }}><span className={`pill ${committeeState(row) === 'REAL' && !row?.billingPending ? 'ok' : 'mod'}`}>{committeeStateLabel(row)}</span><div className="small muted">{committeeBasisLabel(row)}</div><details className="small"><summary>Detalle técnico</summary><div>Estado: <code>{row?.state ?? 'PENDIENTE'}</code></div><div>Fuente:</div><ul>{technicalBasis(row).map((code, i) => <li key={i}><code>{code}</code></li>)}</ul><div>Brechas:</div><ul>{technicalGaps(row).map((code, i) => <li key={i}><code>{code}</code></li>)}</ul></details></td><td className="n">{committeeMoney(row?.personalPool)}</td><td className="n">{committeeValue(row, 'afterPersonal', 'afterPersonalProvisional')}</td><td className="n">{committeeValue(row, 'afterPersonalMarginPct', 'afterPersonalProvisionalMarginPct', true)}</td></tr>)}
+    </tbody></table></div>
+    {billingNotice && <p className="small" role="note" aria-label="Fuente de facturación Draxton">{billingNotice}</p>}
+    {billingNotice && <details className="small"><summary>Detalle técnico</summary><div>Mes de cabeceras: {report.draxtonBillingSource.month}</div><div>Base de periodo: <code>{report.draxtonBillingSource.periodBasis}</code></div><div>Detalle de líneas: <code>{report.draxtonBillingSource.detailStatus}</code></div><div>Libro general activado: No</div></details>}
+    <p className="small muted">{DRAXTON_SCOPE_TEXT}</p>
+    <p className="small muted">Proyectos de Draxton se muestran aparte y no entran en margen recurrente ni bolsa.</p>
+    <p className="small muted">Ingreso: fuente actual 299/devengo{billingNotice ? ' más la asignación mensual declarada de cabeceras Draxton de noviembre, como referencia desactivable' : ''}; NO libro completo de ISP como fuente general. Coste Draxton (grupo): personal del módulo, proveedores y guardias de referencia estimadas. Estas guardias no son un coste real documentado. La comisión comercial se presenta según el informe del grupo; no es otro ingreso que sumar.</p>
+    <p className="small muted">IO telecom y otros conserva todos los demás productos canónicos, incluidos los servicios IT ajenos a Draxton. Ningún ingreso se excluye para mejorar el porcentaje. Las referencias de Personal, proveedores y guardias siguen estimadas cuando no existe documento exacto del mes.</p>
+    <p className="small muted">Sólo bolsas agregadas, sin costes individuales. El desglose anterior por producto/proveedor se mantiene para contraste y no es el titular consolidado.</p>
+  </div></section>;
+}
+
 function Resumen({ report, mode, groups, months, mi, showAlerts, showClients, goProduct }: { report: Report; mode: Mode; groups: AlertGroup[]; months: string[]; mi: number; showAlerts: (t?: string) => void; showClients: (p: { prod?: string; flag?: string }) => void; goProduct: (p: string) => void }) {
   const period = report.period;
+  const committee = committeeOf(report, mode);
   const data: MV[] = months.map(m => {
     const ps = monthProducts(report, m);
     if (m > period) { const i = ps.reduce((t, p) => t + (numeric(p.forecastIncome ?? p.contractedIncome) ?? 0), 0); const c = ps.reduce((t, p) => t + (numeric(p.rawCost ?? p.cost) ?? 0) + (numeric(p.rawEstimatedCost ?? p.estimatedCost) ?? 0), 0); return { i: ps.length ? i : null, c: ps.length ? c : null, e: 0, forecast: true }; }
@@ -184,6 +256,7 @@ function Resumen({ report, mode, groups, months, mi, showAlerts, showClients, go
   return <section className="view">
     <div className="grid3">
       <div className="panel"><h2>Últimos 12 meses</h2>
+        {committee && <p className="help">Desglose anterior/proveedor: desglose de costes de proveedor, antes de Draxton (grupo) y de la bolsa de personal. No es la serie del consolidado.</p>}
         <div className="legend"><span><i style={{ background: 'var(--before)' }} />Ingreso</span><span><i style={{ background: 'var(--accent)' }} />Coste</span><span><i style={{ background: 'var(--good)' }} />Margen %</span><span><i style={{ background: 'var(--warn)', opacity: .5 }} />Previsión</span></div>
         <Trend data={data} cur={mi} /></div>
       <div style={{ display: 'grid', gap: 18, minWidth: 0 }}>
@@ -197,8 +270,8 @@ function Resumen({ report, mode, groups, months, mi, showAlerts, showClients, go
           {baja && <p className="small" style={{ margin: '8px 0 0', color: 'var(--bad)' }}>Hay {baja.count} contrato{baja.count > 1 ? 's' : ''} con fecha de baja dudosa: pueden dejar coste sin ingreso. Mira Alertas.</p>}</div>}
       </div>
     </div>
-    <div className="panel"><h2>Margen por producto en {MESES_LARGO[mi]}</h2><p className="help">Ordenado por margen en euros. Pulsa un producto para ver sus clientes.</p><Rank rows={rank} onPick={goProduct} /></div>
-    <details className="how"><summary>Cómo se calcula</summary><ul className="clean small" style={{ marginTop: 8 }}>
+    <div className="panel"><h2>Margen por producto en {MESES_LARGO[mi]}</h2><p className="help">{committee && 'Desglose anterior/proveedor, antes de Draxton (grupo) y de la bolsa de personal. '}Ordenado por margen en euros. Pulsa un producto para ver sus clientes.</p><Rank rows={rank} onPick={goProduct} /></div>
+    <details className="how"><summary>{committee ? 'Cómo se calcula el desglose anterior/proveedor' : 'Cómo se calcula'}</summary><ul className="clean small" style={{ marginTop: 8 }}>
       <li><b>Facturado:</b> lo que se ha facturado de cada servicio en su mes. <b>Contratado:</b> la cuota mensual de los contratos activos.</li>
       <li><b>Coste:</b> facturas de proveedor del mes. Si falta una factura, se estima con la última conocida y se marca con un punto ámbar.</li>
       <li><b>Fiabilidad del dato:</b> qué parte del coste viene de facturas reales.</li>
@@ -266,6 +339,7 @@ function Meses({ report, mode, months, mi }: { report: Report; mode: Mode; month
   const rows: HeatRow[] = names.map(n => ({ name: n, cells: months.map(m => { if (m > period) return { m: null, est: false }; const x = productMonthMargin(report, n, m, mode); return { m: f100(x.value), est: x.estimated }; }) })).filter(r => r.cells.some(c => c.m != null));
   const total = months.map(m => { if (m > period) return null; const t = totalsOf(monthProducts(report, m), mode); return t.hasData ? f100(t.marginPct) : null; });
   return <section className="view"><div className="panel"><h2>Margen % por producto y mes</h2><p className="help">Rojo: pierde dinero. Ámbar: margen bajo. Verde: sano. El punto • indica coste estimado. Los meses posteriores al seleccionado aún no tienen datos.</p>
+    {committeeOf(report, mode) && <p className="help">Desglose anterior/proveedor, antes de Draxton (grupo) y de la bolsa de personal; no compara el margen consolidado del titular.</p>}
     <div className="tablewrap"><Heat rows={rows} total={total} cur={mi} months={MESES.map(cap)} /></div></div></section>;
 }
 
