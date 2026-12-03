@@ -747,6 +747,29 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     ],
   },
   {
+    key: "draxton-actuaciones-facturables",
+    areaCode: "admin.clientes.ggcc.draxton.actuaciones_facturables",
+    label: "Actuaciones facturables",
+    group: "Clientes y contratos",
+    surfaces: [
+      {
+        path: "/admin/clientes/ggcc/draxton/actuaciones-facturables",
+        kind: "page", actions: ["V"],
+        menu: [{ id: "draxton-actuaciones-facturables:0:0", label: "Actuaciones facturables", icon: "clipboardDocumentList", appearances: [{ presentation: "agrupado", order: 2, parent: "clientes.ggcc.draxton:0:0" }, { presentation: "historico", order: 2, parent: "clientes.ggcc.draxton:0:0" }] }],
+      },
+      {
+        path: "/api/admin/clientes/ggcc/draxton/actuaciones-facturables",
+        kind: "api", actions: ["V", "E", "C", "X"],
+        request: { commandBodyLimit: 65536, confirmCommands: ["albaran", "facturar"] },
+      },
+      {
+        path: "/api/admin/clientes/ggcc/draxton/actuaciones-facturables/albaranes/[id]/exportar",
+        kind: "api", actions: ["V", "X"],
+        request: { requiredActions: { GET: ["V", "X"], HEAD: ["V", "X"] } },
+      },
+    ],
+  },
+  {
     key: "draxton-contrato-guardias",
     areaCode: "admin.clientes.ggcc.draxton.contrato_guardias",
     label: "Draxton · Contrato guardias",
@@ -2146,6 +2169,18 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersCodeOrder: 0,
     usersRow: {"key":"rentabilidad","label":"Rentabilidad","order":14},
     surfaces: [
+      {
+        path: "/api/admin/rentabilidad/imputaciones",
+        kind: "api",
+        actions: ["V","E","C","X"],
+        request: { commandBodyLimit: 65536, confirmCommands: ["GUARDAR"], requiredActions: { GET: ["V"], POST: ["V","E"] } },
+      },
+      {
+        path: "/api/admin/rentabilidad/draxton-comision",
+        kind: "api",
+        actions: ["V"],
+        request: { requiredActions: { GET: ["V"] } },
+      },
       {
         path: "/admin/rentabilidad",
         kind: "page",

@@ -87,21 +87,25 @@ test('baseline-only no añade ni una consulta auditada y GET/snapshot no escribe
   const snapshot = snapshotFromUsersState(historical, OWNER_ID, TEST_ENV)
   assert.equal(snapshot.registry!.pending.length, 0)
 })
-test('catálogo real: CRM pendiente tras excluir Documentos de TANDA 3, cuatro lecturas auditadas y cero escrituras', async () => {
+test('catálogo real: altas aditivas incluyen Draxton facturables y Rentabilidad, cinco apartados pendientes y cero escrituras', async () => {
   const current = area4RegistrySurfaceMatches()
   const added = current.filter(m => !m.baseline)
-  assert.equal(added.length, 9)
+  assert.equal(added.length, 14) // 9 altas previas + 5 superficies nuevas (3 Draxton + 2 Rentabilidad)
   assert.deepEqual(added.map(m => m.surface.path).sort(), [
+    '/admin/clientes/ggcc/draxton/actuaciones-facturables',
     '/admin/crm/isp/vinculos-bloque',
+    '/api/admin/clientes/ggcc/draxton/actuaciones-facturables',
+    '/api/admin/clientes/ggcc/draxton/actuaciones-facturables/albaranes/[id]/exportar',
     '/api/admin/crm/contactos/[id]/actividades/[actividadId]/m365', '/api/admin/crm/contactos/[id]/m365/borrador', '/api/admin/crm/empresas/[id]/correos-recibidos', '/api/admin/crm/empresas/[id]/resumen-ia',
     '/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar', '/api/admin/crm/isp/regla-isp-manda', '/api/admin/crm/isp/vinculos/bloque',
+    '/api/admin/rentabilidad/draxton-comision', '/api/admin/rentabilidad/imputaciones',
   ])
   const stub = createProposalStub(fixtureState())
   const state = await loadArea4SectionAssignmentState(stub.db, OWNER_ID, current)
   const snapshot = buildArea4RegistrySnapshot(state, TEST_ENV, current)
-  assert.equal(snapshot.pending.length, 4)
+  assert.equal(snapshot.pending.length, 6) // las 5 superficies nuevas se agrupan por sección; Draxton añade una unidad propia
   assert.deepEqual(snapshot.pending.flatMap(p => p.surfaces.map(s => s.id)).sort(), added.map(m => m.id).sort())
-  assert.equal(stub.stats.auditReads, 4, 'una lectura de asignaciones por apartado pendiente, no por superficie')
+  assert.equal(stub.stats.auditReads, 6, 'una lectura de asignaciones por apartado pendiente, no por superficie')
   assert.equal(stub.stats.writes, 0); assert.equal(stub.stats.auditWrites, 0)
   for (const m of added) for (const role of ['gerente', 'contabilidad', 'comercial', 'draxton', 'empleado'] as const) {
     assert.equal(area4SectionSurfaceAssigned(m, state, role), false)

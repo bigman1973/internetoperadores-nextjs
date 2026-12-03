@@ -41,12 +41,13 @@ function discoveredPaths(directory: string, filename: RegExp, prefix: string): s
   })
 }
 
-test('source4d03 exacto (sin las 12 superficies del Área 5 revertidas): 427 descriptores y 79 identidades literales, SHA256 locked independiente', () => {
+test('source4d03 exacto (sin las 12 superficies del Área 5 revertidas): 427 baseline y 79 identidades baseline, más altas aditivas', () => {
   assert.equal(AREA4_BASELINE_SOURCE, '4d03c9a3')
   const allMatches = area4RegistrySurfaceMatches()
   const matches = allMatches.filter(match => match.surface.baselineDescriptor !== undefined)
   assert.equal(matches.length, 427) // 439 de 4d03 menos 12 del Área 5 (candidata sin Área 5)
-  assert.equal(AREA4_SECTION_REGISTRY.length, 79)
+  assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.baselineIdentity !== undefined).length, 79)
+  assert.equal(AREA4_SECTION_REGISTRY.length, 80) // una sección nueva Draxton aditiva; no altera las 79 identidades baseline
   const changedContracts = ['/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar']
   assert.deepEqual(matches.filter(match => !match.baseline).map(match => match.surface.path).sort(), changedContracts)
   assert.equal(matches.filter(match => match.baseline).length, 425)
@@ -59,7 +60,7 @@ test('source4d03 exacto (sin las 12 superficies del Área 5 revertidas): 427 des
   const area5Revertida: string[] = JSON.parse(readFileSync(new URL('./fixtures-area5-revertida-descriptores.json', import.meta.url), 'utf8'))
   assert.equal(area5Revertida.length, 12)
   assert.equal(digest([...matches.map(match => match.surface.baselineDescriptor as string), ...area5Revertida].sort()), expectedSurfaces)
-  assert.equal(digest(AREA4_SECTION_REGISTRY.map(section => section.baselineIdentity).sort()), expectedIdentities)
+  assert.equal(digest(AREA4_SECTION_REGISTRY.filter(section => section.baselineIdentity !== undefined).map(section => section.baselineIdentity).sort()), expectedIdentities)
   for (const match of matches) {
     assert.deepEqual(Object.keys(match).sort(), ['baseline', 'descriptor', 'id', 'section', 'surface'])
     assert.equal(match.id, `${match.surface.kind}:${match.surface.path}`)
@@ -82,13 +83,14 @@ test('inventario físico exacto, sin duplicados ni rutas ausentes registradas co
   }
 })
 
-test('Usuarios es un alias derivado: conserva 41 claves/nombres/membresías exactas, con grupos canónicos', () => {
+test('Usuarios es un alias derivado: conserva 41 filas baseline y añade la fila Draxton nueva', () => {
   assert.equal(USERS_SECTIONS, AREA4_REGISTRY_USERS_SECTIONS)
   assert.deepEqual(USERS_SECTIONS, area4RegistryUsersSections())
-  assert.equal(USERS_SECTIONS.length, 41)
-  assert.equal(digest(USERS_SECTIONS.map(({ key, label, codes }) => ({ key, label, codes }))),
+  assert.equal(USERS_SECTIONS.filter(row => area4UsersRowIsBaseline(row)).length, 41)
+  assert.equal(USERS_SECTIONS.length, 42) // una fila nueva derivada de la sección Draxton aditiva
+  assert.equal(digest(USERS_SECTIONS.filter(row => area4UsersRowIsBaseline(row)).map(({ key, label, codes }) => ({ key, label, codes }))),
     '57c158ff63a8d85c8ee9f628d3d9ed9ec057c730b91cbb4e7c9decab4d583536')
-  for (const section of AREA4_SECTION_REGISTRY) {
+  for (const section of AREA4_SECTION_REGISTRY.filter(section => section.baselineIdentity !== undefined)) {
     const row = USERS_SECTIONS.find(candidate => candidate.codes.includes(section.areaCode))
     assert.ok(row, section.key)
     const anchor = AREA4_SECTION_REGISTRY.find(candidate => candidate.usersRow?.key === row.key)
@@ -98,7 +100,8 @@ test('Usuarios es un alias derivado: conserva 41 claves/nombres/membresías exac
 })
 
 test('el baseline por código incluye variantes vacías actuales, no un descendiente futuro', () => {
-  for (const section of AREA4_SECTION_REGISTRY) assert.equal(area4CodeIsBaseline(section.areaCode), true, section.key)
+  for (const section of AREA4_SECTION_REGISTRY.filter(section => section.baselineIdentity !== undefined)) assert.equal(area4CodeIsBaseline(section.areaCode), true, section.key)
+  assert.equal(area4CodeIsBaseline('admin.clientes.ggcc.draxton.actuaciones_facturables'), false)
   for (const code of ['admin.crm.particulares', 'admin.certificaciones.iso_27001', 'admin.certificaciones.tisax']) {
     assert.equal(area4CodeIsBaseline(code), true)
   }
@@ -194,7 +197,8 @@ test('ocho técnicos exactos sin Clientes/Draxton padre; Lorena Clientes V y sal
   assert.equal(draxton['admin.clientes.ggcc.draxton.proyectos_singulares'], '')
   for (const code of technical) assert.equal(draxton[code], 'VE', code)
   const lorena = approvedCodePermissions('contabilidad', { clientes: 'V', personal: 'VEC', imputaciones: 'VEC' }, codes)
-  for (const code of codes.filter(code => code === 'admin.clientes' || code.startsWith('admin.clientes.'))) assert.equal(lorena[code], 'V', code)
+  for (const code of codes.filter(code => (code === 'admin.clientes' || code.startsWith('admin.clientes.')) && area4CodeIsBaseline(code))) assert.equal(lorena[code], 'V', code)
+  assert.equal(lorena['admin.clientes.ggcc.draxton.actuaciones_facturables'], '', 'la sección Draxton nueva no hereda acceso')
   for (const code of codes.filter(code => /nomina|salari/i.test(code))) assert.equal(lorena[code], '', code)
 })
 
@@ -203,7 +207,11 @@ test('las dos proyecciones y todas sus variantes se apoyan en superficies reales
   assert.equal(AREA4_HISTORICAL_MENU.length, 26)
   for (const presentation of ['historico', 'agrupado'] as const) {
     const items = leaves(getSidebarNavigation('staging', true, presentation))
-    for (const item of items) assert.equal(area4RegisteredSurface(item.href, 'page')?.baseline, true, item.href)
+    for (const item of items) {
+      const match = area4RegisteredSurface(item.href, 'page')
+      if (item.href === '/admin/clientes/ggcc/draxton/actuaciones-facturables') assert.equal(match?.baseline, false, item.href)
+      else assert.equal(match?.baseline, true, item.href)
+    }
     assert.equal(items.find(item => item.href === '/admin/clientes?segmento=PARTICULAR')?.section, 'admin.crm.particulares')
     assert.equal(items.find(item => item.href === '/admin/certificaciones/iso-27001')?.section, 'admin.certificaciones.iso_27001')
     assert.equal(items.find(item => item.href === '/admin/certificaciones/tisax')?.section, 'admin.certificaciones.tisax')

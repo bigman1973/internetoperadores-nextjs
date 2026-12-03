@@ -12,6 +12,10 @@ import * as types from '../lib/rentabilidad/types'
 import * as engine from '../lib/rentabilidad/engine'
 import * as defaults from '../lib/rentabilidad/defaults'
 import * as presentation from '../lib/rentabilidad/presentation'
+import * as imputaciones from '../lib/rentabilidad/imputaciones'
+import * as consolidated from '../lib/rentabilidad/consolidado-personal'
+import * as supplement from '../lib/rentabilidad/draxton-facturacion-suplemento'
+import * as committee from '../app/admin/rentabilidad/committee-presentation'
 import * as drilldown from '../lib/rentabilidad/desglose'
 import * as foto from '../lib/rentabilidad/desglose-foto'
 import * as viewModel from '../app/admin/rentabilidad/view-model'
@@ -41,6 +45,7 @@ function harness(env: Record<string, string | undefined> = production, identity?
     $queryRaw: async (sql: any) => {
       queries.push(sql); calls.push('sql')
       assert.match(sql.sql, /^\s*SELECT\b/)
+      if (sql.sql.includes('to_regclass')) return [{available:false}]
       if (sql.sql.includes('current_database()')) return identity ?? [{ db: env.VERCEL_ENV === 'production' ? 'railway' : 'io_staging_finanzas', usuario: env.VERCEL_ENV === 'production' ? 'postgres' : 'io_staging_finanzas' }]
       if (sql.sql.includes('rentabilidad_snapshots')) {
         if (!snapshots) return []
@@ -51,18 +56,18 @@ function harness(env: Record<string, string | undefined> = production, identity?
       if (sql.sql.includes('rentabilidad_versiones')) return []
       throw new Error('UNEXPECTED_OPERATIONAL_QUERY')
     },
-    $executeRaw: async () => { throw new Error('UNEXPECTED_WRITE') },
-    $transaction: async () => { throw new Error('UNEXPECTED_TRANSACTION') },
+    $executeRaw: async (sql: any) => { assert.equal(sql.sql,'SET TRANSACTION READ ONLY'); return 0 },
+    $transaction: async (op: any) => op(database),
     usuarioAdmin: { findUnique: async ({ where, select }: any) => { calls.push('live-admin'); assert.equal(where.id, 903); assert.equal(select.rol, true); assert.equal(select.activo, true); return principal } },
     contratoDraxton: { findMany: async () => { throw new Error('UNEXPECTED_REBUILD_SOURCE') } },
   }
   const prismaModule = { prisma: database }
   // Preserve the real validators while normalising prototypes created by another VM realm.
   const realmTypes = { ...types, safePayload: (raw: any, max?: number) => types.safePayload(JSON.parse(JSON.stringify(raw)), max), sourceHash: (raw: any) => types.sourceHash(JSON.parse(JSON.stringify(raw))) }
-  const store = execute('lib/rentabilidad/store.ts', { '@prisma/client': { Prisma }, 'node:crypto': { randomUUID: () => { throw new Error('UNEXPECTED_UUID_WRITE') } }, zod: { z }, './types': realmTypes, '../prisma': { get prisma() { calls.push('load-db'); return database } } }, env)
+  const store = execute('lib/rentabilidad/store.ts', { '@prisma/client': { Prisma }, 'node:crypto': { randomUUID: () => { throw new Error('UNEXPECTED_UUID_WRITE') } }, zod: { z }, './types': realmTypes, './production-publication-read': {readProductionAnalyticalEnvelope: async (tx:any)=>{ const rows=await tx.$queryRaw(Prisma.sql`SELECT to_regclass('public.rentabilidad_publicaciones_analiticas') IS NOT NULL AS available LIMIT 1`);assert.equal(rows[0].available,false);return null }}, '../prisma': { get prisma() { calls.push('load-db'); return database } } }, env)
   const auth = execute('lib/rentabilidad/auth.ts', { 'next-auth': { getServerSession: async () => { calls.push('session'); return session } }, 'next/server': { NextResponse }, 'next/navigation': { redirect: (path: string) => { throw new Error(`REDIRECT:${path}`) } }, '@/lib/auth': { authOptions: {} }, '@/lib/prisma': prismaModule, './store': store }, env)
-  const report = execute('lib/rentabilidad/report.ts', { '@prisma/client': { Prisma }, '@/lib/prisma': prismaModule, '@/lib/finanzas/invoice-economic-filter': { facturaEconomicaSQL: () => { throw new Error('UNEXPECTED_REBUILD') } }, './store': store, './engine': engine, './defaults': defaults, './presentation': presentation, './status': { rentabilidadAutomationStatus: (runs: any[]) => rentabilidadAutomationStatus(runs, env) } }, env)
-  const detail = execute('lib/rentabilidad/desglose-datos.ts', { '@prisma/client': { Prisma }, zod: { z }, './types': types, './engine': engine, './store': store, './desglose': drilldown, './desglose-foto': foto, '../prisma': prismaModule }, env)
+  const report = execute('lib/rentabilidad/report.ts', { '@prisma/client': { Prisma }, '@/lib/prisma': prismaModule, '@/lib/finanzas/invoice-economic-filter': { facturaEconomicaSQL: () => { throw new Error('UNEXPECTED_REBUILD') } }, './store': store, './engine': engine, './defaults': defaults, './presentation': presentation, './imputaciones': imputaciones, './types': types, './consolidado-personal': consolidated, './draxton-facturacion-suplemento': supplement, './status': { rentabilidadAutomationStatus: (runs: any[]) => rentabilidadAutomationStatus(runs, env) } }, env)
+  const detail = execute('lib/rentabilidad/desglose-datos.ts', { '@prisma/client': { Prisma }, zod: { z }, './types': types, './engine': engine, './store': store, './desglose': drilldown, './desglose-foto': foto, './production-publication-read': {readProductionAnalyticalEnvelope:async()=>null}, '../prisma': prismaModule }, env)
   const automation = execute('lib/rentabilidad/automation.ts', { './store': store, './isp': {}, './report': report, './engine': engine, './types': types }, env)
   return { env, calls, queries, database, store, auth, report, detail, automation, setSession: (s: any) => { session = s }, setPrincipal: (p: any) => { principal = p }, setSnapshots: (value: boolean) => { snapshots = value } }
 }
@@ -97,7 +102,7 @@ test('todos los lectores reutilizados verifican identidad y solo consultan SELEC
   const h = harness()
   await h.store.listSnapshots('2026-10'); await h.store.listRecentRuns(50)
   await h.store.getRuleHistory(undefined, 100); await h.store.getExternalCostHistory(undefined, 100); await h.store.listResolvedExceptions(100)
-  assert.equal(h.queries.filter(q => q.sql.includes('current_database()')).length, 5)
+  assert.equal(h.queries.filter(q => q.sql.includes('current_database()')).length, 6)
   assert.ok(h.queries.every(q => /\bLIMIT\b/.test(q.sql)))
   assert.ok(h.queries.every(q => !/INSERT|UPDATE|DELETE|FOR SHARE|pg_advisory/.test(q.sql)))
 })
@@ -200,7 +205,7 @@ function clientHarness(initialReport: any) {
   const hooks = { ...React, useState: (initial: any) => { const i = index++; if (!(i in state)) state[i] = typeof initial === 'function' ? initial() : initial; return [state[i], (next: any) => { state[i] = typeof next === 'function' ? next(state[i]) : next }] }, useEffect: () => {}, useMemo: (fn: any) => fn(), useRef: (value: any) => { const i = index++; if (!(i in state)) state[i] = { current: value }; return state[i] } }
   const forbidden = () => { throw new Error('UNEXPECTED_EDITOR_OR_SYNC_CONTROL') }
   const passthrough = (props: any) => React.createElement('div', null, props.children)
-  const mod = execute('app/admin/rentabilidad/RentabilidadClient.tsx', { react: hooks, 'react/jsx-runtime': jsx, '@/components/io-ui/kit': { FilterTable: passthrough, IoShell: passthrough, Note: passthrough, Toast: passthrough, TopBar: passthrough, eur: (v: any) => String(v ?? '—'), monthLabel: (v: any) => v, MESES: Array(12).fill('mes'), MESES_LARGO: Array(12).fill('mes') }, './Editors': { AlertAction: forbidden, ExternalCostsEditor: forbidden, RulesEditor: forbidden }, './Legacy': { Comparison: passthrough, SystemState: forbidden }, './Desglose': { __esModule: true, default: passthrough }, './charts': {}, './io-model': ioModel, './view-model': viewModel, './export-table': { exportTable: async (...args: any[]) => { exports.push(args) } } }, production, {
+  const mod = execute('app/admin/rentabilidad/RentabilidadClient.tsx', { react: hooks, 'react/jsx-runtime': jsx, '@/components/io-ui/kit': { FilterTable: passthrough, IoShell: passthrough, Note: passthrough, Toast: passthrough, TopBar: passthrough, eur: (v: any) => String(v ?? '—'), monthLabel: (v: any) => v, MESES: Array(12).fill('mes'), MESES_LARGO: Array(12).fill('mes') }, './Editors': { AlertAction: forbidden, ExternalCostsEditor: forbidden, RulesEditor: forbidden }, './Legacy': { Comparison: passthrough, SystemState: forbidden }, './Desglose': { __esModule: true, default: passthrough }, './ReglasImputacion': {__esModule:true,default:passthrough}, './DraxtonGrupo': {__esModule:true,default:passthrough}, './EscenarioPlantilla': {__esModule:true,default:passthrough}, './committee-presentation': committee, './charts': {}, './io-model': ioModel, './view-model': viewModel, './export-table': { exportTable: async (...args: any[]) => { exports.push(args) } } }, production, {
     window: { history: { replaceState() {} }, location: { hash: '' }, confirm: forbidden },
     fetch: async (url: string, options: any) => { requests.push({ url, options }); assert.equal(options.method, 'GET'); return { ok: true, json: async () => ({ ...initialReport, period: '2026-09', readOnly: false }) } },
   })

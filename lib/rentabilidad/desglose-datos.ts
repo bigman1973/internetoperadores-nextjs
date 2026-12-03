@@ -27,6 +27,16 @@ export async function leerFoto(month: string, snapshotId?: string): Promise<{ pa
   monthSchema.parse(month)
   if (snapshotId !== undefined) z.string().uuid().parse(snapshotId)
   const prisma = await db()
+  if (assertRentabilidadReadConfiguration() === 'production-read-only') {
+    const published=await prisma.$transaction(async tx => {
+      await tx.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`)
+      await assertRentabilidadReadIdentity(tx)
+      const {readProductionAnalyticalEnvelope}=await import('./production-publication-read')
+      const envelope=await readProductionAnalyticalEnvelope(tx)
+      return envelope?.snapshots.find(s=>s.month===month && (snapshotId===undefined || s.id===snapshotId)) ?? null
+    },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:60000})
+    if (published) return {payload:published.payload,snapshot:metadataFoto(published)}
+  }
   const rows = snapshotId !== undefined
     ? await prisma.$queryRaw<FotoRow[]>(Prisma.sql`
       SELECT id, month, version, kind, source_hash AS "sourceHash", created_at AS "createdAt", payload

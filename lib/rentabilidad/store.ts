@@ -573,7 +573,16 @@ export async function listSnapshots(month?: string):Promise<JsonRecord[]> {
     FROM (SELECT DISTINCT ON (month,kind) id,month,kind,version,source_hash,payload,created_at
       FROM rentabilidad_snapshots WHERE true ${month ? Prisma.sql`AND month=${month}` : Prisma.empty}
       ORDER BY month,kind,version DESC) latest ORDER BY month DESC,kind ASC LIMIT 50`)
-  return rows.map(row => ({ ...row, createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt }))
+  const existing=rows.map(row => ({ ...row, createdAt: row.createdAt instanceof Date ? row.createdAt.toISOString() : row.createdAt }));
+  if (assertRentabilidadReadConfiguration() !== 'production-read-only') return existing;
+  // Additive prepared-publication reads only; old tables and all writer guards stay intact.
+  return db.$transaction(async tx => {
+    await tx.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);
+    await assertRentabilidadReadIdentity(tx);
+    const {readProductionAnalyticalEnvelope,mergeProductionAnalyticalSnapshots}=await import('./production-publication-read');
+    const envelope=await readProductionAnalyticalEnvelope(tx);
+    return envelope ? mergeProductionAnalyticalSnapshots(existing,envelope.snapshots,month) : existing;
+  },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:60000});
 }
 
 export function boundedHistoryPage(limit = 100, offset = 0): { limit: number; offset: number } {

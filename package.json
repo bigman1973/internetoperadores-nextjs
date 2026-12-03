@@ -19,7 +19,9 @@
     "test:area4:dashboard": "tsx --test scripts/test-area4-dashboard.ts scripts/test-area4-dashboard-margin.ts scripts/test-area4-dashboard-person-preview.ts",
     "test:areas": "node scripts/areas/run-batteries.mjs",
     "test:areas:infra": "node --test scripts/areas/infrastructure.test.mjs scripts/areas/run-batteries-local-only.test.mjs",
-    "release:guard": "node scripts/areas/release-guard.mjs"
+    "release:guard": "node scripts/areas/release-guard.mjs",
+    "test:draxton:actuaciones": "tsx scripts/test-draxton-actuaciones-core.ts && tsx scripts/test-draxton-actuaciones-store.ts && tsx scripts/test-draxton-actuaciones-api.ts && tsx scripts/test-draxton-actuaciones-privacy.ts && tsx scripts/test-draxton-actuaciones-import.ts && tsx scripts/test-draxton-actuaciones-import-store.ts && tsx --test scripts/test-draxton-actuaciones-export.ts && tsx --test scripts/test-draxton-actuaciones-ui-billing.ts && tsx scripts/test-draxton-actualizaciones-privacy.ts",
+    "test:rentabilidad:release": "tsx scripts/test-rentabilidad-release-private.ts && tsx scripts/test-rentabilidad-consolidado-personal.ts && tsx scripts/test-draxton-comision.ts && tsx scripts/test-draxton-coste-mensual.ts && tsx scripts/test-draxton-facturacion-suplemento.ts && tsx scripts/test-personal-area5-cost.ts && tsx --test lib/rentabilidad/imputaciones.test.ts lib/rentabilidad/imputaciones-api.test.ts"
   },
   "dependencies": {
     "@dnd-kit/core": "^6.3.1",
@@ -48,7 +50,8 @@
     "stripe": "^17.4.0",
     "undici": "6.29.1",
     "xlsx": "^0.18.5",
-    "zod": "^3.23.8"
+    "zod": "^3.23.8",
+    "pdf-lib": "^1.17.1"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3",

@@ -6,6 +6,10 @@ import { activeInMonth, allocate, canonicalProduct, classifyContract, classifyIn
 import { INITIAL_COST_RULES } from './defaults';
 import { compactReportPresentation } from './presentation';
 import { rentabilidadAutomationStatus } from './status';
+import { calculateImputaciones, imputacionesLinesFromReport, attachImputacionesAggregates, imputacionesSimulationForReport } from './imputaciones';
+import { moneyToCents } from './types';
+import { buildConsolidatedPersonal, CONSOLIDADO_PERSONAL_ENGINE, hasConsolidatedPersonalContext, isDraxtonMonthlyContract } from './consolidado-personal';
+import { withDraxtonBillingSupplement, draxtonProjectsForMonth, supplementFromReferences } from './draxton-facturacion-suplemento';
 
 const MONTH = /^20\d{2}-(0[1-9]|1[0-2])$/;
 export function checkedMonth(value?: string): string {
@@ -191,18 +195,23 @@ export function economicSourceHash(input:any,extra:any):string {
   const volatile=new Set(['version','sourceHash','createdAt','updatedAt','created_at','updated_at','importedAt','lastSeenAt','generatedAt','_id']);
   const clean=(value:any):any=>Array.isArray(value)?value.map(clean):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().filter(k=>!volatile.has(k)&&value[k]!==undefined).map(k=>[k,clean(value[k])])):value;
   const effective=(input.decisions||[]).filter((d:any)=>d.action || d.estado==='RESUELTA');
-  return hash(clean({engine:RENTABILIDAD_ENGINE_VERSION,contracts:input.contracts||[],lines:input.lines||[],costs:input.costs||[],rules:input.rules||[],decisions:effective,invoices:extra.invoices||[],ggcc:extra.ggcc||[],series:extra.series||[]}));
+  const imputacionesEffectiveHashes=hasConsolidatedPersonalContext(extra)?Object.fromEntries(Object.entries(extra.imputacionesByMonth).map(([m,c]:[string,any])=>[m,c.fingerprint])):undefined;
+  const privateStage=hasConsolidatedPersonalContext(extra)?{engine:CONSOLIDADO_PERSONAL_ENGINE,privateVersion:hash(clean(extra.imputacionesByMonth)),draxtonCostsByMonth:Object.fromEntries(Object.entries(extra.draxtonCostsByMonth||{}).map(([m,c]:[string,any])=>[m,{externalCost:c.externalCost,state:c.state,basis:c.basis,documentaryHash:c.sourceHash}]))}:undefined;
+  const reviewedDraxtonBilling=supplementFromReferences(input.references||[]);
+  return hash(clean({engine:RENTABILIDAD_ENGINE_VERSION,contracts:input.contracts||[],lines:input.lines||[],costs:input.costs||[],rules:input.rules||[],decisions:effective,invoices:extra.invoices||[],ggcc:extra.ggcc||[],series:extra.series||[],imputacionesEffectiveHashes,...(reviewedDraxtonBilling?{reviewedDraxtonBilling}:{}),...(privateStage?{privateStage}:{})}));
 }
 /** Immutable, prepared projections. Reference invoice-date totals never feed actual service-period costs. */
 export function calculateReport(input:any,month:string,mode='real',extra:any={}):any {
   if (!MONTH.test(month)) throw new Error('Mes inválido');
+  input = withDraxtonBillingSupplement(input);
   // Las reglas por defecto aprobadas rigen aunque aún no estén guardadas; una regla guardada con la misma clave (edición del superadmin) siempre prevalece.
   const storedRules=(input.rules||[]).map(ruleDTO),storedKeys=new Set(storedRules.map((r:any)=>r.key||r.ruleKey)),rules=[...storedRules,...INITIAL_COST_RULES.map(ruleDTO).filter((r:any)=>!storedKeys.has(r.key))],lines=(input.lines||[]).map(lineDTO),contracts=(input.contracts||[]).map(contractDTO);
   const coverageRules=[...new Map([...INITIAL_COST_RULES.map(ruleDTO),...rules].map(r=>[r.key||r.ruleKey||hash(r),r])).values()];
   const byCode=new Map<string,any>(contracts.map((c:any)=>[c.contractCode,c])),lineMap=new Map<string,any[]>();
   for(const l of lines){const bucket=lineMap.get(l.contractCode)||[];bucket.push(l);lineMap.set(l.contractCode,bucket);if(!byCode.has(l.contractCode)){const c={contractCode:l.contractCode,clientCode:l.clientCode,clientName:l.clientName,tariff:l.tariff,provider:null,active:true,source:'ISP_LISTADO299_SIN_LORENA',unknownDates:true};contracts.push(c);byCode.set(c.contractCode,c);}}
   for(const c of contracts){
-    const lsEarly=(lineMap.get(c.contractCode)||[]).slice().sort((a:any,b:any)=>a.date.localeCompare(b.date));c.lastConcept=lsEarly.at(-1)?.concept||'';
+    // A declared header allocation has no ISP service concept; do not overwrite documentary classification with its display label.
+    const lsEarly=(lineMap.get(c.contractCode)||[]).filter((l:any)=>l.allocationBasis!=='INVOICE_HEADER_MONTHLY_QUOTA_DECLARED').slice().sort((a:any,b:any)=>a.date.localeCompare(b.date));c.lastConcept=lsEarly.at(-1)?.concept||'';
     const cl=classifyContract(c,rules);c.product=cl.product;c.provider=cl.provider;c.classification=cl.origin;c.pendingProvider=cl.pending;
     const ls=(lineMap.get(c.contractCode)||[]).sort((a,b)=>a.date.localeCompare(b.date));c.lastLine=ls.at(-1)||null;c.clientCode ||= c.lastLine?.clientCode || c.clientName;
     if(c.clientName==='Cliente sin identificar')c.clientName=c.lastLine?.clientName||c.clientName;
@@ -303,7 +312,16 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     const clients=[...cm.values()];for(const c of clients){c.estimatedCostUnallocated=c.contracts.some((r:any)=>r.estimatedCostUnallocated);c.rawIncome=c.income;c.rawCost=c.cost;c.rawEstimatedCost=c.estimatedCost;c.rawContractedIncome=c.contractedIncome;c.margin=money(c.income-c.cost);c.marginPct=c.pending||c.estimatedCost||!c.income?null:money(100*(c.income-c.cost)/c.income);c.income=money(c.income);c.cost=money(c.cost);c.estimatedCost=money(c.estimatedCost);}
     for(const r of rows){r.income=money(r.income);r.cost=money(r.cost);r.estimatedCost=money(r.estimatedCost);r.incomeIT=money(r.incomeIT);r.incomeOneOff=money(r.incomeOneOff);r.incomeRecurring=money(r.income-r.incomeIT-r.incomeOneOff);}
     clients.sort((a,b)=>b.income-a.income||a.clientCode.localeCompare(b.clientCode));
-    return {month:m,products:products.filter(p=>p.contracts||p.income||p.cost||p.estimatedCost||p.pending),contracts:rows,clients,vigenciaGgcc:draxtonGgcc?{codigoContrato:draxtonGgcc.codigoContrato,estado:draxtonGgcc.estado,fechaFin:draxtonGgcc.fechaFin?String(draxtonGgcc.fechaFin).slice(0,10):null,contratosForzados:[...overridden].sort()}:null};
+    const monthResult:any={month:m,products:products.filter(p=>p.contracts||p.income||p.cost||p.estimatedCost||p.pending),contracts:rows,clients,vigenciaGgcc:draxtonGgcc?{codigoContrato:draxtonGgcc.codigoContrato,estado:draxtonGgcc.estado,fechaFin:draxtonGgcc.fechaFin?String(draxtonGgcc.fechaFin).slice(0,10):null,contratosForzados:[...overridden].sort()}:null};
+    const personal=extra.imputacionesByMonth?.[m];
+    if(personal){
+      // Documentary coverage is independent of income amount: an explicit zero or credit is still a line.
+      const expected=rows.some((r:any)=>r.active&&isDraxtonMonthlyContract(r,extra))||(extra.ggcc||[]).some((g:any)=>/draxton|drx/.test(normalize(`${g.codigoContrato} ${g.titulo}`))&&normalize(g.estado)==='activo'&&costActive({startDate:g.fechaInicioServicio||g.fechaInicio,endDate:g.fechaFin,active:true},m));
+      const sourceLineCount=lines.filter((l:any)=>{const r=map.get(l.contractCode);return r&&isDraxtonMonthlyContract(r,extra)&&l.month<=m&&m<shiftMonth(l.month,Number(l.periodicityMonths)>1?Number(l.periodicityMonths):1);}).length;
+      monthResult.draxtonBilling={expected,sourceLineCount};
+      const projection=calculateImputaciones(personal.config,m,personal.costs,imputacionesLinesFromReport(monthResult,personal.config,input.contracts||[]));attachImputacionesAggregates(monthResult,projection);
+    }
+    return monthResult;
   });
   const selected=monthResults.find(m=>m.month===month)!;
   for(const c of contracts){
@@ -338,11 +356,39 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
   const referenceSummary={...totals(recurrent.map((r:any)=>({income:Number(r.income),cost:Number(r.cost),estimatedCost:0,pending:false}))),status:'REFERENCIA_RECALCULADA',notice:'Foto aprobada de Excel, no realidad del mes. Incluye agregados de series, estimaciones y siete bajas Draxton; no reactiva contratos.'};
   const december=monthResults.at(-1)!,rawForecastIncome=december.products.reduce((s,p)=>s+(p.rawForecastIncome||0),0),rawForecastCost=december.products.reduce((s,p)=>s+p.rawCost+p.rawEstimatedCost,0),forecastIncome=money(rawForecastIncome),forecastCost=money(rawForecastCost),sourceHash=economicSourceHash(input,extra);
   const forecastPending=december.products.some(p=>p.pending),forecastSummary={income:forecastIncome,cost:forecastCost,margin:money(rawForecastIncome-rawForecastCost),marginPct:forecastPending||!rawForecastIncome?null:money(100*(rawForecastIncome-rawForecastCost)/rawForecastIncome),pending:forecastPending,status:'ESTIMADO'};
-  const report={period:month,mode:'real',generatedAt:new Date().toISOString(),summary:{month:totals(selected.products),ytd:totals(monthResults.filter(m=>m.month<=month).flatMap(m=>m.products)),december:forecastSummary,notice:'Margen conocido, provisional si faltan facturas, nóminas o repartos. Las estimaciones no son coste real.'},products:selected.products,monthly:monthResults.map(m=>({month:m.month,products:m.products})),clients:selected.clients,contracts:selected.contracts,comparison,alerts:open,rules:input.rules||[],productCatalog:input.products||[],externalCosts:external,runs:[],snapshots:[],controls:{lines:lines.length,billedContracts:new Set(lines.map((l:any)=>l.contractCode)).size,lorenaContracts:lorenaRows.length,activeLorena:lorenaRows.filter((c:any)=>c.active===true).length,inactiveLorena:lorenaRows.filter((c:any)=>c.active===false).length,unknownBilledContracts:unknown.length,unknownRecentContracts:new Set(lines.filter((l:any)=>unknown.includes(l.contractCode)&&['2026-09','2026-10'].includes(l.month)).map((l:any)=>l.contractCode)).size,dateMin:lines.map((l:any)=>l.date).sort()[0],dateMax:lines.map((l:any)=>l.date).sort().at(-1),sourceHash},references,referenceSummary,initialCostByInvoiceMonth:initialCosts.filter((c:any)=>c.source==='COSTES_XLSX_INITIAL'),notices:['La referencia Excel y los costes iniciales por fecha de factura se muestran separados de la realidad por mes de servicio.','Las comisiones usan una fuente canónica: serie emitida, CSV o recibida de respaldo, nunca dos fuentes del mismo producto y mes.','Vola/Sotic son costes exclusivamente analíticos; ESTIMADO nunca es REAL.','La disponibilidad ISP se muestra en Estado; cabeceras de facturas no sustituyen líneas por contrato ni acreditan cobertura de servicio.','Vercel Cron no se ejecuta en previews; la programación externa de staging se acredita en Estado y conserva los fallos de fuente.','Las altas ausentes y los periodos anuales sin cobertura documental limitan la certeza; no se inventan.']};
+  const report={period:month,mode:'real',generatedAt:new Date().toISOString(),summary:{month:totals(selected.products),ytd:totals(monthResults.filter(m=>m.month<=month).flatMap(m=>m.products)),december:forecastSummary,notice:'Margen conocido, provisional si faltan facturas, nóminas o repartos. Las estimaciones no son coste real.'},products:selected.products,monthly:monthResults.map(m=>({month:m.month,products:m.products,imputaciones:m.imputaciones})),clients:selected.clients,contracts:selected.contracts,comparison,alerts:open,rules:input.rules||[],productCatalog:input.products||[],externalCosts:external,runs:[],snapshots:[],controls:{lines:lines.length,billedContracts:new Set(lines.map((l:any)=>l.contractCode)).size,lorenaContracts:lorenaRows.length,activeLorena:lorenaRows.filter((c:any)=>c.active===true).length,inactiveLorena:lorenaRows.filter((c:any)=>c.active===false).length,unknownBilledContracts:unknown.length,unknownRecentContracts:new Set(lines.filter((l:any)=>unknown.includes(l.contractCode)&&['2026-09','2026-10'].includes(l.month)).map((l:any)=>l.contractCode)).size,dateMin:lines.map((l:any)=>l.date).sort()[0],dateMax:lines.map((l:any)=>l.date).sort().at(-1),sourceHash},references,referenceSummary,initialCostByInvoiceMonth:initialCosts.filter((c:any)=>c.source==='COSTES_XLSX_INITIAL'),notices:['La referencia Excel y los costes iniciales por fecha de factura se muestran separados de la realidad por mes de servicio.','Las comisiones usan una fuente canónica: serie emitida, CSV o recibida de respaldo, nunca dos fuentes del mismo producto y mes.','Vola/Sotic son costes exclusivamente analíticos; ESTIMADO nunca es REAL.','La disponibilidad ISP se muestra en Estado; cabeceras de facturas no sustituyen líneas por contrato ni acreditan cobertura de servicio.','Vercel Cron no se ejecuta en previews; la programación externa de staging se acredita en Estado y conserva los fallos de fuente.','Las altas ausentes y los periodos anuales sin cobertura documental limitan la certeza; no se inventan.']};
+  let selectedPersonalProjection:any;
+  if(selected.imputaciones){
+    const personal=extra.imputacionesByMonth[month],projection=calculateImputaciones(personal.config,month,personal.costs,imputacionesLinesFromReport(selected,personal.config,input.contracts||[]));
+    selectedPersonalProjection=projection;
+    attachImputacionesAggregates(report,projection);
+    for(const m of report.monthly as any[]){const source=monthResults.find(v=>v.month===m.month);if(source?.imputaciones)m.imputaciones=source.imputaciones;}
+    const ytd=monthResults.filter(m=>m.month<=month),known=ytd.every(m=>m.imputaciones&&m.imputaciones.state!=='PENDIENTE');
+    const ytdPool=known?ytd.reduce((s,m)=>s+BigInt(m.imputaciones.totals.poolCents),BigInt(0)):null;
+    const ytdMargin=report.summary.ytd.margin,ytdIncome=report.summary.ytd.income,ytdAfter=ytdPool!==null&&ytdMargin!==null&&!report.summary.ytd.pending&&!report.summary.ytd.estimatedCost?BigInt(moneyToCents(String(ytdMargin)))-ytdPool:null;
+    Object.assign(report.summary.ytd,{allocatedPersonalCents:ytdPool?.toString()??null,afterPersonalCents:ytdAfter?.toString()??null,afterPersonalMarginPct:ytdAfter===null||!ytdIncome?null:money(Number(ytdAfter)/ytdIncome),personalState:known?(ytd.some(m=>m.imputaciones.state==='ESTIMADO')?'ESTIMADO':'CALCULADO'):'PENDIENTE'});
+  }
+  const consolidated=mode==='contratado'?undefined:buildConsolidatedPersonal(report,{...extra,consolidadoContractsByMonth:Object.fromEntries(monthResults.map(m=>[m.month,m.contracts])),draxtonBillingByMonth:Object.fromEntries(monthResults.map(m=>[m.month,m.draxtonBilling]))});
+  if(consolidated){
+    Object.assign(report.summary,{consolidated:consolidated.month,ioTelecom:consolidated.ioTelecom,draxtonGroup:consolidated.draxtonGroup,consolidatedAnnual:consolidated.annual,consolidatedYtd:consolidated.ytd});
+    (report as any).consolidated=consolidated;
+    if(selectedPersonalProjection)(report as any).imputaciones=imputacionesSimulationForReport(selectedPersonalProjection,report);
+  }
+  // Project documents are not quotas and never feed recurring products, personal weights or margins.
+  (report as any).draxtonProjects = draxtonProjectsForMonth(input.references || [], month);
+  const reviewedBilling = supplementFromReferences(input.references || []);
+  if (reviewedBilling) {
+    const declaredHeaders = reviewedBilling.invoices.some((invoice: any) => invoice.headerAllocation);
+    (report as any).draxtonBillingSource = { month: '2026-11', documents: 12, source: declaredHeaders ? 'Libro ISP · cabeceras verificadas' : 'Libro ISP · complemento documental revisado', generalBookEnabled: false,
+      detailStatus: declaredHeaders ? 'PENDING' : 'VERIFIED', periodBasis: declaredHeaders ? 'MONTHLY_QUOTAS_DECLARED_BY_VICTOR' : 'ISP_LINES_VERIFIED',
+      notice: declaredHeaders ? 'Cuotas mensuales de noviembre declaradas por Víctor 02/12; cabeceras ISP verificadas. Detalle de líneas y periodo de servicio ISP pendientes.' : 'Líneas y periodo de servicio verificados en el complemento documental revisado.' };
+  }
   return applyReportMode(JSON.parse(JSON.stringify(report)),mode);
 }
 export function applyReportMode(report:any,mode='real'):any {
   if(mode!=='contratado')return {...report,mode:'real'};
+  const {consolidated:ignoredConsolidated,...signedReport}=report;report=signedReport;
+  if(report.summary){report.summary={...report.summary};for(const key of ['consolidated','ioTelecom','draxtonGroup','consolidatedAnnual','consolidatedYtd'])delete report.summary[key];}
   const map=(r:any)=>{const signed=r.contractedIncomePending?null:r.rawContractedIncome!==undefined?r.rawContractedIncome:r.contractedIncome,known=r.contractedCostPending===false&&r.contractedCost!=null,personalMissing=r.product==='Servicios IT'&&r.contractedPersonalCost==null,pending=!known||signed==null||personalMissing;return {...r,actualIncome:r.income,actualCost:r.cost,actualEstimatedCost:r.estimatedCost,actualPending:r.pending||r.pendingCost||r.estimatedCost!==0,rawIncome:signed==null?null:Number(signed),rawCost:known?Number(r.contractedCost):null,estimatedCost:0,rawEstimatedCost:0,income:signed==null?null:money(signed),incomePending:signed==null,cost:known?money(r.contractedCost):null,margin:pending?null:money(Number(signed)-Number(r.contractedCost)),marginPct:pending||!signed?null:money(100*(signed-r.contractedCost)/signed),pending,pendingCost:pending,contractedBasis:true,status:pending?'PENDIENTE':'CONTRATADO'};};
   const products=(report.products||[]).map(map),monthly=(report.monthly||[]).map((m:any)=>({...m,products:m.products.map(map)}));
   const contracts=(report.contracts||[]).map(map),contractMap=new Map<string,any>(contracts.map((r:any)=>[r.contractCode,r]));
@@ -368,9 +414,19 @@ async function operationalSources(month:string) {
   const series=await prisma.$queryRaw<any[]>(Prisma.sql`SELECT to_char(fecha,'YYYY-MM') AS month,serie_factura AS serie,sum(base)::text AS amount,count(*)::int AS rows FROM facturas WHERE fecha>=${startYear} AND (serie_factura LIKE 'AF/%' OR serie_factura LIKE 'F26%' OR serie_factura IN ('HTSP','ZOOM')) GROUP BY to_char(fecha,'YYYY-MM'),serie_factura ORDER BY month,serie LIMIT 1000`);
   return {invoices:JSON.parse(JSON.stringify(invoices)),ggcc:JSON.parse(JSON.stringify(ggcc)),series};
 }
+/** The native stage-only graph is shared by read-only preview and versioned rebuild. */
+export async function prepareRentabilidadSources(month:string,actorId:number) {
+  month=checkedMonth(month);
+  const { readImputacionesYear, assertImputacionesRuntime }=await import('./imputaciones-store');
+  assertImputacionesRuntime();
+  const imputacionesByMonth=await readImputacionesYear(month,actorId),operational=await operationalSources(month);
+  const { readDraxtonMonthlyCosts }=await import('./draxton-coste-mensual');
+  const draxtonCostsByMonth=await readDraxtonMonthlyCosts(month,actorId,operational.ggcc,imputacionesByMonth);
+  return {...operational,imputacionesByMonth,draxtonCostsByMonth};
+}
 export async function rebuildRentabilidadReport(month:string,actorId:number,kind='PROYECCION') {
   assertRentabilidadConfiguration();
-  month=checkedMonth(month);const input=await readInputs(),extra=await operationalSources(month),report=calculateReport(input,month,'real',extra);
+  month=checkedMonth(month);const input=await readInputs(),extra=await prepareRentabilidadSources(month,actorId),report=calculateReport(input,month,'real',extra);
   const { ensureExceptions }=await import('./store');await ensureExceptions(report.alerts,actorId);
   const snapshot=await saveSnapshot(month,report,actorId,kind);await appendRun({actorId,process:kind==='CIERRE'?'MONTHLY_CLOSE':'RECALCULATE',estado:report.summary.month.pending||report.summary.month.estimatedCost?'PROVISIONAL':'COMPLETADO',month,snapshotId:snapshot.id,version:snapshot.version,idempotent:snapshot.idempotente,sourceHash:report.controls.sourceHash});return {...report,snapshot};
 }
