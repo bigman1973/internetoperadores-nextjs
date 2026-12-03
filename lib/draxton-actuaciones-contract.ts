@@ -21,10 +21,21 @@ export interface ActuacionRow {
 export interface ActuacionDelivery {
   id: string; version: number; numero: string; fecha: string; estado: 'borrador'; lines: ActuacionRow[]; totalCents: number; requestId: string; actorId?: number; createdAt?: string
 }
+// DTO HTTP: la ausencia de campos privados no equivale a false/null ni autoriza
+// su edición. Los modelos internos anteriores conservan todos sus campos.
+export type ActuacionPrivateField = 'pagadoNomina' | 'mesNomina' | 'observaciones'
+export type ActuacionDraftInput = Omit<ActuacionDraft, ActuacionPrivateField> & Partial<Pick<ActuacionDraft, ActuacionPrivateField>>
+export type ActuacionRateDTO = Omit<ActuacionRate, 'notes'> & Partial<Pick<ActuacionRate, 'notes'>>
+export type ActuacionRowDTO = Omit<ActuacionRow, ActuacionPrivateField | 'rate'> & Partial<Pick<ActuacionRow, ActuacionPrivateField>> & { rate: ActuacionRateDTO }
+export type ActuacionDeliveryDTO = Omit<ActuacionDelivery, 'lines'> & { lines: ActuacionRowDTO[] }
+export interface ActuacionesMutationDTO {
+  success: boolean; row?: ActuacionRowDTO; rate?: ActuacionRateDTO; delivery?: ActuacionDeliveryDTO
+}
 export interface ActuacionesData {
-  rows: ActuacionRow[]; rates: ActuacionRate[]; deliveries: Omit<ActuacionDelivery, 'lines'>[];
+  rows: ActuacionRowDTO[]; rates: ActuacionRateDTO[]; deliveries: Omit<ActuacionDeliveryDTO, 'lines'>[];
   tecnicos: { id: string; nombre: string }[]; incidencias: { id: string; fecha: string; resumen: string }[];
   permissions: { read: boolean; write: boolean; confirm: boolean; export: boolean }; readOnly: boolean;
+  canManagePrivateData?: boolean;
   totals: { pendingCount: number; pendingKnownCents: number; pendingUnknownCount: number }; importStatus: string
 }
 export function minutesLabel(value: number | null): string {

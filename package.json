@@ -18,7 +18,7 @@
     "test:tanda3c": "tsx --test scripts/test-tanda3c-isp-production-import.ts",
     "test:area4:dashboard": "tsx --test scripts/test-area4-dashboard.ts scripts/test-area4-dashboard-margin.ts scripts/test-area4-dashboard-person-preview.ts",
     "test:area5": "tsx scripts/test-area5-gastos.ts",
-    "test:draxton:actuaciones": "tsx scripts/test-draxton-actuaciones-core.ts && tsx scripts/test-draxton-actuaciones-store.ts && tsx scripts/test-draxton-actuaciones-api.ts && tsx --test scripts/test-draxton-actuaciones-export.ts",
+    "test:draxton:actuaciones": "tsx scripts/test-draxton-actuaciones-core.ts && tsx scripts/test-draxton-actuaciones-store.ts && tsx scripts/test-draxton-actuaciones-api.ts && tsx --test scripts/test-draxton-actuaciones-export.ts && tsx scripts/test-draxton-actuaciones-privacy.ts",
     "test:areas": "node scripts/areas/run-batteries.mjs",
     "test:areas:infra": "node --test scripts/areas/infrastructure.test.mjs scripts/areas/run-batteries-local-only.test.mjs",
     "release:guard": "node scripts/areas/release-guard.mjs"

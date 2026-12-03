@@ -317,6 +317,31 @@ async function run() {
     }
     assert.equal(store.actuacionesAvailable(), true)
   })
+  await check('real Preview without global Production-only flag remains available, without weakening isolation', async () => {
+    const actualPreview = { ...SYNTHETIC_ENV }
+    delete (actualPreview as Record<string, string | undefined>).FINANCE_EXTERNAL_ACTIONS_DISABLED
+    assert.doesNotThrow(() => store.assertActuacionesEnvironment(actualPreview))
+    for (const changes of [
+      { VERCEL_ENV: 'production' }, { VERCEL_GIT_COMMIT_REF: 'main' },
+      { FINANCE_STAGING_SANDBOX: undefined }, { FINANCE_STAGING_SANDBOX: '0' },
+      { FINANCE_EXTERNAL_ACTIONS_DISABLED: '0' }, { FINANCE_EXTERNAL_ACTIONS_DISABLED: '' },
+      { FINANCE_EXTERNAL_ACTIONS_DISABLED: '1\n' },
+      { DATABASE_URL: 'postgresql://postgres:fake@127.0.0.1:1/railway' },
+    ]) assert.throws(() => store.assertActuacionesEnvironment({ ...actualPreview, ...changes }))
+    const previous = process.env.FINANCE_EXTERNAL_ACTIONS_DISABLED
+    delete process.env.FINANCE_EXTERNAL_ACTIONS_DISABLED
+    try {
+      assert.equal(store.actuacionesAvailable(), true)
+      const before = memory.events.length
+      const data = await store.readActuaciones(OWNER)
+      assert.equal(data.permissions.read, true)
+      assert.equal(memory.events.length, before)
+      assert.equal(memory.receipts.at(-1)!.readOnly, true)
+    } finally {
+      if (previous === undefined) delete process.env.FINANCE_EXTERNAL_ACTIONS_DISABLED
+      else process.env.FINANCE_EXTERNAL_ACTIONS_DISABLED = previous
+    }
+  })
   await check('both readonly switches reject before opening any transaction', async () => {
     for (const key of ['FINANCE_DEPLOYMENT_READ_ONLY', 'IO_PRODUCTION_READ_ONLY']) {
       await withEnv({ [key]: '1' }, async () => {
