@@ -28,3 +28,15 @@ export const INITIAL_COST_RULES=[
   rule('west-telco','West Telco','ZOOM'),
   rule('sheetgo','Sheetgo','SHEETGO','INGRESO','ANUAL'),
 ];
+
+/**
+ * Encargo Víctor 04/12, sólo STAGING: Acens se cobra/paga mensual.
+ * No modifica INITIAL_COST_RULES ni versiones ya guardadas. El consumidor debe
+ * pasar además {approvedPolicy: STAGING_SERVICES_DEVENGO_POLICY} al motor.
+ * Cobertura/licencia anual explícita se conserva como candidato independiente;
+ * ni esta regla ni la palabra Panda acreditan importe fiscal o periodo real.
+ */
+export const STAGING_SERVICE_COST_RULES = INITIAL_COST_RULES.map(r =>
+  r.productoId === 'ACENS' ? { ...r, period: 'MES', source: 'STAGING_VICTOR_20261204', billingMonths: 1 } : { ...r },
+);
+export { STAGING_SERVICES_DEVENGO_POLICY } from './devengo-servicios';

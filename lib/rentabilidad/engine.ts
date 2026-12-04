@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import { allocateServiceCents, devengarOperacionServicio, devengarOperacionesServicios, serviceMoneyToCents, servicePeriodCandidate } from './devengo-servicios';
+import type { AccruedServiceOperation, ApprovedServicePolicy, ServicePeriodEvidence, ServiceProduct } from './devengo-servicios';
 
 export function normalize(value: unknown): string {
   return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -199,18 +201,108 @@ export function parseLines(value: unknown): any[] {
   return [];
 }
 
-export function invoiceRule(invoice: any, rules: any[]): any | null {
-  const supplier=normalize(invoice.provider || invoice.proveedor); const cif=normalize(invoice.cif); const concept=normalize(`${invoice.number || invoice.numFactura || ''} ${invoice.concept || invoice.concepto || ''}`);
+export interface ServiceImputationOptions {
+  approvedPolicy?: ApprovedServicePolicy;
+  /** Periodos revisados por factura:<id>:linea:<index>; el OCR sólo genera candidato. */
+  approvedPeriods?: Readonly<Record<string, ServicePeriodEvidence>>;
+  /** Revisión documental explícita; CONTABILIZADA por sí sola no revisa el periodo OCR. */
+  validatedSourceKeys?: readonly string[];
+}
+const westTelcoAliases = new Set(['west telco', 'westelco', 'west telco europe', 'west telco europa s l']);
+function stagingSupplier(value: unknown): string {
+  const supplier = normalize(value);
+  return westTelcoAliases.has(supplier) ? 'west telco' : supplier;
+}
+export function invoiceRule(invoice: any, rules: any[], options: ServiceImputationOptions = {}): any | null {
+  const supplier=options.approvedPolicy ? stagingSupplier(invoice.provider || invoice.proveedor) : normalize(invoice.provider || invoice.proveedor); const cif=normalize(invoice.cif); const concept=normalize(`${invoice.number || invoice.numFactura || ''} ${invoice.concept || invoice.concepto || ''}`);
   return rules.filter(r=>r.active!==false&&(r.kind==='COSTE'||r.type==='cost'||r.type==='costRule')).filter(r=>{
-    const supplierPattern=normalize(r.provider || r.proveedor || r.proveedorNombre || r.supplier || ''); const cifPattern=normalize(r.cif || r.proveedorCif || ''); const pattern=normalize(r.pattern || r.conceptPattern || '');const numberPattern=normalize(r.invoicePattern || '');
-    return ((cifPattern&&cif===cifPattern)||(!cifPattern&&supplierPattern&&supplier.includes(supplierPattern)))&&(!pattern||concept.includes(pattern))&&(!numberPattern||normalize(invoice.number||invoice.numFactura).startsWith(numberPattern));
+    const supplierPattern=options.approvedPolicy ? stagingSupplier(r.provider || r.proveedor || r.proveedorNombre || r.supplier || '') : normalize(r.provider || r.proveedor || r.proveedorNombre || r.supplier || ''); const cifPattern=normalize(r.cif || r.proveedorCif || ''); const pattern=normalize(r.pattern || r.conceptPattern || '');const numberPattern=normalize(r.invoicePattern || '');
+    const supplierMatches=options.approvedPolicy&&supplierPattern==='west telco'?supplier===supplierPattern:supplier.includes(supplierPattern);
+    return ((cifPattern&&cif===cifPattern)||(!cifPattern&&supplierPattern&&supplierMatches))&&(!pattern||concept.includes(pattern))&&(!numberPattern||normalize(invoice.number||invoice.numFactura).startsWith(numberPattern));
   }).sort((a,b)=>Number(b.priority||0)-Number(a.priority||0))[0]||null;
 }
 const noDetailFallbackOf=(direct:boolean,lines:any[],ruleProduct:string)=>direct&&!lines.length&&ruleProduct!=='Draxton telecomunicaciones';
-export function imputeInvoices(invoices: any[], rules: any[]): { costs: any[]; alerts: any[]; commissions: any[] } {
+/** Ruta aislada: una factura se usa como detalle O cabecera, jamás ambas ni OCR+nativo. */
+function imputeServiceInvoice(invoice: any, rule: any, product: ServiceProduct, options: ServiceImputationOptions): { costs: any[]; alerts: any[]; operations: AccruedServiceOperation[] } {
+  const costs: any[] = [], alerts: any[] = [], operations: AccruedServiceOperation[] = [];
+  const provider = String(invoice.provider || invoice.proveedor || ''), number = String(invoice.number || invoice.numFactura || invoice.num_factura || '');
+  const originalDate = String(invoice.date || invoice.fecha || invoice.fecha_factura || '');
+  const date = originalDate.slice(0, 10);
+  let ocr: any = {};
+  try { ocr = typeof invoice.datosOcrRaw === 'string' ? JSON.parse(invoice.datosOcrRaw) : invoice.datosOcrRaw || invoice.ocr_period_fields || {}; } catch {}
+  const native = parseLines(invoice.lineasDetalle || invoice.lineas_detalle || invoice.lines || invoice.lineas);
+  const lines = native.length ? native : parseLines(ocr.lineas);
+  const pieces = lines.length ? lines : [{ descripcion: invoice.concepto || invoice.concept || '', importeNeto: invoice.base }];
+  let amounts: string[], base: string;
+  try {
+    base = serviceMoneyToCents(String(invoice.base));
+    amounts = pieces.map(l => serviceMoneyToCents(String(l.importeNeto ?? l.netAmount ?? l.importe ?? l.amount)));
+    const sum = amounts.reduce((s, a) => s + BigInt(a), BigInt(0));
+    if (sum !== BigInt(base)) {
+      const discount = serviceMoneyToCents(String(invoice.globalDiscountAmount ?? ocr.descuentoGlobalImporte));
+      const absolute = (n: bigint) => n < BigInt(0) ? -n : n;
+      if (!sum || sum * BigInt(base) <= BigInt(0) || absolute(BigInt(base)) > absolute(sum) || absolute(sum - BigInt(base)) !== absolute(BigInt(discount)) || amounts.some(a => BigInt(a) * sum <= BigInt(0))) throw new Error('DETALLE_NO_CUADRA');
+      const weights = amounts.map(a => Number(absolute(BigInt(a))));
+      amounts = allocateServiceCents(base, weights);
+    }
+  } catch {
+    alerts.push({ key: `cuadre:${invoice.id}`, type: 'DETALLE_NO_CUADRA', sourceId: invoice.id, product, provider, title: `Factura ${number}: no se acredita el total neto de las líneas` });
+    return { costs, alerts, operations };
+  }
+  pieces.forEach((line, index) => {
+    const source = `factura:${invoice.id}:linea:${index}`, description = String(line.descripcion || line.description || '');
+    const candidate = servicePeriodCandidate(description || invoice.servicePeriod || invoice.periodoServicio || invoice.concepto || invoice.concept || '', `${source}:${native.length ? 'lineas' : lines.length ? 'ocr' : 'cabecera'}`);
+    const explicitPeriod = options.approvedPeriods?.[source] || line.servicePeriodEvidence || (pieces.length === 1 ? invoice.servicePeriodEvidence : null);
+    const period = explicitPeriod || candidate.period;
+    const invalidIdentity = invoice.conflicto_identidad === true || invoice.duplicado_externo === true || !!invoice.copia_de_id || /rechazada|invalida/.test(normalize(`${invoice.estado || ''} ${invoice.calidad || ''}`));
+    const conflicts = invalidIdentity ? ['IDENTIDAD_DOCUMENTAL_CONFLICTIVA'] : candidate.conflict && !explicitPeriod ? ['PERIODO_DOCUMENTAL_CONFLICTIVO'] : [];
+    const nativePending = /pendiente|pending/.test(normalize(`${invoice.estado || ''} ${invoice.documentState || ''}`));
+    const validated = options.validatedSourceKeys?.includes(source) === true && !nativePending;
+    const credit = BigInt(amounts[index]) < BigInt(0) || /abono|credit/.test(normalize(invoice.naturaleza_documento || invoice.documentKind));
+    const operation = devengarOperacionServicio({
+      operationKey: source, product, provider, serviceIdentity: line.serviceId || line.lineId || null, income: null,
+      cost: {
+        sourceKey: source, amountCents: amounts[index], amountBasis: 'TOTAL',
+        documentKind: credit ? 'CREDIT' : /referencia/.test(normalize(invoice.status)) ? 'REFERENCE' : /estimado/.test(normalize(invoice.status)) ? 'ESTIMATE' : 'INVOICE',
+        documentState: conflicts.length ? 'CONFLICT' : validated ? 'VALIDATED' : 'PENDING',
+        period, financialDates: { invoice: originalDate || null, transfer: invoice.transferDate ?? invoice.fecha_transferencia ?? null, collection: invoice.collectionDate ?? invoice.fecha_cobro ?? null, payment: invoice.paymentDate ?? invoice.fecha_pago ?? null },
+        billingMonths: product === 'Acens' ? 1 : null,
+        creditOf: line.creditOf || invoice.creditOf || null, conflicts,
+      },
+    }, options.approvedPolicy!);
+    operations.push(operation);
+    if (!operation.cost?.monthly) {
+      alerts.push({ key: `servicio:${source}`, type: operation.cost?.state === 'CONFLICTO' ? 'SERVICIO_CONFLICTIVO' : 'SERVICIO_DEVENGO_PENDIENTE', sourceId: invoice.id, source, product, provider, amountCents: amounts[index], serviceStart: period?.start || null, serviceEnd: period?.end || null, reasons: operation.cost?.reasons || [], title: `Factura ${number}: devengo pendiente de total, periodo o revisión documental` });
+      return;
+    }
+    // Agregación del único ledger de la pata; no volver a dividir cuotas devengadas.
+    const monthly = new Map<string, bigint>();
+    for (const portion of operation.cost.monthly) monthly.set(portion.month, (monthly.get(portion.month) || BigInt(0)) + BigInt(portion.amountCents));
+    if ([...monthly.values()].some(value => !Number.isSafeInteger(Number(value)))) {
+      alerts.push({ key: `precision:${source}`, type: 'SERVICIO_PRECISION_NO_COMPATIBLE', sourceId: invoice.id, source, product, provider, amountCents: amounts[index], title: `Factura ${number}: conservar ledger entero; no cabe en el adaptador numérico histórico` });
+      return;
+    }
+    for (const [month, amountCents] of monthly) costs.push({ month, amount: Number(amountCents) / 100, amountCents: amountCents.toString(), provider, product, status: operation.cost.state, periodBasis: `SERVICE_${period?.cycleMonths === 12 ? options.approvedPolicy!.annualAllocation : options.approvedPolicy!.monthlyAllocation}`, allocation: 'UNALLOCATED', description, source, sourceId: invoice.id, ruleId: rule.ruleKey || rule.id || rule.key, sourceDate: date, serviceStart: operation.cost.period!.start, serviceEndExclusive: operation.cost.period!.endExclusive, payer: invoice.payer || 'IO' });
+  });
+  return { costs, alerts, operations };
+}
+export function imputeInvoices(invoices: any[], rules: any[], options: ServiceImputationOptions = {}): { costs: any[]; alerts: any[]; commissions: any[]; serviceOperations?: AccruedServiceOperation[] } {
   const costs:any[]=[]; const alerts:any[]=[]; const commissions:any[]=[];
+  const serviceOperations: AccruedServiceOperation[] = [];
+  if (options.approvedPolicy) devengarOperacionServicio({ operationKey: 'policy-validation', product: 'Zoom', income: null, cost: null }, options.approvedPolicy);
   for(const invoice of invoices){
     const number=String(invoice.number || invoice.numFactura || invoice.num_factura || ''); const provider=String(invoice.provider || invoice.proveedor || ''); const date=String(invoice.date || invoice.fecha || '').slice(0,10);
+    if (options.approvedPolicy) {
+      const serviceRule = invoiceRule({ ...invoice, number, provider, concept: invoice.concepto }, rules, options);
+      const product = serviceRule ? canonicalProduct(serviceRule.product || serviceRule.productoId || provider) : westTelcoAliases.has(normalize(provider)) ? 'Zoom' : canonicalProduct(provider);
+      if (['Zoom', 'Acens', 'Cloud 101', 'Google Workspace'].includes(product)) {
+        if (!serviceRule) { alerts.push({ key: `factura:${invoice.id}`, type: 'FACTURA_SIN_REGLA', sourceId: invoice.id, title: `Factura ${number} de ${provider}: pendiente de regla`, provider, suggestedProduct: product }); continue; }
+        if (serviceRule.method === 'EXCLUIR' || serviceRule.allocation === 'EXCLUDE') continue;
+        const result = imputeServiceInvoice(invoice, serviceRule, product as ServiceProduct, options);
+        costs.push(...result.costs); alerts.push(...result.alerts); serviceOperations.push(...result.operations);
+        continue;
+      }
+    }
     const base=Number(invoice.base); if(!Number.isFinite(base)||!date)continue;
     if((/^AF/i.test(number)&&canonicalProduct(provider)==='Aire Networks')||(/^F26/i.test(number)&&canonicalProduct(provider)==='Cablemóvil/Xfera')){
       commissions.push({month:date.slice(0,7),product:/^AF/i.test(number)?'Comisiones Aire':'Comisiones Xfera',amount:money(base),provider,source:`factura:${invoice.id}`,status:'REAL'});continue;
@@ -264,5 +356,6 @@ export function imputeInvoices(invoices: any[], rules: any[]): { costs: any[]; a
       for(const portion of splitPeriod(amount,months))costs.push({month:portion.month,amount:portion.amount,provider,product,status:coverage.status,periodBasis:coverage.periodBasis,allocation:revenueFallback?'REVENUE':allocation,oneOff:oneOff||undefined,nonRecurrent:oneOff||undefined,directClient:commonCost?null:client||null,directContract:commonCost?null:directContract,directSite:commonCost?null:directSite,clientIdentity:commonCost?null:clientIdentity,lineId,commonCost,description:text,source:`factura:${invoice.id}:linea:${i}`,sourceId:invoice.id,ruleId:rule.ruleKey||rule.id,sourceDate:date,payer:'IO'});
     });
   }
-  return {costs,alerts,commissions};
+  if (options.approvedPolicy) devengarOperacionesServicios(serviceOperations.map(operation => operation.original), options.approvedPolicy);
+  return {costs,alerts,commissions,...(options.approvedPolicy ? {serviceOperations} : {})};
 }

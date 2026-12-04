@@ -11,7 +11,9 @@ import PersonalLibro from './PersonalLibro';
 import ReglasImputacion from './ReglasImputacion';
 import DraxtonGrupo from './DraxtonGrupo';
 import EscenarioPlantilla from './EscenarioPlantilla';
+import BloquesNegocio, { ServiceDevengoPanel, businessMetricStatus, businessMetricText, exportBusinessBlocks, selectedBusinessPeriod, type BusinessBlocksReport } from './BloquesNegocio';
 import { committeeState, committeeStateLabel, committeeBasisLabel, committeeGap, technicalBasis, technicalGaps, DRAXTON_SCOPE_TEXT, draxtonBillingNotice, type CommitteeMetric } from './committee-presentation';
+import type { PublicServiceDevengo } from '@/lib/rentabilidad/report';
 
 const VIEWS = ['resumen', 'productos', 'clientes', 'meses', 'alertas', 'excel'] as const;
 const LABELS: Record<(typeof VIEWS)[number], string> = { resumen: 'Resumen', productos: 'Por producto', clientes: 'Por cliente', meses: 'Mes a mes', alertas: 'Alertas', excel: 'Comparar con Excel' };
@@ -58,6 +60,10 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
   const operation = useRef(false);
   const mode: Mode = report.mode === 'contratado' ? 'contratado' : 'real';
   const period = report.period; const months = useMemo(() => monthsOf(period), [period]); const mi = Number(period.slice(5, 7)) - 1;
+  const businessBlocks: BusinessBlocksReport | null = report.businessBlocks && typeof report.businessBlocks === 'object' && !Array.isArray(report.businessBlocks) ? report.businessBlocks : null;
+  const blocksSelected = businessBlocks ? selectedBusinessPeriod(businessBlocks, period) : null;
+  const blocksTotal = blocksSelected?.total ?? null;
+  const serviceDevengo: PublicServiceDevengo | null = report.serviceDevengo && typeof report.serviceDevengo === 'object' && !Array.isArray(report.serviceDevengo) ? report.serviceDevengo : null;
   useEffect(() => { if (!message) return; const t = setTimeout(() => setMessage(''), 7000); return () => clearTimeout(t); }, [message]);
   /* Enlaces #resumen, #alertas… como en la maqueta */
   useEffect(() => { const read = () => { const h = window.location.hash.slice(1); if ([...VIEWS,'imputaciones','draxton'].includes(h as any)) setView(h as View); }; read(); window.addEventListener('hashchange', read); return () => window.removeEventListener('hashchange', read); }, []);
@@ -100,7 +106,11 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
   }
   async function exportXlsx() {
     if (!begin('Preparando el Excel…')) return;
-    try { const { exportTable } = await import('./export-table'); await exportTable(`Rentabilidad por producto ${period}`, [{ key: 'product', label: 'Producto' }, ...financialColumns(mode)], array(report.products), period); setMessage('Excel descargado.'); }
+    try {
+      if (businessBlocks && view === 'resumen') await exportBusinessBlocks(businessBlocks, period);
+      else { const { exportTable } = await import('./export-table'); await exportTable(`Rentabilidad por producto ${period}`, [{ key: 'product', label: 'Producto' }, ...financialColumns(mode)], array(report.products), period); }
+      setMessage('Excel descargado.');
+    }
     catch { setError('No se pudo generar el Excel. Vuelve a intentarlo.'); } finally { end(); }
   }
   function action(v: string) {
@@ -125,11 +135,11 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
   const committeePrev: CommitteeMetric | null = committee ? report.consolidated?.byMonth?.[shiftMonth(period, -1)] ?? null : null;
   const cm = known(committee?.marginPct), pm = known(committeePrev?.marginPct);
   const billingPending = committee?.billingPending === true;
-  const headerPill = committee ? { c: state === 'REAL' && !billingPending ? 'pill ok status' : 'pill mod status', t: committeeStateLabel(committee) } : pill;
+  const headerPill = businessBlocks ? { c: businessMetricStatus(blocksTotal) === 'Real · fuentes del informe' ? 'pill ok status' : 'pill mod status', t: businessMetricStatus(blocksTotal) } : committee ? { c: state === 'REAL' && !billingPending ? 'pill ok status' : 'pill mod status', t: committeeStateLabel(committee) } : pill;
   const incomplete = committee !== null && known(committee.cost) === null;
 
   return <IoShell>
-    <TopBar eyebrow={committee ? billingPending ? 'Rentabilidad · consolidado · mes abierto' : 'Rentabilidad · consolidado antes de personal' : 'Rentabilidad · margen de contribución'}
+    <TopBar eyebrow={businessBlocks ? 'Rentabilidad · cinco bloques de negocio' : committee ? billingPending ? 'Rentabilidad · consolidado · mes abierto' : 'Rentabilidad · consolidado antes de personal' : 'Rentabilidad · margen de contribución'}
       controls={<>
         <div className="mnav" aria-label="Mes"><button type="button" aria-label="Mes anterior" disabled={!!busy || period <= '2026-01'} onClick={() => void load(shiftMonth(period, -1), mode)}>◂</button><strong>{mlong(period)}</strong><button type="button" aria-label="Mes siguiente" disabled={!!busy || period >= '2026-12'} onClick={() => void load(shiftMonth(period, 1), mode)}>▸</button></div>
         <div className="seg" role="group" aria-label="Vista">
@@ -139,9 +149,16 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
         <select className="f" aria-label="Acciones" value={acc} disabled={!!busy} onChange={e => action(e.target.value)}>
           <option value="">Acciones</option><option value="imputaciones">Reglas de imputación</option><option value="recalc">Recalcular el mes</option><option value="cierre">Guardar cierre del mes</option><option value="excel">Exportar a Excel</option><option value="sync">Comprobar sincronizaciones</option><option value="reglas">Reglas y costes de proveedor</option><option value="estado">Estado de las sincronizaciones</option></select>
       </>}
-      tabs={<nav className="tabs" aria-label="Vistas">{VIEWS.map(v => <a key={v} href={`#${v}`} data-v={v} aria-current={view === v ? 'page' : undefined} onClick={e => { e.preventDefault(); go(v); }}>{LABELS[v]}{v === 'alertas' && <> <span className="tag">{groups.length}</span></>}</a>)}<a href="#imputaciones" aria-current={view === 'imputaciones'?'page':undefined} onClick={e=>{e.preventDefault();go('imputaciones');}}>Reglas de imputación</a><a href="#draxton" aria-current={view === 'draxton'?'page':undefined} onClick={e=>{e.preventDefault();go('draxton');}}>Draxton (grupo)</a></nav>}>
+      tabs={<nav className="tabs" aria-label="Vistas">{VIEWS.map(v => <a key={v} href={`#${v}`} data-v={v} aria-current={view === v ? 'page' : undefined} onClick={e => { e.preventDefault(); go(v); }}>{businessBlocks && v === 'productos' ? 'Por producto · contraste anterior' : LABELS[v]}{v === 'alertas' && <> <span className="tag">{groups.length}</span></>}</a>)}<a href="#imputaciones" aria-current={view === 'imputaciones'?'page':undefined} onClick={e=>{e.preventDefault();go('imputaciones');}}>Reglas de imputación</a><a href="#draxton" aria-current={view === 'draxton'?'page':undefined} onClick={e=>{e.preventDefault();go('draxton');}}>Draxton (grupo)</a></nav>}>
       <div className="kpis">
-        {(committee ? [
+        {(businessBlocks ? [
+          ['Ingreso · cinco bloques', businessMetricText(blocksTotal, 'income'), 'total del mes seleccionado · incluye residual'],
+          ['Coste · cinco bloques', businessMetricText(blocksTotal, 'cost'), `conocido ${businessMetricText(blocksTotal, 'knownCost')} · estimado ${businessMetricText(blocksTotal, 'estimatedCost')} (incompleto)`],
+          ['Margen antes de personal', businessMetricText(blocksTotal, 'margin'), businessMetricStatus(blocksTotal)],
+          ['Margen % · cinco bloques', businessMetricText(blocksTotal, 'marginPct'), 'mismo total del informe · no desglose anterior'],
+          ['Después de personal', businessMetricText(blocksTotal, 'afterPersonal'), `personal agregado ${businessMetricText(blocksTotal, 'personal')}`],
+          ['Margen acumulado · cinco bloques', businessMetricText(businessBlocks.ytd?.total, 'margin'), `enero–${MESES_LARGO[mi]} · ${businessMetricStatus(businessBlocks.ytd?.total)}`],
+        ] : committee ? [
           ['Ingreso consolidado', committeeMoney(committee.income), billingPending ? 'Carga parcial · falta facturación de Draxton' : 'fuente actual 299/devengo · no libro completo'],
           [incomplete || billingPending ? 'Coste conocido consolidado' : 'Coste consolidado', <>{billingPending ? committeeMoney(committee.knownCost ?? committee.cost) : committeeValue(committee, 'cost', 'knownCost')}{state === 'ESTIMADO' && <Dot />}</>, billingPending ? 'Carga parcial · costes conocidos, no cierre' : 'Draxton (grupo) incluido · bolsa aparte'],
           ['Margen antes de personal', committeeValue(committee, 'margin', 'provisionalMargin'), billingPending ? 'Sin margen hasta completar la facturación' : incomplete ? 'Sobre costes conocidos · incompleto, no REAL' : committeePrev && !committeePrev.billingPending ? `mes anterior ${committeeMoney(committeePrev.margin)} · ${committeeStateLabel(committeePrev)}` : 'mes anterior pendiente'],
@@ -163,11 +180,13 @@ export default function RentabilidadClient({ initialReport }: { initialReport: R
       {error && <Note tone="bad"><b>No se ha podido completar.</b> {error}</Note>}
       {view === 'imputaciones' && <ReglasImputacion key={period} month={period} />}
       {view === 'draxton' && <DraxtonGrupo key={period} month={period} consolidated={committee} groupMetric={committee ? report.summary?.draxtonGroup ?? null : null} projects={mode === 'real' ? report.draxtonProjects ?? null : null} billingSource={mode === 'real' ? report.draxtonBillingSource ?? null : null} />}
-      {view === 'resumen' && committee && <CommitteeResumen report={report} metric={committee} />}
-      {view === 'resumen' && !committee && <PersonalLibro month={period} />}
-      {view === 'resumen' && committee && mode === 'real' && <EscenarioPlantilla key={`${period}-consolidated`} month={period} income={known(committee.income)} contribution={billingPending ? null : known(committee.margin)} personalCents={reportEurosToCents(committee.personalPool)} afterPersonalCents={billingPending ? null : reportEurosToCents(committee.afterPersonal)} personalState={state} basis="CONSOLIDATED" />}
-      {view === 'resumen' && !committee && mode === 'real' && <EscenarioPlantilla key={period} month={period} income={cur.income} contribution={cur.margin} personalCents={report.summary?.month?.allocatedPersonalCents ?? null} afterPersonalCents={report.summary?.month?.afterPersonalCents ?? null} personalState={report.summary?.month?.personalState} />}
-      {view === 'resumen' && <Resumen report={report} mode={mode} groups={groups} months={months} mi={mi} showAlerts={showAlerts} showClients={showClients} goProduct={p => { setOpenProd(p); go('productos'); }} />}
+      {view === 'resumen' && businessBlocks && <BloquesNegocio key={period} report={businessBlocks} period={period} />}
+      {view === 'resumen' && mode === 'real' && businessBlocks && serviceDevengo && <ServiceDevengoPanel key={`${period}-services`} report={serviceDevengo} period={period} />}
+      {view === 'resumen' && !businessBlocks && committee && <CommitteeResumen report={report} metric={committee} />}
+      {view === 'resumen' && !businessBlocks && !committee && <PersonalLibro month={period} />}
+      {view === 'resumen' && !businessBlocks && committee && mode === 'real' && <EscenarioPlantilla key={`${period}-consolidated`} month={period} income={known(committee.income)} contribution={billingPending ? null : known(committee.margin)} personalCents={reportEurosToCents(committee.personalPool)} afterPersonalCents={billingPending ? null : reportEurosToCents(committee.afterPersonal)} personalState={state} basis="CONSOLIDATED" />}
+      {view === 'resumen' && !businessBlocks && !committee && mode === 'real' && <EscenarioPlantilla key={period} month={period} income={cur.income} contribution={cur.margin} personalCents={report.summary?.month?.allocatedPersonalCents ?? null} afterPersonalCents={report.summary?.month?.afterPersonalCents ?? null} personalState={report.summary?.month?.personalState} />}
+      {view === 'resumen' && (businessBlocks ? <details className="how"><summary>Resumen anterior por producto / proveedor · sólo contraste</summary><Resumen report={report} mode={mode} groups={groups} months={months} mi={mi} showAlerts={showAlerts} showClients={showClients} goProduct={p => { setOpenProd(p); go('productos'); }} /></details> : <Resumen report={report} mode={mode} groups={groups} months={months} mi={mi} showAlerts={showAlerts} showClients={showClients} goProduct={p => { setOpenProd(p); go('productos'); }} />)}
       {view === 'productos' && <Productos report={report} mode={mode} months={months} mi={mi} openProd={openProd} setOpenProd={setOpenProd} showClients={showClients} abrir={setDesg} />}
       {view === 'clientes' && <Clientes key={preset.n} report={report} mode={mode} preset={preset} abrir={setDesg} />}
       {desg && <Desglose month={period} sel={desg} snapshotId={report.snapshot?.id} onClose={() => setDesg(null)} />}

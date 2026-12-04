@@ -32,7 +32,7 @@ function loadUi(react: typeof React | object = React, fetch?: Function) {
         if (name === './Legacy') return { Comparison: () => null, SystemState: () => null };
         const candidate = name.startsWith('@/') ? path.resolve(root, name.slice(2)) : name.startsWith('.') ? path.resolve(path.dirname(absolute), name) : null;
         if (candidate) {
-          const extension = ['kit', 'charts', 'EscenarioPlantilla', 'ReglasImputacion'].includes(path.basename(candidate)) ? '.tsx' : '.ts';
+          const extension = ['kit', 'charts', 'EscenarioPlantilla', 'ReglasImputacion', 'BloquesNegocio'].includes(path.basename(candidate)) ? '.tsx' : '.ts';
           return load(candidate + extension);
         }
         throw new Error(`Import de runtime inesperado: ${name}`);
