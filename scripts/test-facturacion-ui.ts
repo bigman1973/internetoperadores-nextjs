@@ -90,6 +90,20 @@ test('textos en llano: sin códigos internos', () => {
   assert.match(syncText(null, null, null), /sin sincronización registrada/)
   assert.match(syncText('2026-11-20T10:00:00Z', 'COMPLETED', '2026-10-01'), /bancos hasta 01\/10/)
 })
+test('un intento fallido o incompleto nunca se presenta como ISP sincronizado', () => {
+  const at = '2026-12-04T01:25:06Z'
+  for (const status of ['FAILED', 'COMPLETED_WITH_ERRORS', 'CANCELLED', 'RUNNING', 'PROCESSING', 'QUEUED', 'PENDING', 'DESCONOCIDO', null]) {
+    const text = syncText(at, status, '2026-11-20')
+    assert.match(text, /ISP último intento/)
+    assert.match(text, /última sincronización correcta no acreditada por este intento/)
+    assert.doesNotMatch(text, /ISP sincronizado/)
+    assert.match(text, /bancos hasta 20\/11/)
+  }
+  assert.match(syncText(at, 'FAILED', null), /último intento fallido/)
+  assert.match(syncText(at, 'COMPLETED_WITH_ERRORS', null), /terminado con incidencias/)
+  assert.match(syncText(at, 'COMPLETED', null), /ISP sincronizado/)
+  assert.match(syncText('fecha inválida', 'COMPLETED', null), /sin sincronización registrada/)
+})
 test('la pantalla no muestra textos técnicos ni etiquetas de maqueta', () => {
   const src = ['FacturacionClient.tsx', 'model.ts', 'charts.tsx'].map(f => readFileSync(new URL(`../app/admin/facturacion/${f}`, import.meta.url), 'utf8')).join('\n')
   const visible = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '')
