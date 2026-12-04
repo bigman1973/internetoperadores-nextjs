@@ -137,7 +137,7 @@ export function parseLineas(raw: unknown): Linea[] {
   })
 }
 
-/** Texto de «ISP sincronizado …» a partir de la última sincronización registrada. */
+/** Un intento terminado, incluso con finishedAt, no acredita una sincronización correcta. */
 export function syncText(finishedAt: string | null | undefined, status: string | null | undefined, corte: string | null): string {
   const banks = corte ? `bancos hasta ${fmtDay(corte)}` : 'bancos sin corte verificable'
   if (!finishedAt) return `ISP sin sincronización registrada · ${banks}`
@@ -146,6 +146,12 @@ export function syncText(finishedAt: string | null | undefined, status: string |
   const sameDay = d.toDateString() === new Date().toDateString()
   const f = new Intl.DateTimeFormat('es-ES', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Madrid' }).format(d)
   const hora = new Intl.DateTimeFormat('es-ES', { hour: '2-digit', minute: '2-digit', timeZone: 'Europe/Madrid' }).format(d)
-  const inc = status === 'FAILED' ? ' (con error)' : status === 'COMPLETED_WITH_ERRORS' ? ' (con incidencias)' : ''
-  return `ISP sincronizado ${sameDay ? `hoy ${hora}` : f}${inc} · ${banks}`
+  const when = sameDay ? `hoy ${hora}` : f
+  if (status === 'COMPLETED') return `ISP sincronizado ${when} · ${banks}`
+  const result = status === 'FAILED' ? 'fallido'
+    : status === 'COMPLETED_WITH_ERRORS' ? 'terminado con incidencias'
+    : status === 'CANCELLED' ? 'cancelado'
+    : status === 'RUNNING' || status === 'PROCESSING' ? 'en curso'
+    : status === 'QUEUED' || status === 'PENDING' ? 'en espera' : 'sin resultado acreditado'
+  return `ISP último intento ${result}: ${when} · última sincronización correcta no acreditada por este intento · ${banks}`
 }
