@@ -161,11 +161,11 @@ export class PrismaFinanceSyncRepository implements FinanceSyncRepository<Prisma
   }
   /** Derived counters are current item facts; REVISAR deliberately contributes an error. */
   private async counters(tx: Prisma.TransactionClient, jobId: string): Promise<void> {
+    // Keep the latest durable per-item code; successful items never carry one.
     await tx.$executeRaw`
       UPDATE finance_sync_jobs_p2 j SET
         processed=c.processed, nuevas=c.nuevas, actualizadas=c.actualizadas, errores=c.errores,
         unchanged=c.unchanged, cancelled=c.cancelled,
-        -- Keep the latest durable per-item code; successful items never carry one.
         last_error=(SELECT i.last_error FROM finance_sync_items_p2 i
           WHERE i.job_id=${jobId}::uuid AND i.last_error IS NOT NULL
           ORDER BY i.updated_at DESC,i.sequence DESC LIMIT 1),
