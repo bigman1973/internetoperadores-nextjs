@@ -114,7 +114,7 @@ export async function GET(req: NextRequest) {
     // También incluir contratos inactivos que tengan el ID solicitado
     if (contratoId && contratos.length === 0) {
       const contratoInactivo = await prisma.contratoDraxton.findUnique({
-        where: { id: contratoId },
+        where: { id: contratoId, modalidadContrato: 'horas', horasContratadas: { not: null } },
         select: {
           id: true,
           titulo: true,
