@@ -3,7 +3,7 @@ import test from 'node:test';
 import { buildBusinessBlocks, validateBusinessLinks, BUSINESS_BLOCKS_ENGINE, isWholesalePurchaseSupplier, type BusinessBlocksInput, type NativeSale, type NativePurchase } from '../lib/rentabilidad/bloques';
 
 const product = (product: string, income: number, patch: any = {}) => ({ product, income, cost: 0, estimatedCost: 0, incomeOneOff: 0, status: 'REAL', pending: false, ...patch });
-const sale = (id: number, patch: Partial<NativeSale> = {}): NativeSale => ({ id: `factura:${id}`, nativeId: id, issuedId: `e${id}`, number: `INST26/${id}`, series: 'INST', date: '2026-11-05', clientName: 'Cliente sintético', base: '100.00', ...patch });
+const sale = (id: number, patch: Partial<NativeSale> = {}): NativeSale => ({ id: `factura:${id}`, nativeId: id, issuedId: `e${id}`, number: `INST26/${id}`, series: 'INST', date: '2026-11-05', clientName: 'Cliente sintético', idCliente: null, total: '121.00', base: '100.00', ...patch });
 const purchase = (patch: Partial<NativePurchase> = {}): NativePurchase => ({ id: 'p1', provider: 'V-Valley Advanced Solutions España, S.A.U.', number: 'PURCHASE-SYNTH', base: '90.00', state: 'VALIDADA', quality: 'VALIDA', nature: 'FACTURA_RECIBIDA', ...patch });
 function fixture(patch: Partial<BusinessBlocksInput> = {}): BusinessBlocksInput {
   const monthly = ['2026-10', '2026-11', '2026-12'].map(month => ({ month, products: [product('Aire Networks', 100), product('Draxton telecomunicaciones', 50), product('Servicios IT', 60)], imputaciones: { totals: { poolCents: '1001' }, blockPools: { ioTelecomCents: '801', draxtonGroupCents: '200' } } }));
@@ -25,11 +25,12 @@ test('cinco bloques, residual visible, base conservada y ninguna segunda suma de
   assert.ok(r.selected.blocks.every(b => b.weightPct === null)); assert.equal(JSON.stringify(input), before);
 });
 
-test('MAYORISTA exige compra validada nativa en cualquier serie, no cliente/serie/importe', () => {
-  const input = fixture({ sales: [sale(1, { clientName: 'ARROW ECS S.A.U.' }), sale(2, { series: 'CLL', number: 'CLL26/2' })], purchases: [purchase()], links: [{ id: 'l1', purchaseId: 'p1', issuedId: 'e2', percentage: '100' }] });
+test('MAYORISTA usa selector exacto cliente cualquier serie; una compra no acredita coste completo', () => {
+  const input = fixture({ sales: [sale(1, { clientName: 'ARROW ECS S.A.U.' }), sale(2, { idCliente: 1851, series: 'CLL', number: 'CLL26/2' })], purchases: [purchase()], links: [{ id: 'l1', purchaseId: 'p1', issuedId: 'e2', percentage: '100' }] });
   const r = buildBusinessBlocks(input);
   assert.equal(r.documents[0].block, 'INSTALACIONES_PROYECTOS'); assert.equal(r.documents[1].block, 'MAYORISTA');
-  assert.equal(r.documents[1].knownCost, 90); assert.equal(r.documents[1].cost, null); assert.equal(r.documents[1].margin, null);
+  assert.equal(r.documents[1].knownCost, 90); assert.equal(r.documents[1].cost, 92); assert.equal(r.documents[1].margin, 8);
+  assert.equal(r.documents[1].costStatus, 'ESTIMADO');
   assert.equal(r.documents[1].sourceHref, '/admin/finanzas/analitica-costes?facturaIspId=2');
   assert.equal(r.documents[1].purchaseDocuments[0].sourceHref, '/admin/finanzas/facturas/p1');
   assert.equal(isWholesalePurchaseSupplier('V-Valley parecido S.L.'), false);
@@ -39,7 +40,8 @@ test('MAYORISTA exige compra validada nativa en cualquier serie, no cliente/seri
 test('referencias declarativas y recibidas OCR pendientes no prueban MAYORISTA ni coste real', () => {
   for (const p of [purchase({ state: 'PENDIENTE_REVISION' }), purchase({ quality: 'REVISAR_LECTURA' }), purchase({ copyOfId: 'copy' }), purchase({ identityConflict: true }), purchase({ externalDuplicate: true })]) {
     const r = buildBusinessBlocks(fixture({ purchases: [p], links: [{ id: 'l', purchaseId: 'p1', issuedId: 'e1', percentage: 100 }] }));
-    assert.equal(r.documents[0].block, 'SIN_CLASIFICAR'); assert.equal(r.documents[0].knownCost, 0); assert.equal(block(r, 'MAYORISTA').income, 0);
+    assert.equal(r.documents[0].block, 'INSTALACIONES_PROYECTOS'); assert.equal(r.documents[0].knownCost, 0); assert.equal(block(r, 'MAYORISTA').income, null);
+    assert.equal(r.documents[0].cost, null);
   }
   const r = buildBusinessBlocks(fixture({ sales: [sale(1, { hasSupplierReference: true })] })); assert.equal(r.documents[0].block, 'SIN_CLASIFICAR');
 });

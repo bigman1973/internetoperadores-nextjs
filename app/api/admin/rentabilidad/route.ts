@@ -1,11 +1,26 @@
-import { NextRequest } from 'next/server';
-import { requireRentabilidadAdmin } from '@/lib/rentabilidad/auth';
-import { failure, parseQuery, reply, viewReport } from './_shared';
+import { NextRequest, NextResponse } from 'next/server';
 import { parsePersonalLibroQuery, PersonalSourceError } from '@/lib/rentabilidad/isp-libro-personal-source';
+import { assertMayoristaRuntime } from '@/lib/rentabilidad/mayorista-store';
+import { assertMayoristaSession, parseMayoristaQuery } from '@/lib/rentabilidad/mayorista';
+import { RentabilidadError } from '@/lib/rentabilidad/types';
 export const dynamic = 'force-dynamic';
 export async function GET(req: NextRequest) {
+  // No eager auth/_shared imports: they transitively instantiate Prisma.
+  if (req.nextUrl.searchParams.get('view') === 'mayorista') {
+    try { assertMayoristaRuntime(); } catch (error) {
+      return NextResponse.json({ error: 'Rentabilidad no está habilitada en este entorno.', code: error instanceof RentabilidadError ? error.code : 'RENTABILIDAD_STAGING_REQUIRED' }, { status: 404, headers: { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' } });
+    }
+  }
+  const { failure, parseQuery, reply, viewReport } = await import('./_shared');
   try {
+    const { requireRentabilidadAdmin } = await import('@/lib/rentabilidad/auth');
     const auth = await requireRentabilidadAdmin(); if ('error' in auth) return auth.error;
+    if (req.nextUrl.searchParams.get('view') === 'mayorista') {
+      assertMayoristaSession(auth);
+      const query = parseMayoristaQuery(req.nextUrl.searchParams);
+      const { getMayoristaInvoice, getMayoristaCatalog } = await import('@/lib/rentabilidad/mayorista-store');
+      return reply('saleId' in query ? await getMayoristaInvoice(query.saleId, auth.userId) : await getMayoristaCatalog(req.nextUrl.searchParams, auth.userId));
+    }
     if (req.nextUrl.searchParams.has('personal')) {
       const month = parsePersonalLibroQuery(req.nextUrl.searchParams);
       const { readMonthlyPersonalLibro } = await import('@/lib/rentabilidad/isp-libro-personal-reader');

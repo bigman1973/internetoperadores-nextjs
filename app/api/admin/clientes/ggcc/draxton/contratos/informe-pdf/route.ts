@@ -460,7 +460,7 @@ function generarHTMLInterno(contratos: any[], totalMensual: number, totalCostes:
           <span>Fin: ${formatDate(c.fechaFin)}</span>
           <span>Facturación: ${formatCurrency(c.mensual)}/mes</span>
           ${c.modalidadContrato ? `<span>Modalidad: ${c.modalidadContrato === 'horas' ? 'Por Horas' : 'Por Recurso'}</span>` : ''}
-          ${c.horasContratadas ? `<span>${c.horasContratadas}h/mes (N${c.nivelContratado || 1})</span>` : ''}
+          ${c.modalidadContrato === 'horas' && c.horasContratadas ? `<span>${c.horasContratadas}h/mes (N${c.nivelContratado || 1})</span>` : ''}
         </div>
         ${proveedoresHtml}
         ${personalHtml}
@@ -659,7 +659,7 @@ function generarHTMLCliente(contratos: any[], fecha: string, logoUrl: string, pr
       <td style="text-align:center;"><span class="badge badge-orange">${c.tipo || '—'}</span></td>
       <td style="text-align:center;">${c.modalidadContrato === 'horas' ? 'Por Horas' : c.modalidadContrato === 'recurso' ? 'Por Recurso' : '—'}</td>
       <td style="text-align:center;">${c.personalDelContrato.length || '—'}</td>
-      <td style="text-align:center;">${c.horasContratadas ? c.horasContratadas + 'h' : '—'}</td>
+      <td style="text-align:center;">${c.modalidadContrato === 'horas' && c.horasContratadas ? c.horasContratadas + 'h' : '—'}</td>
       <td style="text-align:right;font-weight:600;">${formatCurrency(c.mensual)}</td>
     </tr>
   `).join('');

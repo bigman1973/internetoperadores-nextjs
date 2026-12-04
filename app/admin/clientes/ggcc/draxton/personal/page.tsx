@@ -10,6 +10,7 @@ interface Asignacion {
     id: string
     titulo: string
     tipo: string
+    modalidadContrato: string | null
   }
   empleadoId: string
   empleado: {
@@ -33,6 +34,7 @@ interface ContratoGroup {
   contratoId: string
   titulo: string
   tipo: string
+  modalidadContrato: string | null
   asignaciones: Asignacion[]
 }
 
@@ -43,9 +45,9 @@ function calcularHorasImputadas(porcentaje: number, nivel: number | null): numbe
   return HORAS_NETAS_MES * (porcentaje / 100) * multiplicador
 }
 
-function getNivelLabel(nivel: number | null): string {
+function getNivelLabel(nivel: number | null, esHoras: boolean): string {
   if (!nivel) return '—'
-  return `N${nivel} (×${nivel})`
+  return esHoras ? `N${nivel} (×${nivel})` : `N${nivel}`
 }
 
 function getNivelColor(nivel: number | null): string {
@@ -91,6 +93,7 @@ export default function DraxtonPersonalPage() {
         contratoId: key,
         titulo: a.contrato.titulo,
         tipo: a.contrato.tipo,
+        modalidadContrato: a.contrato.modalidadContrato,
         asignaciones: [],
       }
       contratoMap.set(key, group)
@@ -136,10 +139,11 @@ export default function DraxtonPersonalPage() {
 
       {/* Tabla por contrato */}
       {contratoGroups.map(group => {
-        const totalHoras = group.asignaciones.reduce(
+        const esHoras = group.modalidadContrato === 'horas'
+        const totalHoras = esHoras ? group.asignaciones.reduce(
           (sum, a) => sum + calcularHorasImputadas(a.porcentajeDedicacion, a.nivelTecnico),
           0
-        )
+        ) : null
         return (
           <div key={group.contratoId} className="bg-white rounded-xl border border-gray-200 overflow-hidden">
             {/* Cabecera del contrato */}
@@ -151,7 +155,7 @@ export default function DraxtonPersonalPage() {
                 </div>
                 <div className="text-right">
                   <span className="text-xs text-gray-500">Total horas equiv./mes</span>
-                  <p className="text-lg font-bold text-indigo-600">{totalHoras.toFixed(1)} h</p>
+                  <p className="text-lg font-bold text-indigo-600">{totalHoras !== null ? `${totalHoras.toFixed(1)} h` : '—'}</p>
                 </div>
               </div>
             </div>
@@ -169,7 +173,7 @@ export default function DraxtonPersonalPage() {
                 </thead>
                 <tbody className="divide-y">
                   {group.asignaciones.map(a => {
-                    const horasImputadas = calcularHorasImputadas(a.porcentajeDedicacion, a.nivelTecnico)
+                    const horasImputadas = esHoras ? calcularHorasImputadas(a.porcentajeDedicacion, a.nivelTecnico) : null
                     const isBaja = a.fechaFin && new Date(a.fechaFin) <= new Date()
                     return (
                       <tr key={a.id} className={isBaja ? 'opacity-50 bg-red-50' : ''}>
@@ -180,14 +184,14 @@ export default function DraxtonPersonalPage() {
                         </td>
                         <td className="px-4 py-3 text-center">
                           <span className={`inline-flex items-center px-2 py-0.5 rounded text-xs font-semibold ${getNivelColor(a.nivelTecnico)}`}>
-                            {getNivelLabel(a.nivelTecnico)}
+                            {getNivelLabel(a.nivelTecnico, esHoras)}
                           </span>
                         </td>
                         <td className="px-4 py-3 text-center font-medium text-gray-700">
                           {a.porcentajeDedicacion}%
                         </td>
                         <td className="px-4 py-3 text-right font-semibold text-gray-900">
-                          {horasImputadas.toFixed(1)} h
+                          {horasImputadas !== null ? `${horasImputadas.toFixed(1)} h` : '—'}
                         </td>
                       </tr>
                     )
@@ -198,7 +202,7 @@ export default function DraxtonPersonalPage() {
                       Total Contrato
                     </td>
                     <td className="px-4 py-3 text-right font-bold text-indigo-600">
-                      {totalHoras.toFixed(1)} h
+                      {totalHoras !== null ? `${totalHoras.toFixed(1)} h` : '—'}
                     </td>
                   </tr>
                 </tbody>
@@ -215,20 +219,25 @@ export default function DraxtonPersonalPage() {
           <div className="flex flex-wrap gap-4 text-xs text-gray-700">
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-3 rounded bg-blue-100 border border-blue-300"></span>
-              N1 (×1) — Soporte básico
+              N1 — Soporte básico
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-3 rounded bg-orange-100 border border-orange-300"></span>
-              N2 (×2) — Advanced Support
+              N2 — Advanced Support
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-3 rounded bg-purple-100 border border-purple-300"></span>
-              N3 (×3) — Gestión / Especialista
+              N3 — Gestión / Especialista
             </span>
           </div>
           <p className="text-xs text-gray-400 mt-2">
-            Horas equiv./mes = 128,67h × %dedicación × multiplicador nivel. Base: 1.720h/año netas (descontando vacaciones).
+            El nivel indica cualificación técnica. Los contratos por recurso conservan la dedicación sin equivalencia ni multiplicador de horas.
           </p>
+          {contratoGroups.some(g => g.modalidadContrato === 'horas') && (
+            <p className="text-xs text-gray-400 mt-2">
+              Solo en modalidad horas: Horas equiv./mes = 128,67h × %dedicación × multiplicador nivel. Base: 1.720h/año netas (descontando vacaciones).
+            </p>
+          )}
         </div>
       )}
     </div>

@@ -94,10 +94,11 @@ export async function GET(req: NextRequest) {
   // Contratos activos (facturación)
   const contratos = await prisma.contratoDraxton.findMany({
     where: { estado: 'Activo' },
-    select: { titulo: true, importeMensual: true, horasContratadas: true },
+    select: { titulo: true, importeMensual: true, modalidadContrato: true, horasContratadas: true },
   });
   const totalFacturacion = contratos.reduce((s, c) => s + (Number(c.importeMensual) || 0), 0);
-  const totalHorasContratadas = contratos.reduce((s, c) => s + (c.horasContratadas || 0), 0);
+  const contratosHoras = contratos.filter(c => c.modalidadContrato === 'horas');
+  const totalHorasContratadas = contratosHoras.reduce((s, c) => s + (c.horasContratadas || 0), 0);
 
   const plantaTexto = planta === 'TODAS' ? 'Todas las plantas' : `Planta ${planta.charAt(0) + planta.slice(1).toLowerCase()}`;
 
@@ -221,7 +222,7 @@ export async function GET(req: NextRequest) {
   </div>
   ` : totalHorasContratadas > 0 ? `
   <h2>Capacidad Contratada</h2>
-  <p style="font-size:10px;color:#6b7280;">Total horas mensuales contratadas: <strong>${totalHorasContratadas}h</strong> distribuidas en ${contratos.length} contratos activos.</p>
+  <p style="font-size:10px;color:#6b7280;">Total horas mensuales contratadas: <strong>${totalHorasContratadas}h</strong> distribuidas en ${contratosHoras.length} contratos activos.</p>
   ` : ''}
 
   <div class="page-footer">
@@ -304,7 +305,7 @@ export async function GET(req: NextRequest) {
   <table>
     <thead><tr><th>Contrato</th><th style="text-align:right">Importe Mensual</th><th style="text-align:right">Horas Incluidas</th></tr></thead>
     <tbody>
-      ${contratos.map(c => `<tr><td>${c.titulo}</td><td style="text-align:right">${formatCurrency(Number(c.importeMensual))}</td><td style="text-align:right">${c.horasContratadas || '—'}h</td></tr>`).join('')}
+      ${contratos.map(c => `<tr><td>${c.titulo}</td><td style="text-align:right">${formatCurrency(Number(c.importeMensual))}</td><td style="text-align:right">${c.modalidadContrato === 'horas' && c.horasContratadas ? c.horasContratadas + 'h' : '—'}</td></tr>`).join('')}
       <tr style="background:#f3f4f6;font-weight:700;"><td>TOTAL</td><td style="text-align:right">${formatCurrency(totalFacturacion)}</td><td style="text-align:right">${totalHorasContratadas}h</td></tr>
     </tbody>
   </table>

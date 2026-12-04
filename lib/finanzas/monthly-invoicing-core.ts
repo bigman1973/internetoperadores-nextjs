@@ -8,6 +8,11 @@ export const VVALLEY_ID_CLIENTE = 1969
 export const ARROW_ID_CLIENTE = 1851
 export const IPSNORTE_ID_CLIENTE = 1967
 
+/** Exact ISP customer identity, independent of invoice series, supplier names or links. */
+export function isWholesalerClient(idCliente: number | null): boolean {
+  return idCliente === VVALLEY_ID_CLIENTE || idCliente === ARROW_ID_CLIENTE || idCliente === IPSNORTE_ID_CLIENTE
+}
+
 export type LegacyIspInvoice = Readonly<{ id: number; fechaISO: string | null; totalText: string | null; serieFactura: string | null; idCliente: number | null }>
 export type LegacyRemittance = Readonly<{ id: number; fechaISO: string | null; totalText: string | null }>
 export type MonthlyInvoicingQuery = Readonly<{ mes: string | null }>
@@ -90,8 +95,10 @@ function applyInvoice(bucket: Bucket, invoice: LegacyIspInvoice, cents: number):
   if (invoice.idCliente === VVALLEY_ID_CLIENTE) { wholesalerField = 'vvalleyFacturadoCents'; countField = 'vvalleyNumFacturas' }
   if (invoice.idCliente === ARROW_ID_CLIENTE) { wholesalerField = 'arrowFacturadoCents'; countField = 'arrowNumFacturas' }
   if (invoice.idCliente === IPSNORTE_ID_CLIENTE) { wholesalerField = 'ipsNorteFacturadoCents'; countField = 'ipsNorteNumFacturas' }
+  // Keep the historical three fields; the shared selector governs their combined total.
+  const wholesale = isWholesalerClient(invoice.idCliente)
   const nextWholesaler = wholesalerField ? add(bucket[wholesalerField], cents) : null
-  const nextAllWholesalers = wholesalerField ? add(bucket.mayoristasTotalCents, cents) : null
+  const nextAllWholesalers = wholesale ? add(bucket.mayoristasTotalCents, cents) : null
   if ((wholesalerField && (nextWholesaler === null || nextAllWholesalers === null)) || !Number.isSafeInteger(bucket.numFacturas + 1)) return false
   bucket.totalFacturadoCents = nextTotal; bucket.numFacturas++
   if (wholesalerField && countField) {

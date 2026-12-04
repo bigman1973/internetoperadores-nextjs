@@ -49,6 +49,7 @@ export async function GET(request: NextRequest) {
           id: true,
           titulo: true,
           tipo: true,
+          modalidadContrato: true,
         },
       },
     },

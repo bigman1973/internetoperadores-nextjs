@@ -114,7 +114,7 @@ export async function GET(req: NextRequest) {
     // También incluir contratos inactivos que tengan el ID solicitado
     if (contratoId && contratos.length === 0) {
       const contratoInactivo = await prisma.contratoDraxton.findUnique({
-        where: { id: contratoId },
+        where: { id: contratoId, modalidadContrato: 'horas', horasContratadas: { not: null } },
         select: {
           id: true,
           titulo: true,
@@ -142,6 +142,13 @@ export async function GET(req: NextRequest) {
       totalEquivalentes: number;
       saldoFinal: number;
       saldoPrevistoFinContrato: number;
+      actualizacionesImputadas: {
+        totalHoras: number;
+        totalHorasEquiv: number;
+        factorConversion: number;
+        porMes: Record<number, { horas: number; horasEquiv: number; detalle: { fecha: string; tecnico: string; horas: number; horasEquiv: number }[] }>;
+        detalle: { fecha: string | null; tecnico: string | null; horas: number; horasEquiv: number; descripcion: string | null }[];
+      };
     }[] = [];
 
     const mesActual = new Date().getMonth() + 1; // 1-12

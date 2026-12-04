@@ -347,8 +347,8 @@ export async function GET(req: NextRequest) {
     </div>
     <div class="kpi-box">
       <div class="kpi-label">Horas/Mes Contratadas</div>
-      <div class="kpi-value text-orange">${contrato.horasContratadas ? Number(contrato.horasContratadas) + 'h' : '—'}</div>
-      <div class="kpi-sub">Nivel ${contrato.nivelContratado || 1}</div>
+      <div class="kpi-value text-orange">${contrato.modalidadContrato === 'horas' && contrato.horasContratadas ? Number(contrato.horasContratadas) + 'h' : '—'}</div>
+      ${contrato.modalidadContrato === 'horas' ? `<div class="kpi-sub">Nivel ${contrato.nivelContratado || 1}</div>` : ''}
     </div>
     <div class="kpi-box">
       <div class="kpi-label">Estado</div>
@@ -585,7 +585,7 @@ export async function GET(req: NextRequest) {
   <div class="section-highlight">
     <h3 style="margin-bottom:8px;">¿Por qué se requieren técnicos de diferentes niveles?</h3>
     <p style="font-size:9px;line-height:1.7;color:#1e40af;">
-      Aunque el contrato define un nivel base <strong>N1</strong> para las tareas operativas diarias, la realidad operativa de una planta industrial como ${plantaDisplay} requiere la intervención de técnicos de niveles superiores para garantizar la continuidad del servicio y la resolución efectiva de incidencias complejas.
+      ${contrato.modalidadContrato === 'horas' ? `Aunque el contrato define un nivel base <strong>N1</strong> para las tareas operativas diarias, la realidad operativa de una planta industrial como ${plantaDisplay} requiere la intervención de técnicos de niveles superiores para garantizar la continuidad del servicio y la resolución efectiva de incidencias complejas.` : `La cualificación técnica del equipo asignado a una planta industrial como ${plantaDisplay} garantiza la continuidad del servicio y la resolución efectiva de incidencias complejas. En la modalidad por recurso, el nivel técnico no supone un multiplicador de horas.`}
     </p>
   </div>
 

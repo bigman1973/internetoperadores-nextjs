@@ -73,7 +73,7 @@ export async function GET(req: NextRequest) {
 
     // Contratos de horas activos
     const contratos = await prisma.contratoDraxton.findMany({
-      where: { estado: 'Activo', horasContratadas: { gt: 0 } },
+      where: { estado: 'Activo', modalidadContrato: 'horas', horasContratadas: { gt: 0 } },
       select: { id: true, titulo: true, horasContratadas: true, importeMensual: true, nivelContratado: true, fechaInicio: true, fechaFin: true,
         personalAsignado: { select: { porcentajeDedicacion: true, nivelTecnico: true, fechaInicio: true, fechaFin: true } }
       }

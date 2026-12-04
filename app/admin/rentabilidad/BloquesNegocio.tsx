@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { FilterTable, Note, eur, monthLabel, pct, type TCol } from '@/components/io-ui/kit';
 import { cleanExcelText } from './view-model';
 import type { PublicServiceDevengo, PublicServiceLeg, PublicServiceProduct } from '@/lib/rentabilidad/report';
+import MayoristaEditor, { isMayoristaSaleId } from './MayoristaEditor';
 
 /** DTO exclusivamente agregado/público. Nunca recibe ni consulta personas o nóminas. */
 export interface BusinessBlockMetric {
@@ -22,6 +23,8 @@ export interface BusinessBlockMetric {
   reconciliationPending?: boolean | null;
   analyticalIncome?: number | null;
   observedIncome?: number | null;
+  costStatus?: 'ESTIMADO' | 'MANUAL' | 'DOCUMENTAL' | 'PENDIENTE';
+  costLabel?: string;
 }
 export interface BusinessBlockPeriod {
   month?: string | null;
@@ -46,6 +49,8 @@ export interface BusinessBlockDocument {
   sourceHref?: string | null;
   notes?: string[] | string | null;
   reconciliationPending?: boolean | null;
+  costStatus?: BusinessBlockMetric['costStatus'];
+  costLabel?: string;
 }
 export interface BusinessBlocksReport {
   engine?: string | null;
@@ -62,7 +67,7 @@ export const BUSINESS_BLOCKS = [
   { id: 'draxton_recurrente', label: 'Draxton recurrente', help: 'Incluye Internet Draxton. Los proyectos se presentan en Instalaciones y proyectos.' },
   { id: 'instalaciones_proyectos', label: 'Instalaciones y proyectos', help: 'Subgrupo: Proyectos Draxton Atxondo.' },
   { id: 'it_fuera_draxton', label: 'IT fuera de Draxton', help: 'Servicios IT ajenos a Draxton.' },
-  { id: 'mayorista', label: 'MAYORISTA', help: 'Sólo con evidencia de compras de IPS Norte, Arrow o V-Valley; no se clasifica por el nombre del cliente.' },
+  { id: 'mayorista', label: 'MAYORISTA', help: 'Mismo selector de Facturación: idCliente 1969, 1851 y 1967, cualquier serie; decisión AUTO/ON/OFF por factura. No se clasifica por nombres. Coste ESTIMADO del 92% BASE hasta coste MANUAL (Víctor) con evidencia de IPS Norte, Arrow y V-Valley.' },
 ] as const;
 export type BusinessBlockId = (typeof BUSINESS_BLOCKS)[number]['id'];
 export interface BusinessDocumentFilters { block?: string; client?: string; invoice?: string; subgroup?: string; scope?: 'month' | 'ytd'; }
@@ -93,10 +98,22 @@ function metricFor(period: BusinessBlockPeriod | null | undefined, id: BusinessB
 }
 function hasEstimate(metric: BusinessBlockMetric | null | undefined) { return (finite(metric?.estimatedCost) ?? 0) !== 0 || /ESTIMAD|ESTIMAT|REFERENCE|REFERENCIA/i.test(text(metric?.status)); }
 function isObserved(metric: BusinessBlockMetric | BusinessBlockDocument | null | undefined) { return metric?.reconciliationPending === true || /OBSERVADO_NO_CONSOLIDABLE|OBSERVED|OBSERVADO/i.test(text(metric?.status)); }
+/** Excepción local, nunca para total/residual ni después de personal o pesos. */
+function mayoristaCostComplete(metric: BusinessBlockMetric | BusinessBlockDocument | null | undefined): boolean {
+  if (!metric) return false;
+  const id = 'block' in metric ? businessBlockId(metric.block) : text(metric.id) ? businessBlockId(metric.id) : businessBlockId((metric as BusinessBlockMetric).label);
+  return id === 'mayorista' && ['ESTIMADO', 'MANUAL', 'DOCUMENTAL'].includes(text(metric.costStatus)) && finite(metric.cost) !== null && finite(metric.margin) !== null;
+}
+export function businessCostLabel(metric: BusinessBlockMetric | BusinessBlockDocument | null | undefined): string {
+  const status = metric?.costStatus;
+  if (!['ESTIMADO', 'MANUAL', 'DOCUMENTAL', 'PENDIENTE'].includes(text(status))) return 'Coste pendiente de acreditar';
+  const label = text(metric?.costLabel), prefix = status === 'MANUAL' ? 'MANUAL (Víctor)' : text(status);
+  return label === prefix || label.startsWith(`${prefix} `) ? label : `${prefix}${label ? ` · ${label}` : ''}`;
+}
 /** No reconstruye margen ni interpreta null/strings como cero. Un margen sin coste no es verificable. */
 export function businessMetricValue(metric: BusinessBlockMetric | null | undefined, field: keyof BusinessBlockMetric): number | null {
   if (['margin', 'marginPct', 'afterPersonal'].includes(field) && finite(metric?.cost) === null) return null;
-  if (['margin', 'marginPct', 'afterPersonal', 'weightPct'].includes(field) && isObserved(metric)) return null;
+  if (['margin', 'marginPct', 'afterPersonal', 'weightPct'].includes(field) && isObserved(metric) && !(['margin', 'marginPct'].includes(field) && mayoristaCostComplete(metric))) return null;
   if (field === 'afterPersonal' && (finite(metric?.margin) === null || finite(metric?.personal) === null)) return null;
   return finite(metric?.[field]);
 }
@@ -113,7 +130,7 @@ export function businessMetricText(metric: BusinessBlockMetric | null | undefine
 }
 function MetricCell({ metric, field }: { metric?: BusinessBlockMetric | null; field: keyof BusinessBlockMetric }) {
   const incomplete = businessMetricStatus(metric) !== 'Real · fuentes del informe';
-  return <>{businessMetricText(metric, field)}{field === 'income' && (isObserved(metric) || finite(metric?.observedIncome) !== null) && <div className="small muted">observado · no sumable sin conciliar</div>}{businessMetricValue(metric, field) !== null && incomplete && ['cost', 'margin', 'marginPct', 'afterPersonal'].includes(field) && <div className="small muted">{hasEstimate(metric) ? 'estimado · incompleto' : 'incompleto'}</div>}</>;
+  return <>{businessMetricText(metric, field)}{field === 'income' && (isObserved(metric) || finite(metric?.observedIncome) !== null) && <div className="small muted">observado · no sumable sin conciliar</div>}{businessMetricValue(metric, field) !== null && incomplete && ['cost', 'margin', 'marginPct', 'afterPersonal'].includes(field) && <div className="small muted">{mayoristaCostComplete(metric) ? businessCostLabel(metric) : hasEstimate(metric) ? 'estimado · incompleto' : 'incompleto'}</div>}</>;
 }
 const metricColumns: { field: keyof BusinessBlockMetric; label: string }[] = [
   { field: 'income', label: 'Ingreso' }, { field: 'weightPct', label: 'Peso %' },
@@ -125,7 +142,7 @@ function Notes({ value }: { value: unknown }) { const notes = noteTexts(value); 
 function MetricTable({ period, label, onBlock }: { period?: BusinessBlockPeriod | null; label: string; onBlock: (id: string) => void }) {
   const headers = <tr><th>Bloque</th>{metricColumns.map(column => <th className="n" key={column.field}>{column.label}</th>)}<th>Estado / cobertura</th></tr>;
   function row(label: string, metric: BusinessBlockMetric | null | undefined, id?: string, total = false) {
-    return <tr key={label} className={total ? 'tot' : undefined} data-business-block={id}><th scope="row">{id ? <button type="button" className="lnk" onClick={() => onBlock(id)} title={`Filtrar documentos de ${label}`}>{label}</button> : label}</th>{metricColumns.map(column => <td key={column.field} className="n"><MetricCell metric={metric} field={column.field} />{id === 'mayorista' && column.field === 'income' && <div className="small muted">cobertura de ventas pendiente de acreditar</div>}</td>)}<td style={{ whiteSpace: 'normal', minWidth: 190 }}><span className={`pill ${businessMetricStatus(metric) === 'Real · fuentes del informe' ? 'ok' : 'mod'}`}>{businessMetricStatus(metric)}</span>{id === 'mayorista' && <p className="small muted">Un cero observado no acredita ausencia de negocio. Las compras sin vínculo de ventas no prueban facturación mayorista.</p>}<Notes value={metric?.notes} /></td></tr>;
+    return <tr key={label} className={total ? 'tot' : undefined} data-business-block={id}><th scope="row">{id ? <button type="button" className="lnk" onClick={() => onBlock(id)} title={`Filtrar documentos de ${label}`}>{label}</button> : label}</th>{metricColumns.map(column => <td key={column.field} className="n"><MetricCell metric={metric} field={column.field} />{id === 'mayorista' && column.field === 'income' && <div className="small muted">cobertura de ventas pendiente de acreditar</div>}</td>)}<td style={{ whiteSpace: 'normal', minWidth: 190 }}><span className={`pill ${businessMetricStatus(metric) === 'Real · fuentes del informe' ? 'ok' : 'mod'}`}>{businessMetricStatus(metric)}</span><div className="small">{businessCostLabel(metric)}</div>{id === 'mayorista' && <p className="small muted">Un cero observado no acredita ausencia de negocio. Coste estimado al 92% BASE (margen 8%) hasta coste manual con evidencia. La conciliación sigue pendiente.</p>}<Notes value={metric?.notes} /></td></tr>;
   }
   return <>
     <div className="tablewrap"><table aria-label={label}><thead>{headers}</thead><tbody>{BUSINESS_BLOCKS.map(block => row(block.label, metricFor(period, block.id), block.id))}</tbody></table></div>
@@ -192,15 +209,15 @@ function Coverage({ report, documents }: { report: BusinessBlocksReport; documen
 export type BusinessWorkbookSheet = { name: string; rows: (string | number)[][]; moneyColumns?: number[]; percentColumns?: number[] };
 const excelText = (value: unknown) => cleanExcelText(text(value));
 const excelNumber = (value: unknown) => finite(value) ?? 'pendiente';
-function documentMargin(document: BusinessBlockDocument): number | null { return finite(document.cost) === null || isObserved(document) ? null : finite(document.margin); }
+export function documentMargin(document: BusinessBlockDocument): number | null { return finite(document.cost) === null || isObserved(document) && !mayoristaCostComplete(document) ? null : finite(document.margin); }
 function documentState(document: BusinessBlockDocument): string { return isObserved(document) ? 'Observado · conciliación pendiente' : text(document.status) || 'pendiente'; }
 function purchaseSources(document: BusinessBlockDocument) { return list(document.purchaseDocuments).map(purchase => ({ number: text(purchase.number) || text(purchase.id) || 'Documento de compra', href: safeBusinessSourceHref(purchase.sourceHref), status: text(purchase.status) || 'pendiente' })); }
 /** Matrices públicas de columnas cerradas: no copias de filas, claves privadas ni fórmulas. */
 export function businessBlocksWorkbookData(report: BusinessBlocksReport, period: string, filters: BusinessDocumentFilters = {}): BusinessWorkbookSheet[] {
-  const headers = ['Periodo', 'Bloque', ...metricColumns.map(column => column.label), 'Estado', 'Notas', 'Base analítica · no sumable', 'Libro observado · no sumable'];
+  const headers = ['Periodo', 'Bloque', ...metricColumns.map(column => column.label), 'Estado', 'Notas', 'Base analítica · no sumable', 'Libro observado · no sumable', 'Estado / etiqueta de coste'];
   function rowsFor(entry: BusinessBlockPeriod | null | undefined, month: string, blank = false) {
     const metrics = [...BUSINESS_BLOCKS.map(block => ({ label: block.label, metric: metricFor(entry, block.id) })), { label: 'Sin clasificar', metric: entry?.unclassified }, { label: 'Total informe · incluye residual', metric: entry?.total }];
-    return metrics.map(({ label, metric }) => [excelText(month), excelText(label), ...metricColumns.map(column => blank ? '' : businessMetricValue(metric, column.field) === null ? 'pendiente' : column.field === 'marginPct' || column.field === 'weightPct' ? businessMetricValue(metric, column.field)! / 100 : businessMetricValue(metric, column.field)!), blank ? '' : excelText(businessMetricStatus(metric)), blank ? '' : excelText(noteTexts(metric?.notes).join(' · ')), blank ? '' : excelNumber(metric?.analyticalIncome), blank ? '' : excelNumber(metric?.observedIncome)]);
+    return metrics.map(({ label, metric }) => [excelText(month), excelText(label), ...metricColumns.map(column => blank ? '' : businessMetricValue(metric, column.field) === null ? 'pendiente' : column.field === 'marginPct' || column.field === 'weightPct' ? businessMetricValue(metric, column.field)! / 100 : businessMetricValue(metric, column.field)!), blank ? '' : excelText(businessMetricStatus(metric)), blank ? '' : excelText(noteTexts(metric?.notes).join(' · ')), blank ? '' : excelNumber(metric?.analyticalIncome), blank ? '' : excelNumber(metric?.observedIncome), blank ? '' : excelText(businessCostLabel(metric))]);
   }
   const documents = filteredBusinessDocuments(report, period, filters);
   const metadata: (string | number)[][] = [['Dato', 'Valor'], ['Periodo seleccionado', excelText(period)], ['Motor', excelText(report.engine) || 'pendiente'], ['Periodo de fuente', excelText(report.period) || 'pendiente'], ['Ámbito documental', filters.scope === 'ytd' ? 'Acumulado por fecha hasta el mes seleccionado' : 'Mes seleccionado por fecha'], ['Filtro bloque', excelText(filters.block ? blockLabel(filters.block) : 'Todos')], ['Filtro cliente', excelText(filters.client)], ['Filtro factura', excelText(filters.invoice)], ['Filtro subgrupo', excelText(filters.subgroup)], ['Documentos en selección', documents.length], ['Con enlace seguro', documents.filter(document => safeBusinessSourceHref(document.sourceHref)).length], ['Con coste informado', documents.filter(document => finite(document.cost) !== null).length], ...businessSourceEntries(report).map(([label, value]) => [excelText(label), typeof value === 'number' ? value : excelText(value)]), ...noteTexts(report.notes).map(note => ['Nota de informe', excelText(note)]), ['Criterio', 'Sin clasificar es residual; las estimaciones son incompletas, no reales. Ausencias no son cero. Sólo agregados; sin datos de empleados.']];
@@ -209,7 +226,7 @@ export function businessBlocksWorkbookData(report: BusinessBlocksReport, period:
   return [
     { name: 'Mensual', rows: [headers, ...businessEvolution(report, period).flatMap(({ month, entry }) => rowsFor(entry, month, !entry))], moneyColumns: [2, 4, 5, 6, 7, 9, 10, 13, 14], percentColumns: [3, 8] },
     { name: 'Acumulado', rows: [headers, ...rowsFor(report.ytd, `enero–${period}`)], moneyColumns: [2, 4, 5, 6, 7, 9, 10, 13, 14], percentColumns: [3, 8] },
-    { name: 'Documentos', rows: [['ID documento', 'Factura', 'Fecha', 'Cliente', 'Bloque', 'Subgrupo / proyecto', 'Ingreso', 'Coste', 'Margen', 'Estado', 'Enlace fuente', 'Notas', 'Coste conocido · incompleto', 'Compras: documentos y enlaces'], ...documents.map(document => [excelText(document.id), excelText(document.number), excelText(document.date), excelText(document.clientName), excelText(blockLabel(document.block)), excelText(document.subgroup), excelNumber(document.income), excelNumber(document.cost), documentMargin(document) ?? 'pendiente', excelText(documentState(document)), excelText(safeBusinessSourceHref(document.sourceHref)) || 'pendiente', excelText(noteTexts(document.notes).join(' · ')), excelNumber(document.knownCost), excelText(purchaseSources(document).map(purchase => `${purchase.number} · ${purchase.status} · ${purchase.href ?? 'Enlace pendiente'}`).join('\n'))])], moneyColumns: [6, 7, 8, 12] },
+    { name: 'Documentos', rows: [['ID documento', 'Factura', 'Fecha', 'Cliente', 'Bloque', 'Subgrupo / proyecto', 'Ingreso', 'Coste', 'Margen', 'Estado', 'Enlace fuente', 'Notas', 'Coste conocido · incompleto', 'Compras: documentos y enlaces', 'Estado / etiqueta de coste'], ...documents.map(document => [excelText(document.id), excelText(document.number), excelText(document.date), excelText(document.clientName), excelText(blockLabel(document.block)), excelText(document.subgroup), excelNumber(document.income), excelNumber(document.cost), documentMargin(document) ?? 'pendiente', excelText(documentState(document)), excelText(safeBusinessSourceHref(document.sourceHref)) || 'pendiente', excelText(noteTexts(document.notes).join(' · ')), excelNumber(document.knownCost), excelText(purchaseSources(document).map(purchase => `${purchase.number} · ${purchase.status} · ${purchase.href ?? 'Enlace pendiente'}`).join('\n')), excelText(businessCostLabel(document))])], moneyColumns: [6, 7, 8, 12] },
     { name: 'Fuente y cobertura', rows: metadata },
   ];
 }
@@ -335,6 +352,7 @@ export function ServiceDevengoPanel({ report, period }: { report: PublicServiceD
 export default function BloquesNegocio({ report, period }: { report: BusinessBlocksReport; period: string }) {
   const [block, setBlock] = useState(''), [client, setClient] = useState(''), [invoice, setInvoice] = useState(''), [subgroup, setSubgroup] = useState(''), [scope, setScope] = useState<'month' | 'ytd'>('month');
   const [evolutionField, setEvolutionField] = useState<keyof BusinessBlockMetric>('margin'), [exporting, setExporting] = useState(false), [error, setError] = useState('');
+  const [reviewSaleId, setReviewSaleId] = useState<string | null>(null), [blocksNeedReload, setBlocksNeedReload] = useState(false);
   const selected = selectedBusinessPeriod(report, period);
   const filters = { block, client, invoice, subgroup, scope };
   const documents = useMemo(() => filteredBusinessDocuments(report, period, filters), [report, period, block, client, invoice, subgroup, scope]);
@@ -345,9 +363,10 @@ export default function BloquesNegocio({ report, period }: { report: BusinessBlo
     { key: 'income', label: 'Ingreso', n: true, value: document => finite(document.income), render: document => finite(document.income) === null ? 'pendiente' : eur(document.income, 2) },
     { key: 'cost', label: 'Coste', n: true, value: document => finite(document.cost), render: document => finite(document.cost) === null ? 'pendiente' : eur(document.cost, 2) },
     { key: 'knownCost', label: 'Coste conocido · incompleto', n: true, value: document => finite(document.knownCost), render: document => finite(document.knownCost) === null ? 'pendiente' : <>{eur(document.knownCost, 2)}<div className="small muted">no acredita coste completo</div></> },
-    { key: 'margin', label: 'Margen', n: true, value: documentMargin, render: document => documentMargin(document) === null ? 'pendiente' : eur(document.margin, 2) },
-    { key: 'status', label: 'Estado / notas', render: document => <><span className="pill mod">{documentState(document)}</span><Notes value={document.notes} /></> },
+    { key: 'margin', label: 'Margen', n: true, value: documentMargin, render: document => documentMargin(document) === null ? 'pendiente' : <>{eur(document.margin, 2)}{mayoristaCostComplete(document) && <div className="small muted">{businessCostLabel(document)}</div>}</> },
+    { key: 'status', label: 'Estado / notas', render: document => <><span className="pill mod">{documentState(document)}</span><div className="small">{businessCostLabel(document)}</div><Notes value={document.notes} /></> },
     { key: 'sourceHref', label: 'Fuente', noSort: true, render: document => { const href = safeBusinessSourceHref(document.sourceHref); return <>{href ? <a className="lnk" href={href} aria-label={`Abrir fuente de ${text(document.number) || 'documento'}`}>Ver fuente</a> : <span className="small muted">Enlace pendiente</span>}{purchaseSources(document).map((purchase, index) => <div className="small" key={index}>{purchase.href ? <a className="lnk" href={purchase.href}>Compra {purchase.number}</a> : `Compra ${purchase.number} · enlace pendiente`}<div className="muted">{purchase.status}</div></div>)}</>; } },
+    { key: 'reviewMayorista', label: 'Revisión MAYORISTA', noSort: true, render: document => isMayoristaSaleId(document.id) ? <button type="button" className="btn small" aria-label={`Revisar factura ${text(document.number)} como MAYORISTA`} onClick={() => setReviewSaleId(document.id!)}>Revisar factura</button> : <span className="small muted">ID nativo pendiente · usa el catálogo</span> },
   ];
   async function download() { setExporting(true); setError(''); try { await exportBusinessBlocks(report, period, filters); } catch { setError('No se pudo generar el Excel. No se ha enviado ni modificado ningún dato.'); } finally { setExporting(false); } }
   function chooseBlock(id: string) { setBlock(id); setSubgroup(''); }
@@ -355,15 +374,17 @@ export default function BloquesNegocio({ report, period }: { report: BusinessBlo
   const evolutionRows = [...BUSINESS_BLOCKS.map(item => ({ id: item.id, label: item.label, metric: (entry: BusinessBlockPeriod) => metricFor(entry, item.id) })), { id: 'unclassified', label: 'Sin clasificar · residual', metric: (entry: BusinessBlockPeriod) => entry.unclassified }, { id: '', label: 'Total informe · incluye residual', metric: (entry: BusinessBlockPeriod) => entry.total }].filter(item => !block || item.id === block);
   return <section className="view" aria-label="Resumen de cinco bloques de negocio">
     <div className="panel">
-      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}><div><h2>Cinco bloques de negocio · {monthLabel(period)}</h2><p className="help">El mes se selecciona en la cabecera. Importes del informe, sin reconstruir márgenes ni sustituir datos ausentes por cero. Pulsa un bloque para filtrar sus documentos.</p></div><button className="btn small" type="button" disabled={exporting} onClick={() => void download()}>{exporting ? 'Preparando Excel…' : 'Exportar cinco bloques a Excel'}</button></div>
+      <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}><div><h2>Cinco bloques de negocio · {monthLabel(period)}</h2><p className="help">El mes se selecciona en la cabecera. Importes del informe, sin reconstruir márgenes ni sustituir datos ausentes por cero. Pulsa un bloque para filtrar sus documentos.</p></div><div className="row"><button type="button" className="btn small" onClick={() => setReviewSaleId('')}>Revisar Mayoristas · Víctor</button><button className="btn small" type="button" disabled={exporting} onClick={() => void download()}>{exporting ? 'Preparando Excel…' : 'Exportar cinco bloques a Excel'}</button></div></div>
       {error && <div role="alert"><Note tone="bad">{error}</Note></div>}
       <Note>Coste o margen desconocido: <b>pendiente</b>, nunca cero ni margen del 100 %. Costes conocidos y estimados se muestran separados; las estimaciones siguen <b>incompletas, no reales</b>. Personal sólo agregado, separado del coste; el resultado después de personal procede del informe.</Note>
       <SourceBridgeNotice report={report} />
-      <p className="small muted">MAYORISTA: sólo compras de IPS Norte, Arrow y V-Valley con evidencia. Sin vínculo proveedor–ventas acreditado, no se presupone facturación mayorista ni se presenta un cero de cobertura como total del negocio.</p>
+      <p className="small muted">MAYORISTA: mismo selector que Facturación, idCliente 1969, 1851 y 1967, cualquier serie; AUTO/ON/OFF por factura, nunca por nombres. Coste ESTIMADO del 92% BASE (margen 8%) hasta coste real MANUAL (Víctor) de IPS Norte, Arrow y V-Valley con importe BASE, fecha, evidencia y motivo. Su margen antes de personal puede mostrarse con coste completo; la conciliación global, los pesos y el resultado después de personal siguen pendientes. No se añade a 299/devengo ni a totales.</p>
       <details className="small" style={{ marginBottom: 12 }}><summary>Qué incluye cada bloque</summary><ul>{BUSINESS_BLOCKS.map(item => <li key={item.id}><b>{item.label}:</b> {item.help}</li>)}</ul></details>
       {!selected && <Note>Sin datos para el mes seleccionado. Se mantiene pendiente; no se usan cifras de otro mes.</Note>}
       <MetricTable period={selected} label={`Cinco bloques · mes ${period}`} onBlock={chooseBlock} />
     </div>
+    {blocksNeedReload && <div className="panel" role="status"><p>Se ha guardado una revisión. Los bloques visibles aún corresponden a la lectura anterior; recarga para actualizarlos.</p><button type="button" className="btn primary" onClick={() => window.location.reload()}>Recargar bloques</button></div>}
+    {reviewSaleId !== null && <MayoristaEditor key={`${period}:${reviewSaleId}`} year={period.slice(0, 4)} initialSaleId={reviewSaleId || undefined} onClose={() => setReviewSaleId(null)} onSaved={() => setBlocksNeedReload(true)} />}
     <div className="panel"><h2>Acumulado · enero–{monthLabel(period)}</h2><p className="help">Acumulado YTD facilitado por el mismo informe hasta el periodo seleccionado; no es la suma de una mezcla de fuentes anteriores.</p><MetricTable period={report.ytd} label={`Cinco bloques · acumulado ${period}`} onBlock={chooseBlock} /></div>
     <div className="panel" aria-label="Evolución de los bloques 2026">
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}><h2>Evolución 2026 · doce meses</h2><select className="f" aria-label="Métrica de evolución" value={evolutionField} onChange={event => setEvolutionField(event.target.value as keyof BusinessBlockMetric)}>{metricColumns.map(column => <option key={column.field} value={column.field}>{column.label}</option>)}</select></div>

@@ -1,5 +1,9 @@
+import { isWholesalerClient } from '../finanzas/monthly-invoicing-core';
+import { mayoristaBaseCents, mayoristaInvoiceFingerprint, type MayoristaOverride } from './mayorista';
+import { sourceHash } from './types';
+
 /** Read-only analytical view. This engine never replaces or persists the legacy report. */
-export const BUSINESS_BLOCKS_ENGINE = '2026-12-04.business-blocks-v1-native-evidence-bridge';
+export const BUSINESS_BLOCKS_ENGINE = '2026-12-04.business-blocks-v2-client-selector-8pct';
 export const BUSINESS_BLOCK_LABELS = {
   IO_TELECOM: 'IO telecom',
   DRAXTON_RECURRENTE: 'Draxton recurrente',
@@ -10,6 +14,7 @@ export const BUSINESS_BLOCK_LABELS = {
 export type BusinessBlockId = keyof typeof BUSINESS_BLOCK_LABELS;
 export type Classification = BusinessBlockId | 'SIN_CLASIFICAR';
 export type BlockStatus = 'REAL' | 'ESTIMADO' | 'PENDIENTE' | 'OBSERVADO_NO_CONSOLIDABLE';
+export type BusinessCostStatus = 'ESTIMADO' | 'MANUAL' | 'DOCUMENTAL' | 'PENDIENTE';
 export type BusinessMetric = {
   id: Classification | 'TOTAL'; label: string; income: number | null; cost: number | null;
   knownCost: number | null; estimatedCost: number | null; margin: number | null;
@@ -17,12 +22,16 @@ export type BusinessMetric = {
   weightPct: number | null; status: BlockStatus; notes: string[]; documents?: string[];
   /** Mutually exclusive analytical basis, not added to observed invoice-date ledger. */
   analyticalIncome?: number | null; observedIncome?: number | null;
+  costStatus?: BusinessCostStatus; costLabel?: string;
 };
 export type BusinessDocument = {
   id: string; number: string; date: string; clientName: string; block: Classification;
   subgroup: string | null; income: number | null; cost: number | null; knownCost: number;
   margin: number | null; status: BlockStatus; sourceHref: string; notes: string[];
   purchaseDocuments: { id: string; number: string | null; sourceHref: string; status: string }[];
+  idCliente?: number | null; total?: number | null; marginPct?: number | null;
+  costStatus?: BusinessCostStatus; costLabel?: string;
+  overrideMode?: MayoristaOverride['mode']; overrideVersion?: number | null; overrideHash?: string | null;
 };
 export type BusinessPeriod = {
   month?: string; blocks: BusinessMetric[]; unclassified: BusinessMetric; total: BusinessMetric;
@@ -37,13 +46,18 @@ export type BusinessBlocks = {
   source: { environment: 'STAGING'; database: 'io_staging_finanzas'; readOnly: true;
     bookCount: number; bookDateMax: string | null; relationshipCount: number;
     invalidRelationshipCount: number; sourceHash?: string; snapshots?: { month: string; id: string; version: number }[];
+    policy?: 'MAYORISTA_FACTURACION_20261204'; classificationHash?: string;
+    overrideVersions?: { saleId: string; version: number; hash: string }[];
     fiscalReconciled: false; overlap299: 'UNKNOWN'; individualEmployeeCostsIncluded: false };
 };
 export type NativeSale = {
   id: string; nativeId: number | null; issuedId: string | null; number: string; series: string;
   date: string; clientName: string; base: string | number | null; state?: string | null;
+  idCliente: number | null; total: string | number | null;
   projectId?: string | null; projectEvidence?: boolean; projectMixed?: boolean;
   hasSupplierReference?: boolean; identityConflict?: boolean;
+  /** Explicit coverage proof; allocating 100% of a purchase alone does NOT prove a sale's complete cost. */
+  documentaryCostComplete?: boolean;
 };
 export type NativePurchase = {
   id: string; provider: string; number?: string | null; base: string | number | null;
@@ -53,6 +67,7 @@ export type NativePurchase = {
 export type NativeLink = { id: string; purchaseId: string; issuedId: string; percentage: string | number };
 export type BusinessBlocksInput = {
   report: any; sales: NativeSale[]; purchases: NativePurchase[]; links: NativeLink[];
+  overrides?: MayoristaOverride[];
   /** Correct month's stored selected contracts, never a November contract applied to January. */
   contractsByMonth: Record<string, any[]>;
   draxtonIds: string[]; draxtonMetricsByMonth?: Record<string, any>;
@@ -83,7 +98,75 @@ const decimal = (v: unknown): { n: bigint; scale: bigint } | null => {
   return { n: BigInt(`${a}${b}`), scale: BigInt(10) ** BigInt(b.length) };
 };
 const roundRatio = (n: bigint, d: bigint) => n < BigInt(0) ? -roundRatio(-n, d) : (n + d / BigInt(2)) / d;
-const cents = (v: unknown): bigint | null => { const x = decimal(v); return x ? roundRatio(x.n * BigInt(100), x.scale) : null; };
+const safeCents = (n: bigint): bigint | null => n > BigInt(Number.MAX_SAFE_INTEGER) || n < -BigInt(Number.MAX_SAFE_INTEGER) ? null : n;
+const cents = (v: unknown): bigint | null => { const x = decimal(v); return x ? safeCents(roundRatio(x.n * BigInt(100), x.scale)) : null; };
+const euros = (n: bigint | null): number | null => {
+  if (n === null) return null;
+  const value = Number(n) / 100;
+  return cents(value) === n ? value : null;
+};
+const ledgerSum = (values: (number | null)[]): number | null => {
+  let result = BigInt(0);
+  for (const value of values) { const n = cents(value); if (n === null) return null; result += n; }
+  return euros(safeCents(result));
+};
+const costLabels: Record<BusinessCostStatus, string> = {
+  ESTIMADO: 'ESTIMADO (margen 8 %)', MANUAL: 'MANUAL (Víctor)', DOCUMENTAL: 'DOCUMENTAL', PENDIENTE: 'PENDIENTE',
+};
+function manualInvoiceMatches(override: MayoristaOverride | undefined, sale: NativeSale): boolean {
+  return !!override?.invoiceFingerprint && override.invoiceFingerprint === mayoristaInvoiceFingerprint({
+    saleId: sale.id, number: sale.number, series: sale.series, date: sale.date,
+    baseCents: mayoristaBaseCents(String(sale.base)), idCliente: sale.idCliente, nativeId: sale.nativeId, issuedId: sale.issuedId,
+    clientName: sale.clientName, identityConflict: !!sale.identityConflict, editable: !sale.identityConflict,
+    quarantineReason: null, automaticMayorista: isWholesalerClient(sale.idCliente),
+  });
+}
+function validManualCost(override: MayoristaOverride | undefined, sale: NativeSale): number | null {
+  const m = override?.manualCost;
+  if (!m || !manualInvoiceMatches(override, sale) || override?.actorLabel !== 'Víctor' || !['IPS_NORTE', 'ARROW', 'V_VALLEY'].includes(m.supplier)
+    || !Number.isSafeInteger(m.amountCents) || !/^20\d{2}-\d{2}-\d{2}$/.test(m.date)
+    || !m.evidence?.trim()) return null;
+  const date = new Date(`${m.date}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== m.date) return null;
+  const recorded = override.recordedAt?.slice(0, 10), base = cents(sale.base);
+  if (!/^20\d{2}-\d{2}-\d{2}$/.test(recorded) || m.date > recorded || base === null
+    || m.amountCents !== 0 && Math.sign(m.amountCents) !== Math.sign(Number(base))) return null;
+  return euros(BigInt(m.amountCents));
+}
+/** Exactly one full cost per sale. Fragments remain diagnostic, never real + estimate. */
+function wholesaleCost(sale: NativeSale, override: MayoristaOverride | undefined, links: NativeLink[],
+  invalid: boolean, purchases: Map<string, NativePurchase>, allocated: Map<string, number>) {
+  const manual = validManualCost(override, sale);
+  if (manual !== null) return { cost: manual, costStatus: 'MANUAL' as BusinessCostStatus };
+  const complete = sale.documentaryCostComplete === true && !invalid && links.length > 0
+    && links.every(l => isValidatedBusinessPurchase(purchases.get(l.purchaseId)!) && allocated.has(l.id));
+  if (complete) {
+    const cost = ledgerSum(links.map(l => allocated.get(l.id)!));
+    if (cost !== null) return { cost, costStatus: 'DOCUMENTAL' as BusinessCostStatus };
+  }
+  // Round the signed 92% base per invoice, not a monthly net and never the VAT-inclusive total.
+  const base = decimal(sale.base), validBase = cents(sale.base);
+  const cost = base && validBase !== null ? euros(safeCents(roundRatio(base.n * BigInt(92), base.scale))) : null;
+  return { cost, costStatus: (cost === null ? 'PENDIENTE' : 'ESTIMADO') as BusinessCostStatus };
+}
+function observedMargin(income: number | null, cost: number | null) {
+  const i = cents(income), c = cents(cost);
+  const margin = i === null || c === null ? null : euros(safeCents(i - c));
+  const m = cents(margin);
+  const pct = i === null || i === BigInt(0) || m === null ? null
+    : euros(safeCents(roundRatio(m * BigInt(10000) * (i < BigInt(0) ? -BigInt(1) : BigInt(1)), i < BigInt(0) ? -i : i)));
+  return { margin, marginPct: pct };
+}
+function applyWholesaleMetricCost(metric: BusinessMetric, rows: { cost: number | null; costStatus?: BusinessCostStatus }[]) {
+  metric.cost = rows.length ? ledgerSum(rows.map(r => r.cost)) : null;
+  metric.estimatedCost = rows.length ? ledgerSum(rows.filter(r => r.costStatus === 'ESTIMADO').map(r => r.cost)) : null;
+  metric.costStatus = !rows.length || metric.cost === null ? 'PENDIENTE' : rows.some(r => r.costStatus === 'ESTIMADO') ? 'ESTIMADO'
+    : rows.some(r => r.costStatus === 'MANUAL') ? 'MANUAL' : 'DOCUMENTAL';
+  const kinds = [...new Set(rows.map(r => r.costStatus).filter((s): s is BusinessCostStatus => !!s))];
+  metric.costLabel = kinds.length > 1 && metric.costStatus !== 'PENDIENTE'
+    ? `MIXTO: ${kinds.map(k => costLabels[k]).join(' + ')}` : costLabels[metric.costStatus];
+  Object.assign(metric, observedMargin(metric.observedIncome ?? null, metric.cost));
+}
 
 /** Validate the entire purchase allocation graph, including sales outside the displayed year. */
 export function validateBusinessLinks(links: NativeLink[], purchases: NativePurchase[]) {
@@ -160,7 +243,7 @@ function allocatePersonal(period: BusinessPeriod, monthly: any) {
     rows.forEach(r => r.personal = null); period.total.personal = pool === null ? null : pool / 100;
     period.total.notes.push('Bolsa agregada conservada; reparto no conciliado, no se inventan horas ni una segunda bolsa.');
   }
-  rows.forEach(r => { r.afterPersonal = r.margin === null || r.personal === null ? null : money(r.margin - r.personal); });
+  rows.forEach(r => { r.afterPersonal = r.status === 'OBSERVADO_NO_CONSOLIDABLE' || r.margin === null || r.personal === null ? null : money(r.margin - r.personal); });
 }
 const centsValue = (v: unknown): number | null => /^-?\d+$/.test(String(v)) && Number.isSafeInteger(Number(v)) ? Number(v) : null;
 
@@ -171,32 +254,65 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
   const graph = validateBusinessLinks(input.links, input.purchases);
   const invalidSales = new Set(graph.invalid.map(l => l.issuedId));
   const projects = (report.references ?? []).filter((r: any) => r.key === 'draxton:billing:20261202:noviembre' && r.enabled === true && r.schema === 'draxton-billing-supplement-20261202-v1').flatMap((r: any) => r.projects ?? []);
+  const overrides = new Map<string, MayoristaOverride>();
+  for (const override of input.overrides ?? []) {
+    if (overrides.has(override.saleId)) throw Error('BUSINESS_BLOCKS_DUPLICATE_OVERRIDE');
+    overrides.set(override.saleId, override);
+  }
   const documents: BusinessDocument[] = []; const identities = new Set<string>();
+  const canonical = new Map<string, NativeSale>();
   for (const sale of input.sales) {
     if (identities.has(sale.id)) throw Error('BUSINESS_BLOCKS_DUPLICATE_SALE_ID'); identities.add(sale.id);
+    const key = sale.issuedId ? `issued:${sale.issuedId}` : sale.id, prior = canonical.get(key);
+    if (!prior) { canonical.set(key, sale); continue; }
+    if (prior.nativeId !== null && sale.nativeId !== null || prior.nativeId === null && sale.nativeId === null) throw Error('BUSINESS_BLOCKS_DUPLICATE_ISSUED_ID');
+    const native = prior.nativeId !== null ? prior : sale, mirror = prior.nativeId === null ? prior : sale;
+    const conflict = native.number !== mirror.number || native.date !== mirror.date || cents(native.base) !== cents(mirror.base)
+      || !!native.series && !!mirror.series && native.series !== mirror.series
+      || native.total !== null && mirror.total !== null && cents(native.total) !== cents(mirror.total);
+    canonical.set(key, { ...native, identityConflict: native.identityConflict || mirror.identityConflict || conflict });
+  }
+  for (const sale of canonical.values()) {
     if (['ANULADA', 'BORRADOR'].includes(sale.state ?? '')) continue;
     const links = graph.valid.filter(l => l.issuedId === sale.issuedId);
-    const qualified = links.filter(l => { const p = purchases.get(l.purchaseId)!; return isWholesalePurchaseSupplier(p.provider) && isValidatedBusinessPurchase(p); });
-    const pendingWholesale = links.some(l => isWholesalePurchaseSupplier(purchases.get(l.purchaseId)!.provider) && !isValidatedBusinessPurchase(purchases.get(l.purchaseId)!));
+    const override = overrides.get(sale.id), mode = override?.mode ?? 'AUTO';
+    const selectedWholesale = mode === 'ON' || mode !== 'OFF' && isWholesalerClient(sale.idCliente);
+    // Only preserve the previous observed universe; a supplier link never activates MAYORISTA now.
+    const legacyWholesaleScope = links.some(l => isWholesalePurchaseSupplier(purchases.get(l.purchaseId)!.provider));
     const declaredAtxondo = projects.some((p: any) => p.invoiceNumber === sale.number && p.date === sale.date && cents(p.base) === cents(sale.base));
     const project = sale.projectEvidence || !!sale.projectId || declaredAtxondo;
     const inst = /^INST(?:\d{2})?$/.test(sale.series) || /^INST\d{2}\//.test(sale.number);
-    if (!inst && !project && !qualified.length && !pendingWholesale && !sale.hasSupplierReference && !invalidSales.has(sale.issuedId ?? '')) continue;
-    let block: Classification = qualified.length ? 'MAYORISTA' : project || inst ? 'INSTALACIONES_PROYECTOS' : 'SIN_CLASIFICAR';
+    if (!selectedWholesale && mode !== 'OFF' && !inst && !project && !legacyWholesaleScope && !sale.hasSupplierReference
+      && !invalidSales.has(sale.issuedId ?? '') && !sale.identityConflict) continue;
+    let block: Classification = selectedWholesale ? 'MAYORISTA' : project || inst ? 'INSTALACIONES_PROYECTOS' : 'SIN_CLASIFICAR';
     const notes = ['Libro nativo por fecha de factura; no sumado a LISTADO299 sin prueba de no solapamiento.'];
-    if (sale.identityConflict || invalidSales.has(sale.issuedId ?? '') || sale.projectMixed || pendingWholesale || sale.hasSupplierReference && !qualified.length && !project) {
-      block = 'SIN_CLASIFICAR'; notes.push('Pendiente clasificación: relación inválida, compra pendiente o referencia declarativa sin compra verificada; no se infiere MAYORISTA.');
+    if (sale.identityConflict) {
+      block = 'SIN_CLASIFICAR'; notes.push('Cuarentena: conflicto real de identidad de la factura; ningún override lo levanta.');
+    } else if (!selectedWholesale && mode !== 'OFF' && (invalidSales.has(sale.issuedId ?? '') || sale.projectMixed || sale.hasSupplierReference && !project)) {
+      block = 'SIN_CLASIFICAR'; notes.push('Clasificación pendiente de evidencia nativa del resto; no se fuerza IO telecom ni se deduce MAYORISTA por proveedor.');
     }
-    if (inst && block === 'INSTALACIONES_PROYECTOS' && !project) notes.push('Resto INST en instalaciones como ámbito observado; sin detalle nativo no se acredita naturaleza completa ni se descarta una compra mayorista aún no vinculada.');
-    if (qualified.length && block === 'MAYORISTA') notes.push('MAYORISTA acreditado exclusivamente por VinculacionFactura a compra validada IPS Norte, Arrow o V-Valley; cualquier serie.');
+    if (inst && block === 'INSTALACIONES_PROYECTOS' && !project) notes.push('Resto INST en instalaciones como ámbito observado; coste completo y periodo de servicio/hito pendientes.');
+    if (block === 'MAYORISTA') notes.push(mode === 'ON' ? 'MAYORISTA por override ON explícito; cualquier serie, sin obligación de compra vinculada.'
+      : 'MAYORISTA por idCliente exacto: 1969 V-Valley, 1851 Arrow, 1967 IPS Norte; cualquier serie, sin obligación de compra vinculada.');
+    if (mode === 'OFF') notes.push('Override OFF: se excluye MAYORISTA; se conserva INST/proyecto o Sin clasificar según evidencia.');
+    if (override?.manualCost && !manualInvoiceMatches(override, sale)) notes.push('Coste manual pendiente de reconfirmar: ha cambiado la factura de origen.');
+    if (invalidSales.has(sale.issuedId ?? '')) notes.push('Relación de compra inválida: no se utiliza como coste documental; no anula el selector de cliente ni un override explícito.');
     if (declaredAtxondo) notes.push('DRAX26/96 · Proyectos Draxton Atxondo: declaración versionada; ya fuera de recurrentes. No se añade DRAX26/70 ni ofertas/OCR como coste.');
     if (sale.projectId && !declaredAtxondo) notes.push('Documento con vínculo nativo a proyecto: sólo ledger observado, sin consolidar ni inferir nuevos hitos o duplicar el ingreso del proyecto almacenado. DRAX26/70, si aparece, no se añade al segundo50 declarado de DRAX26/96.');
-    const knownCost = partial(links.filter(l => isValidatedBusinessPurchase(purchases.get(l.purchaseId)!)).map(l => graph.costs.get(l.id) ?? null));
+    const fragments = ledgerSum(links.filter(l => isValidatedBusinessPurchase(purchases.get(l.purchaseId)!)).map(l => graph.costs.get(l.id) ?? null));
+    const chosen = block === 'MAYORISTA' ? wholesaleCost(sale, override, links, invalidSales.has(sale.issuedId ?? ''), purchases, graph.costs) : null;
+    const income = euros(cents(sale.base)), cost = chosen?.cost ?? null;
+    const knownCost = chosen?.costStatus === 'MANUAL' || chosen?.costStatus === 'DOCUMENTAL' ? cost! : fragments ?? 0;
+    if (chosen) notes.push('Ingreso y margen sobre base imponible sin IVA; total con IVA sólo diagnóstico. Coste único: manual confirmado > documental completo validado > estimación 92 % de base (margen 8 %), redondeo HALF_UP firmado por factura. Los fragmentos no se suman a la estimación. Margen antes de personal; conciliación global pendiente.');
+    else notes.push('Coste completo y periodo de servicio/hito pendientes; margen definitivo desconocido.');
     documents.push({ id: sale.id, number: sale.number, date: sale.date, clientName: sale.clientName, block,
       subgroup: declaredAtxondo ? 'Proyectos Draxton Atxondo' : project ? 'Proyectos' : null,
-      income: numeric(sale.base), cost: null, knownCost, margin: null, status: 'OBSERVADO_NO_CONSOLIDABLE',
+      idCliente: sale.idCliente, total: euros(cents(sale.total)), income, cost, knownCost,
+      ...observedMargin(income, cost), status: 'OBSERVADO_NO_CONSOLIDABLE',
+      ...(chosen ? { costStatus: chosen.costStatus, costLabel: costLabels[chosen.costStatus] } : {}),
+      overrideMode: mode, overrideVersion: override?.version ?? null, overrideHash: override?.hash ?? null,
       sourceHref: sale.nativeId !== null ? `/admin/finanzas/analitica-costes?facturaIspId=${sale.nativeId}` : `/admin/finanzas/analitica-costes?ventaId=${encodeURIComponent(sale.issuedId ?? sale.id)}`,
-      notes: [...notes, 'Coste completo y periodo de servicio/hito pendientes; margen definitivo desconocido.'],
+      notes,
       purchaseDocuments: links.map(l => { const p = purchases.get(l.purchaseId)!; return { id: p.id, number: p.number ?? null, sourceHref: `/admin/finanzas/facturas/${encodeURIComponent(p.id)}`, status: p.state }; }),
     });
   }
@@ -255,11 +371,14 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     const docs = documents.filter(d => d.date.slice(0, 7) === monthly.month);
     for (const id of ['INSTALACIONES_PROYECTOS', 'MAYORISTA'] as BusinessBlockId[]) {
       const b = by(id), ds = docs.filter(d => d.block === id);
-      b.observedIncome = sum(ds.map(d => d.income)); b.income = b.observedIncome;
+      b.observedIncome = ds.length ? ledgerSum(ds.map(d => d.income)) : null; b.income = b.observedIncome;
       b.knownCost = partial(ds.map(d => d.knownCost)); b.documents = ds.map(d => d.id); b.status = 'OBSERVADO_NO_CONSOLIDABLE';
-      if (!ds.length && (!input.source.bookDateMax || monthly.month > input.source.bookDateMax.slice(0, 7))) b.income = null;
-      b.notes.push('Importe observado por fecha de factura, NO ingreso adicional consolidado. Intersección con LISTADO299 desconocida; coste/margen completos pendientes.');
-      if (id === 'MAYORISTA' && !ds.length) b.notes.push('Ninguna venta vinculada a compra mayorista verificada en esta lectura; no significa ausencia de negocio económico MAYORISTA.');
+      b.notes.push('Base imponible observada por fecha de factura, NO ingreso adicional consolidado. Intersección con LISTADO299 desconocida; conciliación global pendiente.');
+      if (!ds.length) b.notes.push('Sin documentos observados en este mes del libro limitado: importe null, no cero económico cerrado, también en meses anteriores o futuros.');
+      if (id === 'MAYORISTA') {
+        applyWholesaleMetricCost(b, ds);
+        b.notes.push('Selector Facturación: idCliente 1969 V-Valley / 1851 Arrow / 1967 IPS Norte, cualquier serie; ON/OFF explícitos prevalecen sobre AUTO. Compra no obligatoria. Coste único por factura, margen antes de personal sobre base observada sin IVA; el total con IVA es sólo diagnóstico.');
+      } else b.notes.push('Coste completo desconocido: coste y margen null, nunca cero supuesto.');
     }
     inst.notes.push(`Ingreso puntual ya en base analítica: ${oneOff === null ? 'desconocido' : oneOff} €. Se conserva aparte; no se suma al ledger observado.`);
     const pendingDocs = docs.filter(d => d.block === 'SIN_CLASIFICAR');
@@ -286,6 +405,18 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
       notes: [...new Set(rows.flatMap(r => r.notes))], documents: rows.flatMap(r => r.documents ?? []) };
     finalize(metric, rows.every(r => r.status === 'REAL' || r.status === 'ESTIMADO') && metric.cost !== null, rows.some(r => r.status === 'ESTIMADO') ? 'ESTIMADO' : 'REAL');
     if (rows.some(r => r.status === 'OBSERVADO_NO_CONSOLIDABLE')) metric.status = 'OBSERVADO_NO_CONSOLIDABLE';
+    if (metric.id === 'MAYORISTA' || metric.id === 'INSTALACIONES_PROYECTOS') {
+      // YTD is a limited observed ledger, not a declaration that empty months were economically zero.
+      const observed = rows.filter(r => r.documents?.length);
+      metric.observedIncome = observed.length ? ledgerSum(observed.map(r => r.observedIncome ?? null)) : null;
+      metric.income = metric.observedIncome;
+      if (metric.id === 'MAYORISTA') {
+        const ids = new Set(metric.documents ?? []);
+        applyWholesaleMetricCost(metric, documents.filter(d => ids.has(d.id)));
+      }
+      metric.status = 'OBSERVADO_NO_CONSOLIDABLE';
+      metric.afterPersonal = null; // Coste observado no acredita un nuevo reparto de la bolsa de personal.
+    }
     return metric;
   };
   const ytd: BusinessPeriod = { blocks: selected.blocks.map((b, i) => merge(ytdMonths.map(m => m.blocks[i]))), unclassified: merge(ytdMonths.map(m => m.unclassified)), total: merge(ytdMonths.map(m => m.total)), reconciliation: {
@@ -293,11 +424,21 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     knownBaseIncome: partial(ytdMonths.map(m => m.reconciliation.knownBaseIncome)), incomeIncompleteCount: ytdMonths.reduce((n, m) => n + m.reconciliation.incomeIncompleteCount, 0),
     observedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.observedLedgerIncome)), excludedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.excludedLedgerIncome)), fiscalReconciled: false, overlap: 'UNKNOWN',
   } };
+  const overrideVersions = [...overrides.values()].filter(o => identities.has(o.saleId)).map(o => ({ saleId: o.saleId, version: o.version, hash: o.hash })).sort((a, b) => a.saleId.localeCompare(b.saleId));
+  const classificationHash = sourceHash({ engine: BUSINESS_BLOCKS_ENGINE, policy: 'MAYORISTA_FACTURACION_20261204',
+    ledger: input.sales.map(s => ({ id: s.id, issuedId: s.issuedId, number: s.number, series: s.series, date: s.date,
+      idCliente: s.idCliente ?? null, base: s.base === null ? null : String(s.base), total: s.total == null ? null : String(s.total),
+      state: s.state ?? null, identityConflict: !!s.identityConflict, documentaryCostComplete: !!s.documentaryCostComplete })).sort((a, b) => a.id.localeCompare(b.id)),
+    documents: documents.map(d => ({ id: d.id, block: d.block, income: d.income, cost: d.cost, costStatus: d.costStatus ?? null,
+      knownCost: d.knownCost, purchaseDocuments: d.purchaseDocuments.map(p => ({ id: p.id, status: p.status })).sort((a, b) => a.id.localeCompare(b.id)) })).sort((a, b) => a.id.localeCompare(b.id)), overrideVersions });
   return { engine: BUSINESS_BLOCKS_ENGINE, period, generatedAt: report.generatedAt, months, ytd, selected, documents,
     notes: ['Cinco bloques de negocio excluyentes y residual visible Sin clasificar; vista analítica de lectura, no una reconciliación fiscal.',
+      'Vista derivada de fuentes actuales; no cambia la foto histórica. Política y versiones de overrides identificadas por classificationHash independiente del sourceHash de la foto.',
       `Libro STAGING: ${input.source.bookCount} facturas, hasta ${input.source.bookDateMax ?? 'fecha desconocida'}; meses posteriores no cerrados. La ausencia de libro no es ingreso económico cero.`,
+      'MAYORISTA sustituye el criterio anterior de compra validada: selector exacto Facturación por idCliente, cualquier serie, con overrides ON/OFF antes de AUTO. La falta de vínculo de compra no bloquea el bloque. Base sin IVA para margen; total con IVA sólo diagnóstico.',
       'Líneas/contratos/facturas nativos y base ya calculada conservada; no se añade el libro completo, referencias, proyectos ofertados ni snapshots como operaciones nuevas.',
       'Pesos sobre total económico pendientes: no se publican porcentajes con bases mezcladas ni pesos que superen 100 %. La bolsa agregada vigente se conserva al céntimo, sin costes individuales.'],
-    source: { ...input.source, invalidRelationshipCount: graph.invalid.length, fiscalReconciled: false, overlap299: 'UNKNOWN', individualEmployeeCostsIncluded: false },
+    source: { ...input.source, policy: 'MAYORISTA_FACTURACION_20261204', classificationHash, overrideVersions,
+      invalidRelationshipCount: graph.invalid.length, fiscalReconciled: false, overlap299: 'UNKNOWN', individualEmployeeCostsIncluded: false },
   };
 }

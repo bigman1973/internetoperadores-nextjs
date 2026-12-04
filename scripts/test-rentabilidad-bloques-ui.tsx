@@ -245,3 +245,61 @@ test('SYNTHETIC: libro XLSX real en memoria, cuatro hojas, porcentajes correctos
     assert.ok(!('f' in cell), `${name}!${address} no debe contener fórmulas`); assert.doesNotMatch(String(cell.v), /SYNTHETIC_PRIVATE_MARKER/);
   }
 });
+
+test('SYNTHETIC: MAYORISTA observado permite 8% estimado y manual, nunca pesos/después de personal ni otros bloques', () => {
+  const observed = metric({ id: 'MAYORISTA', income: 1000, cost: 920, margin: 80, marginPct: 8, personal: 25, afterPersonal: 55, weightPct: 12, status: 'OBSERVADO_NO_CONSOLIDABLE', reconciliationPending: true, costStatus: 'ESTIMADO', costLabel: 'ESTIMADO (92% BASE)' });
+  for (const costStatus of ['ESTIMADO', 'MANUAL', 'DOCUMENTAL']) {
+    const item = { ...observed, costStatus };
+    assert.equal(ui.blocks.businessMetricValue(item, 'margin'), 80); assert.equal(ui.blocks.businessMetricValue(item, 'marginPct'), 8);
+    assert.equal(ui.blocks.businessMetricValue(item, 'afterPersonal'), null); assert.equal(ui.blocks.businessMetricValue(item, 'weightPct'), null);
+    assert.equal(ui.blocks.businessMetricStatus(item), 'Observado · conciliación pendiente');
+  }
+  for (const id of ['IO_TELECOM', 'DRAXTON_RECURRENTE', 'IT_EXTERNO', 'INSTALACIONES_PROYECTOS', 'TOTAL', 'SIN_CLASIFICAR', 'UNKNOWN']) for (const field of ['margin', 'marginPct', 'afterPersonal', 'weightPct']) assert.equal(ui.blocks.businessMetricValue({ ...observed, id, label: 'MAYORISTA' }, field), null, `${id} ${field}`);
+  for (const costStatus of [null, undefined, '', 'PENDIENTE', 'REAL', {}, 0]) assert.equal(ui.blocks.businessMetricValue({ ...observed, costStatus }, 'margin'), null);
+  for (const cost of [null, undefined, NaN, '920', Infinity]) assert.equal(ui.blocks.businessMetricValue({ ...observed, cost }, 'margin'), null);
+  for (const margin of [null, undefined, NaN, '80', Infinity]) assert.equal(ui.blocks.businessMetricValue({ ...observed, margin }, 'marginPct'), null);
+  const data = blocks(); data.selected!.blocks![4] = observed;
+  data.selected!.total = { ...observed, id: 'TOTAL', label: 'Total' }; data.ytd!.total = { ...data.selected!.total };
+  const html = renderBlocks(data), mayorista = row(table(html, 'Cinco bloques · mes 2026-11'), 'mayorista');
+  assert.match(mayorista, /80,00 €|8,0 %/); assert.match(mayorista, /ESTIMADO/); assert.match(mayorista, /conciliación pendiente/);
+  assert.doesNotMatch(mayorista, /55,00 €|12,0 %/); assert.match(html, /Dos fuentes · conciliación pendiente/);
+  const total = table(html, 'Cinco bloques · mes 2026-11 · residual y total'); assert.doesNotMatch(total, /80,00 €|8,0 %|55,00 €|12,0 %/);
+  data.selected!.blocks![4] = { ...observed, costStatus: 'MANUAL', costLabel: 'MANUAL (Víctor)' };
+  assert.match(row(table(renderBlocks(data), 'Cinco bloques · mes 2026-11'), 'mayorista'), /MANUAL \(Víctor\)/);
+});
+
+test('SYNTHETIC: documentos MAYORISTA coste completo tienen margen; Excel añade etiqueta sin desplazar ninguna columna', async () => {
+  const data: any = blocks();
+  data.documents = [document({ id: 'factura:123', number: 'SYNTHETIC_MAYORISTA_123', block: 'MAYORISTA', income: 100, cost: 92, knownCost: 0, margin: 8, status: 'OBSERVADO_NO_CONSOLIDABLE', costStatus: 'ESTIMADO', costLabel: 'ESTIMADO (92% BASE)' }), document({ block: 'INSTALACIONES_PROYECTOS', cost: 92, margin: 8, status: 'OBSERVADO_NO_CONSOLIDABLE', costStatus: 'DOCUMENTAL' })];
+  const before = JSON.stringify(data); data.selected.blocks[4] = metric({ id: 'MAYORISTA', cost: 920, margin: 80, marginPct: 8, costStatus: 'MANUAL', costLabel: 'MANUAL (Víctor)', status: 'OBSERVADO_NO_CONSOLIDABLE' });
+  assert.equal(ui.blocks.documentMargin(data.documents[0]), 8); assert.equal(ui.blocks.documentMargin(data.documents[1]), null);
+  for (const costStatus of ['PENDIENTE', undefined, 'REAL']) assert.equal(ui.blocks.documentMargin({ ...data.documents[0], costStatus }), null);
+  assert.equal(ui.blocks.documentMargin({ ...data.documents[0], cost: null }), null);
+  const html = table(renderBlocks(data), 'Documentos fuente de los cinco bloques'); assert.match(html, /8,00 €/); assert.match(html, /ESTIMADO/); assert.match(html, /Observado · conciliación pendiente/); assert.match(html, /Revisar factura/);
+  const sheets = ui.blocks.businessBlocksWorkbookData(data, '2026-11');
+  assert.equal(sheets[0].rows[0][13], 'Base analítica · no sumable'); assert.equal(sheets[0].rows[0][14], 'Libro observado · no sumable'); assert.equal(sheets[0].rows[0][15], 'Estado / etiqueta de coste');
+  assert.equal(sheets[2].rows[0][12], 'Coste conocido · incompleto'); assert.equal(sheets[2].rows[0][13], 'Compras: documentos y enlaces'); assert.equal(sheets[2].rows[0][14], 'Estado / etiqueta de coste');
+  assert.equal(sheets[2].rows[1][8], 8); assert.match(sheets[2].rows[1][14], /ESTIMADO/); assert.equal(sheets[2].rows[2][8], 'pendiente');
+  const mayorista = sheets[0].rows.find((row: any) => row[0] === '2026-11' && row[1] === 'MAYORISTA'); assert.equal(mayorista[7], 80); assert.equal(mayorista[8], 0.08); assert.match(mayorista[15], /MANUAL \(Víctor\)/);
+  data.documents[0].costLabel = { salary: 'SYNTHETIC_PRIVATE_COST_LABEL' }; data.documents[0].manualCost = { evidence: 'SYNTHETIC_PRIVATE_MANUAL_OBJECT' }; data.source.mayorista = { employeeId: 'SYNTHETIC_PRIVATE_SOURCE' };
+  assert.doesNotMatch(JSON.stringify(ui.blocks.businessBlocksWorkbookData(data, '2026-11')), /SYNTHETIC_PRIVATE|salary|employeeId|manualCost/);
+  data.documents[0].costLabel = '=HYPERLINK("https://example.invalid")';
+  const book = await ui.blocks.createBusinessBlocksWorkbook(data, '2026-11'); const buffer = XLSX.write(book, { bookType: 'xlsx', type: 'buffer' }); const reopened = XLSX.read(buffer, { type: 'buffer', cellFormula: true });
+  assert.equal(reopened.Sheets.Documentos.I2.v, 8); assert.match(reopened.Sheets.Documentos.O2.v, /ESTIMADO/);
+  for (const sheet of Object.values(reopened.Sheets)) for (const [address, cell] of Object.entries(sheet)) if (!address.startsWith('!')) assert.ok(!('f' in cell));
+  assert.ok(before.includes('SYNTHETIC_MAYORISTA_123'));
+});
+
+test('SYNTHETIC: panel abre catálogo anual y revisión nativa, sin fetch ni POST desde el padre UI', () => {
+  const h = harness(), data = blocks(); data.documents![0] = document({ id: 'factura:123' });
+  const props = { report: data, period: '2026-11' }; let tree = h.render(h.modules.blocks.default, props);
+  const open = nodes(tree).find(node => node.type === 'button' && node.props.children === 'Revisar Mayoristas · Víctor')!; assert.ok(open); open.props.onClick(); tree = h.render(h.modules.blocks.default, props);
+  const editor = nodes(tree).find(node => typeof node.type === 'function' && (node.type as Function).name === 'MayoristaEditor')!;
+  assert.equal(editor.props.year, '2026'); assert.equal(editor.props.initialSaleId, undefined);
+  editor.props.onClose(); tree = h.render(h.modules.blocks.default, props);
+  const documentTable = nodes(tree).find(node => node.type === h.modules.kit.FilterTable)!;
+  const col = documentTable.props.cols.find((column: any) => column.key === 'reviewMayorista'); col.render(data.documents![0]).props.onClick();
+  tree = h.render(h.modules.blocks.default, props); const invoiceEditor = nodes(tree).find(node => typeof node.type === 'function' && (node.type as Function).name === 'MayoristaEditor')!;
+  assert.equal(invoiceEditor.props.initialSaleId, 'factura:123'); invoiceEditor.props.onSaved(); tree = h.render(h.modules.blocks.default, props);
+  assert.ok(nodes(tree).some(node => node.type === 'button' && node.props.children === 'Recargar bloques'));
+});

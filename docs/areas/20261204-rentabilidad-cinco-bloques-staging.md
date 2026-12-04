@@ -1,5 +1,7 @@
 # Rentabilidad · cinco bloques y devengo · STAGING · 04/12/2026
 
+> **Adenda de Víctor, 04/12 a las 22:14 CET:** el criterio MAYORISTA que exigía compra vinculada queda sustituido por el selector de Facturación (`idCliente` 1969, 1851 y 1967), con revisión manual por factura. Los apartados de implementación y validación anteriores a esta adenda se conservan como registro histórico, no como regla vigente. Véase `20261204-mayorista-recurso-adenda-staging.md`.
+
 ## Autorización y alcance
 
 Víctor revisó el plan del 03/12 y dio «Adelante en STAGING» el 04/12/2026 a las 08:48 CET. Este desarrollo no autoriza Production: cualquier publicación futura exige nuevo «adelante», backup verificado y rollback. No se altera la publicación aceptada de Rentabilidad y Actuaciones del 03/12.
@@ -12,7 +14,7 @@ Se trabaja en `staging`, con pruebas, `pnpm build` antes del push y comprobació
 2. Draxton recurrente, incluido su Internet y la comisión comercial una sola vez.
 3. Instalaciones y proyectos; subgrupo «Proyectos Draxton», incluido Atxondo/DRAX26/96 sin duplicar el ingreso publicado aparte.
 4. IT fuera de Draxton; Hotel Binefar con coste pendiente.
-5. MAYORISTA: exclusivamente venta vinculada documentalmente a compras de IPS Norte, Arrow o V-Valley, independientemente de la serie de venta. La identidad del cliente, la serie INST, un nombre parecido, una referencia declarativa de proveedor o un importe coincidente NO prueban una compra vinculada.
+5. MAYORISTA, regla vigente tras la adenda: mismo selector que Facturación por ID de cliente ISP —V-Valley 1969, Arrow 1851 e IPS Norte 1967— en cualquier serie. Una decisión manual explícita ON/OFF prevalece; AUTO restablece el selector. No se exige compra vinculada. El coste estimado es el 92 % de la **base sin impuestos**, sustituible por coste real manual confirmado y versionado; nunca se suman ambos. El nombre del cliente no sustituye el ID.
 
 «Sin clasificar» es un residuo de reconciliación, no un sexto bloque económico. Los documentos/porciones no acreditados no se asignan por suposición. Las referencias pendientes no se convierten en costes reales. El libro por emisión y las líneas 299 sin identidad fiscal se contrastan sin sumar una segunda representación del mismo ingreso. Si su intersección no está acreditada, el total consolidado y sus pesos finales quedan pendientes; el volumen documental observado se muestra por separado.
 

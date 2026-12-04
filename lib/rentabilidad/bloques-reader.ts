@@ -26,6 +26,20 @@ const nullableDate = (v: unknown): string | null => v === null || v === undefine
 const selectedContracts = (report: any) => report.contracts ?? (report.clients ?? []).flatMap((c: any) => c.contracts ?? []);
 const sourceIds = (report: any) => [...new Set<string>((report.monthly ?? []).flatMap((m: any) => (m.products ?? []).flatMap((p: any) => (p.sources ?? []).filter((s: any) => s.status === 'REAL' && s.sourceId).map((s: any) => String(s.sourceId)))))];
 
+// Keep in step with the editor census: document numbers are not native identity.
+const identityNif = (field: string) => `regexp_replace(upper(coalesce(${field},'')),'[^A-Z0-9]','','g')`;
+const identityName = (field: string) => `btrim(regexp_replace(upper(coalesce(${field},'')),'[[:space:]]+',' ','g'))`;
+const sameInvoiceCustomer = (leftNif: string, leftName: string, rightNif: string, rightName: string) => {
+  const a = identityNif(leftNif), b = identityNif(rightNif), name = identityName(leftName), otherName = identityName(rightName);
+  return `((${a}<>'' AND ${b}<>'' AND ${a}=${b}) OR ((${a}='' OR ${b}='') AND ${name}<>'' AND ${name}=${otherName}))`;
+};
+const nativeMirrorIdentity = (issued: string) => `(${issued}.id_externo=f.isp_gestion_id::text
+  OR (${issued}.num_factura=f.numero_documento AND coalesce(${issued}.serie,'')=f.serie_factura AND ${issued}.fecha::date=f.fecha
+    AND ${sameInvoiceCustomer(`${issued}.cif`, `${issued}.cliente`, 'f.nif_cif', 'f.nombre_completo')}))`;
+const nativeMirrorConflict = (issued: string) => `(${issued}.num_factura<>f.numero_documento OR ${issued}.fecha::date<>f.fecha OR ${issued}.base::numeric<>f.base OR round(${issued}.total::numeric,2)<>f.total
+  OR (${issued}.serie IS NOT NULL AND ${issued}.serie<>f.serie_factura)
+  OR NOT ${sameInvoiceCustomer(`${issued}.cif`, `${issued}.cliente`, 'f.nif_cif', 'f.nombre_completo')})`;
+
 /** Adapter entry for deterministic reader tests/extractors. Requires validated runtime metadata BEFORE any business query.
  * Caller must also validate the connection URL before creating a connection, and start a READ ONLY transaction.
  * No users/sessions, OCR, payrolls, secrets or complete snapshot payloads are read or returned.
@@ -38,14 +52,21 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const identity = await query(identitySql);
   if (identity.length !== 1 || identity[0].db !== 'io_staging_finanzas' || identity[0].usuario !== 'io_staging_finanzas' || identity[0].readonly !== 'on') throw Error('BUSINESS_BLOCKS_STAGING_REQUIRED');
   const start = `${period.slice(0, 4)}-01-01`, end = `${Number(period.slice(0, 4)) + 1}-01-01`;
-  const invoices = await pages(query, `SELECT f.id AS native_id,f.isp_gestion_id,f.numero_documento AS number,f.serie_factura AS series,f.fecha::text AS date,f.nombre_completo AS client_name,f.base::text AS base,
+  const invoices = await pages(query, `SELECT f.id AS native_id,f.isp_gestion_id,f.numero_documento AS number,f.serie_factura AS series,f.fecha::text AS date,f.nombre_completo AS client_name,f.id_cliente AS id_cliente,f.base::text AS base,f.total::text AS total,
     e.id AS issued_id,e.estado::text AS state,e.proyecto_singular_id AS project_id,
-    CASE WHEN e.id IS NOT NULL AND (e.num_factura<>f.numero_documento OR e.fecha::date<>f.fecha OR round(e.base::numeric,2)<>f.base) THEN true ELSE false END AS identity_conflict
+    ((e.id IS NOT NULL AND ${nativeMirrorConflict('e')})
+      OR EXISTS (SELECT 1 FROM facturas_emitidas m WHERE m.factura_isp_id IS NULL
+        AND ${nativeMirrorIdentity('m')} AND ${nativeMirrorConflict('m')})) AS identity_conflict
     FROM facturas f LEFT JOIN facturas_emitidas e ON e.factura_isp_id=f.id
     WHERE f.fecha >= $1::date AND f.fecha < $2::date ORDER BY f.id`, [start, end]);
   // Native issued-only sales are allowed; never add a mirror alongside its Factura FK.
-  const issuedOnly = await pages(query, `SELECT e.id AS issued_id,e.num_factura AS number,e.serie AS series,e.fecha::date::text AS date,e.cliente AS client_name,e.base::text AS base,e.estado::text AS state,e.proyecto_singular_id AS project_id
-    FROM facturas_emitidas e WHERE e.factura_isp_id IS NULL AND e.fecha >= $1::date AND e.fecha < $2::date ORDER BY e.id`, [start, end]);
+  const issuedOnly = await pages(query, `SELECT e.id AS issued_id,e.num_factura AS number,e.serie AS series,e.fecha::date::text AS date,e.cliente AS client_name,NULL::integer AS id_cliente,e.base::text AS base,e.total::text AS total,e.estado::text AS state,e.proyecto_singular_id AS project_id,
+    (upper(coalesce(e.origen_sistema,''))='ISPGESTION' OR EXISTS (SELECT 1 FROM facturas_emitidas d WHERE d.id<>e.id AND (
+      (nullif(e.id_externo,'') IS NOT NULL AND d.id_externo=e.id_externo)
+      OR (d.num_factura=e.num_factura AND coalesce(d.serie,'')=coalesce(e.serie,'') AND d.fecha::date=e.fecha::date
+        AND ${sameInvoiceCustomer('d.cif', 'd.cliente', 'e.cif', 'e.cliente')})))) AS identity_conflict
+    FROM facturas_emitidas e WHERE e.factura_isp_id IS NULL AND e.fecha >= $1::date AND e.fecha < $2::date
+      AND NOT EXISTS (SELECT 1 FROM facturas f WHERE ${nativeMirrorIdentity('e')}) ORDER BY e.id`, [start, end]);
   // Global graph includes outside-year allocations: otherwise the same purchase could exceed 100% invisibly.
   const linkRows = await pages(query, 'SELECT id,factura_recibida_id AS purchase_id,factura_emitida_id AS issued_id,porcentaje::text AS percentage FROM vinculaciones_facturas ORDER BY id');
   const links: NativeLink[] = linkRows.map(l => ({ id: l.id, purchaseId: l.purchase_id, issuedId: l.issued_id, percentage: l.percentage }));
@@ -92,12 +113,17 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     const cs = components.filter(c => c.issued_id === s.issued_id), project = cs.filter(c => c.type === 'PROYECTO');
     const entireProject = project.length > 0 && cs.every(c => c.type === 'PROYECTO') && Math.round(project.reduce((sum, c) => sum + Number(c.base), 0) * 100) === Math.round(Number(s.base) * 100);
     return { id: s.native_id !== undefined ? `factura:${s.native_id}` : `emitida:${s.issued_id}`, nativeId: s.native_id ?? null, issuedId: s.issued_id ?? null, number: s.number, series: s.series ?? '', date: s.date, clientName: s.client_name,
-      base: s.base, state: s.state, projectId: s.project_id, projectEvidence: entireProject, projectMixed: project.length > 0 && !entireProject,
+      idCliente: s.id_cliente ?? null, total: s.total ?? null, base: s.base, state: s.state, projectId: s.project_id, projectEvidence: entireProject, projectMixed: project.length > 0 && !entireProject,
       hasSupplierReference: references.some(r => r.issued_id === s.issued_id), identityConflict: s.identity_conflict };
   });
-  const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
+  // Same supplied READ ONLY transaction. Never create a second Prisma client/transaction for decisions.
+  const { readMayoristaOverrides } = await import('./mayorista-store');
+  const overrides = await readMayoristaOverrides({ $queryRawUnsafe: async (sql: string, ...args: unknown[]) => {
+    assertBusinessBlocksSelect(sql); return query(sql, args);
+  } }, sales.map(s => s.id));
+  const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
     source: { environment: 'STAGING', database: 'io_staging_finanzas', readOnly: true, bookCount: invoices.length,
-      bookDateMax: nullableDate(invoices.map(s => s.date).sort().at(-1)), relationshipCount: links.length,
+      bookDateMax: nullableDate(sales.map(s => s.date).sort().at(-1)), relationshipCount: links.length,
       sourceHash: report.controls?.sourceHash ?? report.snapshot?.sourceHash,
       snapshots: snapshots.map(s => ({ month: s.month, id: s.id, version: s.version })) } };
   return buildBusinessBlocks(input);

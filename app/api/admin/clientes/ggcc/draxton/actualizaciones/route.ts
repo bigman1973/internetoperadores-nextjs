@@ -85,10 +85,11 @@ export async function GET(req: NextRequest) {
     })
     const tecnicos = Object.values(tecnicosMap)
 
-    // Solo contratos de horas (tipo Mantenimiento CON horas asignadas)
+    // Solo contratos por horas; las horas residuales de un recurso no son capacidad contractual.
     const contratos = await prisma.contratoDraxton.findMany({
       where: {
         estado: { in: ['Activo', 'activo', 'renovacion', 'Renovacion'] },
+        modalidadContrato: 'horas',
         horasContratadas: { gt: 0 },
       },
       select: { id: true, titulo: true, codigoContrato: true, tipo: true, horasContratadas: true, precioHoraContrato: true, importeMensual: true, fechaInicio: true, fechaFin: true },
@@ -380,6 +381,19 @@ export async function POST(req: NextRequest) {
           return NextResponse.json({ error: `No puedes imputar mas de ${ejecucion.horasDedicadas}h (ya imputadas: ${totalExistente}h)` }, { status: 400 })
         }
 
+        // Validar el lote completo antes de crear ninguna imputación o actualizar la ejecución.
+        const destinos = await prisma.contratoDraxton.findMany({
+          where: { id: { in: [...new Set(imputaciones.map(i => i.contratoId))] } },
+          select: { id: true, modalidadContrato: true, horasContratadas: true },
+        })
+        const destinosPorId = new Map(destinos.map(c => [c.id, c]))
+        if (imputaciones.some(i => {
+          const contrato = destinosPorId.get(i.contratoId)
+          return !contrato || contrato.modalidadContrato !== 'horas' || !(Number(contrato.horasContratadas) > 0)
+        })) {
+          return NextResponse.json({ error: 'Solo se pueden imputar horas a contratos de modalidad horas con horas contratadas.' }, { status: 400, headers: actualizacionesPrivateHeaders })
+        }
+
         for (const imp of imputaciones) {
           await prisma.actualizacionImputacion.create({
             data: {
@@ -438,9 +452,12 @@ export async function POST(req: NextRequest) {
         // Obtener contrato
         const contrato = await prisma.contratoDraxton.findUnique({
           where: { id: contratoId },
-          select: { id: true, titulo: true, horasContratadas: true }
+          select: { id: true, titulo: true, modalidadContrato: true, horasContratadas: true }
         })
         if (!contrato) return NextResponse.json({ error: 'Contrato no encontrado' }, { status: 404 })
+        if (contrato.modalidadContrato !== 'horas' || !(Number(contrato.horasContratadas) > 0)) {
+          return NextResponse.json({ error: 'Solo se pueden imputar horas a contratos de modalidad horas con horas contratadas.' }, { status: 400, headers: actualizacionesPrivateHeaders })
+        }
 
         // Horas ya imputadas a este contrato (de todas las ejecuciones)
         const imputacionesContrato = await prisma.actualizacionImputacion.findMany({
