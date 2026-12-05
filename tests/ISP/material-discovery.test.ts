@@ -229,3 +229,19 @@ test('HTML aperturas repetidas y JSON enorme: presupuesto/salida acotados y hone
   assert.ok(s.motivosIncompleto.includes('WORK_LIMIT'))
   assert.ok(Buffer.byteLength(JSON.stringify(s)) <= limits.maxOutputBytes)
 })
+
+test('preset solo coste conserva cabecera mínima, literal precio_costo y cero retries', async () => {
+  let calls = 0
+  const client = api.createIspAdvancedClient({ env, fetch: (async input => {
+    calls++; const u = new URL(String(input))
+    assert.equal(u.searchParams.get('campos_detalle'), 'precio_costo')
+    assert.equal(u.searchParams.get('campos_cabecera'), api.ISP_MATERIAL_HEADER_FIELDS.join(','))
+    assert.equal(u.searchParams.get('mostrar'), '100'); assert.equal(u.searchParams.get('pagina'), '3')
+    assert.equal(u.searchParams.get('filtrar'), null)
+    return new Response('', { status: 503 })
+  }) as typeof fetch })
+  await assert.rejects(async () => client.readMaterialTarget({ objetivo: 1, variante: 'pagina-solo-costo' }), /ISP_ADVANCED_HTTP_ERROR/)
+  assert.equal(calls, 1)
+  assert.equal(probe.probeRequestGate(req('&variante=pagina-solo-costo'), env), null)
+  assert.equal(probe.probeRequestGate(req('&variante=pagina-solo-costo&pagina=1'), env)?.status, 400)
+})

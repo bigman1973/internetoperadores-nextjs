@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { InstallationMaterialPilot, InstallationMaterialRow, InstallationDecision, MaterialAllocation, MaterialLine, ParsedMaterialLines, MaterialCandidate } from '@/lib/rentabilidad/instalaciones-material-core';
 import type { getInstallationMaterialPilot, getInstallationMaterialDetail, previewInstallationMaterial } from '@/lib/rentabilidad/instalaciones-material-store';
+import type { InstallationMaterialIspDTO, InstallationMaterialIspInvoice } from '@/lib/rentabilidad/instalaciones-material-isp';
 
 type PilotDTO = Awaited<ReturnType<typeof getInstallationMaterialPilot>>;
 type DetailDTO = Awaited<ReturnType<typeof getInstallationMaterialDetail>>;
@@ -126,6 +127,53 @@ export async function fetchInstallationPilot(year: string, request: typeof fetch
   if (year !== '2026') throw new Error('Este piloto sólo está disponible para el año 2026; no se amplía a otros años o trimestres.');
   return readInstallationPilot(await jsonRequest(`/api/admin/rentabilidad?${new URLSearchParams({ view: 'instalaciones-material', year })}`, { method: 'GET' }, request));
 }
+function ispKeys(value: unknown, keys: readonly string[]): value is Record<string, unknown> {
+  return record(value) && Object.keys(value).length === keys.length && keys.every(key => Object.prototype.hasOwnProperty.call(value, key));
+}
+/** Strict allowlist: never retain a response envelope/client/raw/extra property. */
+export function readInstallationMaterialIsp(value: unknown): InstallationMaterialIspDTO {
+  const invalid = () => new Error('Lectura ISP no verificable. No se ha aplicado material ni coste; no se reintentará automáticamente.');
+  const text = (v: unknown, max: number): v is string | null => v === null || typeof v === 'string' && v.length <= max && !/[<>\x00-\x1f\x7f]/.test(v);
+  const decimal = (v: unknown): v is string | null => v === null || typeof v === 'string' && v.length <= 20 && /^-?(?:0|[1-9]\d{0,11})(?:[.,]\d{1,6})?$/.test(v);
+  if (!ispKeys(value, ['schema', 'scope', 'status', 'costStatus', 'costCents', 'invoices', 'counters'])
+    || value.schema !== 'instalaciones-material-isp-20261205-v1' || value.costStatus !== 'PENDING' || value.costCents !== null
+    || !ispKeys(value.scope, ['year', 'limit', 'series', 'noMayorista', 'readOnly', 'concurrency', 'retries'])
+    || value.scope.year !== 2026 || value.scope.limit !== 15 || value.scope.series !== 'INST' || value.scope.noMayorista !== true
+    || value.scope.readOnly !== true || value.scope.concurrency !== 2 || value.scope.retries !== 0
+    || !Array.isArray(value.invoices) || value.invoices.length !== 15
+    || !ispKeys(value.counters, ['expected', 'attempted', 'succeeded', 'failed', 'lines', 'pendingCost'])) throw invalid();
+  const invoices = value.invoices.map((row: unknown): InstallationMaterialIspInvoice => {
+    if (!ispKeys(row, ['saleId', 'number', 'date', 'baseCents', 'status', 'detailState', 'lines', 'costStatus', 'costCents', 'errorCode'])
+      || !isInstallationSaleId(row.saleId) || typeof row.number !== 'string' || !/^INST26\/[1-9]\d{0,11}$/.test(row.number)
+      || !validSourceDate(row.date) || !row.date.startsWith('2026-') || !integer(row.baseCents) || row.baseCents <= 0
+      || row.costStatus !== 'PENDING' || row.costCents !== null || !Array.isArray(row.lines) || row.lines.length > 1000) throw invalid();
+    if (row.status === 'ERROR') {
+      if (row.detailState !== null || row.lines.length !== 0 || !['ISP_READ_FAILED', 'ISP_RESPONSE_INVALID', 'ISP_IDENTITY_MISMATCH', 'ISP_LINES_INVALID'].includes(String(row.errorCode))) throw invalid();
+    } else if (row.status !== 'READ' || row.errorCode !== null || !['ABSENT', 'NULL', 'EMPTY', 'PRESENT'].includes(String(row.detailState))
+      || (row.detailState === 'PRESENT') !== (row.lines.length > 0)) throw invalid();
+    const lines = row.lines.map((line: unknown) => {
+      if (!ispKeys(line, ['description', 'reference', 'quantityText', 'unitPriceText', 'importeRemesarText', 'priceCostText', 'priceCostBasis', 'source'])
+        || !text(line.description, 1000) || !text(line.reference, 120) || !decimal(line.quantityText) || !decimal(line.unitPriceText)
+        || !decimal(line.importeRemesarText) || !decimal(line.priceCostText) || line.priceCostBasis !== 'UNKNOWN' || line.source !== 'ISP') throw invalid();
+      return { description: line.description, reference: line.reference, quantityText: line.quantityText, unitPriceText: line.unitPriceText,
+        importeRemesarText: line.importeRemesarText, priceCostText: line.priceCostText, priceCostBasis: 'UNKNOWN' as const, source: 'ISP' as const };
+    });
+    return { saleId: row.saleId, number: row.number, date: row.date, baseCents: row.baseCents, status: row.status as InstallationMaterialIspInvoice['status'],
+      detailState: row.detailState as InstallationMaterialIspInvoice['detailState'], lines, costStatus: 'PENDING', costCents: null,
+      errorCode: row.errorCode as InstallationMaterialIspInvoice['errorCode'] };
+  });
+  if (new Set(invoices.map(row => row.saleId)).size !== 15 || new Set(invoices.map(row => row.number)).size !== 15) throw invalid();
+  const succeeded = invoices.filter(row => row.status === 'READ').length, lineCount = invoices.reduce((sum, row) => sum + row.lines.length, 0);
+  const status = succeeded === 15 ? 'COMPLETE' : succeeded === 0 ? 'FAILED' : 'PARTIAL';
+  if (value.status !== status || value.counters.expected !== 15 || value.counters.attempted !== 15 || value.counters.succeeded !== succeeded
+    || value.counters.failed !== 15 - succeeded || value.counters.lines !== lineCount || value.counters.pendingCost !== 15) throw invalid();
+  return { schema: 'instalaciones-material-isp-20261205-v1', scope: { year: 2026, limit: 15, series: 'INST', noMayorista: true, readOnly: true, concurrency: 2, retries: 0 },
+    status, costStatus: 'PENDING', costCents: null, invoices, counters: { expected: 15, attempted: 15, succeeded, failed: 15 - succeeded, lines: lineCount, pendingCost: 15 } };
+}
+export async function fetchInstallationMaterialIsp(year: string, request: typeof fetch = fetch): Promise<InstallationMaterialIspDTO> {
+  if (year !== '2026') throw new Error('La lectura ISP sólo está disponible para las 15 INST de 2026.');
+  return readInstallationMaterialIsp(await jsonRequest(`/api/admin/rentabilidad?${new URLSearchParams({ view: 'instalaciones-material-isp', year })}`, { method: 'GET' }, request));
+}
 export async function fetchInstallationDetail(year: string, saleId: string, q = '', page = 0, request: typeof fetch = fetch): Promise<DetailDTO> {
   if (year !== '2026' || !isInstallationSaleId(saleId) || q.trim().length > 120 || !integer(page) || page < 0 || page > 99999) throw new Error('Búsqueda, año o instalación no válidos.');
   return readInstallationDetail(await jsonRequest(`/api/admin/rentabilidad?${new URLSearchParams({ view: 'instalaciones-material', year, saleId, q: q.trim(), page: String(page) })}`, { method: 'GET' }, request), saleId);
@@ -150,6 +198,23 @@ export async function saveInstallationMaterial(preview: InstallationPreview | nu
 }
 const fieldStyle = { display: 'block', width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', marginTop: 4 } as const;
 const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,220px),1fr))', gap: 12 } as const;
+export function InstallationIspLines({ data }: { data: InstallationMaterialIspDTO }) {
+  return <div aria-label="Líneas técnicas ISP" style={{ marginTop: 16 }}>
+    <h3>Lectura ISP · {data.counters.succeeded}/15 facturas leídas · {data.counters.failed} fallos · {data.counters.lines} líneas</h3>
+    <p className="note">Sólo evidencia técnica de venta. precio e importe_remesar son valores literales de origen, sin semántica fiscal acreditada: no son BASE ni coste. No se suman ni se multiplican. Coste material pendiente en las 15 instalaciones; no modifica el ranking, no marca AUTO y no aprueba vínculos propuestos.</p>
+    {data.invoices.map(invoice => <details key={invoice.saleId} style={{ marginTop: 12 }}>
+      <summary>{invoice.number} · {invoice.date} · {invoice.status === 'ERROR' ? `Fallo: ${invoice.errorCode}` : `${invoice.lines.length} líneas · ${invoice.detailState}`} · Coste pendiente</summary>
+      {invoice.status === 'ERROR' ? <p role="alert">No se ha podido leer esta factura: {invoice.errorCode}. Sin reintentos automáticos; no equivale a detalle vacío ni coste cero.</p> : <>
+        {!invoice.lines.length && <p>Detalle {invoice.detailState}: no hay líneas disponibles en esta respuesta. Material y coste pendientes.</p>}
+        <ul className="clean small">{invoice.lines.map((line, index) => <li key={index} style={{ marginTop: 8 }}>
+          <strong>{line.description ?? 'Descripción pendiente'}</strong> · Referencia {line.reference ?? 'Pendiente'} · Cantidad {line.quantityText ?? 'Pendiente'}
+          {' · '}Precio (valor literal de origen) {line.unitPriceText ?? 'Pendiente'} · importe_remesar (valor literal de origen) {line.importeRemesarText ?? 'Pendiente'}
+          {' · '}precio_costo {line.priceCostText === null ? 'pendiente' : `${line.priceCostText} (base UNKNOWN; coste pendiente)`} · Fuente ISP
+        </li>)}</ul>
+      </>}
+    </details>)}
+  </div>;
+}
 export function InstallationSaleLines({ lines }: { lines: ParsedMaterialLines }) {
   const real = lines.lines.filter(l => l.description?.trim().toLocaleLowerCase('es') !== 'factura ventas');
   return <div aria-label="Líneas reales de venta"><h3>Detalle de la instalación</h3>{(!real.length || lines.status === 'UNKNOWN') && <p className="note">Falta detalle de material. No se inventan líneas desde «Factura Ventas» ni cantidades o referencias desde el total de la factura. La selección manual sigue disponible; no se proponen vínculos por proveedor y fecha.</p>}{real.length > 0 && <ul className="clean small">{real.map(line => <li key={line.key} style={{ marginBottom: 8 }}><strong>{line.description || 'Descripción pendiente'}</strong> · Ref. {line.reference || 'Pendiente'} · Cantidad {line.quantity ?? 'Pendiente'} · BASE {installationMoney(line.amountCents)} · {line.kind}{line.issues.length > 0 && <div>Revisión de calidad: {line.issues.join(' · ')}</div>}</li>)}</ul>}</div>;
@@ -173,9 +238,19 @@ export default function InstallationMaterialPanel({ year, onClose, onSaved }: { 
   const [pilotStale, setPilotStale] = useState(false);
   const [error, setError] = useState(''), [pilotError, setPilotError] = useState(''), [preview, setPreview] = useState<InstallationPreview | null>(null);
   const heading = useRef<HTMLHeadingElement | null>(null), alive = useRef(true), serial = useRef(0), pilotSerial = useRef(0), revision = useRef(0);
+  const [isp, setIsp] = useState<InstallationMaterialIspDTO | null>(null), [ispLoading, setIspLoading] = useState(false), [ispError, setIspError] = useState('');
+  const ispBusy = useRef(false), ispSerial = useRef(0);
   const busyRef = useRef(false), blockedRef = useRef(false), savedRef = useRef(false), previewRef = useRef<InstallationPreview | null>(null);
   function invalidate() { revision.current++; previewRef.current = null; setPreview(null); }
   function change(next: InstallationMaterialForm) { if (busyRef.current || blockedRef.current || savedRef.current) return; invalidate(); setForm({ ...next, materialComplete: next.materialComplete && installationCanDeclareComplete(next) }); setError(''); }
+  async function loadIsp() {
+    if (ispBusy.current || busyRef.current || year !== '2026') return;
+    const token = ++ispSerial.current;
+    ispBusy.current = true; setIspLoading(true); setIspError(''); setIsp(null);
+    try { const next = await fetchInstallationMaterialIsp(year); if (alive.current && token === ispSerial.current) setIsp(next); }
+    catch { if (alive.current && token === ispSerial.current) setIspError('No se pudo completar la lectura ISP. Comprueba permisos y censo del piloto. No se ha aplicado material ni coste; sin reintentos automáticos.'); }
+    finally { ispBusy.current = false; if (alive.current && token === ispSerial.current) setIspLoading(false); }
+  }
   async function loadPilot() {
     if (busyRef.current) return;
     const token = ++pilotSerial.current; ++serial.current; invalidate(); setDetail(null); setPilot(null); setLoading(true); setPilotError(''); setError(''); setSaved(false); savedRef.current = false;
@@ -203,7 +278,8 @@ export default function InstallationMaterialPanel({ year, onClose, onSaved }: { 
   }
   useEffect(() => {
     alive.current = true; heading.current?.focus(); void loadPilot();
-    return () => { alive.current = false; serial.current++; pilotSerial.current++; revision.current++; previewRef.current = null; };
+    setIsp(null); setIspError(''); setIspLoading(false);
+    return () => { alive.current = false; serial.current++; pilotSerial.current++; ispSerial.current++; revision.current++; previewRef.current = null; };
     // Reading the catalog cannot create a decision or session.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [year]);
@@ -245,6 +321,13 @@ export default function InstallationMaterialPanel({ year, onClose, onSaved }: { 
     {pilotStale && <p className="note" role="status">El ranking y los márgenes visibles están obsoletos tras el guardado. Recargar una instalación no actualiza estas cifras: usa «Recargar piloto» o «Recargar bloques» explícitamente.</p>}
     <button type="button" className="btn small" disabled={busy || loading || searching} onClick={() => void loadPilot()}>Recargar piloto</button>
     {pilot && <><p className="small">Fecha máxima de fuente visible ({sourceBookDate ? 'libro nativo de ventas' : 'ventas del piloto'}): <strong>{sourceBookDate || maxPilotDate || 'Pendiente'}</strong>. {sourceBookDate ? 'No es una fecha de cierre fiscal ni confirma que las compras estén completas.' : 'La fecha máxima del censo completo de compras y ventas no está informada en esta lectura.'}</p><InstallationPilotRanking pilot={pilot} onSelect={saleId => void loadDetail(saleId)} disabled={busy || loading || searching} /></>}
+    <div className="note" style={{ marginTop: 16 }}>
+      <button type="button" className="btn small" disabled={busy || ispLoading || year !== '2026'} onClick={() => void loadIsp()}>Leer líneas de ISP (15)</button>
+      <p className="small">Sólo al pulsar: 15 lecturas RO cerradas, concurrencia 2, sin reintentos, exportaciones ni sesiones ISP. No se ejecuta al abrir o recargar el piloto ni al simular o guardar. Vínculos y costes manuales siguen independientes.</p>
+      {ispLoading && <p role="status">Leyendo las 15 facturas en ISP…</p>}
+      {ispError && <p role="alert">{ispError}</p>}
+      {isp && <InstallationIspLines data={isp} />}
+    </div>
     {error && <p className="note" role="alert">{error}</p>}
     {detail && <><div className="note" style={{ marginTop: 16 }}><h3>{detail.sale.number} · {detail.sale.clientName}</h3><p>{detail.sale.date} · {detail.sale.saleId} · BASE {installationMoney(detail.sale.baseCents)} · Versión {detail.current?.version ?? 0}</p>{selected && <p>Coste material completo {installationMoney(selected.fullMaterialCostCents)} · Cobertura {installationPercent(selected.coveragePct)} · Margen TRAS MATERIAL {installationMoney(selected.marginAfterMaterialCents)} (no margen final).</p>}<p className="small">AUTO_INEQUIVOCO es overlay analítico sin guardar. Manual sustituye AUTO en esta venta; nunca lo suma. Coincidencias de proveedor y fecha no prueban material.</p></div>
       <InstallationSaleLines lines={detail.lines} />

@@ -42,7 +42,7 @@ const bookDetailPresets: Readonly<Record<IspBookPreset, string>> = Object.freeze
 })
 
  export const ISP_MATERIAL_TARGET_VARIANTS = ['pagina-original', 'numero-minimo', 'numero-cabecera',
-   'pagina-minima', 'pagina-json', 'pagina-array'] as const
+   'pagina-minima', 'pagina-json', 'pagina-array', 'pagina-solo-costo'] as const
  export const ISP_MATERIAL_HEADER_FIELDS = Object.freeze(['factura', 'fecha', 'base_imponible', 'base_imponible_operacion'])
  export function isIspMaterialPageVariant(variant: string): boolean { return variant.startsWith('pagina-') }
  export type IspMaterialTargetRequest = Readonly<{ objetivo: number; variante: typeof ISP_MATERIAL_TARGET_VARIANTS[number]; pagina?: 0 | 1 }>
@@ -446,8 +446,8 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
         url.searchParams.set('campos_detalle', JSON.stringify(detail))
         url.searchParams.set('campos_cabecera', JSON.stringify(ISP_MATERIAL_HEADER_FIELDS))
       } else {
-        url.searchParams.set('campos_detalle', bookDetailPresets['material-v1'])
-        if (request.variante === 'pagina-minima') url.searchParams.set('campos_cabecera', ISP_MATERIAL_HEADER_FIELDS.join(','))
+        url.searchParams.set('campos_detalle', request.variante === 'pagina-solo-costo' ? 'precio_costo' : bookDetailPresets['material-v1'])
+        if (request.variante === 'pagina-minima' || request.variante === 'pagina-solo-costo') url.searchParams.set('campos_cabecera', ISP_MATERIAL_HEADER_FIELDS.join(','))
       }
       // PDF local v2026-09 p96 acredita parámetros GET. Nombres de cabecera
       // corroborados en piloto previo. Eficacia del filtro/CSV sigue por medir.

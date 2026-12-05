@@ -20,13 +20,18 @@ export function probeRequestGate(request: Request, env: Env = process.env): { st
   if (request.method !== 'GET' || u.pathname !== '/api/cron/rentabilidad-daily' || u.searchParams.get('diagnostico') !== ISP_ADVANCED_DIAGNOSTIC) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   if ([...u.searchParams.keys()].some(k => !['diagnostico', 'modo', 'operacion', 'pagina', 'periodo','campos','objetivo','variante'].includes(k)) || [...u.searchParams.keys()].some(k => u.searchParams.getAll(k).length !== 1)) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   const mode = u.searchParams.get('modo') || 'puente'
-  const materialMode = mode === 'material-objetivo' || mode === 'material-descubrimiento'
+  const materialMode = mode === 'material-objetivo' || mode === 'material-descubrimiento' || mode === 'material-lineas'
   if (!materialMode && (u.searchParams.has('objetivo') || u.searchParams.has('variante'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   if(u.searchParams.has('campos')&&(mode!=='libro'||u.searchParams.get('operacion')!=='facturas_avanzadas'||!['detalle-v1','material-v1'].includes(u.searchParams.get('campos')||'')))return {status:400,code:'INVALID_DIAGNOSTIC'}
-  if (materialMode) {
+  if (mode === 'material-lineas') {
+    if (u.searchParams.get('operacion') !== 'facturas_avanzadas' || !/^(?:[1-9]|1[0-5])$/.test(u.searchParams.get('objetivo') || '')
+      || (u.searchParams.has('variante') && u.searchParams.get('variante') !== 'pagina-minima')
+      || u.searchParams.has('pagina') || u.searchParams.has('periodo')) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
+  } else if (materialMode) {
     const variant = u.searchParams.get('variante') || 'pagina-original'
     if (u.searchParams.get('operacion') !== 'facturas_avanzadas' || !/^(?:[1-9]|1[0-5])$/.test(u.searchParams.get('objetivo') || '')
-      || !['pagina-original', 'numero-minimo', 'numero-cabecera', 'pagina-minima', 'pagina-json', 'pagina-array'].includes(variant) || u.searchParams.has('periodo')
+      || !['pagina-original', 'numero-minimo', 'numero-cabecera', 'pagina-minima', 'pagina-json', 'pagina-array',
+        ...(mode === 'material-descubrimiento' ? ['pagina-solo-costo'] : [])].includes(variant) || u.searchParams.has('periodo')
       || (mode === 'material-objetivo' && !['pagina-original', 'numero-minimo', 'numero-cabecera'].includes(variant))
       || (variant.startsWith('pagina-') ? u.searchParams.has('pagina') : !['0', '1'].includes(u.searchParams.get('pagina') || '0'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   } else if (mode === 'libro') {
@@ -97,6 +102,27 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
   const gate = probeRequestGate(request, env)
   if (gate) return { status: gate.status, body: { codigo: gate.code } }
   const u = new URL(request.url)
+  if (u.searchParams.get('modo') === 'material-lineas') {
+    if (!materialTarget) return { status: 503, body: { codigo: 'MATERIAL_TARGET_READER_REQUIRED' } }
+    const params: IspMaterialTargetRequest = { objetivo: Number(u.searchParams.get('objetivo')), variante: 'pagina-minima' }
+    const { projectIspMaterialLines, IspMaterialLinesError } = await import('./isp-material-lines')
+    try {
+      // El callback cerrado selecciona y valida la identidad exacta; jamás se
+      // busca otra fila, cambia la variante ni se hace fallback al libro.
+      const result = await materialTarget(params)
+      if (result.records.length !== 1 || result.receivedRecords !== 1 || !Number.isSafeInteger(result.responseBytes)
+        || result.responseBytes! < 1 || result.responseBytes! > 10 * 1024 * 1024) throw Error('MATERIAL_TARGET_INVALID')
+      return { status: 200, body: { diagnostico: ISP_ADVANCED_DIAGNOSTIC, modo: 'material-lineas',
+        operacion: 'facturas_avanzadas', ...params, identidadVerificada: true, recibidos: 1,
+        bytesEntradaHTTP: result.responseBytes, material: projectIspMaterialLines(result.records[0]),
+        cobertura: 'SOLO_OBJETIVO_MANIFIESTO_NO_TOTAL', ausenciaDetalleAcreditada: false,
+        escriturasISP: 0, importaciones: 0, recalculos: 0 } }
+    } catch (error) {
+      // Ni mensajes upstream/raw, ni records parciales ni evidencia con valores.
+      return { status: 502, body: { codigo: error instanceof IspMaterialLinesError ? error.code : 'MATERIAL_LINES_READ_FAILED',
+        escriturasISP: 0, importaciones: 0, recalculos: 0 } }
+    }
+  }
   if (['material-objetivo', 'material-descubrimiento'].includes(u.searchParams.get('modo') || '')) {
     if (!materialTarget) return { status: 503, body: { codigo: 'MATERIAL_TARGET_READER_REQUIRED' } }
     const params: IspMaterialTargetRequest = { objetivo: Number(u.searchParams.get('objetivo')),

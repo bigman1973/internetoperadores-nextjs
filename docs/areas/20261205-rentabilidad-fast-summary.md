@@ -50,3 +50,13 @@ Primer ensayo remoto: preparación de 12 meses completada en 98,383 s, máximo 1
 6. Si objetivo HTTP no se cumple, perfilar ACL/red/SSR; no declarar p95 resuelto a partir de ~74ms de metadata ni 10KB de payload.
 
 Reversión funcional inmediata: retirar el enganche SSR/import y recalculate, dejando tablas aditivas sin servir. Reversión DDL posterior sólo cuando se haya retirado el código: transacción Stage, DROP de los 19 triggers nombrados, tablas cache/ledger y funciones nuevas (orden dependencias); NO toca fuentes. No se entrega rollback destructivo como migración aditiva ni se ejecuta nada aquí.
+
+## Resultado remoto verificado · 05/12/2026 15:40 CET
+
+Este apartado sustituye únicamente los pendientes de medición/seed anteriores, no sus recibos históricos. Stage `16aa1470ea5e88ea0b24688aaf3b918b2c66add2`, deployment `dpl_Ad3GSJK2off2t9hUpMmeyFZmiQk9`, READY Preview `sfo1` con alias Stage verificado. Build limpio propio y regresión **1179/1179**, cero fallos/skip, fuente estable.
+
+Seed corregido PASS: **12 meses 2026, revisión 1**; preparación 102.743,90 ms, total hasta publicación 106.702,39 ms. Máximo 11.839 bytes/mes. Sólo INSERT de cache, sin rebuild ni filas de fuente alteradas. El lock redundante se eliminó del publisher; barrera advisory común/CAS y protección ISP conservadas.
+
+**30 lecturas nativas RO** de noviembre, incluyendo identidad/instalación/triggers/head/JSON: p50 **680,08 ms**, p95 **744,91 ms**, DTO **11.739 bytes**. No son HTTP ni ACL/SSR/Vercel. Contraste nativo independiente con legacy: 38.229,93 ms para noviembre; igualdad exacta de los 12 selected mensuales y de todo el DTO de noviembre (YTD y agregado material incluidos), revisión 1 estable. No se han generado sesiones/usuarios.
+
+Humo anónimo Stage sin5xx: página termina200 tras acceso, API401, providers200. Pendiente medir carga y navegación reales con la sesión existente de Claude/Víctor tras el siguiente READY. No declarar el objetivo p95 HTTP alcanzado a partir de esta medición nativa.
