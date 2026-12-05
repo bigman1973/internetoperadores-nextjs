@@ -31,7 +31,8 @@ export async function GET(request:NextRequest) {
       try {
         const result=await runIspAdvancedProbe(request,(operation,query)=>client.read(operation,{query}),process.env,fetch,
           (operation,page)=>client.readComparisonPage(operation,page),
-          (operation,page)=>client.readBookPage(operation,page));
+          (operation,page)=>client.readBookPage(operation,page),
+          params=>client.readMaterialTarget(params));
         return NextResponse.json(result.body,{status:result.status,headers});
       } catch(error) {
         return NextResponse.json({codigo:error instanceof IspAdvancedError?error.code:'ISP_ADVANCED_DIAGNOSTIC_FAILED',

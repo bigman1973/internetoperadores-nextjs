@@ -198,6 +198,104 @@ function projectMaterialShapes(records: readonly Readonly<Record<string, unknown
   }
 }
 
+/** 05/12 14:45: diagnóstico por objetivo, sin proyección de valores ni hashes de
+ * contenido. La clasificación escalar no consume el presupuesto estructural.
+ * Transporte previo obligatorio <=10 MiB; estos límites acotan además CPU/salida.
+ * No reemplaza V2 ni cambia el parser monetario/proyección de negocio de abajo.
+ */
+export const ISP_MATERIAL_SCAN_LIMITS = Object.freeze({ maxDepth: 6, maxStructures: 2_000,
+  maxEntries: 256, maxClassifications: 1_048_576, maxScanMs: 250, maxOutputBytes: 256 * 1024 })
+export function inspectMaterialTargetShape(value: unknown,
+  options: Readonly<{ maxClassifications?: number; maxScanMs?: number }> = {}) {
+  const limits = ISP_MATERIAL_SCAN_LIMITS
+  const maxWork = options.maxClassifications ?? limits.maxClassifications
+  const maxMs = options.maxScanMs ?? limits.maxScanMs
+  if (!Number.isSafeInteger(maxWork) || maxWork < 1 || maxWork > limits.maxClassifications
+    || !Number.isSafeInteger(maxMs) || maxMs < 1 || maxMs > limits.maxScanMs
+    || Object.keys(options).some(key => !['maxClassifications', 'maxScanMs'].includes(key))) throw Error('MATERIAL_SCAN_OPTIONS')
+  const started = Date.now(), reasons = new Set<string>(), ancestors = new WeakSet<object>()
+  const catalog = new Map<string, MaterialShapeEntry>()
+  const counts = { clasificaciones: 0, propiedadesClasificadas: 0, elementosClasificados: 0,
+    hojasEscalaresClasificadas: 0, hojasEscalaresNoMaterialOmitidas: 0, estructurasExpandidas: 0 }
+  let classificationComplete = true, catalogComplete = true
+  function cut(reason: string) { reasons.add(reason); classificationComplete = false; catalogComplete = false }
+  function visit(node: unknown, ruta: readonly string[], depth: number, key?: string, accessor = false, origin?: 'property' | 'element'): boolean {
+    if (counts.clasificaciones >= maxWork || Date.now() - started >= maxMs) { cut('SCAN_LIMIT'); return false }
+    counts.clasificaciones++
+    if (origin === 'property') counts.propiedadesClasificadas++
+    if (origin === 'element') counts.elementosClasificados++
+    const type = accessor ? 'ACCESSOR' : shapeType(node)
+    const container = type === 'ARRAY' || type === 'OBJECT'
+    const material = key !== undefined && SHAPE_MATERIAL_KEYS.has(key)
+    if (!container && type !== 'ACCESSOR' && type !== 'NON_JSON') counts.hojasEscalaresClasificadas++
+    if (depth === 0 || container || material) {
+      const identity = JSON.stringify([ruta, type])
+      if (!catalog.has(identity)) {
+        if (catalog.size >= limits.maxEntries) { reasons.add('CATALOG_BUDGET'); catalogComplete = false }
+        else catalog.set(identity, { ruta, tipo: type })
+      }
+    } else if (!container && type !== 'ACCESSOR' && type !== 'NON_JSON') counts.hojasEscalaresNoMaterialOmitidas++
+    if (type === 'ACCESSOR' || type === 'NON_JSON') { cut(type); return true }
+    // STRING siempre hoja: nunca índices UTF-16, JSON.parse, getters ni toJSON.
+    if (!container) return true
+    if (key !== undefined && privateShapeKey(key)) { cut('SENSITIVE_BRANCH'); return true }
+    if (ancestors.has(node as object)) { cut('CYCLE'); return true }
+    if (depth >= limits.maxDepth) { cut('DEPTH_LIMIT'); return true }
+    if (counts.estructurasExpandidas >= limits.maxStructures) { cut('STRUCTURE_BUDGET'); return true }
+    counts.estructurasExpandidas++
+    ancestors.add(node as object)
+    try {
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i++) {
+          const descriptor = Object.getOwnPropertyDescriptor(node, String(i))
+          if (!visit(descriptor && 'value' in descriptor ? descriptor.value : undefined, [...ruta, '[]'], depth + 1,
+            undefined, !!descriptor && !('value' in descriptor), 'element')) return false
+        }
+      } else {
+        for (const name in node as Readonly<Record<string, unknown>>) {
+          const descriptor = Object.getOwnPropertyDescriptor(node, name)
+          if (!descriptor?.enumerable) continue
+          const child = 'value' in descriptor ? descriptor.value : undefined
+          const childType = 'value' in descriptor ? shapeType(child) : 'ACCESSOR'
+          // No crea rutas ni hashes para hojas escalares ajenas al material.
+          const needsPath = childType === 'OBJECT' || childType === 'ARRAY' || SHAPE_MATERIAL_KEYS.has(name)
+          if (!visit(child, needsPath ? [...ruta, shapeKey(name)] : ruta, depth + 1, name, !('value' in descriptor), 'property')) return false
+        }
+      }
+    } finally { ancestors.delete(node as object) }
+    return true
+  }
+  visit(value, [], 0)
+  const row = plain(value) ? value : {}
+  const output = { version: 'MATERIAL_TARGET_SHAPE_V1', soloDiagnostico: true, sinValores: true,
+    tipoRaiz: shapeType(value), limites: limits,
+    planos: Object.fromEntries(ISP_MATERIAL_FIELDS.map(field => [field, ownShapeType(row, field)])),
+    contenedores: Object.fromEntries(DETAIL_CONTAINERS.map(field => [field, ownShapeType(row, field)])),
+    clasificacionCompleta: classificationComplete, catalogoCompleto: catalogComplete,
+    completo: classificationComplete && catalogComplete, motivosIncompleto: [...reasons],
+    cobertura: counts, catalogo: [...catalog.values()], ausenciaDetalleAcreditada: false,
+    costeCeroInferido: false, parserAdaptado: false }
+  if (Buffer.byteLength(JSON.stringify(output), 'utf8') > limits.maxOutputBytes) {
+    return { ...output, completo: false, catalogoCompleto: false,
+      motivosIncompleto: [...new Set([...reasons, 'OUTPUT_LIMIT'])], catalogo: [] }
+  }
+  return output
+}
+
+/** Comparación interna con identidad previamente acreditada (número/fecha/base).
+ * Nunca retorna el digest ni los valores. Usa el mismo decimal estricto existente.
+ * No es prueba criptográfica de autorización: el manifiesto cerrado la precede.
+ */
+export function materialTargetIdentityMatches(row: Readonly<Record<string, unknown>>, numero: string, expectedDigest: string): boolean {
+  const number = ownValue(row, 'factura'), date = ownValue(row, 'fecha')
+  if (number.value !== numero || typeof date.value !== 'string' || !/^2026-\d{2}-\d{2}$/.test(date.value)) return false
+  const parsedDate = new Date(`${date.value}T00:00:00Z`)
+  if (!Number.isFinite(parsedDate.valueOf()) || parsedDate.toISOString().slice(0, 10) !== date.value) return false
+  const base = headerNumber(row, ['base_imponible', 'base_imponible_operacion', 'base'])
+  if (base.state !== 'value') return false
+  return createHash('sha256').update(JSON.stringify([numero, date.value, String(base.number)])).digest('hex') === expectedDigest
+}
+
 /** Decimal estricto, sin separadores de miles ni exponenciales; hasta 6 decimales.
  * El resultado de cálculo es entero de millonésimas, nunca float monetario.
  * Un formato no acreditado no se normaliza por conjetura ni se convierte a cero.

@@ -41,6 +41,29 @@ const bookDetailPresets: Readonly<Record<IspBookPreset, string>> = Object.freeze
   'material-v1': 'product_name,id_articulo,cantidad,precio_producto,total_linea,precio_costo,iva',
 })
 
+export const ISP_MATERIAL_TARGET_VARIANTS = ['pagina-original', 'numero-minimo', 'numero-cabecera'] as const
+export type IspMaterialTargetRequest = Readonly<{ objetivo: number; variante: typeof ISP_MATERIAL_TARGET_VARIANTS[number]; pagina?: 0 | 1 }>
+// Manifiesto SERVER cerrado. Fuente: selección privada 05/12 + match exacto
+// previo 15/15; digest interno de [número,fecha ISO,base en millonésimas].
+// No clientes, fechas/importes en claro, env nuevo ni IDs upstream conjeturados.
+const materialTargets = Object.freeze([
+  ['INST26/105','2026-08',3,'c66283ac22ea12cb83ebb45e222262fdec82b256bef6f587d10eaed2d7fb1afb'],
+  ['INST26/40','2026-03',3,'eb03af69cb40d3c0af259500890bc5a81ca073ec500817d27bab81b4f8249d70'],
+  ['INST26/25','2026-02',3,'bcf050a167296c6b28c2eeda1739fe097e42de35adff6f922dd3119c22331193'],
+  ['INST26/114','2026-09',3,'bafdbe51e42ed55af2d4b9ea3d4a078ad7ab640665da3d3cc8988ec5915f5660'],
+  ['INST26/94','2026-07',3,'d99d34448df1b3bc476ae214933a075648b76c8b1235a2edc1c7209d749d57e9'],
+  ['INST26/128','2026-10',3,'bda39e1f19a362eb8a162e0944789b383049179ca162a48ff398ed2a871db407'],
+  ['INST26/43','2026-03',3,'d40b6f4bbb831f52f041dc026b5f65d008d4d5a2fe5689b3b0106fc436af5581'],
+  ['INST26/127','2026-10',3,'bb026d19f87de5eacfbd0268634b2bf4687cfeb6933bce4f4a6bdc2bee8548e8'],
+  ['INST26/53','2026-04',3,'44a37dce369df2c7ecebb3d6c959353d706bd3085e886307fd5f199da0f18dd6'],
+  ['INST26/126','2026-10',3,'978295229e1c1a43dad976e163c4883b26ed132b355bffa0f75d8b4d70f87304'],
+  ['INST26/123','2026-09',3,'72a530a95e93339bcb136912222580d052fb2e0196c34527dc2f3440586fcc20'],
+  ['INST26/129','2026-10',3,'5c8167cf1ffc609ec04bdd5f86cd090717fdbc7ea009ca42542613ebb279c8f9'],
+  ['INST26/41','2026-03',3,'07f32ae65287810423dc476394cf47ea8a537fff6352e550bcd4e02cfaa2b95e'],
+  ['INST26/1','2026-01',0,'a4beefa0237a56b8957fc8ee00f28eacf1cce7560f79014656ea361406cc6157'],
+  ['INST26/62','2026-05',3,'93535e51185f3014dd715bec8052f960b48925f4fdd5cc4ed44b5aa584c04ad9'],
+] as const)
+
 // Projections and generic filtrar/valor_filtro/simbolo_filtro remain closed pending
 // accredited field lists. Only the documented safe subset above is accepted.
 export type IspAdvancedRequest = Readonly<{ cliente?: string; query?: Readonly<Record<string, string | number>>; signal?: AbortSignal }>
@@ -48,6 +71,7 @@ export type IspAdvancedRecord = Readonly<Record<string, unknown>>
 export type IspAdvancedDiagnosticSummary = Readonly<{
   operation: IspAdvancedOperation; receivedRecords: number; returnedRecords: number; truncated: boolean;
   attempts: number; envelope: 'ARRAY' | 'ENVELOPE' | 'EFFECT_STATUS' | 'TERMINAL_MESSAGE'; coverage: 'DIAGNOSTIC_ONLY'; schema: 'UNVERIFIED';
+  responseBytes?: number;
 }>
 /** records may contain PII: internal comparison ONLY. Non-enumerable and excluded
  * from JSON/Node inspection as defense in depth; never send records to logs/UI.
@@ -210,7 +234,7 @@ function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 function cancelBody(response: Response): void { void response.body?.cancel().catch(() => undefined) }
-async function boundedText(response: Response, signal: AbortSignal, maxBytes: number): Promise<string> {
+async function boundedText(response: Response, signal: AbortSignal, maxBytes: number): Promise<{ text: string; bytes: number }> {
   const length = response.headers.get('content-length')
   if (length !== null && (!/^\d+$/.test(length) || !Number.isSafeInteger(Number(length)))) {
     cancelBody(response); fail('ISP_ADVANCED_RESPONSE_INVALID')
@@ -231,7 +255,7 @@ async function boundedText(response: Response, signal: AbortSignal, maxBytes: nu
       if (bytes > maxBytes) { cancel(); fail('ISP_ADVANCED_RESPONSE_TOO_LARGE') }
       text += decoder.decode(part.value, { stream: true })
     }
-    return text + decoder.decode()
+    return { text: text + decoder.decode(), bytes }
   } catch (error) {
     cancel() // malformed UTF-8/read errors must not leave a response streaming
     throw error
@@ -272,10 +296,10 @@ function extract(value: unknown, operation: IspAdvancedOperation): { records: Is
   for (const row of candidates[0]) if (remoteError(row as Record<string, unknown>)) fail('ISP_ADVANCED_REMOTE_ERROR')
   return { records: candidates[0] as IspAdvancedRecord[], envelope }
 }
-function result(operation: IspAdvancedOperation, rows: IspAdvancedRecord[], envelope: IspAdvancedDiagnosticSummary['envelope'], attempts: number, sampleLimit: number): IspAdvancedDiagnosticResult {
+function result(operation: IspAdvancedOperation, rows: IspAdvancedRecord[], envelope: IspAdvancedDiagnosticSummary['envelope'], attempts: number, sampleLimit: number, responseBytes?: number): IspAdvancedDiagnosticResult {
   const records = Object.freeze(rows.slice(0, sampleLimit).map(row => Object.freeze(row)))
   const summary: IspAdvancedDiagnosticSummary = Object.freeze({ operation, receivedRecords: rows.length, returnedRecords: records.length,
-    truncated: rows.length > records.length, attempts, envelope, coverage: 'DIAGNOSTIC_ONLY', schema: 'UNVERIFIED' })
+    truncated: rows.length > records.length, attempts, envelope, coverage: 'DIAGNOSTIC_ONLY', schema: 'UNVERIFIED', ...(responseBytes === undefined ? {} : { responseBytes }) })
   return Object.freeze(Object.defineProperties({ ...summary }, {
     records: { value: records, enumerable: false }, toJSON: { value: () => summary, enumerable: false },
     [inspect.custom]: { value: () => summary, enumerable: false },
@@ -291,6 +315,8 @@ export type IspAdvancedClient = Readonly<{
   readComparisonPage(operation: IspComparisonOperation, page: IspComparisonPage): Promise<IspAdvancedDiagnosticResult>;
   /** Decisión Víctor 02/12: libro completo 2026. Una página RO, no sincroniza ni escribe. */
   readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: IspBookPage): Promise<IspAdvancedDiagnosticResult>;
+  /** 05/12 14:45: sólo un objetivo fijo, GET sin retries ni filtros del caller. */
+  readMaterialTarget(request: IspMaterialTargetRequest): Promise<IspAdvancedDiagnosticResult>;
   healthz(request?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ operation: 'healthz'; status: 'TRANSPORT_OK'; attempts: number }>>;
 }>
 /** Inactive by default. Flag=1 + exact Preview/staging + existing isolated DSN
@@ -313,7 +339,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
     || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > ISP_ADVANCED_LIMITS.responseBytes
     || !Number.isInteger(retries) || retries < 0 || retries > 2 || ![3, 5].includes(sampleLimit)
     || !Number.isSafeInteger(delay) || delay < 0 || delay > 1000) fail('ISP_ADVANCED_OPTIONS_INVALID')
-  async function execute<T>(url: URL, callerSignal: AbortSignal | undefined, decode: (text: string, type: string, attempts: number, httpStatus: number) => T): Promise<T> {
+  async function execute<T>(url: URL, callerSignal: AbortSignal | undefined, decode: (text: string, type: string, attempts: number, httpStatus: number, responseBytes: number) => T, retryLimit = retries): Promise<T> {
     configuration(env) // reject before queue/fetch, rechecked after waiting and EACH retry
     const controller = new AbortController()
     const signal = controller.signal
@@ -345,7 +371,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
           const code = details?.code
           const redirect = details?.message === 'unexpected redirect'
           if (redirect) fail('ISP_ADVANCED_REDIRECT')
-          if (!['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(String(code)) || attempt > retries) fail('ISP_ADVANCED_NETWORK_ERROR')
+          if (!['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_SOCKET'].includes(String(code)) || attempt > retryLimit) fail('ISP_ADVANCED_NETWORK_ERROR')
         }
         if (response) {
           if (response.redirected || response.status >= 300 && response.status < 400) { cancelBody(response); fail('ISP_ADVANCED_REDIRECT') }
@@ -354,9 +380,9 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
             if (!response.ok) { cancelBody(response); fail('ISP_ADVANCED_HTTP_ERROR') }
             const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
             try {
-              const text = await boundedText(response, signal, maxBytes)
+              const { text, bytes } = await boundedText(response, signal, maxBytes)
               if (signal.aborted) throw abortError(signal)
-              const decoded = decode(text, type, attempt, response.status)
+              const decoded = decode(text, type, attempt, response.status, bytes)
               if (signal.aborted) throw abortError(signal)
               return decoded
             } catch (error) {
@@ -369,7 +395,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
           if (after && /^\d+$/.test(after)) retryAfter = Math.min(Number(after) * 1000, 1000)
           else if (after) { const date = Date.parse(after); if (Number.isFinite(date)) retryAfter = Math.max(0, Math.min(date - Date.now(), 1000)) }
           cancelBody(response)
-          if (attempt > retries) fail('ISP_ADVANCED_HTTP_ERROR')
+          if (attempt > retryLimit) fail('ISP_ADVANCED_HTTP_ERROR')
         }
         await abortable(new Promise<void>(resolve => {
           const wait = setTimeout(resolve, Math.max(retryAfter, Math.min(delay * attempt, 1000)))
@@ -383,6 +409,39 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
     } finally { clearTimeout(timer); callerSignal?.removeEventListener('abort', callerAbort); release?.() }
   }
   return Object.freeze({
+    readMaterialTarget(request: IspMaterialTargetRequest) {
+      exactKeys(request, ['objetivo', 'variante', 'pagina'])
+      if (!Number.isSafeInteger(request.objetivo) || request.objetivo < 1 || request.objetivo > materialTargets.length
+        || !(ISP_MATERIAL_TARGET_VARIANTS as readonly unknown[]).includes(request.variante)
+        || (request.variante === 'pagina-original' ? request.pagina !== undefined : ![0, 1].includes(request.pagina ?? 0))) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      const [numero, periodo, pageHint, identity] = materialTargets[request.objetivo - 1]
+      const filtered = request.variante !== 'pagina-original'
+      const [year, month] = periodo.split('-').map(Number)
+      const url = target('facturas_avanzadas', { query: { mostrar: filtered ? 1 : 100,
+        pagina: filtered ? request.pagina ?? 0 : pageHint, orden: 'ASC', fecha_inicio: `${periodo}-01`,
+        fecha_fin: `${periodo}-${new Date(Date.UTC(year, month, 0)).getUTCDate()}` } }, 100, true)
+      url.searchParams.set('campos_detalle', bookDetailPresets['material-v1'])
+      // PDF local v2026-09 p96 acredita parámetros GET. Nombres de cabecera
+      // corroborados en piloto previo. Eficacia del filtro/CSV sigue por medir.
+      if (filtered) {
+        url.searchParams.set('filtrar', 'factura')
+        url.searchParams.set('valor_filtro', numero)
+        url.searchParams.set('simbolo_filtro', '=')
+        if (request.variante === 'numero-minimo') url.searchParams.set('campos_cabecera', 'factura,fecha,base_imponible,base_imponible_operacion')
+      }
+      return execute(url, undefined, (text, type, attempts, _status, bytes) => {
+        if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type) && type !== 'text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')
+        const extracted = extract(JSON.parse(text), 'facturas_avanzadas')
+        if (extracted.records.length > (filtered ? 1 : 100)) fail('ISP_ADVANCED_RESPONSE_INVALID')
+        const matches = extracted.records.filter(row => Object.getOwnPropertyDescriptor(row, 'factura')?.value === numero)
+        // Si el proveedor ignora filtro/mostrar, cambia identidad o duplica:
+        // STOP; no se publica ninguna fila ajena ni se adapta la forma HTTP.
+        if (matches.length !== 1) fail('ISP_ADVANCED_RESPONSE_INVALID')
+        const { materialTargetIdentityMatches } = require('./isp-material-probe') as typeof import('./isp-material-probe')
+        if (!materialTargetIdentityMatches(matches[0], numero, identity)) fail('ISP_ADVANCED_RESPONSE_INVALID')
+        return result('facturas_avanzadas', matches, extracted.envelope, attempts, 1, bytes)
+      }, 0)
+    },
     readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: IspBookPage) {
       if (!['clientes','contratos_todos','facturas_avanzadas'].includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       exactKeys(page,['pagina','periodo','campos'])
