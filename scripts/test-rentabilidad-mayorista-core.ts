@@ -42,7 +42,7 @@ test('selector exacto de Facturación: tres IDs, cualquier serie; no nombre ni I
     sale(4, { idCliente: null, clientName: 'V-Valley Advanced Solutions España, S.A.U.' }), sale(5, { idCliente: 1968, clientName: 'Arrow' })] }));
   assert.deepEqual(r.documents.map(d => d.block), ['MAYORISTA', 'MAYORISTA', 'MAYORISTA', 'INSTALACIONES_PROYECTOS', 'INSTALACIONES_PROYECTOS']);
   assert.equal(block(r).income, 300); assert.equal(block(r).cost, 276); assert.equal(block(r).margin, 24); assert.equal(block(r).marginPct, 8);
-  assert.equal(block(r).status, 'OBSERVADO_NO_CONSOLIDABLE'); assert.equal(block(r).costStatus, 'ESTIMADO');
+  assert.equal(block(r).status, 'ESTIMADO'); assert.equal(block(r).costStatus, 'ESTIMADO');
   assert.equal(block(r).costLabel, 'ESTIMADO (margen 8 %)'); assert.equal(r.documents[0].total, 121);
   assert.equal(r.documents[0].cost, 92, 'No se usa el total con IVA de 121');
 });
@@ -88,7 +88,8 @@ test('coste manual confirmado sustituye toda estimación y no suma compra docume
   const r = buildBusinessBlocks(input), d = r.documents[0];
   assert.equal(d.cost, 85); assert.equal(d.knownCost, 85); assert.equal(d.margin, 15); assert.equal(d.costStatus, 'MANUAL'); assert.equal(d.costLabel, 'MANUAL (Víctor)');
   assert.equal(block(r).estimatedCost, 0); assert.equal(block(r).cost, 85); assert.equal(block(r).margin, 15);
-  assert.equal(r.selected.total.income, null); assert.equal(r.selected.total.cost, null); assert.equal(r.selected.total.margin, null);
+  assert.equal(r.selected.total.income, 160); assert.equal(r.selected.total.cost, null); assert.equal(r.selected.total.margin, null);
+  assert.equal(r.selected.total.provisional, true); assert.equal(r.selected.reconciliation.unresolvedSubsetCost, 85);
   for (const supplier of ['IPS_NORTE', 'ARROW', 'V_VALLEY'] as const) {
     input.overrides = [manualOverride(sale(1), { manualCost: { ...manual, supplier, amountCents: 0 } })];
     const zero = buildBusinessBlocks(input); assert.equal(zero.documents[0].cost, 0); assert.equal(zero.documents[0].costStatus, 'MANUAL');
@@ -142,8 +143,9 @@ test('base/fecha/cliente/identificadores cambiados y fingerprint ausente reconfi
     assert.equal(r.source.sourceHash, 'historic-photo-hash'); assert.equal(JSON.stringify(input), before);
     assert.equal(r.selected.total.cost, null); assert.equal(r.ytd.total.cost, null);
     for (const period of [r.selected, r.ytd]) {
-      assert.equal(period.blocks.find(b => b.id === 'MAYORISTA')!.afterPersonal, null);
-      assert.equal(period.blocks.find(b => b.id === 'MAYORISTA')!.weightPct, null);
+      const m = period.blocks.find(b => b.id === 'MAYORISTA')!;
+      assert.equal(m.afterPersonal, m.margin); assert.equal(m.provisional, true);
+      assert.equal(period.reconciliation.overlapReserveIncome, 0);
     }
   }
 });
@@ -219,12 +221,13 @@ test('reclasificación conserva suma observada/partición exclusiva, sin cambios
   const sumLedgerBlocks = (r: typeof a) => (block(r).income ?? 0) + (block(r, 'INSTALACIONES_PROYECTOS').income ?? 0);
   assert.equal(sumLedgerBlocks(a), 80); assert.equal(sumLedgerBlocks(b), 80);
   assert.equal(a.selected.reconciliation.observedLedgerIncome, b.selected.reconciliation.observedLedgerIncome);
-  assert.deepEqual(a.selected.reconciliation, b.selected.reconciliation);
+  assert.deepEqual({ ...a.selected.reconciliation, unresolvedSubsetCost: 0 }, { ...b.selected.reconciliation, unresolvedSubsetCost: 0 });
+  assert.equal(a.selected.reconciliation.unresolvedSubsetCost, 92); assert.equal(b.selected.reconciliation.unresolvedSubsetCost, 0);
   for (const id of ['IO_TELECOM', 'DRAXTON_RECURRENTE', 'IT_EXTERNO']) assert.deepEqual(block(a, id), block(b, id));
   assert.equal(a.selected.total.personal, 10.01); assert.equal(b.selected.total.personal, 10.01);
   assert.equal(block(a, 'INSTALACIONES_PROYECTOS').cost, null); assert.equal(block(a, 'INSTALACIONES_PROYECTOS').margin, null);
-  assert.equal(block(a, 'INSTALACIONES_PROYECTOS').costStatus, undefined);
-  assert.ok(a.selected.blocks.every(x => x.weightPct === null)); assert.equal(a.selected.total.income, null);
+  assert.equal(block(a, 'INSTALACIONES_PROYECTOS').costStatus, 'PENDIENTE');
+  assert.equal(a.selected.total.income, 160); assert.equal(a.selected.total.provisional, true);
   assert.equal(a.source.overlap299, 'UNKNOWN'); assert.equal(a.selected.reconciliation.overlap, 'UNKNOWN');
   assert.equal(a.source.fiscalReconciled, false); assert.equal(JSON.stringify(input), before);
   assert.equal(a.documents.length, b.documents.length);
@@ -237,7 +240,7 @@ test('meses anteriores/futuros sin documentos quedan null; YTD suma sólo libro 
   }
   const ytd = r.ytd.blocks.find(b => b.id === 'MAYORISTA')!;
   assert.equal(ytd.income, 100); assert.equal(ytd.cost, 92); assert.equal(ytd.margin, 8); assert.equal(ytd.marginPct, 8);
-  assert.equal(ytd.status, 'OBSERVADO_NO_CONSOLIDABLE'); assert.equal(ytd.costStatus, 'ESTIMADO'); assert.equal(r.ytd.total.income, null);
+  assert.equal(ytd.status, 'ESTIMADO'); assert.equal(ytd.costStatus, 'ESTIMADO'); assert.equal(r.ytd.total.income, 480);
 });
 
 test('trazabilidad determinista: política/version/hash derivados actuales separados de foto histórica', () => {
@@ -270,16 +273,16 @@ test('compra ordinaria fuera de INST/proyecto no añade nuevos documentos observ
   assert.equal(r.documents.length, 0); assert.equal(r.selected.reconciliation.observedLedgerIncome, 0);
 });
 
-test('coste Mayorista calculable no desbloquea después de personal ni pesos del libro observado', () => {
+test('coste Mayorista calculable sigue provisional; total mantiene base sin presumir libro adicional', () => {
   for (const overrides of [[], [manualOverride()]]) {
     const r = buildBusinessBlocks(fixture({ overrides }));
     for (const period of [r.selected, r.ytd]) {
       const m = period.blocks.find(b => b.id === 'MAYORISTA')!;
       assert.notEqual(m.margin, null);
-      assert.equal(m.afterPersonal, null);
-      assert.equal(m.weightPct, null);
-      assert.equal(period.total.income, null);
-      assert.equal(period.total.margin, null);
+      assert.equal(m.afterPersonal, m.margin); assert.equal(m.provisional, true);
+      assert.equal(period.total.income, period.month ? 160 : 480);
+      assert.equal(period.total.cost, null); assert.equal(period.total.margin, null);
+      assert.equal(period.reconciliation.unresolvedSubsetIncome, 100);
     }
   }
 });

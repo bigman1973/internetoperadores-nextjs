@@ -12,6 +12,7 @@ import { calculateImputaciones, imputacionesLinesFromReport, attachImputacionesA
 import { moneyToCents } from './types';
 import { buildConsolidatedPersonal, CONSOLIDADO_PERSONAL_ENGINE, hasConsolidatedPersonalContext, isDraxtonMonthlyContract } from './consolidado-personal';
 import { withDraxtonBillingSupplement, draxtonProjectsForMonth, supplementFromReferences } from './draxton-facturacion-suplemento';
+import { projectBusinessMonthlyCosts, BUSINESS_BLOCK_MONTHLY_COSTS_VERSION } from './bloques-public-costs';
 
 const MONTH = /^20\d{2}-(0[1-9]|1[0-2])$/;
 export function checkedMonth(value?: string): string {
@@ -562,6 +563,12 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     Object.assign(report.summary,{consolidated:consolidated.month,ioTelecom:consolidated.ioTelecom,draxtonGroup:consolidated.draxtonGroup,consolidatedAnnual:consolidated.annual,consolidatedYtd:consolidated.ytd});
     (report as any).consolidated=consolidated;
     if(selectedPersonalProjection)(report as any).imputaciones=imputacionesSimulationForReport(selectedPersonalProjection,report);
+  }
+  if (extra.stagingServicePolicy === STAGING_SERVICES_DEVENGO_POLICY) {
+    // Closed public aggregate; direct GGCC staff costs included, shared pool excluded.
+    (report as any).businessBlockMonthlyCostsVersion = BUSINESS_BLOCK_MONTHLY_COSTS_VERSION;
+    (report as any).businessBlockMonthlyCosts = projectBusinessMonthlyCosts(extra.draxtonCostsByMonth,
+      Object.fromEntries((report.monthly ?? []).map((m: any) => [m.month, m.products ?? []])));
   }
   // Project documents are not quotas and never feed recurring products, personal weights or margins.
   (report as any).draxtonProjects = draxtonProjectsForMonth(input.references || [], month);

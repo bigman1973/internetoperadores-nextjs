@@ -1,9 +1,10 @@
 import { isWholesalerClient } from '../finanzas/monthly-invoicing-core';
 import { mayoristaBaseCents, mayoristaInvoiceFingerprint, type MayoristaOverride } from './mayorista';
 import { sourceHash } from './types';
+import type { InstallationMaterialPilot, InstallationMaterialRow } from './instalaciones-material-core';
 
 /** Read-only analytical view. This engine never replaces or persists the legacy report. */
-export const BUSINESS_BLOCKS_ENGINE = '2026-12-04.business-blocks-v2-client-selector-8pct';
+export const BUSINESS_BLOCKS_ENGINE = '2026-12-05.business-blocks-v5-publicable-bridge';
 export const BUSINESS_BLOCK_LABELS = {
   IO_TELECOM: 'IO telecom',
   DRAXTON_RECURRENTE: 'Draxton recurrente',
@@ -15,14 +16,39 @@ export type BusinessBlockId = keyof typeof BUSINESS_BLOCK_LABELS;
 export type Classification = BusinessBlockId | 'SIN_CLASIFICAR';
 export type BlockStatus = 'REAL' | 'ESTIMADO' | 'PENDIENTE' | 'OBSERVADO_NO_CONSOLIDABLE';
 export type BusinessCostStatus = 'ESTIMADO' | 'MANUAL' | 'DOCUMENTAL' | 'PENDIENTE';
+/** Euros unless explicitly suffixed Cents. Material is NEVER additive to legacy knownCost.
+ * Scope is the annual top15; period totals only use documents in the indicated period.
+ * A pilot margin is not a block/company margin; the latter remains null while any
+ * block document (including projects/non-pilot INST) lacks complete material proof. */
+export type BusinessInstallationMaterialSummary = {
+  scope: InstallationMaterialPilot['scope']; period: string;
+  blockDocumentCount: number; blockIncome: number | null;
+  allInstCount: number; allInstRevenue: number; pilotCount: number; pilotRevenue: number;
+  outsidePilotCount: number; outsidePilotDocumentCount: number; pilotSaleIds: string[];
+  knownMaterial: number; fullMaterialCost: number | null; coverage: number | null;
+  marginAfterMaterial: number | null; materialComplete: boolean;
+  pendingCount: number; completeCount: number; materialSourceHash: string;
+  additiveToKnownCost: false; companyMargin: null; warnings: string[];
+};
+export type BusinessInstallationMaterial = BusinessInstallationMaterialSummary & {
+  pilot: InstallationMaterialPilot; bookDateMax: string | null;
+};
+export type BusinessDocumentInstallationMaterial = InstallationMaterialRow & {
+  knownMaterial: number; fullMaterialCost: number | null; coverage: number | null;
+  marginAfterMaterial: number | null; materialSourceHash: string;
+  additiveToKnownCost: false; excludedNativePurchaseIds: string[];
+};
 export type BusinessMetric = {
-  id: Classification | 'TOTAL'; label: string; income: number | null; cost: number | null;
+  id: Classification | 'TOTAL' | 'PUENTE_CONCILIACION'; label: string; income: number | null; cost: number | null;
   knownCost: number | null; estimatedCost: number | null; margin: number | null;
   marginPct: number | null; personal: number | null; afterPersonal: number | null;
   weightPct: number | null; status: BlockStatus; notes: string[]; documents?: string[];
   /** Mutually exclusive analytical basis, not added to observed invoice-date ledger. */
   analyticalIncome?: number | null; observedIncome?: number | null;
   costStatus?: BusinessCostStatus; costLabel?: string;
+  installationMaterial?: BusinessInstallationMaterialSummary;
+  provisional?: boolean; incomeCoverageComplete?: boolean; costCoverageComplete?: boolean;
+  afterPersonalMarginPct?: number | null;
 };
 export type BusinessDocument = {
   id: string; number: string; date: string; clientName: string; block: Classification;
@@ -32,22 +58,38 @@ export type BusinessDocument = {
   idCliente?: number | null; total?: number | null; marginPct?: number | null;
   costStatus?: BusinessCostStatus; costLabel?: string;
   overrideMode?: MayoristaOverride['mode']; overrideVersion?: number | null; overrideHash?: string | null;
+  installationMaterial?: BusinessDocumentInstallationMaterial;
 };
 export type BusinessPeriod = {
   month?: string; blocks: BusinessMetric[]; unclassified: BusinessMetric; total: BusinessMetric;
+  /** Technical signed row, NOT a sixth business. Five blocks + residual + bridge = provisional total.
+   * Unknown block costs remain null; available cost subtotals are explicitly incomplete. */
+  bridge?: BusinessMetric;
   reconciliation: { baseIncome: number | null; analyticalPartitionIncome: number | null;
     knownBaseIncome: number; incomeIncompleteCount: number;
     analyticalDifference: number | null; observedLedgerIncome: number; excludedLedgerIncome: number;
+    productionIoIncludingIT?: number | null; seriesReplacementIncome?: number;
+    matchedLedgerIncome?: number; unresolvedLedgerIncome?: number; overlapReserveIncome?: number;
+    provisionalBaseIncome?: number | null; provisionalPartitionIncome?: number | null;
+    /** Diagnostic ledger subset NOT proven additional to the analytical basis; never deducted from IO. */
+    unresolvedSubsetIncome?: number; unresolvedSubsetCost?: number; unrepresentedOneOffIncome?: number;
+    displayedBlocksIncome?: number; totalBasis?: 'KNOWN_ANALYTICAL_WITH_UNRESOLVED_SUBSET' | 'INVOICE_LEDGER_PROVISIONAL';
+    ledgerBasisIncome?: number | null; analyticalReferenceIncome?: number | null; ledgerToAnalyticalDifference?: number | null;
+    bridgeIncome?: number; additiveIncomeDifference?: number;
+    additionalLedgerIncome?: number; unresolvedDocumentCount?: number;
+    analyticalCoverage?: { lineCount: number; identifiedLineCount: number; seriesLineCount: number; verified: boolean };
     fiscalReconciled: false; overlap: 'UNKNOWN' | 'VERIFIED_DISJOINT' };
 };
 export type BusinessBlocks = {
   engine: string; period: string; generatedAt?: string; months: BusinessPeriod[];
   ytd: BusinessPeriod; selected: BusinessPeriod; documents: BusinessDocument[]; notes: string[];
+  installationMaterial?: BusinessInstallationMaterial;
   source: { environment: 'STAGING'; database: 'io_staging_finanzas'; readOnly: true;
     bookCount: number; bookDateMax: string | null; relationshipCount: number;
     invalidRelationshipCount: number; sourceHash?: string; snapshots?: { month: string; id: string; version: number }[];
     policy?: 'MAYORISTA_FACTURACION_20261204'; classificationHash?: string;
     overrideVersions?: { saleId: string; version: number; hash: string }[];
+    materialSourceHash?: string;
     fiscalReconciled: false; overlap299: 'UNKNOWN'; individualEmployeeCostsIncluded: false };
 };
 export type NativeSale = {
@@ -65,22 +107,57 @@ export type NativePurchase = {
   identityConflict?: boolean; externalDuplicate?: boolean;
 };
 export type NativeLink = { id: string; purchaseId: string; issuedId: string; percentage: string | number };
+export type BusinessAnalyticalLine = {
+  /** Stable source identity, not a hash of customer/amount. Duplicate identities are rejected. */
+  lineId: string; saleId?: string | null; invoiceSeries?: string | null;
+  product: string; income: number; oneOff: boolean; contractCode?: string;
+};
 export type BusinessBlocksInput = {
   report: any; sales: NativeSale[]; purchases: NativePurchase[]; links: NativeLink[];
+  /** Explicit publicable mode: emitted book is the sole income universe.
+   * 299/devengo is a comparison/reference, NEVER an additional income source. */
+  incomeBasis?: 'INVOICE_LEDGER_PROVISIONAL';
   overrides?: MayoristaOverride[];
   /** Correct month's stored selected contracts, never a November contract applied to January. */
   contractsByMonth: Record<string, any[]>;
   draxtonIds: string[]; draxtonMetricsByMonth?: Record<string, any>;
+  /** Same-month legacy product projection, used only as an explicitly estimated reference. */
+  comparisonProductsByMonth?: Record<string, any[]>;
+  comparisonPersonalByMonth?: Record<string, { poolCents?: string; ioTelecomCents?: string; draxtonGroupCents?: string }>;
+  /** Exact native FK/service-month allocation; no matching by customer name or gross amount. */
+  analyticalSalesByMonth?: Record<string, { saleId: string; product: string; income: number; oneOff: boolean; contractCode?: string }[]>;
+  /** Alternative full line census. Do NOT also supply those lines through analyticalSalesByMonth.
+   * Series-only evidence can prove disjointness only with a complete, reconciled monthly census. */
+  analyticalLinesByMonth?: Record<string, BusinessAnalyticalLine[]>;
+  analyticalCoverageByMonth?: Record<string, {
+    complete: boolean; lineCount: number; identifiedLineCount: number; seriesLineCount: number; income: number;
+    /** Service-month absence cannot establish that an invoice-date document is additional. */
+    periodBasis?: 'INVOICE_DATE' | 'SERVICE_MONTH';
+  }>;
+  /** Reader-declared accounting coverage, never inferred from dateMax or an empty result alone. */
+  bookCoverageByMonth?: Record<string, { complete: boolean; count: number }>;
+  /** Public monthly contracts-module aggregate. Direct staff/supplier/on-call aggregate is preserved;
+   * NO payroll/person-level rows in DTO, and NO shared prorated personal pool inside this cost.
+   * If Internet is excluded, its same-month product cost is added once. No percentage fallback. */
+  draxtonMonthlyCostsByMonth?: Record<string, {
+    cost: number | null; knownCost?: number | null; complete: boolean;
+    includesInternetDraxton: boolean; includesCommercialCommission: true; includesSharedPersonalPool: false;
+  }>;
+  /** Supplier-only reference from GGCC. Never payroll, and never added over an aggregate replacement. */
+  draxtonSupplierCostsByMonth?: Record<string, { amount: number | null; knownAmount: number }>;
   source: Omit<BusinessBlocks['source'], 'invalidRelationshipCount' | 'fiscalReconciled' | 'overlap299' | 'individualEmployeeCostsIncluded'>;
 };
 const monthPattern = /^20\d{2}-(0[1-9]|1[0-2])$/;
 const own = (o: any, k: string) => Object.prototype.hasOwnProperty.call(o ?? {}, k);
 const numeric = (v: unknown): number | null => v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && Number.isFinite(Number(v)) ? Number(v) : null;
 const raw = (o: any, k: string) => numeric(own(o, `raw${k[0].toUpperCase()}${k.slice(1)}`) ? o[`raw${k[0].toUpperCase()}${k.slice(1)}`] : o?.[k]);
-const money = (v: number) => Math.round((v + Math.sign(v) * Number.EPSILON) * 100) / 100;
+const money = (v: number) => Math.round((v + Math.sign(v) * Number.EPSILON) * 100) / 100 || 0;
 const sum = (v: (number | null)[]) => v.some(x => x === null) ? null : money(v.reduce<number>((s, x) => s + x!, 0));
 const partial = (v: (number | null)[]) => money(v.reduce<number>((s, x) => s + (x ?? 0), 0));
 const norm = (v: unknown) => String(v ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim().replace(/\s+/g, ' ');
+/** Broad families are conservative for exclusion: INST and INST26 may intersect.
+ * A family mismatch may prove disjointness, but a match NEVER proves inclusion. */
+const seriesFamily = (v: string) => v.trim().toUpperCase().replace(/^(INST|DRAX|CLL|HTSP)(?:\d{2})?(?:\/.*)?$/, '$1');
 /** Exact declared supplier aliases ONLY, applied to the linked purchase supplier, never the sales customer. */
 const wholesalers = new Set([
   'ips norte', 'ingenieria, productividad y sistemas norte, s.l.', 'ingenieria, productividad y sistemas norte, sl',
@@ -229,6 +306,55 @@ function canonicalCost(products: any[], purchases: Map<string, NativePurchase>) 
   const k = partial(known), e = partial(estimated);
   return { known: k, estimated: e, cost: complete ? money(k + e) : null, complete };
 }
+const noSupplierCost = new Set(['Comisiones Aire', 'Comisiones Xfera', 'Hotspot', 'Servicios IO sin coste de proveedor']);
+/** Production's raw real + estimated basis, but only validated fragments retain the real label. */
+function provisionalCost(products: any[], purchases: Map<string, NativePurchase>) {
+  const validated = canonicalCost(products, purchases);
+  const amounts = products.map(p => {
+    const c = raw(p, 'cost'), e = own(p, 'estimatedCost') || own(p, 'rawEstimatedCost') ? raw(p, 'estimatedCost') : 0;
+    if (c === null || e === null) return null;
+    // Empty raw fields do not establish a free supplier/contract. A nonzero same-month
+    // reference is a reasonable estimate; an unexplained zero is not one.
+    if (c === 0 && e === 0 && p.hasCost === false && !noSupplierCost.has(p.product) && p.costKnown !== true) return null;
+    if (c === 0 && e === 0 && (p.pending || p.pendingCost || p.costPending || p.status === 'PENDIENTE') && !noSupplierCost.has(p.product) && p.costKnown !== true) return null;
+    return c + e;
+  });
+  const covered = amounts.every(v => v !== null);
+  // A nonzero partial basis can support an explicitly incomplete upper-limit margin, never a closed zero cost.
+  const amount = covered ? partial(amounts) : amounts.some(v => v !== null && v !== 0) ? partial(amounts) : null;
+  return { cost: amount, known: validated.known, estimated: amount === null ? null : money(amount - validated.known), complete: covered && validated.complete };
+}
+/** A reference is not a new operation. Never use a different month's contract or overwrite the report. */
+function provisionalProducts(monthly: any, input: BusinessBlocksInput) {
+  const reference = input.comparisonProductsByMonth?.[monthly.month] ?? [];
+  return (monthly.products ?? []).map((p: any) => {
+    const old = reference.find((r: any) => r.product === p.product);
+    const service = (monthly.serviceDevengo?.products ?? []).find((s: any) => s.product === p.product);
+    const excluded = p.product === 'Otros' ? numeric((monthly.serviceDevengo?.products ?? []).find((s: any) => s.product === 'Zoom')?.knownLegacyExcludedAnalyticIncome) : null;
+    const currentIncome = raw(p, 'income');
+    const income = excluded ? (old ? raw(old, 'income') : currentIncome === null ? null : currentIncome + excluded)
+      : currentIncome ?? (old ? raw(old, 'income') : null) ?? numeric(service?.knownLegacyIncome) ?? numeric(p.knownIncome);
+    const missingCost = raw(p, 'cost') === null || raw(p, 'cost') === 0 && (raw(p, 'estimatedCost') ?? 0) === 0
+      && (p.pendingCost || p.costPending || p.hasCost === false || p.pending || p.status === 'PENDIENTE') && !noSupplierCost.has(p.product);
+    const referenceCost = missingCost && old && ((raw(old, 'cost') ?? 0) !== 0 || (raw(old, 'estimatedCost') ?? 0) !== 0);
+    const cost = referenceCost ? raw(old, 'cost') : raw(p, 'cost') ?? (old ? raw(old, 'cost') : null) ?? numeric(service?.knownLegacyCost) ?? numeric(p.knownCost);
+    const estimated = referenceCost || raw(p, 'cost') === null && old ? raw(old, 'estimatedCost') : raw(p, 'estimatedCost');
+    return { ...p, rawIncome: income, rawCost: cost, rawEstimatedCost: estimated ?? numeric(service?.knownLegacyEstimatedCost) ?? 0,
+      provisionalReference: raw(p, 'income') === null || missingCost || !!excluded,
+      // Preserve source provenance only when using that exact reference cost, not current OCR labels.
+      ...(missingCost && old ? { sources: old.sources ?? [] } : {}) };
+  });
+}
+function provisionalMetric(metric: BusinessMetric, incomeComplete: boolean, costComplete: boolean) {
+  metric.incomeCoverageComplete = incomeComplete; metric.costCoverageComplete = costComplete;
+  metric.provisional = !incomeComplete || !costComplete || (metric.estimatedCost ?? 0) !== 0 || metric.costStatus === 'ESTIMADO';
+  if (metric.id !== 'MAYORISTA') {
+    metric.costStatus = metric.cost === null ? 'PENDIENTE' : metric.provisional ? 'ESTIMADO' : 'DOCUMENTAL';
+    metric.costLabel = metric.cost === null ? 'PENDIENTE · coste completo desconocido; conocido/parcial separado'
+      : metric.provisional ? 'ESTIMADO/provisional · cobertura incompleta; no coste real cerrado' : 'DOCUMENTAL';
+  }
+  finalize(metric, metric.income !== null && metric.cost !== null, metric.provisional ? 'ESTIMADO' : 'REAL');
+}
 function allocatePersonal(period: BusinessPeriod, monthly: any) {
   const pool = centsValue(monthly.imputaciones?.totals?.poolCents);
   const io = centsValue(monthly.imputaciones?.blockPools?.ioTelecomCents);
@@ -244,8 +370,34 @@ function allocatePersonal(period: BusinessPeriod, monthly: any) {
     period.total.notes.push('Bolsa agregada conservada; reparto no conciliado, no se inventan horas ni una segunda bolsa.');
   }
   rows.forEach(r => { r.afterPersonal = r.status === 'OBSERVADO_NO_CONSOLIDABLE' || r.margin === null || r.personal === null ? null : money(r.margin - r.personal); });
+  period.total.afterPersonal = period.total.margin === null || period.total.personal === null ? null : money(period.total.margin - period.total.personal);
+  [...rows, period.total].forEach(r => { r.afterPersonalMarginPct = r.afterPersonal === null || !r.income ? null : money(100 * r.afterPersonal / r.income); });
 }
 const centsValue = (v: unknown): number | null => /^-?\d+$/.test(String(v)) && Number.isSafeInteger(Number(v)) ? Number(v) : null;
+
+/** Source identity/coverage is independent of the financial labels shown by a legacy snapshot. */
+function analyticalMonth(input: BusinessBlocksInput, month: string, products: any[]) {
+  const lines = input.analyticalLinesByMonth?.[month];
+  const declared = input.analyticalCoverageByMonth?.[month];
+  if (!lines) return { evidence: input.analyticalSalesByMonth?.[month] ?? [], lines: [], verified: false };
+  if (input.analyticalSalesByMonth?.[month]?.length) throw Error('BUSINESS_BLOCKS_DUPLICATE_ANALYTICAL_SOURCE');
+  const ids = new Set<string>();
+  for (const line of lines) {
+    if (!line.lineId || ids.has(line.lineId) || !line.product || numeric(line.income) === null) throw Error('BUSINESS_BLOCKS_ANALYTICAL_LINE_INVALID');
+    ids.add(line.lineId);
+  }
+  const identifiedLineCount = lines.filter(l => !!l.saleId).length;
+  const seriesLineCount = lines.filter(l => !!l.invoiceSeries?.trim()).length;
+  // A source may cover the full analytical basis or only a subset. Only the former can
+  // prove disjointness. The sum is compared in cents, never by customer/amount matching.
+  const amount = ledgerSum(lines.map(l => l.income));
+  const basis = ledgerSum(products.map(p => raw(p, 'income')));
+  const countsMatch = declared && Number.isSafeInteger(declared.lineCount) && declared.lineCount === lines.length
+    && declared.identifiedLineCount === identifiedLineCount && declared.seriesLineCount === seriesLineCount;
+  const verified = !!declared?.complete && !!countsMatch && amount !== null && basis !== null
+    && amount === money(declared.income) && amount === basis;
+  return { lines, verified, evidence: lines.filter((l): l is BusinessAnalyticalLine & { saleId: string } => !!l.saleId) };
+}
 
 export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks {
   const { report } = input; const period = String(report?.period ?? '');
@@ -285,7 +437,9 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     if (!selectedWholesale && mode !== 'OFF' && !inst && !project && !legacyWholesaleScope && !sale.hasSupplierReference
       && !invalidSales.has(sale.issuedId ?? '') && !sale.identityConflict) continue;
     let block: Classification = selectedWholesale ? 'MAYORISTA' : project || inst ? 'INSTALACIONES_PROYECTOS' : 'SIN_CLASIFICAR';
-    const notes = ['Libro nativo por fecha de factura; no sumado a LISTADO299 sin prueba de no solapamiento.'];
+    const notes = [input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL'
+      ? 'Libro nativo por fecha de factura: universo único de ingreso provisional; LISTADO299/devengo es referencia no aditiva.'
+      : 'Libro nativo por fecha de factura; no sumado a LISTADO299 sin prueba de no solapamiento.'];
     if (sale.identityConflict) {
       block = 'SIN_CLASIFICAR'; notes.push('Cuarentena: conflicto real de identidad de la factura; ningún override lo levanta.');
     } else if (!selectedWholesale && mode !== 'OFF' && (invalidSales.has(sale.issuedId ?? '') || sale.projectMixed || sale.hasSupplierReference && !project)) {
@@ -308,7 +462,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     documents.push({ id: sale.id, number: sale.number, date: sale.date, clientName: sale.clientName, block,
       subgroup: declaredAtxondo ? 'Proyectos Draxton Atxondo' : project ? 'Proyectos' : null,
       idCliente: sale.idCliente, total: euros(cents(sale.total)), income, cost, knownCost,
-      ...observedMargin(income, cost), status: 'OBSERVADO_NO_CONSOLIDABLE',
+      ...observedMargin(income, cost), status: input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' ? cost === null ? 'PENDIENTE' : 'ESTIMADO' : 'OBSERVADO_NO_CONSOLIDABLE',
       ...(chosen ? { costStatus: chosen.costStatus, costLabel: costLabels[chosen.costStatus] } : {}),
       overrideMode: mode, overrideVersion: override?.version ?? null, overrideHash: override?.hash ?? null,
       sourceHref: sale.nativeId !== null ? `/admin/finanzas/analitica-costes?facturaIspId=${sale.nativeId}` : `/admin/finanzas/analitica-costes?ventaId=${encodeURIComponent(sale.issuedId ?? sale.id)}`,
@@ -321,123 +475,398 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     const blocks = (Object.keys(BUSINESS_BLOCK_LABELS) as BusinessBlockId[]).map(id => empty(id, BUSINESS_BLOCK_LABELS[id]));
     const by = (id: BusinessBlockId) => blocks.find(b => b.id === id)!;
     const unclassified = empty('SIN_CLASIFICAR', 'Sin clasificar · residual visible');
-    const total = empty('TOTAL', 'Total económico · conciliación pendiente');
-    const products = monthly.products ?? [], ioProducts = products.filter((p: any) => !['Servicios IT', 'Draxton telecomunicaciones'].includes(p.product));
+    const total = empty('TOTAL', 'Total económico · ESTIMADO/provisional');
+    const products = provisionalProducts(monthly, input), ioProducts = products.filter((p: any) => !['Servicios IT', 'Draxton telecomunicaciones'].includes(p.product));
     const io = by('IO_TELECOM'), draxton = by('DRAXTON_RECURRENTE'), it = by('IT_EXTERNO'), inst = by('INSTALACIONES_PROYECTOS');
-    const oneOff = sum(ioProducts.map((p: any) => numeric(p.incomeOneOff) ?? 0));
-    const ioIncome = sum(ioProducts.map((p: any) => raw(p, 'income')));
-    io.income = ioIncome === null || oneOff === null ? null : money(ioIncome - oneOff);
-    io.analyticalIncome = io.income;
-    const costs = canonicalCost(ioProducts, purchases); io.knownCost = costs.known; io.estimatedCost = costs.estimated;
-    io.cost = oneOff === 0 ? costs.cost : null;
-    io.notes.push('Partición de productos canónicos del informe, sin Servicios IT ni Internet Draxton; puntual separado. Costes pendientes de recibida/OCR no son reales. Ubunet/Microsoft sin vínculo suficiente permanecen pendientes.');
-    const pendingReceiptCost = sum(ioProducts.map((p: any) => raw(p, 'cost')));
-    if (pendingReceiptCost !== null && money(pendingReceiptCost - costs.known) !== 0) io.notes.push(`Fragmentos de coste del informe sin validación documental completa: ${money(pendingReceiptCost - costs.known)} €; visibles como pendiente, no coste real ni margen cerrado. Estimaciones conservadas aparte.`);
-    finalize(io, costs.complete && oneOff === 0, costs.estimated !== 0 ? 'ESTIMADO' : 'REAL');
+    const docs = documents.filter(d => d.date.slice(0, 7) === monthly.month);
+    const oneOff = partial(ioProducts.map((p: any) => numeric(p.incomeOneOff) ?? 0));
+    const incomeComplete = (monthly.products ?? []).every((p: any) => raw(p, 'income') !== null && !p.incomePending);
+    const originalProvisionalBase = partial(products.map((p: any) => raw(p, 'income')));
+    const analytical = analyticalMonth(input, monthly.month, products);
+    const evidence: NonNullable<BusinessBlocksInput['analyticalSalesByMonth']>[string] = [...analytical.evidence];
+    for (const entry of evidence) if (!entry.saleId || !entry.product || numeric(entry.income) === null) throw Error('BUSINESS_BLOCKS_ANALYTICAL_LINE_INVALID');
+    const bookCoverage = input.bookCoverageByMonth?.[monthly.month];
+    const monthSales = [...canonical.values()].filter(s => s.date.slice(0, 7) === monthly.month && !['ANULADA', 'BORRADOR'].includes(s.state ?? ''));
+    const bookComplete = bookCoverage?.complete === true && Number.isSafeInteger(bookCoverage.count) && bookCoverage.count === monthSales.length;
+    // Production gives these invoice-date series one canonical product representation.
+    // Replace a product total, never append it to a product which already contains the series.
+    let seriesReplacementIncome = 0;
+    for (const [product, accepts] of [
+      ['Comisiones Aire', (s: NativeSale) => /^AF\//i.test(s.series)],
+      ['Comisiones Xfera', (s: NativeSale) => /^F26/i.test(s.series)],
+      ['Hotspot', (s: NativeSale) => s.series === 'HTSP'],
+    ] as [string, (s: NativeSale) => boolean][]) {
+      const series = monthSales.filter(s => accepts(s) && !s.identityConflict);
+      const amount = series.length ? ledgerSum(series.map(s => euros(cents(s.base)))) : null;
+      if (amount === null) continue;
+      const current = ioProducts.find((p: any) => p.product === product);
+      seriesReplacementIncome += amount - (current ? raw(current, 'income') ?? 0 : 0);
+      if (current) Object.assign(current, { rawIncome: amount, provisionalReference: true });
+      else ioProducts.push({ product, rawIncome: amount, rawCost: 0, rawEstimatedCost: 0, costKnown: true, provisionalReference: true });
+      // This replacement itself establishes exact document identity for the series.
+      // Replace earlier evidence of that product rather than adding a second copy of it.
+      for (let i = evidence.length - 1; i >= 0; i--) if (evidence[i].product === product) evidence.splice(i, 1);
+      evidence.push(...series.filter(s => docs.some(d => d.id === s.id)).map(s => ({ saleId: s.id, product, income: euros(cents(s.base))!, oneOff: false })));
+    }
+    const ioBeforeLedger = money(partial(ioProducts.map((p: any) => raw(p, 'income'))) - oneOff);
+    io.income = ioBeforeLedger;
+    const costs = provisionalCost(ioProducts, purchases); io.knownCost = costs.known; io.estimatedCost = costs.estimated; io.cost = costs.cost;
+    io.notes.push('ESTIMADO/provisional: base analítica suministrada y referencia STAGING del mismo mes, no lectura de Production. Coste raw + estimado; fragmentos sin validación pasan a estimación, nunca a coste real. Puntual separado; F26/AF/HTSP sustituyen su producto una vez.');
+    const representedInFull = (d: BusinessDocument) => evidence.some(e => e.saleId === d.id)
+      && ledgerSum(evidence.filter(e => e.saleId === d.id).map(e => e.income)) === d.income;
+    const seriesOf = (d: BusinessDocument) => [...canonical.values()].find(s => s.id === d.id)?.series;
+    const disjoint = (d: BusinessDocument) => {
+      if (!analytical.verified || input.analyticalCoverageByMonth?.[monthly.month]?.periodBasis !== 'INVOICE_DATE'
+        || d.block === 'SIN_CLASIFICAR' || evidence.some(e => e.saleId === d.id)) return false;
+      if (analytical.lines.every(l => !!l.saleId)) return true;
+      const series = seriesOf(d);
+      return !!series && analytical.lines.every(l => !!l.invoiceSeries?.trim()) && analytical.lines.every(l => seriesFamily(l.invoiceSeries!) !== seriesFamily(series));
+    };
+    // Remove ONLY a documentary portion already present in these products, once per purchase.
+    // The ledger's complete/estimated cost then replaces it; no fragment + 92% double cost.
+    const canonicalPurchaseIds = new Set<string>(ioProducts.flatMap((p: any) => (p.sources ?? []).filter((s: any) => s.status === 'REAL' && s.sourceId).map((s: any) => String(s.sourceId))));
+    for (const purchaseId of canonicalPurchaseIds) {
+        const portion = partial(graph.valid.filter(l => l.purchaseId === purchaseId && docs.some(d => (representedInFull(d) || input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') && d.purchaseDocuments.some(v => v.id === purchaseId) && input.sales.some(s => s.id === d.id && s.issuedId === l.issuedId))).map(l => graph.costs.get(l.id) ?? null));
+        const canonicalAmount = partial(ioProducts.flatMap((p: any) => (p.sources ?? []).filter((s: any) => s.status === 'REAL' && String(s.sourceId) === purchaseId).map((s: any) => numeric(s.amount))));
+        const safePortion = canonicalAmount >= 0 && portion >= 0 && portion <= canonicalAmount || canonicalAmount < 0 && portion < 0 && portion >= canonicalAmount;
+        if (!safePortion || portion === 0) continue;
+        if (io.cost !== null) io.cost = money(io.cost - portion);
+        if (isValidatedBusinessPurchase(purchases.get(purchaseId) ?? {} as NativePurchase)) io.knownCost = money((io.knownCost ?? 0) - portion);
+        else if (io.estimatedCost !== null) io.estimatedCost = money(io.estimatedCost - portion);
+        io.notes.push('Compra nativa presente en producto y ledger: porción acreditada retirada de IO antes del coste único del documento.');
+    }
     const itProducts = products.filter((p: any) => p.product === 'Servicios IT');
     const rows = (input.contractsByMonth[monthly.month] ?? []).filter(c => c.product === 'Servicios IT');
     const draxtonRows = rows.filter(c => c.ggccId && input.draxtonIds.includes(String(c.ggccId)));
-    // Contract 2585 is explicit reviewed Binefar evidence; historic unidentified IT stays residual.
-    const outside = rows.filter(c => String(c.contractCode) === '2585' && !draxtonRows.includes(c));
+    // Identity comes from the same-month contract census, not fuzzy customer-name matching.
+    const outside = rows.filter(c => !draxtonRows.includes(c) && (String(c.contractCode) === '2585' || c.businessIdentity === 'IT_EXTERNO'));
     const dIncome = sum(draxtonRows.map(c => raw(c, 'income'))), oIncome = sum(outside.map(c => raw(c, 'income')));
-    const allIT = sum(itProducts.map((p: any) => raw(p, 'income')));
+    const allIT = partial(itProducts.map((p: any) => raw(p, 'income')));
     const claimed = dIncome === null || oIncome === null ? null : money(dIncome + oIncome);
     const rowsIncome = sum(rows.map(c => raw(c, 'income')));
     const uniqueContracts = new Set(rows.map(c => String(c.contractCode))).size === rows.length;
-    // Signed historic adjustments can make the residual negative; retain it when the same month's full rows reconcile.
     const validPartition = uniqueContracts && allIT !== null && claimed !== null && (rowsIncome === allIT || (allIT >= 0 ? claimed >= 0 && claimed <= allIT + 0.005 : claimed === allIT));
-    const internet = sum(products.filter((p: any) => p.product === 'Draxton telecomunicaciones').map((p: any) => raw(p, 'income')));
+    const internet = partial(products.filter((p: any) => p.product === 'Draxton telecomunicaciones').map((p: any) => raw(p, 'income')));
     draxton.income = validPartition && internet !== null && dIncome !== null ? money(internet + dIncome) : internet;
     it.income = validPartition && outside.length > 0 ? oIncome : null;
-    unclassified.analyticalIncome = allIT === null ? null : money(allIT - (validPartition ? claimed! : 0));
-    unclassified.income = unclassified.analyticalIncome;
-    if (unclassified.income !== 0) unclassified.notes.push('Residuo de Servicios IT sin identidad contractual Draxton/IT externo reconciliada; no se clasifica por producto completo ni por nombre.');
-    it.analyticalIncome = it.income; it.notes.push('Binefar contrato 2585: ingreso conservado, coste completo y horas no acreditados. Siempre PENDIENTE; no recibe otra bolsa de personal.');
-    draxton.analyticalIncome = draxton.income;
+    unclassified.income = money(allIT - (validPartition ? claimed! : 0));
+    if (unclassified.income !== 0) unclassified.notes.push('Residuo Servicios IT sin identidad reconciliada; no se atribuye a Draxton.');
+    const itCost = provisionalCost(outside, purchases); it.cost = outside.length ? itCost.cost : null;
+    it.knownCost = itCost.known; it.estimatedCost = itCost.estimated;
+    it.notes.push('IT fuera de Draxton separado del antiguo IO de Production. Coste completo y horas pendientes donde no existe evidencia; sin segunda bolsa de personal.');
     const dMetric = input.draxtonMetricsByMonth?.[monthly.month];
-    if (dMetric && numeric(dMetric.income) === draxton.income) {
-      // Reuse the pre-existing external replacement once; never add the legacy IT cost again.
-      const internetCost = canonicalCost(products.filter((p: any) => p.product === 'Draxton telecomunicaciones'), purchases);
+    const dMonthlyCost = input.draxtonMonthlyCostsByMonth?.[monthly.month];
+    const internetCost = provisionalCost(products.filter((p: any) => p.product === 'Draxton telecomunicaciones'), purchases);
+    if (dMonthlyCost && dMonthlyCost.includesSharedPersonalPool === false && dMonthlyCost.includesCommercialCommission === true && numeric(dMonthlyCost.cost) !== null
+      && (dMonthlyCost.cost !== 0 || dMonthlyCost.complete)
+      && (dMonthlyCost.includesInternetDraxton || internetCost.cost !== null)) {
+      draxton.cost = money(dMonthlyCost.cost! + (dMonthlyCost.includesInternetDraxton ? 0 : internetCost.cost!));
+      draxton.knownCost = numeric(dMonthlyCost.knownCost) ?? 0;
+      if (!dMonthlyCost.includesInternetDraxton) draxton.knownCost = money(draxton.knownCost + internetCost.known);
+      draxton.estimatedCost = money(draxton.cost - draxton.knownCost);
+      draxton.notes.push('Coste agregado del módulo mensual de Contratos: conserva costes directos ya agregados de personal, proveedores y guardias; no incluye la bolsa compartida. Sin filas/costes individuales. Internet Draxton y comisión comercial incluidos exactamente una vez.');
+    } else if (dMetric && numeric(dMetric.income) === draxton.income && (numeric(dMetric.cost) ?? numeric(dMetric.knownCost)) !== null && (numeric(dMetric.cost) ?? numeric(dMetric.knownCost))! !== 0) {
       draxton.knownCost = internetCost.known;
-      const aggregate = numeric(dMetric.knownCost);
-      draxton.estimatedCost = aggregate === null ? null : money(aggregate - internetCost.known);
-      // External aggregate is a preserved estimate, not newly validated payroll or supplier evidence.
-      draxton.cost = dMetric.state === 'PENDIENTE' || !internetCost.complete ? null : numeric(dMetric.cost);
-      finalize(draxton, draxton.cost !== null && dMetric.state !== 'PENDIENTE', dMetric.state === 'ESTIMADO' ? 'ESTIMADO' : 'REAL');
+      draxton.cost = numeric(dMetric.cost) ?? numeric(dMetric.knownCost);
+      draxton.estimatedCost = money(draxton.cost! - internetCost.known);
+    } else {
+      const supplier = input.draxtonSupplierCostsByMonth?.[monthly.month];
+      draxton.cost = supplier && (supplier.amount !== null || supplier.knownAmount !== 0) && internetCost.cost !== null ? money(internetCost.cost + (supplier.amount ?? supplier.knownAmount)) : null;
+      draxton.knownCost = internetCost.known;
+      draxton.estimatedCost = draxton.cost === null ? null : money(draxton.cost - internetCost.known);
+      draxton.notes.push('Sin agregado externo completo del mismo mes: referencia parcial de proveedores GGCC vigentes, no coste cero ni reconstrucción de personal.');
     }
-    draxton.notes.push('Contratos nativos GGCC Draxton identificados del mismo mes + Internet una vez. Agregado externo conservado del informe: sustitución IT legado, comisión incluida una vez; no nuevo coste ni bolsa.');
-    if (!dMetric) draxton.notes.push('Sin agregado Draxton del mismo mes: no se reconstruye coste con nóminas ni se aplica el mes seleccionado a otro mes.');
+    draxton.notes.push('ESTIMADO/provisional: contratos GGCC del mes + Internet Draxton una vez. El agregado externo sustituye todo coste IT legado; comisión contractual incluida una vez, no se añade otra vez.');
     inst.analyticalIncome = oneOff;
-    const docs = documents.filter(d => d.date.slice(0, 7) === monthly.month);
     for (const id of ['INSTALACIONES_PROYECTOS', 'MAYORISTA'] as BusinessBlockId[]) {
       const b = by(id), ds = docs.filter(d => d.block === id);
-      b.observedIncome = ds.length ? ledgerSum(ds.map(d => d.income)) : null; b.income = b.observedIncome;
-      b.knownCost = partial(ds.map(d => d.knownCost)); b.documents = ds.map(d => d.id); b.status = 'OBSERVADO_NO_CONSOLIDABLE';
-      b.notes.push('Base imponible observada por fecha de factura, NO ingreso adicional consolidado. Intersección con LISTADO299 desconocida; conciliación global pendiente.');
-      if (!ds.length) b.notes.push('Sin documentos observados en este mes del libro limitado: importe null, no cero económico cerrado, también en meses anteriores o futuros.');
+      b.observedIncome = ds.length ? ledgerSum(ds.map(d => d.income)) : bookComplete ? 0 : null; b.income = b.observedIncome;
+      b.knownCost = partial(ds.map(d => d.knownCost)); b.documents = ds.map(d => d.id);
+      b.notes.push('ESTIMADO/provisional: partición por identidad de factura; reemplazo de representación analítica, no segunda suma del ledger. Cobertura del libro limitada; conciliación fiscal pendiente.');
+      if (!ds.length) b.notes.push(bookComplete ? 'Sin documentos en el censo mensual confirmado completo: cero observado, no extrapolado a otro periodo.'
+        : 'Sin documentos observados y censo no confirmado completo: importe pendiente, no ausencia de negocio ni cero económico real.');
       if (id === 'MAYORISTA') {
         applyWholesaleMetricCost(b, ds);
         b.notes.push('Selector Facturación: idCliente 1969 V-Valley / 1851 Arrow / 1967 IPS Norte, cualquier serie; ON/OFF explícitos prevalecen sobre AUTO. Compra no obligatoria. Coste único por factura, margen antes de personal sobre base observada sin IVA; el total con IVA es sólo diagnóstico.');
-      } else b.notes.push('Coste completo desconocido: coste y margen null, nunca cero supuesto.');
+      } else {
+        const matchedOneOff = partial(evidence.filter(e => e.oneOff && ds.some(d => d.id === e.saleId)).map(e => e.income));
+        b.income = ds.length || oneOff !== 0 ? money((b.income ?? 0) + oneOff - matchedOneOff) : bookComplete ? 0 : null;
+        if (oneOff !== matchedOneOff && ds.length) {
+          b.income = b.observedIncome;
+          b.notes.push(`Puntual canónico ${oneOff} € y libro INST con intersección pendiente: se conserva la base canónica en total, sin presumir sustitución ni sumar ambos.`);
+        }
+        b.cost = null; b.estimatedCost = null;
+        b.notes.push('Material/coste completo PENDIENTE: conocido/parcial no acredita coste real cero. Piloto 15 independiente; no se añade encima de compras nativas.');
+      }
+      const confirmedEmpty = !ds.length && bookComplete && (id === 'MAYORISTA' || oneOff === 0);
+      if (confirmedEmpty) { b.cost = 0; b.knownCost = 0; b.estimatedCost = 0; b.costStatus = 'DOCUMENTAL'; b.costLabel = 'Sin documentos · censo completo'; }
+      provisionalMetric(b, bookComplete, confirmedEmpty || id === 'MAYORISTA' && ds.length > 0 && ds.every(d => d.cost !== null));
     }
-    inst.notes.push(`Ingreso puntual ya en base analítica: ${oneOff === null ? 'desconocido' : oneOff} €. Se conserva aparte; no se suma al ledger observado.`);
     const pendingDocs = docs.filter(d => d.block === 'SIN_CLASIFICAR');
     unclassified.observedIncome = sum(pendingDocs.map(d => d.income)); unclassified.documents = pendingDocs.map(d => d.id);
     unclassified.knownCost = partial(pendingDocs.map(d => d.knownCost));
-    const baseIncome = sum(products.map((p: any) => raw(p, 'income')));
-    const partition = sum([io.analyticalIncome ?? null, draxton.analyticalIncome ?? null, it.analyticalIncome ?? null, oneOff, unclassified.analyticalIncome ?? null]);
-    const knownBaseIncome = partial(products.map((p: any) => raw(p, 'income') ?? numeric(p.knownIncome)));
-    const incomeIncompleteCount = products.filter((p: any) => raw(p, 'income') === null).length;
-    if (incomeIncompleteCount) io.notes.push('Ingreso incompleto por períodos de servicio no acreditados; el subtotal conocido se conserva en el puente, no sustituye el total pendiente.');
-    total.income = null; total.cost = null; total.knownCost = null; total.estimatedCost = null;
-    total.notes.push('No existe conciliación fiscal ni prueba de no solapamiento del ledger con LISTADO299. Total económico y pesos null; base conservada sólo en el puente, sin segunda suma.');
-    const result: BusinessPeriod = { month: monthly.month, blocks, unclassified, total, reconciliation: {
-      baseIncome, knownBaseIncome, incomeIncompleteCount, analyticalPartitionIncome: partition, analyticalDifference: baseIncome === null || partition === null ? null : money(baseIncome - partition),
+    let matchedLedgerIncome = 0, unresolvedLedgerIncome = 0, unresolvedSubsetCost = 0, additionalLedgerIncome = 0, unresolvedDocumentCount = 0;
+    const overlapReserveIncome = 0;
+    const matchedInstOneOff = partial(evidence.filter(e => e.oneOff && docs.some(d => d.id === e.saleId && d.block === 'INSTALACIONES_PROYECTOS')).map(e => e.income));
+    const unrepresentedOneOffIncome = docs.some(d => d.block === 'INSTALACIONES_PROYECTOS') ? money(oneOff - matchedInstOneOff) : 0;
+    for (const d of docs) {
+      const hits = evidence.filter(e => e.saleId === d.id);
+      const exact = ledgerSum(hits.map(e => e.income));
+      if (hits.length && (d.income === null || exact === null || Math.sign(exact) !== Math.sign(d.income) && exact !== 0
+        || Math.abs(exact) > Math.abs(d.income))) throw Error('BUSINESS_BLOCKS_ANALYTICAL_INTERSECTION_INVALID');
+      // oneOff has already been removed from IO and replaced by the INST ledger.
+      const ioHits = hits.filter(e => !e.oneOff && !['Servicios IT', 'Draxton telecomunicaciones'].includes(e.product));
+      if (hits.length) {
+        const removed = partial(ioHits.map(e => e.income)); io.income = money(io.income! - removed); matchedLedgerIncome += partial(hits.map(e => e.income));
+        const internetHits = partial(hits.filter(e => e.product === 'Draxton telecomunicaciones').map(e => e.income));
+        draxton.income = money((draxton.income ?? 0) - internetHits);
+        const itHits = partial(hits.filter(e => e.product === 'Servicios IT').map(e => e.income));
+        if (itHits !== 0) {
+          const codes = new Set(hits.filter(e => e.product === 'Servicios IT').map(e => e.contractCode).filter(Boolean));
+          const contract = codes.size === 1 ? rows.find(c => codes.has(String(c.contractCode))) : null;
+          if (contract && draxtonRows.includes(contract)) draxton.income = money((draxton.income ?? 0) - itHits);
+          else if (contract && outside.includes(contract)) it.income = it.income === null ? null : money(it.income - itHits);
+          else {
+            // Exact sale/month evidence can reclassify only the still-unattributed IT residual.
+            // Do not subtract a contract already allocated to another business by guessing its identity.
+            const residual = unclassified.income ?? 0;
+            if (Math.sign(residual) === Math.sign(itHits) && Math.abs(itHits) <= Math.abs(residual)) unclassified.income = money(residual - itHits);
+            else throw Error('BUSINESS_BLOCKS_IT_INTERSECTION_UNRESOLVED');
+          }
+        }
+      }
+      // Missing FK proves neither inclusion, disjointness nor a service period. Preserve
+      // the known telecom basis. Even an Atxondo invoice-date header is not a new milestone.
+      const represented = partial(hits.map(e => e.income));
+      const unresolved = d.income === null ? null : money(d.income - represented);
+      if (unresolved !== null && unresolved !== 0) {
+        if (disjoint(d)) { additionalLedgerIncome = money(additionalLedgerIncome + unresolved); continue; }
+        unresolvedDocumentCount++;
+        unresolvedLedgerIncome = money(unresolvedLedgerIncome + unresolved);
+        // A partial income link cannot certify which complete invoice cost is additional.
+        unresolvedSubsetCost = money(unresolvedSubsetCost + (d.cost ?? d.knownCost));
+        const block = d.block === 'SIN_CLASIFICAR' ? unclassified : by(d.block);
+        block.notes.push('Subconjunto del libro sin intersección ni periodo acreditados: visible, pero no ingreso adicional demostrado. No se descuenta de IO; el total conserva base analítica y muestra ajuste explícito de subconjunto pendiente.');
+      }
+    }
+    if (pendingDocs.length) unclassified.income = money(unclassified.income! + partial(pendingDocs.map(d => d.income)));
+    const productionIoIncludingIT = money(ioBeforeLedger + (it.income ?? 0) + (unclassified.income ?? 0) - partial(pendingDocs.map(d => d.income)));
+    io.analyticalIncome = io.income; draxton.analyticalIncome = draxton.income; it.analyticalIncome = it.income; unclassified.analyticalIncome = unclassified.income;
+    provisionalMetric(io, incomeComplete, costs.complete);
+    provisionalMetric(draxton, validPartition && incomeComplete, !!dMonthlyCost?.complete && draxton.cost !== null);
+    provisionalMetric(it, validPartition, itCost.complete && outside.length > 0);
+    if (unclassified.income === 0 && !pendingDocs.length) { unclassified.cost = 0; unclassified.estimatedCost = 0; provisionalMetric(unclassified, true, true); }
+    else provisionalMetric(unclassified, false, false);
+    const baseIncome = sum((monthly.products ?? []).map((p: any) => raw(p, 'income')));
+    const knownBaseIncome = partial((monthly.products ?? []).map((p: any) => raw(p, 'income') ?? numeric(p.knownIncome)));
+    const incomeIncompleteCount = (monthly.products ?? []).filter((p: any) => raw(p, 'income') === null).length;
+    const provisionalBaseIncome = money(originalProvisionalBase + seriesReplacementIncome);
+    // Null blocks do NOT poison every global cell: total is the known/provisional basis,
+    // and its margin is explicitly an incomplete upper limit where material is pending.
+    const all = [...blocks, unclassified];
+    const displayedBlocksIncome = partial(all.map(b => b.income));
+    total.income = money(displayedBlocksIncome - unresolvedLedgerIncome + unrepresentedOneOffIncome);
+    const costBasis = all.map(b => b.cost ?? (b.knownCost !== 0 ? b.knownCost : null));
+    const wholesaleKnown = partial(docs.filter(d => d.block === 'MAYORISTA' && ['MANUAL', 'DOCUMENTAL'].includes(d.costStatus ?? '')).map(d => d.cost));
+    total.knownCost = partial(all.filter(b => b.id !== 'MAYORISTA').map(b => b.knownCost)) + wholesaleKnown;
+    total.knownCost = money(total.knownCost); total.estimatedCost = partial(all.map(b => b.estimatedCost));
+    const availableBaseCost = money(partial(costBasis) - unresolvedSubsetCost);
+    // A cost that exists ONLY in the unresolved subset does not establish even a zero base cost.
+    total.cost = availableBaseCost !== 0 || all.every(b => b.cost !== null) ? availableBaseCost : null;
+    // Keep cost components on the same prudent analytical basis as total.cost.
+    const unresolvedKnownCost = partial(docs.filter(d => !representedInFull(d) && !disjoint(d) && d.income !== 0).map(d => ['MANUAL', 'DOCUMENTAL'].includes(d.costStatus ?? '') || d.block !== 'MAYORISTA' ? d.cost ?? d.knownCost : 0));
+    total.knownCost = money(total.knownCost - unresolvedKnownCost);
+    total.estimatedCost = total.cost === null ? null : money(total.cost - total.knownCost);
+    provisionalMetric(total, all.every(b => b.incomeCoverageComplete === true), all.every(b => b.costCoverageComplete === true));
+    const bridge = empty('PUENTE_CONCILIACION', 'Puente de conciliación provisional · no negocio');
+    bridge.income = money(-unresolvedLedgerIncome + unrepresentedOneOffIncome);
+    bridge.cost = money(-unresolvedSubsetCost); bridge.knownCost = money(-unresolvedKnownCost);
+    bridge.estimatedCost = money(bridge.cost - bridge.knownCost); bridge.personal = 0;
+    provisionalMetric(bridge, unresolvedDocumentCount === 0, unresolvedDocumentCount === 0);
+    bridge.provisional = true; bridge.status = 'ESTIMADO'; bridge.marginPct = null;
+    bridge.notes.push('Fila técnica firmada, NO un sexto negocio ni reserva de IO. Cinco bloques + residual + este puente = subtotal provisional. Elimina sólo la segunda representación no demostrada del libro y conserva el puntual analítico no representado. No afirma inclusión ni separación real.');
+    bridge.notes.push('Coste firmado del puente: ajuste de representación, no gasto negativo nuevo. Costes null de INST/IT siguen desconocidos; sumar costes disponibles no cierra la cobertura. Personal cero: la bolsa se descuenta una sola vez en IO/Draxton.');
+    total.notes.push('ESTIMADO/provisional · subtotal conocido/estimado: cinco bloques + residual + puente técnico firmado. IO permanece intacto sin intersección acreditada. MAYORISTA aparece una vez con su coste único; la intersección no demostrada se identifica en el puente, no se oculta ni se afirma ingreso adicional. Material, Ubunet/Microsoft y Binefar desconocidos no son cero. Margen sobre costes disponibles: límite superior incompleto cuando faltan costes, no beneficio definitivo ni margen cerrado.');
+    const partition = money(ioBeforeLedger + (draxton.analyticalIncome ?? 0) + (it.analyticalIncome ?? 0) + oneOff + (unclassified.analyticalIncome ?? 0) - partial(pendingDocs.map(d => d.income)));
+    const result: BusinessPeriod = { month: monthly.month, blocks, unclassified, bridge, total, reconciliation: {
+      baseIncome, knownBaseIncome, incomeIncompleteCount, analyticalPartitionIncome: partition, analyticalDifference: money(provisionalBaseIncome - partition),
+      provisionalBaseIncome, provisionalPartitionIncome: total.income, productionIoIncludingIT, seriesReplacementIncome: money(seriesReplacementIncome),
+      matchedLedgerIncome: money(matchedLedgerIncome), unresolvedLedgerIncome: money(unresolvedLedgerIncome), overlapReserveIncome: money(overlapReserveIncome),
+      unresolvedSubsetIncome: money(unresolvedLedgerIncome), unresolvedSubsetCost: money(unresolvedSubsetCost), unrepresentedOneOffIncome,
+      bridgeIncome: bridge.income, additiveIncomeDifference: money(total.income! - displayedBlocksIncome - bridge.income),
+      additionalLedgerIncome, unresolvedDocumentCount,
+      analyticalCoverage: { lineCount: analytical.lines.length, identifiedLineCount: analytical.lines.filter(l => !!l.saleId).length,
+        seriesLineCount: analytical.lines.filter(l => !!l.invoiceSeries?.trim()).length, verified: analytical.verified },
+      displayedBlocksIncome, totalBasis: 'KNOWN_ANALYTICAL_WITH_UNRESOLVED_SUBSET',
       observedLedgerIncome: partial(docs.map(d => d.income)), excludedLedgerIncome: partial(docs.map(d => d.income)), fiscalReconciled: false, overlap: 'UNKNOWN',
     } };
-    allocatePersonal(result, monthly); return result;
+    if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') {
+      // Alternative universe, not a claim that two sources are disjoint. Every
+      // canonical header contributes ONCE; contract references only split this total.
+      const ledgerIncome = ledgerSum(monthSales.map(s => euros(cents(s.base))));
+      const ledgerKnown = partial(monthSales.map(s => euros(cents(s.base))));
+      const ledgerPending = monthSales.filter(s => cents(s.base) === null).length;
+      const draxtonSales = monthSales.filter(s => !docs.some(d => d.id === s.id) && !s.identityConflict && seriesFamily(s.series) === 'DRAX');
+      const draxtonLedger = draxtonSales.length ? ledgerSum(draxtonSales.map(s => euros(cents(s.base)))) : null;
+      draxton.income = draxtonLedger ?? money(internet + (validPartition ? dIncome ?? 0 : 0));
+      draxton.notes.push(draxtonLedger !== null ? 'Ingreso del universo único de emisiones: serie DRAX nativa, excluidos proyectos y MAYORISTA ya clasificados.'
+        : 'Ingreso ESTIMADO contractual del mismo mes, asignado DENTRO del total del libro, no añadido; falta identidad de la emisión.');
+      if (draxtonLedger === null) draxton.notes.push('Mes abierto sin emisiones DRAX recurrentes observadas: el coste es la estimación del MES COMPLETO del módulo de Contratos. La diferencia provisional con lo emitido hasta el corte no es pérdida cerrada ni coste incurrido acreditado a esa fecha. No se inventa una factura para compensarla.');
+      it.income = validPartition && outside.length ? oIncome : null;
+      it.notes.push('Cuota IT externa ESTIMADA del mismo mes DENTRO del universo de emisiones, no ingreso adicional a 299/libro ni coste porcentual nuevo.');
+      for (const id of ['INSTALACIONES_PROYECTOS', 'MAYORISTA'] as BusinessBlockId[]) {
+        const block = by(id), ds = docs.filter(d => d.block === id);
+        block.income = block.observedIncome ?? null;
+        block.analyticalIncome = id === 'INSTALACIONES_PROYECTOS' ? oneOff : null;
+        block.notes = block.notes.filter(n => !/Subconjunto del libro|Puntual canónico|partición por identidad/.test(n));
+        block.notes.push('Universo único de emisiones: cabeceras incluidas UNA VEZ. 299/devengo no se añade, ni el puente anula ingreso/coste MAYORISTA.');
+        if (!ds.length && monthSales.length > 0 && !bookComplete) {
+          // Observed subtotal, not a statement that no other invoices exist.
+          block.income = 0; block.observedIncome = 0; block.cost = 0;
+          block.knownCost = 0; block.estimatedCost = 0;
+          block.notes = block.notes.filter(n => !/importe pendiente, no ausencia|Material\/coste completo PENDIENTE/.test(n));
+          block.notes.push('0 observado/provisional: ninguna venta de este bloque en las cabeceras disponibles del mes. No acredita censo completo ni ausencia definitiva de negocio; si aparece una venta, su coste requiere su propia regla/evidencia.');
+        }
+        if (id === 'MAYORISTA' && ds.length) applyWholesaleMetricCost(block, ds);
+        provisionalMetric(block, bookComplete, block.cost !== null && (id === 'MAYORISTA' || !ds.length && bookComplete));
+      }
+      unclassified.income = pendingDocs.length ? ledgerSum(pendingDocs.map(d => d.income)) : 0;
+      unclassified.analyticalIncome = null;
+      unclassified.cost = pendingDocs.length ? null : 0; unclassified.estimatedCost = pendingDocs.length ? null : 0;
+      provisionalMetric(unclassified, !pendingDocs.length, !pendingDocs.length);
+      io.income = money(ledgerKnown - partial([draxton.income, it.income, inst.income, by('MAYORISTA').income, unclassified.income]));
+      io.notes.push('ESTIMADO/provisional por diferencia DENTRO del universo único de emisiones tras DRAX/INST/MAYORISTA e IT del mismo mes. No recorta la antigua base IO-299 ni afirma intersección entre fuentes.');
+      if (io.income < 0) io.notes.push('Residual negativo: asignaciones contractuales de referencia superiores al libro; revisar cobertura temporal e identidades, no ingreso IO cerrado.');
+      provisionalMetric(io, bookComplete && ledgerPending === 0, costs.complete);
+      provisionalMetric(draxton, bookComplete && draxtonLedger !== null, !!dMonthlyCost?.complete && draxton.cost !== null);
+      provisionalMetric(it, false, itCost.complete && outside.length > 0);
+      // Residual IO includes a same-month estimated IT allocation; it is never a
+      // documentary closed business margin, even when the emitted book is complete.
+      for (const metric of [io, draxton, it]) {
+        metric.provisional = true;
+        if (metric.cost !== null) { metric.status = 'ESTIMADO'; metric.costStatus = 'ESTIMADO'; metric.costLabel = 'ESTIMADO/provisional · referencia mensual y costes disponibles'; }
+      }
+      // No cancellation: the chosen MAYORISTA full cost enters exactly once.
+      const available = all.map(b => b.cost ?? (b.knownCost !== 0 ? b.knownCost : null));
+      total.income = ledgerIncome ?? ledgerKnown;
+      total.cost = blocks.some(b => b.cost !== null || b.knownCost !== 0) ? partial(available) : null;
+      total.knownCost = money(partial(all.filter(b => b.id !== 'MAYORISTA').map(b => b.knownCost)) + wholesaleKnown);
+      total.estimatedCost = total.cost === null ? null : money(total.cost - total.knownCost);
+      provisionalMetric(total, bookComplete && ledgerPending === 0, all.every(b => b.costCoverageComplete === true));
+      total.provisional = true; total.status = total.cost === null ? 'PENDIENTE' : 'ESTIMADO';
+      total.notes = ['ESTIMADO/provisional · ingreso del libro canónico UNA VEZ; 299/devengo sólo referencia, no segunda fuente aditiva. Cinco bloques + residual suman el subtotal conocido. Costes disponibles: MAYORISTA al 92 % base o sustituto manual/documental UNA VEZ, no neutralizado por puente. Bolsa agregada una sola vez. Sin material o referencia razonable para Ubunet/Microsoft/Binefar no se inventan costes ni ceros. Margen sobre costes disponibles: límite superior incompleto, no margen cerrado.',
+        bookComplete ? 'Censo mensual de emisiones confirmado por el lector; no conciliación fiscal ni cierre de costes.' : 'Censo no confirmado completo: subtotal observado/provisional. Documentos excluidos o pendientes de revisión no se rellenan ni estiman por porcentaje.'];
+      if (draxtonLedger === null) total.notes.push('Mes abierto: se comparan emisiones disponibles al corte con costes estimados del mes completo, incluida la mensualidad Draxton aún sin emisión observada. Un saldo negativo no constituye una pérdida mensual cerrada.');
+      bridge.income = 0; bridge.cost = 0; bridge.knownCost = 0; bridge.estimatedCost = 0;
+      bridge.margin = 0; bridge.afterPersonal = 0; bridge.personal = 0; bridge.status = 'ESTIMADO'; bridge.provisional = true;
+      bridge.notes = ['Sin ajuste económico aditivo: universo único de emisiones. Diferencia frente a 299/devengo sólo comparativa temporal/de fuente; NO suma/resta al total ni cancela MAYORISTA.'];
+      result.reconciliation = { ...result.reconciliation, totalBasis: 'INVOICE_LEDGER_PROVISIONAL',
+        ledgerBasisIncome: total.income, analyticalReferenceIncome: provisionalBaseIncome,
+        ledgerToAnalyticalDifference: money(total.income - provisionalBaseIncome),
+        knownBaseIncome: ledgerKnown, incomeIncompleteCount: ledgerPending,
+        displayedBlocksIncome: partial(all.map(b => b.income)), provisionalPartitionIncome: total.income,
+        bridgeIncome: 0, additiveIncomeDifference: money(total.income - partial(all.map(b => b.income))),
+        unresolvedSubsetIncome: 0, unresolvedSubsetCost: 0, unrepresentedOneOffIncome: 0,
+        excludedLedgerIncome: 0, observedLedgerIncome: ledgerKnown };
+      if (!monthSales.length && !bookComplete) {
+        // No universe exists to split. Same-month contractual references are not
+        // fictitious emitted invoices and cannot turn an unobserved month into zero.
+        for (const metric of [io, draxton, it, total]) {
+          metric.income = null; metric.margin = null; metric.marginPct = null;
+          metric.afterPersonal = null; metric.incomeCoverageComplete = false;
+          metric.provisional = true; metric.status = 'PENDIENTE';
+          metric.notes.push('Sin emisiones observadas ni censo completo confirmado: ingreso desconocido; las referencias no crean facturas ni un cero real.');
+        }
+        result.reconciliation.ledgerBasisIncome = null;
+        result.reconciliation.ledgerToAnalyticalDifference = null;
+        result.reconciliation.provisionalPartitionIncome = null;
+      }
+    }
+    const referencePersonal = input.comparisonPersonalByMonth?.[monthly.month];
+    const pool = centsValue(monthly.imputaciones?.totals?.poolCents);
+    const referenceMatches = pool !== null && referencePersonal && centsValue(referencePersonal.poolCents) === pool;
+    const currentIO = centsValue(monthly.imputaciones?.blockPools?.ioTelecomCents), currentDraxton = centsValue(monthly.imputaciones?.blockPools?.draxtonGroupCents);
+    const personalMonth = referenceMatches && (currentIO === null || currentDraxton === null) ? { ...monthly, imputaciones: { ...monthly.imputaciones, blockPools: {
+      ioTelecomCents: referencePersonal.ioTelecomCents, draxtonGroupCents: referencePersonal.draxtonGroupCents } } } : monthly;
+    allocatePersonal(result, personalMonth);
+    bridge.afterPersonal = bridge.margin; bridge.afterPersonalMarginPct = null;
+    if (personalMonth !== monthly) total.notes.push('Reparto agregado provisional conservado de la referencia del mismo mes; bolsa vigente idéntica al céntimo, sin recalcular personas.');
+    all.forEach(b => { b.weightPct = !total.income || b.income === null ? null : money(100 * b.income / total.income); });
+    total.weightPct = total.income ? 100 : null;
+    return result;
   });
   const selected = months.find(m => m.month === period); if (!selected) throw Error('BUSINESS_BLOCKS_MONTH_UNAVAILABLE');
   const ytdMonths = months.filter(m => m.month! <= period);
   const merge = (rows: BusinessMetric[]): BusinessMetric => {
-    const metric: BusinessMetric = { ...empty(rows[0].id, rows[0].label), income: sum(rows.map(r => r.income)), cost: sum(rows.map(r => r.cost)), knownCost: sum(rows.map(r => r.knownCost)), estimatedCost: sum(rows.map(r => r.estimatedCost)), personal: sum(rows.map(r => r.personal)),
+    const metric: BusinessMetric = { ...empty(rows[0].id, rows[0].label), income: rows.some(r => r.income !== null) ? partial(rows.map(r => r.income)) : null, cost: rows.some(r => r.cost !== null) ? partial(rows.map(r => r.cost ?? (r.knownCost !== 0 ? r.knownCost : null))) : null, knownCost: partial(rows.map(r => r.knownCost)), estimatedCost: rows.some(r => r.estimatedCost !== null) ? partial(rows.map(r => r.estimatedCost)) : null, personal: sum(rows.map(r => r.personal)),
       analyticalIncome: sum(rows.map(r => r.analyticalIncome ?? null)), observedIncome: sum(rows.map(r => r.observedIncome ?? null)),
       notes: [...new Set(rows.flatMap(r => r.notes))], documents: rows.flatMap(r => r.documents ?? []) };
-    finalize(metric, rows.every(r => r.status === 'REAL' || r.status === 'ESTIMADO') && metric.cost !== null, rows.some(r => r.status === 'ESTIMADO') ? 'ESTIMADO' : 'REAL');
-    if (rows.some(r => r.status === 'OBSERVADO_NO_CONSOLIDABLE')) metric.status = 'OBSERVADO_NO_CONSOLIDABLE';
-    if (metric.id === 'MAYORISTA' || metric.id === 'INSTALACIONES_PROYECTOS') {
-      // YTD is a limited observed ledger, not a declaration that empty months were economically zero.
+    if (metric.id === 'MAYORISTA') {
       const observed = rows.filter(r => r.documents?.length);
-      metric.observedIncome = observed.length ? ledgerSum(observed.map(r => r.observedIncome ?? null)) : null;
+      metric.observedIncome = observed.length ? ledgerSum(observed.map(r => r.observedIncome ?? null)) : rows.every(r => r.income === 0 && r.incomeCoverageComplete) ? 0 : null;
       metric.income = metric.observedIncome;
-      if (metric.id === 'MAYORISTA') {
-        const ids = new Set(metric.documents ?? []);
-        applyWholesaleMetricCost(metric, documents.filter(d => ids.has(d.id)));
-      }
-      metric.status = 'OBSERVADO_NO_CONSOLIDABLE';
-      metric.afterPersonal = null; // Coste observado no acredita un nuevo reparto de la bolsa de personal.
+      const ids = new Set(metric.documents ?? []);
+      applyWholesaleMetricCost(metric, documents.filter(d => ids.has(d.id)));
+      if (!ids.size && metric.income === 0) { metric.cost = 0; metric.knownCost = 0; metric.estimatedCost = 0; metric.costStatus = 'DOCUMENTAL'; metric.costLabel = 'Sin documentos · censo completo'; }
     }
+    provisionalMetric(metric, rows.every(r => r.incomeCoverageComplete === true), rows.every(r => r.costCoverageComplete === true));
+    metric.afterPersonalMarginPct = metric.afterPersonal === null || !metric.income ? null : money(100 * metric.afterPersonal / metric.income);
     return metric;
   };
-  const ytd: BusinessPeriod = { blocks: selected.blocks.map((b, i) => merge(ytdMonths.map(m => m.blocks[i]))), unclassified: merge(ytdMonths.map(m => m.unclassified)), total: merge(ytdMonths.map(m => m.total)), reconciliation: {
+  const ytd: BusinessPeriod = { blocks: selected.blocks.map((b, i) => merge(ytdMonths.map(m => m.blocks[i]))), unclassified: merge(ytdMonths.map(m => m.unclassified)), bridge: merge(ytdMonths.map(m => m.bridge!)), total: merge(ytdMonths.map(m => m.total)), reconciliation: {
     baseIncome: sum(ytdMonths.map(m => m.reconciliation.baseIncome)), analyticalPartitionIncome: sum(ytdMonths.map(m => m.reconciliation.analyticalPartitionIncome)), analyticalDifference: sum(ytdMonths.map(m => m.reconciliation.analyticalDifference)),
     knownBaseIncome: partial(ytdMonths.map(m => m.reconciliation.knownBaseIncome)), incomeIncompleteCount: ytdMonths.reduce((n, m) => n + m.reconciliation.incomeIncompleteCount, 0),
+    productionIoIncludingIT: partial(ytdMonths.map(m => m.reconciliation.productionIoIncludingIT ?? null)),
+    seriesReplacementIncome: partial(ytdMonths.map(m => m.reconciliation.seriesReplacementIncome ?? null)),
+    matchedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.matchedLedgerIncome ?? null)),
+    unresolvedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.unresolvedLedgerIncome ?? null)),
+    overlapReserveIncome: partial(ytdMonths.map(m => m.reconciliation.overlapReserveIncome ?? null)),
+    unresolvedSubsetIncome: partial(ytdMonths.map(m => m.reconciliation.unresolvedSubsetIncome ?? null)),
+    unresolvedSubsetCost: partial(ytdMonths.map(m => m.reconciliation.unresolvedSubsetCost ?? null)),
+    unrepresentedOneOffIncome: partial(ytdMonths.map(m => m.reconciliation.unrepresentedOneOffIncome ?? null)),
+    displayedBlocksIncome: partial(ytdMonths.map(m => m.reconciliation.displayedBlocksIncome ?? null)),
+    bridgeIncome: partial(ytdMonths.map(m => m.bridge!.income)),
+    additiveIncomeDifference: partial(ytdMonths.map(m => m.reconciliation.additiveIncomeDifference ?? null)),
+    additionalLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.additionalLedgerIncome ?? null)),
+    unresolvedDocumentCount: ytdMonths.reduce((n, m) => n + (m.reconciliation.unresolvedDocumentCount ?? 0), 0),
+    totalBasis: input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' ? input.incomeBasis : 'KNOWN_ANALYTICAL_WITH_UNRESOLVED_SUBSET',
+    ...(input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' ? {
+      ledgerBasisIncome: partial(ytdMonths.map(m => m.reconciliation.ledgerBasisIncome ?? null)),
+      analyticalReferenceIncome: partial(ytdMonths.map(m => m.reconciliation.analyticalReferenceIncome ?? null)),
+      ledgerToAnalyticalDifference: partial(ytdMonths.map(m => m.reconciliation.ledgerToAnalyticalDifference ?? null)),
+    } : {}),
+    provisionalBaseIncome: partial(ytdMonths.map(m => m.reconciliation.provisionalBaseIncome ?? null)),
+    provisionalPartitionIncome: partial(ytdMonths.map(m => m.reconciliation.provisionalPartitionIncome ?? null)),
     observedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.observedLedgerIncome)), excludedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.excludedLedgerIncome)), fiscalReconciled: false, overlap: 'UNKNOWN',
   } };
+  // Sum the actual monthly total basis, NOT the unresolved invoice-date blocks again.
+  ytd.total.income = ytdMonths.some(m => m.total.income !== null) ? partial(ytdMonths.map(m => m.total.income)) : null;
+  ytd.total.cost = ytdMonths.some(m => m.total.cost !== null) ? partial(ytdMonths.map(m => m.total.cost)) : null;
+  provisionalMetric(ytd.total, false, false);
+  if (ytd.bridge) { ytd.bridge.status = 'ESTIMADO'; ytd.bridge.provisional = true; ytd.bridge.marginPct = null; ytd.bridge.afterPersonalMarginPct = null; }
+  ytd.total.afterPersonalMarginPct = ytd.total.afterPersonal === null || !ytd.total.income ? null : money(100 * ytd.total.afterPersonal / ytd.total.income);
+  [...ytd.blocks, ytd.unclassified].forEach(b => { b.weightPct = !ytd.total.income || b.income === null ? null : money(100 * b.income / ytd.total.income); });
+  ytd.total.weightPct = ytd.total.income ? 100 : null;
   const overrideVersions = [...overrides.values()].filter(o => identities.has(o.saleId)).map(o => ({ saleId: o.saleId, version: o.version, hash: o.hash })).sort((a, b) => a.saleId.localeCompare(b.saleId));
   const classificationHash = sourceHash({ engine: BUSINESS_BLOCKS_ENGINE, policy: 'MAYORISTA_FACTURACION_20261204',
+    partition: months.map(m => ({ month: m.month, blocks: m.blocks.map(b => ({ id: b.id, income: b.income, cost: b.cost, knownCost: b.knownCost,
+      estimatedCost: b.estimatedCost, personal: b.personal, incomeComplete: b.incomeCoverageComplete, costComplete: b.costCoverageComplete })), reconciliation: m.reconciliation })),
     ledger: input.sales.map(s => ({ id: s.id, issuedId: s.issuedId, number: s.number, series: s.series, date: s.date,
       idCliente: s.idCliente ?? null, base: s.base === null ? null : String(s.base), total: s.total == null ? null : String(s.total),
       state: s.state ?? null, identityConflict: !!s.identityConflict, documentaryCostComplete: !!s.documentaryCostComplete })).sort((a, b) => a.id.localeCompare(b.id)),
     documents: documents.map(d => ({ id: d.id, block: d.block, income: d.income, cost: d.cost, costStatus: d.costStatus ?? null,
       knownCost: d.knownCost, purchaseDocuments: d.purchaseDocuments.map(p => ({ id: p.id, status: p.status })).sort((a, b) => a.id.localeCompare(b.id)) })).sort((a, b) => a.id.localeCompare(b.id)), overrideVersions });
   return { engine: BUSINESS_BLOCKS_ENGINE, period, generatedAt: report.generatedAt, months, ytd, selected, documents,
-    notes: ['Cinco bloques de negocio excluyentes y residual visible Sin clasificar; vista analítica de lectura, no una reconciliación fiscal.',
+    notes: [input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL'
+      ? 'Cinco bloques + residual suman el universo único de emisiones ESTIMADO/provisional. 299/devengo es referencia comparativa, no ingreso adicional; MAYORISTA con coste único 92 % o sustituto no se neutraliza. No conciliación fiscal ni cierre de costes desconocidos.'
+      : 'Cinco bloques de negocio + residual + puente técnico firmado, sumables al subtotal ESTIMADO/provisional; no reconciliación fiscal ni cierre de costes desconocidos.',
       'Vista derivada de fuentes actuales; no cambia la foto histórica. Política y versiones de overrides identificadas por classificationHash independiente del sourceHash de la foto.',
       `Libro STAGING: ${input.source.bookCount} facturas, hasta ${input.source.bookDateMax ?? 'fecha desconocida'}; meses posteriores no cerrados. La ausencia de libro no es ingreso económico cero.`,
       'MAYORISTA sustituye el criterio anterior de compra validada: selector exacto Facturación por idCliente, cualquier serie, con overrides ON/OFF antes de AUTO. La falta de vínculo de compra no bloquea el bloque. Base sin IVA para margen; total con IVA sólo diagnóstico.',
-      'Líneas/contratos/facturas nativos y base ya calculada conservada; no se añade el libro completo, referencias, proyectos ofertados ni snapshots como operaciones nuevas.',
-      'Pesos sobre total económico pendientes: no se publican porcentajes con bases mezcladas ni pesos que superen 100 %. La bolsa agregada vigente se conserva al céntimo, sin costes individuales.'],
+      input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL'
+        ? 'Cabeceras canónicas del libro como universo único; contratos del mismo mes sólo reparten ese ingreso cuando no hay identidad. No se añaden 299/devengo, ofertas, referencias ni snapshots como operaciones nuevas.'
+        : 'Líneas/contratos/facturas nativos y base ya calculada conservada; no se añade el libro completo, referencias, proyectos ofertados ni snapshots como operaciones nuevas.',
+      'ESTIMADO/provisional: pesos y suma cero del puente no acreditan cobertura cerrada. La bolsa agregada vigente se conserva al céntimo una sola vez, sin costes individuales ni recomputar el reparto vigente 50/50 de sus ejes. Sin material/referencia razonable no hay coste real cero.'],
     source: { ...input.source, policy: 'MAYORISTA_FACTURACION_20261204', classificationHash, overrideVersions,
       invalidRelationshipCount: graph.invalid.length, fiscalReconciled: false, overlap299: 'UNKNOWN', individualEmployeeCostsIncluded: false },
   };

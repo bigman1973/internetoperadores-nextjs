@@ -3,7 +3,7 @@ import test from 'node:test';
 import { businessBlocksStageConfigured, readStagingBusinessBlocks, readBusinessBlocksSource, assertBusinessBlocksSelect } from '../lib/rentabilidad/bloques-reader';
 import { mayoristaInvoiceFingerprint } from '../lib/rentabilidad/mayorista';
 
-const env = { FINANCE_STAGING_SANDBOX: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', DATABASE_URL: 'postgresql://io_staging_finanzas:NOT-A-CREDENTIAL@localhost/io_staging_finanzas' };
+const env = { FINANCE_STAGING_SANDBOX: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', DATABASE_URL: 'postgresql://io_staging_finanzas:NOT-A-CREDENTIAL@yamanote.proxy.rlwy.net:34880/io_staging_finanzas' };
 const report = () => ({ period: '2026-11', mode: 'real', monthly: [{ month: '2026-11', products: [{ product: 'Servicios IT', income: 425.48, cost: 0, estimatedCost: 0, pending: true }], imputaciones: { totals: { poolCents: '0' }, blockPools: { ioTelecomCents: '0', draxtonGroupCents: '0' } } }], clients: [] });
 
 /** Narrow offline evaluator of the actual boolean SQL predicates, not a DB/SQL-engine test. */
@@ -61,6 +61,7 @@ test('guardia estricta valida nombre DB, usuario, rama y entorno, nunca NODE_ENV
   assert.equal(businessBlocksStageConfigured(env), true);
   for (const patch of [{ DATABASE_URL: 'postgresql://production@localhost/io_staging_finanzas' }, { DATABASE_URL: 'postgresql://io_staging_finanzas@localhost/production' }, { VERCEL_ENV: 'production' }, { VERCEL_GIT_COMMIT_REF: 'main' }, { FINANCE_STAGING_SANDBOX: '0' }, { IO_PRODUCTION_READ_ONLY: '1' }, { DATABASE_URL: 'not-url' }, { VERCEL_ENV: undefined }]) assert.equal(businessBlocksStageConfigured({ ...env, ...patch }), false);
   assert.equal(businessBlocksStageConfigured({ NODE_ENV: 'development' }), false);
+  for (const url of ['postgresql://io_staging_finanzas@localhost:34880/io_staging_finanzas', 'postgresql://io_staging_finanzas@yamanote.proxy.rlwy.net:5432/io_staging_finanzas']) assert.equal(businessBlocksStageConfigured({ ...env, DATABASE_URL: url }), false);
 });
 
 test('fuera STAGING attachment devuelve null sin inicializar Prisma o SQL', async () => {
@@ -100,7 +101,7 @@ test('lector pagina SELECT de columnas mínimas y usa contratos del mismo mes', 
   assert.equal(result.documents.find(d => d.id === 'factura:1')!.idCliente, 1969);
   assert.equal(result.documents.find(d => d.id === 'factura:1')!.total, 1.21);
   assert.equal(result.documents.find(d => d.id === 'factura:1')!.cost, 0.92);
-  assert.equal(result.source.relationshipCount, 0); assert.equal(result.selected.total.income, null);
+  assert.equal(result.source.relationshipCount, 0); assert.notEqual(result.selected.total.income, null); assert.equal(result.selected.total.provisional, true);
 });
 
 test('SQL no admite mutaciones, select estrella ni LIMIT omitido', () => {
@@ -143,7 +144,7 @@ test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una 
   assert.equal(result.selected.reconciliation.observedLedgerIncome, 3975);
   assert.equal(sidecarKeys.length, 3974); assert.equal(new Set(sidecarKeys).size, 3974);
   assert.ok(sidecarKeys.includes(`mayorista:emitida:${uuid}`));
-  assert.equal(result.source.bookDateMax, '2026-11-05'); assert.equal(result.selected.total.income, null);
+  assert.equal(result.source.bookDateMax, '2026-11-05'); assert.notEqual(result.selected.total.income, null); assert.equal(result.selected.total.provisional, true);
 });
 
 test('INST26/1 repetida con cliente/fecha distintos no descarta ni pone nativas o emitidas en cuarentena', async () => {

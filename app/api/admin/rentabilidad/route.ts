@@ -1,12 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { z } from 'zod';
 import { parsePersonalLibroQuery, PersonalSourceError } from '@/lib/rentabilidad/isp-libro-personal-source';
 import { assertMayoristaRuntime } from '@/lib/rentabilidad/mayorista-store';
 import { assertMayoristaSession, parseMayoristaQuery } from '@/lib/rentabilidad/mayorista';
 import { RentabilidadError } from '@/lib/rentabilidad/types';
 export const dynamic = 'force-dynamic';
+const installationMaterialQuery = z.object({
+  view: z.literal('instalaciones-material'), year: z.literal('2026'),
+  saleId: z.string().regex(/^factura:[1-9]\d{0,9}$/).optional(),
+  q: z.string().trim().max(120).optional(),
+  page: z.string().regex(/^(?:0|[1-9]\d{0,4})$/).optional(),
+}).strict().refine(row => !!row.saleId || row.q === undefined && row.page === undefined);
 export async function GET(req: NextRequest) {
   // No eager auth/_shared imports: they transitively instantiate Prisma.
-  if (req.nextUrl.searchParams.get('view') === 'mayorista') {
+  if (['mayorista', 'instalaciones-material'].includes(req.nextUrl.searchParams.get('view') ?? '')) {
     try { assertMayoristaRuntime(); } catch (error) {
       return NextResponse.json({ error: 'Rentabilidad no está habilitada en este entorno.', code: error instanceof RentabilidadError ? error.code : 'RENTABILIDAD_STAGING_REQUIRED' }, { status: 404, headers: { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' } });
     }
@@ -15,6 +22,16 @@ export async function GET(req: NextRequest) {
   try {
     const { requireRentabilidadAdmin } = await import('@/lib/rentabilidad/auth');
     const auth = await requireRentabilidadAdmin(); if ('error' in auth) return auth.error;
+    if (req.nextUrl.searchParams.get('view') === 'instalaciones-material') {
+      assertMayoristaSession(auth);
+      const params = req.nextUrl.searchParams;
+      if ([...params.keys()].some(key => params.getAll(key).length !== 1)) throw new RentabilidadError('DUPLICATED_PARAMETER');
+      const query = installationMaterialQuery.parse(Object.fromEntries(params));
+      const { getInstallationMaterialPilot, getInstallationMaterialDetail } = await import('@/lib/rentabilidad/instalaciones-material-store');
+      return reply(query.saleId
+        ? await getInstallationMaterialDetail(query.saleId, auth.userId, { q: query.q ?? '', page: Number(query.page ?? '0') })
+        : await getInstallationMaterialPilot(2026, auth.userId));
+    }
     if (req.nextUrl.searchParams.get('view') === 'mayorista') {
       assertMayoristaSession(auth);
       const query = parseMayoristaQuery(req.nextUrl.searchParams);

@@ -6,7 +6,8 @@ export function businessBlocksStageConfigured(env: Record<string, string | undef
   if (env.FINANCE_STAGING_SANDBOX !== '1' || env.VERCEL_ENV !== 'preview' || env.VERCEL_GIT_COMMIT_REF !== 'staging' || env.IO_PRODUCTION_READ_ONLY === '1') return false;
   try {
     const url = new URL(env.DATABASE_URL ?? '');
-    return ['postgres:', 'postgresql:'].includes(url.protocol) && url.pathname === '/io_staging_finanzas' && decodeURIComponent(url.username) === 'io_staging_finanzas';
+    return ['postgres:', 'postgresql:'].includes(url.protocol) && url.hostname === 'yamanote.proxy.rlwy.net' && url.port === '34880'
+      && url.pathname === '/io_staging_finanzas' && decodeURIComponent(url.username) === 'io_staging_finanzas';
   } catch { return false; }
 }
 export type BusinessBlocksReadQuery = (sql: string, args?: unknown[]) => Promise<any[]>;
@@ -74,15 +75,33 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     JOIN facturas_emitidas e ON e.id=c.factura_emitida_id WHERE e.fecha >= $1::date AND e.fecha < $2::date ORDER BY c.id`, [start, end]);
   const references = await pages(query, `SELECT r.id,r.factura_emitida_id AS issued_id FROM proveedores_venta_referencia r
     JOIN facturas_emitidas e ON e.id=r.factura_emitida_id WHERE e.fecha >= $1::date AND e.fecha < $2::date ORDER BY r.id`, [start, end]);
-  const ggcc = await pages(query, 'SELECT id FROM contratos_draxton ORDER BY id');
+  const ggcc = await pages(query, 'SELECT id,tipo AS type,estado AS state,fecha_inicio_servicio::text AS service_start,fecha_inicio::text AS start,fecha_fin::text AS finish FROM contratos_draxton ORDER BY id');
+  // Same supplier reference used by Production's monthly GGCC module, without private staff/payroll reads.
+  const suppliers = await pages(query, `SELECT id,contrato_cliente_id AS contract_id,importe_mensual::text AS amount,estado AS state,
+    fecha_inicio_servicio::text AS service_start,fecha_inicio::text AS start,fecha_fin::text AS finish
+    FROM contratos_proveedor_draxton ORDER BY id`);
   // Only selected IT contract identities/income and already-public aggregate Draxton metric. No private personal rows.
   const snapshotSql = `SELECT DISTINCT ON (s.month) s.id,s.month,s.version,
-    (SELECT jsonb_agg(jsonb_build_object('contractCode',r->'contractCode','ggccId',r->'ggccId','product',r->'product','income',r->'income','rawIncome',coalesce(r->'rawIncome',r->'income')))
+    (SELECT jsonb_agg(jsonb_build_object('contractCode',r->'contractCode','ggccId',r->'ggccId','product',r->'product','income',r->'income','rawIncome',coalesce(r->'rawIncome',r->'income'),
+      'cost',r->'cost','rawCost',r->'rawCost','estimatedCost',r->'estimatedCost','pendingCost',r->'pendingCost','hasCost',r->'hasCost',
+      'businessIdentity',CASE WHEN nullif(r->>'clientName','') IS NOT NULL AND r->>'clientName' NOT IN ('Cliente sin identificar','Sin identificar') AND r->>'ggccId' IS NULL THEN 'IT_EXTERNO' ELSE NULL END))
       FROM jsonb_array_elements(coalesce(s.payload->'contracts','[]'::jsonb)) r WHERE r->>'product'='Servicios IT') AS contracts,
     (SELECT jsonb_agg(jsonb_build_object('product',p->'product','income',coalesce(p->'rawIncome',p->'income'),'cost',coalesce(p->'rawCost',p->'cost'),
       'sources',(SELECT jsonb_agg(jsonb_build_object('sourceId',c->'sourceId','amount',c->'amount','status',c->'status'))
         FROM jsonb_array_elements(coalesce(p->'sources','[]'::jsonb)) c WHERE c->>'status'='REAL' AND c->>'sourceId' IS NOT NULL)))
       FROM jsonb_array_elements(coalesce(s.payload->'products','[]'::jsonb)) p) AS product_sources,
+    (SELECT jsonb_agg(jsonb_build_object('product',p->'product','rawIncome',coalesce(p->'rawIncome',p->'income'),
+      'rawCost',coalesce(p->'rawCost',p->'cost'),'rawEstimatedCost',coalesce(p->'rawEstimatedCost',p->'estimatedCost'),
+      'pending',p->'pending','incomeOneOff',p->'incomeOneOff'))
+      FROM jsonb_array_elements(coalesce((SELECT c.payload->'products' FROM rentabilidad_snapshots c
+        WHERE c.month=s.month AND NOT (c.payload ? 'serviceDevengo') AND coalesce(c.payload->>'mode','real')<>'contratado'
+        ORDER BY c.version DESC,c.id LIMIT 1),'[]'::jsonb)) p) AS comparison_products,
+    (SELECT jsonb_build_object('poolCents',c.payload#>'{imputaciones,totals,poolCents}',
+      'ioTelecomCents',c.payload#>'{imputaciones,blockPools,ioTelecomCents}',
+      'draxtonGroupCents',c.payload#>'{imputaciones,blockPools,draxtonGroupCents}')
+      FROM rentabilidad_snapshots c WHERE c.month=s.month AND NOT (c.payload ? 'serviceDevengo')
+        AND coalesce(c.payload->>'mode','real')<>'contratado' ORDER BY c.version DESC,c.id LIMIT 1) AS comparison_personal,
+    (s.payload->'businessBlockMonthlyCosts')->s.month AS monthly_contract_cost,
     jsonb_build_object('income',s.payload#>'{consolidated,draxtonGroup,income}','cost',s.payload#>'{consolidated,draxtonGroup,cost}',
       'knownCost',s.payload#>'{consolidated,draxtonGroup,knownCost}','state',s.payload#>'{consolidated,draxtonGroup,state}') AS draxton
     FROM rentabilidad_snapshots s WHERE s.month >= $1 AND s.month < $2
@@ -103,9 +122,47 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const purchases: NativePurchase[] = purchaseRows.map(p => ({ id: p.id, provider: p.provider, number: p.number, base: p.base, state: p.state, quality: p.quality, nature: p.nature, copyOfId: p.copy_of_id, identityConflict: p.identity_conflict, externalDuplicate: p.external_duplicate }));
   const contractsByMonth: Record<string, any[]> = Object.fromEntries(snapshots.map(s => [s.month, s.contracts ?? []]));
   const current = selectedContracts(report);
-  if (current.length) contractsByMonth[period] = current.filter((c: any) => c.product === 'Servicios IT').map((c: any) => ({ product: c.product, contractCode: c.contractCode, ggccId: c.ggccId, income: c.income, ...(Object.prototype.hasOwnProperty.call(c, 'rawIncome') ? { rawIncome: c.rawIncome } : {}) }));
+  if (current.length) contractsByMonth[period] = current.filter((c: any) => c.product === 'Servicios IT').map((c: any) => ({ product: c.product, contractCode: c.contractCode, ggccId: c.ggccId, income: c.income,
+    cost: c.cost, ...(Object.prototype.hasOwnProperty.call(c, 'rawCost') ? { rawCost: c.rawCost } : {}), estimatedCost: c.estimatedCost, hasCost: c.hasCost, pendingCost: c.pendingCost,
+    businessIdentity: !c.ggccId && c.clientName && !['Cliente sin identificar', 'Sin identificar'].includes(c.clientName) ? 'IT_EXTERNO' : undefined,
+    ...(Object.prototype.hasOwnProperty.call(c, 'rawIncome') ? { rawIncome: c.rawIncome } : {}) }));
   const draxtonMetricsByMonth: Record<string, any> = Object.fromEntries(snapshots.map(s => [s.month, s.draxton]));
   if (report.consolidated?.draxtonGroup ?? report.summary?.draxtonGroup) draxtonMetricsByMonth[period] = report.consolidated?.draxtonGroup ?? report.summary?.draxtonGroup;
+  const draxtonMonthlyCostsByMonth: NonNullable<BusinessBlocksInput['draxtonMonthlyCostsByMonth']> = {};
+  const costs = { ...Object.fromEntries(snapshots.map(s => [s.month, s.monthly_contract_cost])), ...(report.businessBlockMonthlyCosts ?? {}) };
+  for (const [month, value] of Object.entries(costs)) {
+    const row = value as any;
+    if (!month.startsWith(`${period.slice(0, 4)}-`) || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(month) || !row
+      || row.includesInternetDraxton !== false || row.includesCommercialCommission !== true || row.includesSharedPersonalPool !== false
+      || typeof row.complete !== 'boolean' || !(row.cost === null || typeof row.cost === 'number' && Number.isFinite(row.cost))) continue;
+    draxtonMonthlyCostsByMonth[month] = { cost: row.cost, knownCost: typeof row.knownCost === 'number' && Number.isFinite(row.knownCost) ? row.knownCost : 0,
+      complete: row.complete, includesInternetDraxton: false, includesCommercialCommission: true, includesSharedPersonalPool: false };
+  }
+  const comparisonProductsByMonth = Object.fromEntries(snapshots.map(s => [s.month, s.comparison_products ?? []]));
+  const comparisonPersonalByMonth = Object.fromEntries(snapshots.map(s => [s.month, s.comparison_personal ?? {}]));
+  const active = (r: any, month: string) => {
+    const first = `${month}-01`, last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    const start = nullableDate(r.service_start ?? r.start), finish = nullableDate(r.finish);
+    return String(r.state ?? '').toLowerCase() === 'activo' && (!start || start <= last) && (!finish || finish >= first);
+  };
+  const draxtonSupplierCostsByMonth = Object.fromEntries((report.monthly ?? []).map((m: any) => {
+    const ids = new Set(ggcc.filter(g => active(g, m.month) && !/internet|teleco/i.test(g.type ?? '')).map(g => g.id));
+    const rows = suppliers.filter(s => ids.has(s.contract_id) && active(s, m.month));
+    const values = rows.map(s => s.amount == null || s.amount === '' || !Number.isFinite(Number(s.amount)) ? null : Number(s.amount));
+    const knownAmount = Math.round(values.reduce<number>((sum, v) => sum + (v ?? 0), 0) * 100) / 100;
+    return [m.month, { amount: rows.length && values.every(v => v !== null) ? knownAmount : null, knownAmount }];
+  }));
+  const analyticalRows = await pages(query, `SELECT l.factura_isp_id AS native_id,l.mes_servicio AS month,l.importe_base_decimal AS amount,l.codigo_contrato_isp AS contract_code,
+    coalesce(l.payload->>'product',l.payload->>'producto') AS product,
+    coalesce(l.payload->>'concept',l.payload->>'concepto','') AS concept
+    FROM rentabilidad_lineas l WHERE l.factura_isp_id IS NOT NULL AND l.mes_servicio >= $1 AND l.mes_servicio < $2 ORDER BY l.id`, [`${period.slice(0, 4)}-01`, `${Number(period.slice(0, 4)) + 1}-01`]);
+  const analyticalSalesByMonth: NonNullable<BusinessBlocksInput['analyticalSalesByMonth']> = {};
+  for (const row of analyticalRows) {
+    const amount = row.amount == null || row.amount === '' ? null : Number(row.amount);
+    if (!row.product || amount === null || !Number.isFinite(amount)) continue;
+    (analyticalSalesByMonth[row.month] ??= []).push({ saleId: `factura:${row.native_id}`, product: row.product, income: amount, contractCode: row.contract_code,
+      oneOff: /instalaci[oó]n|puntual|setup|alta [uú]nica/i.test(row.concept) });
+  }
   // Presence/absence of native invoice FK is a coverage fact, not a proof that a particular header is disjoint.
   const lineCoverageSql = `SELECT count(id)::int AS count,count(factura_isp_id)::int AS invoice_fk_count FROM rentabilidad_lineas WHERE mes_servicio >= $1 AND mes_servicio < $2 LIMIT 1`;
   assertBusinessBlocksSelect(lineCoverageSql); await query(lineCoverageSql, [`${period.slice(0, 4)}-01`, `${Number(period.slice(0, 4)) + 1}-01`]);
@@ -122,6 +179,8 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     assertBusinessBlocksSelect(sql); return query(sql, args);
   } }, sales.map(s => s.id));
   const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
+    incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', draxtonMonthlyCostsByMonth,
+    comparisonProductsByMonth, comparisonPersonalByMonth, draxtonSupplierCostsByMonth, analyticalSalesByMonth,
     source: { environment: 'STAGING', database: 'io_staging_finanzas', readOnly: true, bookCount: invoices.length,
       bookDateMax: nullableDate(sales.map(s => s.date).sort().at(-1)), relationshipCount: links.length,
       sourceHash: report.controls?.sourceHash ?? report.snapshot?.sourceHash,
@@ -137,6 +196,16 @@ export async function readStagingBusinessBlocks(report: any): Promise<BusinessBl
   return prisma.$transaction(async tx => {
     await tx.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);
     const query: BusinessBlocksReadQuery = async (sql, args = []) => { assertBusinessBlocksSelect(sql); return tx.$queryRawUnsafe(sql, ...args); };
-    return readBusinessBlocksSource(query, report);
+    const blocks = await readBusinessBlocksSource(query, report);
+    if (!String(report.period).startsWith('2026-')) return blocks;
+    const { readInstallationMaterialSource } = await import('./instalaciones-material-store');
+    const { buildInstallationMaterialPilot } = await import('./instalaciones-material-core');
+    const { applyInstallationMaterialOverlay } = await import('./instalaciones-material-bloques');
+    const source = await readInstallationMaterialSource(query);
+    const pilot = buildInstallationMaterialPilot({ sales: source.sales, purchases: source.purchases,
+      decisions: source.decisions, allSales: source.allSales, excludedSaleIds: source.excludedSaleIds,
+      year: 2026, limit: 15 });
+    return applyInstallationMaterialOverlay(blocks, { pilot, materialSourceHash: source.sourceHash,
+      bookDateMax: source.bookDateMax });
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000, maxWait: 10000 });
 }

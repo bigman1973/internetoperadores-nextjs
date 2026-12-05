@@ -21,8 +21,8 @@ test('cinco bloques, residual visible, base conservada y ninguna segunda suma de
   assert.equal(block(r, 'IT_EXTERNO').income, 20); assert.equal(block(r, 'INSTALACIONES_PROYECTOS').income, 100);
   assert.equal(r.selected.reconciliation.baseIncome, 210); assert.equal(r.selected.reconciliation.analyticalPartitionIncome, 210);
   assert.equal(r.selected.reconciliation.analyticalDifference, 0); assert.equal(r.selected.reconciliation.excludedLedgerIncome, 100);
-  assert.equal(r.selected.total.income, null); assert.equal(r.selected.total.margin, null); assert.equal(r.source.fiscalReconciled, false);
-  assert.ok(r.selected.blocks.every(b => b.weightPct === null)); assert.equal(JSON.stringify(input), before);
+  assert.equal(r.selected.total.income, 210); assert.equal(r.selected.total.provisional, true); assert.equal(r.source.fiscalReconciled, false);
+  assert.equal(r.selected.total.weightPct, 100); assert.equal(JSON.stringify(input), before);
 });
 
 test('MAYORISTA usa selector exacto cliente cualquier serie; una compra no acredita coste completo', () => {
@@ -96,21 +96,21 @@ test('bolsa agregada mensual y YTD exacta; no costes individuales ni reparto inv
 test('recibida pendiente Ubunet/Microsoft no se convierte en real aunque motor diga REAL', () => {
   const input = fixture({ purchases: [purchase({ provider: 'Microsoft', state: 'PENDIENTE_REVISION' })] });
   input.report.monthly[1].products[0] = product('Otros', 100, { cost: 25, sources: [{ status: 'REAL', sourceId: 'p1', amount: 25 }] });
-  const r = buildBusinessBlocks(input); assert.equal(block(r, 'IO_TELECOM').cost, null); assert.equal(block(r, 'IO_TELECOM').margin, null); assert.equal(block(r, 'IO_TELECOM').knownCost, 0);
+  const r = buildBusinessBlocks(input); assert.equal(block(r, 'IO_TELECOM').cost, 25); assert.equal(block(r, 'IO_TELECOM').margin, 75); assert.equal(block(r, 'IO_TELECOM').knownCost, 0); assert.equal(block(r, 'IO_TELECOM').estimatedCost, 25); assert.equal(block(r, 'IO_TELECOM').status, 'ESTIMADO');
 });
 
 test('devengo desconocido no es cero y conserva el subtotal conocido sin cerrar el puente', () => {
   const input = fixture();
   input.report.monthly[1].products.push(product('Zoom', 0, { rawIncome: null, pending: true }));
   const r = buildBusinessBlocks(input);
-  assert.equal(block(r, 'IO_TELECOM').income, null);
+  assert.equal(block(r, 'IO_TELECOM').income, 100); assert.equal(block(r, 'IO_TELECOM').incomeCoverageComplete, false);
   assert.equal(r.selected.reconciliation.baseIncome, null);
-  assert.equal(r.selected.reconciliation.analyticalDifference, null);
+  assert.equal(r.selected.reconciliation.analyticalDifference, 0);
   assert.equal(r.selected.reconciliation.knownBaseIncome, 210);
   assert.equal(r.selected.reconciliation.incomeIncompleteCount, 1);
   assert.equal(r.ytd.reconciliation.knownBaseIncome, 420);
   assert.equal(r.ytd.reconciliation.incomeIncompleteCount, 1);
-  assert.equal(r.selected.total.income, null);
+  assert.equal(r.selected.total.income, 210); assert.equal(r.selected.total.provisional, true);
 });
 
 test('subtotal incompleto conserva knownIncome explícito, nunca el valor mostrado ni legacy', () => {

@@ -175,7 +175,7 @@ test('SYNTHETIC: forma pública nativa con IT_EXTERNO, OBSERVADO_NO_CONSOLIDABLE
   data.selected!.reconciliation = { baseIncome: 5013, analyticalPartitionIncome: 5013, analyticalDifference: 0, observedLedgerIncome: 750, excludedLedgerIncome: 750, fiscalReconciled: false, overlap: 'UNKNOWN' };
   data.ytd!.reconciliation = { ...data.selected!.reconciliation, observedLedgerIncome: 1750, excludedLedgerIncome: 1750 };
   const before = JSON.stringify(data), html = renderBlocks(data), native = table(html, 'Cinco bloques · mes 2026-11');
-  assert.match(row(native, 'it_fuera_draxton'), /157,25 €/); assert.match(row(native, 'instalaciones_proyectos'), /750,00 €/); assert.match(row(native, 'instalaciones_proyectos'), /observado · no sumable sin conciliar/);
+  assert.match(row(native, 'it_fuera_draxton'), /157,25 €/); assert.match(row(native, 'instalaciones_proyectos'), /750,00 €/); assert.match(row(native, 'instalaciones_proyectos'), /observado · partición provisional; cobertura pendiente/);
   assert.match(html, /Dos fuentes · conciliación pendiente/); assert.match(html, /Libro cubierto hasta/); assert.match(html, /2026-11-05/);
   const bridge = table(html, 'Puente 299 y libro observado'); assert.match(bridge, /5013,00 €/); assert.match(bridge, /750,00 €/); assert.match(bridge, /1750,00 €/);
   assert.match(html, /diferencia cero de partición no acredita conciliación fiscal/);
@@ -277,7 +277,7 @@ test('SYNTHETIC: documentos MAYORISTA coste completo tienen margen; Excel añade
   assert.equal(ui.blocks.documentMargin({ ...data.documents[0], cost: null }), null);
   const html = table(renderBlocks(data), 'Documentos fuente de los cinco bloques'); assert.match(html, /8,00 €/); assert.match(html, /ESTIMADO/); assert.match(html, /Observado · conciliación pendiente/); assert.match(html, /Revisar factura/);
   const sheets = ui.blocks.businessBlocksWorkbookData(data, '2026-11');
-  assert.equal(sheets[0].rows[0][13], 'Base analítica · no sumable'); assert.equal(sheets[0].rows[0][14], 'Libro observado · no sumable'); assert.equal(sheets[0].rows[0][15], 'Estado / etiqueta de coste');
+  assert.equal(sheets[0].rows[0][13], 'Base analítica · partición provisional'); assert.equal(sheets[0].rows[0][14], 'Libro observado · evidencia de reemplazo'); assert.equal(sheets[0].rows[0][15], 'Estado / etiqueta de coste');
   assert.equal(sheets[2].rows[0][12], 'Coste conocido · incompleto'); assert.equal(sheets[2].rows[0][13], 'Compras: documentos y enlaces'); assert.equal(sheets[2].rows[0][14], 'Estado / etiqueta de coste');
   assert.equal(sheets[2].rows[1][8], 8); assert.match(sheets[2].rows[1][14], /ESTIMADO/); assert.equal(sheets[2].rows[2][8], 'pendiente');
   const mayorista = sheets[0].rows.find((row: any) => row[0] === '2026-11' && row[1] === 'MAYORISTA'); assert.equal(mayorista[7], 80); assert.equal(mayorista[8], 0.08); assert.match(mayorista[15], /MANUAL \(Víctor\)/);
@@ -302,4 +302,45 @@ test('SYNTHETIC: panel abre catálogo anual y revisión nativa, sin fetch ni POS
   tree = h.render(h.modules.blocks.default, props); const invoiceEditor = nodes(tree).find(node => typeof node.type === 'function' && (node.type as Function).name === 'MayoristaEditor')!;
   assert.equal(invoiceEditor.props.initialSaleId, 'factura:123'); invoiceEditor.props.onSaved(); tree = h.render(h.modules.blocks.default, props);
   assert.ok(nodes(tree).some(node => node.type === 'button' && node.props.children === 'Recargar bloques'));
+});
+
+test('SYNTHETIC: subconjunto pendiente explícito en puente y Excel, nunca reserva descontada de IO', () => {
+  const data = blocks();
+  data.source!.overlap299 = 'UNKNOWN';
+  data.selected!.reconciliation = { displayedBlocksIncome: 5113, unresolvedSubsetIncome: 100, unresolvedSubsetCost: 92, unrepresentedOneOffIncome: 0,
+    provisionalPartitionIncome: 5013, overlapReserveIncome: 0, fiscalReconciled: false, overlap: 'UNKNOWN', totalBasis: 'KNOWN_ANALYTICAL_WITH_UNRESOLVED_SUBSET' };
+  const html = renderBlocks(data);
+  assert.match(html, /La falta de FK no prueba inclusión, separación ni periodo/);
+  assert.match(html, /no se descuenta ninguna reserva de IO/);
+  assert.match(html, /fuente STAGING, no lectura Production/);
+  const bridge = table(html, 'Puente 299 y libro observado');
+  assert.match(bridge, /Subconjunto pendiente/); assert.match(bridge, /100,00 €/); assert.match(bridge, /92,00 €/);
+  const metadata = ui.blocks.businessBlocksWorkbookData(data, '2026-11')[3].rows;
+  assert.ok(metadata.some((r: any) => String(r[0]).includes('Subconjunto pendiente') && r[1] === 100));
+  assert.ok(metadata.some((r: any) => String(r[0]).includes('Reserva descontada de IO') && r[1] === 0));
+});
+
+
+test('SYNTHETIC: consolidado publicable muestra libro único y margen provisional aunque siga sin cierre fiscal', () => {
+  const data=blocks();
+  data.selected!.reconciliation={totalBasis:'INVOICE_LEDGER_PROVISIONAL',ledgerBasisIncome:5013,displayedBlocksIncome:5013,additiveIncomeDifference:0,analyticalReferenceIncome:4900,ledgerToAnalyticalDifference:113};
+  data.ytd!.reconciliation={...data.selected!.reconciliation};
+  data.selected!.total=metric({id:'TOTAL',provisional:true,reconciliationPending:true,costStatus:'ESTIMADO',costLabel:'ESTIMADO/provisional',afterPersonalMarginPct:48});
+  const html=renderBlocks(data);
+  assert.match(html,/Consolidado provisional de libro único/);assert.match(html,/libro único de emisiones/);assert.match(html,/Base única de emisiones y contraste/);
+  assert.doesNotMatch(html,/Total prudente provisional|subconjunto pendiente explícito|ajuste de subconjunto pendiente/);
+  assert.equal(ui.blocks.businessMetricValue(data.selected!.total,'margin'),600);
+  assert.equal(ui.blocks.businessMetricValue(data.selected!.total,'afterPersonal'),500);
+  assert.equal(ui.blocks.businessMetricText(data.selected!.total,'afterPersonalMarginPct'),'48,0 %');
+  const meta=ui.blocks.businessBlocksWorkbookData(data,'2026-11')[3].rows;
+  assert.ok(meta.some((r:any)=>String(r[0]).includes('universo único de ingreso')&&r[1]===5013));
+  assert.ok(meta.some((r:any)=>String(r[0]).includes('Diferencia de suma')&&r[1]===0));
+  assert.ok(!meta.some((r:any)=>String(r[0]).includes('Subconjunto pendiente')));
+});
+
+test('SYNTHETIC: porcentaje después de personal no se fabrica con coste o bolsa ausentes',()=>{
+  for(const missing of [{cost:null},{personal:null},{margin:null}]){
+    const m=metric({provisional:true,afterPersonalMarginPct:70,...missing});
+    assert.equal(ui.blocks.businessMetricValue(m,'afterPersonalMarginPct'),null);
+  }
 });

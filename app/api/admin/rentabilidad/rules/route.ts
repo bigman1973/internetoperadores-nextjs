@@ -13,6 +13,14 @@ export async function POST(req: NextRequest) {
     const { requireRentabilidadAdmin } = await import('@/lib/rentabilidad/auth');
     const auth = await requireRentabilidadAdmin(); if ('error' in auth) return auth.error;
     const body = await readJson(req);
+    if (body && typeof body === 'object' && 'action' in body
+      && (body.action === 'INSTALACIONES_MATERIAL_SIMULAR' || body.action === 'INSTALACIONES_MATERIAL_GUARDAR')) {
+      assertMayoristaSession(auth);
+      const { previewInstallationMaterial, saveInstallationMaterial } = await import('@/lib/rentabilidad/instalaciones-material-store');
+      return reply(body.action === 'INSTALACIONES_MATERIAL_SIMULAR'
+        ? await previewInstallationMaterial(body, auth.userId)
+        : await saveInstallationMaterial(body, auth.userId));
+    }
     if (body && typeof body === 'object' && 'action' in body && body.action === 'MAYORISTA_GUARDAR') {
       assertMayoristaSession(auth);
       const input = mayoristaSaveSchema.parse(body);
