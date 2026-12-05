@@ -68,7 +68,7 @@ INSTALLATION_ESTIMATE_REAL_CORPUS=/home/ubuntu/rentabilidad-20261124/privado/202
   lib/rentabilidad/imputaciones*.test.ts
 ```
 
-Resultado: **221 tests TAP, 220 PASS, 0 FAIL, 1 SKIP**. El skip preexistente es la paridad de resumen rápido con un segundo corpus aceptado no indicado mediante `RENTABILIDAD_ACCEPTED_CORPUS`. Además, el store de material ejecuta **24 comprobaciones internas** offline y la API previa sus grupos propios. No se presentan esos grupos como nuevas consultas reales.
+Resultado histórico de esa ejecución: **221 tests TAP, 220 PASS, 0 FAIL, 1 SKIP**. El skip preexistente es `all 12 selected periods and YTD copied exactly from private real corpus` en `scripts/test-rentabilidad-fast-summary.tsx`: su condición es `skip: !process.env.RENTABILIDAD_PERF_CORPUS`, ausente en ese comando. No se debe atribuir a `RENTABILIDAD_ACCEPTED_CORPUS`: ese segundo archivo se lee dentro del test si se ejecuta, pero no determina el skip. Para ejecutar esa paridad se necesitan ambos archivos ya capturados. Además, el store de material ejecuta **24 comprobaciones internas** offline y la API previa sus grupos propios. No se presentan esos grupos como nuevas consultas reales.
 
 `pnpm exec tsc -p tsconfig.instalaciones-estimacion.json` pasa sin errores. `git diff --check` limpio. No build ni Prisma generate.
 
@@ -77,3 +77,24 @@ Las pruebas nuevas ejercitan core, store real con doubles de transacción, ruta 
 ## Pendiente del padre
 
 Revisión del diff, build aislado/commit autorizados por el padre y publicación sólo Stage. Con la sesión nativa existente de Víctor: abrir Reglas, cargar la propuesta 8 %/8 % desde enero 2026, Simular, revisar ambos subgrupos y excluidos, Guardar versión, comprobar historial y head, regenerar la cache Stage por el flujo nativo y contrastar doce meses/YTD. No repetir seed si el historial ya contiene esa autorización. Ante 409, recargar y simular de nuevo. Ningún cambio financiero pertenece al PR Production de rendimiento.
+
+## Corrección acotada tras build v8 · 05/12/2026 18:26 CET
+
+La evidencia previa del padre `20261205-resumen-material-stage-build-v8.{json,log}` corresponde al HEAD `761d2f30a0c46f1c4eae54b11af2aac5d5e8bfc9`: **STOP en inventario**, por ausencia de `/api/admin/rentabilidad/imputaciones/instalaciones` en el registro. El Prisma generate aislado sí terminó antes del inventario; **no se llegó a `next build`**, `buildExit=1`, `testsExit=null` y `pushed=false`. No es un build válido ni una publicación. Esta corrección no ha ejecutado ni repetido build o Prisma generate.
+
+Sólo se añade esa ruta al registro canónico bajo `admin.rentabilidad`, sin descriptor baseline, Stage-only, copiando exactamente el contrato de la ruta padre: V/E/C, límite 65536, GET V, POST V/E y `GUARDAR` añade C. No se cambian roles, consentimientos, middleware, auth ni guardas de handler/store. La regresión de ruta ejecuta la auth real con doubles offline: owner nativo SUPER_ADMIN activo permitido; inactivo, rol revocado, usuario ausente, no owner, no sesión y «Actuar como» rechazados.
+
+En el panel, «Desmarcar todas las asignaciones» vacía también `coveredSaleBase` y `saleCoverageEvidence`, además de `allocations=[]` y `materialComplete=false`. La regresión con hooks/click del componente real carga cobertura histórica, verifica ambos inputs vacíos, conserva historial, exige motivo y simula el borrador vacío sin `saleCostCoverage`, manteniendo versión/hash, validación de cobertura y confirmación nativas. No guarda automáticamente ni activa estimación.
+
+Validación de esta corrección, separada de los 221 tests históricos:
+
+```sh
+pnpm test:area4:inventory
+pnpm exec tsx --test scripts/test-area4-registry-unified.ts
+INSTALLATION_ESTIMATE_REAL_CORPUS=/home/ubuntu/rentabilidad-20261124/privado/20261205-material-propuestas-source-ro.json \
+  pnpm exec tsx --test scripts/test-instalaciones-estimacion*.ts* scripts/test-instalaciones-material-ui.tsx
+pnpm exec tsc -p tsconfig.instalaciones-estimacion.json
+git diff --check
+```
+
+Resultados: inventario **10/10 PASS**; registro unificado **19/19 PASS**; estimación y material UI **36/36 PASS**. Total **65 tests TAP, 65 PASS, 0 FAIL, 0 SKIP**; TypeScript focalizado y diff-check PASS. Sólo corpus local ya capturado y doubles sintéticos: cero red, BD real, ISP o usuarios/sesiones. HEAD sigue `761d2f30`; cambios Stage sin commit/push/build. Candidata Production intacta. **La propuesta 8 % sigue sin activar.** El padre realizará commit y build v9; los scripts privados de activación deberán resellarse al HEAD posterior por separado, no se han editado ni ejecutado aquí.

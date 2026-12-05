@@ -213,6 +213,44 @@ test('SYNTHETIC: plan completo [] y declaración explícita; selección manual c
   nodes(h.render()).find(n => n.type === 'button' && text(n) === 'Quitar asignación 1')!.props.onClick(); assert.equal(byLabel(h.render(), 'Víctor confirma material completo').props.checked, false); assert.equal(byLabel(h.render(), 'Víctor confirma material completo').props.disabled, true);
 });
 
+test('SYNTHETIC: click Desmarcar todas limpia cobertura histórica y permite Simular [] pendiente, con guardas nativas intactas', async () => {
+  const current = decision({ materialComplete: true, saleCostCoverage: { coveredBaseCents: 4000, evidence: 'SYNTHETIC parte de venta acreditada con todos sus costes', scope: 'ALL_COSTS_OF_SALE_SLICE' } });
+  const h = await opened({ data: detail({ current, history: [current] }) });
+  assert.equal(byLabel(h.render(), 'BASE de venta cubierta').props.value, '40.00');
+  assert.equal(byLabel(h.render(), 'Evidencia cobertura venta').props.value, current.saleCostCoverage!.evidence);
+  assert.equal(byLabel(h.render(), 'Víctor confirma material completo').props.checked, true);
+  button(h.render(), 'Desmarcar todas las asignaciones').props.onClick();
+  const tree = h.render();
+  assert.equal(byLabel(tree, 'BASE de venta cubierta').props.value, '');
+  assert.equal(byLabel(tree, 'Evidencia cobertura venta').props.value, '');
+  assert.equal(byLabel(tree, 'Víctor confirma material completo').props.checked, false);
+  assert.equal(byLabel(tree, 'Víctor confirma material completo').props.disabled, true);
+  assert.ok(!nodes(tree).some(n => n.props['aria-label'] === 'Importe BASE 1'));
+  assert.equal(posts(h).length, 0);
+  assert.equal(current.allocations.length, 1);
+  assert.equal(current.saleCostCoverage!.coveredBaseCents, 4000);
+  const history = nodes(tree).find(n => n.type === h.modules.InstallationHistory)!;
+  assert.equal(history.props.history.length, 1);
+  assert.equal(history.props.history[0].saleCostCoverage.coveredBaseCents, 4000);
+  await simulate(h); // Motivo obligatorio sigue bloqueando antes de POST.
+  assert.equal(posts(h).length, 0);
+  assert.match(text(h.render()), /Motivo obligatorio/);
+  edit(h, 'Motivo material', 'SYNTHETIC desmarcar cobertura histórica');
+  await simulate(h);
+  assert.equal(posts(h).length, 1);
+  const payload = JSON.parse(posts(h)[0].init.body);
+  assert.deepEqual(payload.allocations, []);
+  assert.equal(payload.materialComplete, false);
+  assert.equal(Object.hasOwn(payload, 'saleCostCoverage'), false);
+  assert.equal(payload.expectedVersion, current.version);
+  assert.equal(payload.expectedHash, current.hash);
+  assert.equal(posts(h)[0].url, '/api/admin/rentabilidad/rules');
+  assert.doesNotMatch(posts(h)[0].init.body, /actor|recordedAt|purchaseFingerprints/);
+  assert.match(text(byLabel(h.render(), 'Confirmar plan simulado')), /0 asignaciones.*Material pendiente.*Margen TRAS MATERIAL: Pendiente/);
+  assert.equal(h.saves(), 0); // Simular nunca confirma ni guarda automáticamente.
+  assert.throws(() => ui.prepareInstallationSimulation(saleId, current, form({ allocations: [], coveredSaleBase: '40', saleCoverageEvidence: current.saleCostCoverage!.evidence })), /Cobertura de venta/);
+});
+
 test('SYNTHETIC: catálogo renderiza bloqueos OCR/calidad/reserva y evidencia sin probabilidad ni enlace inexistente', async () => {
   const blocked = { ...purchase(), provider: 'SYNTHETIC Saltoki', state: 'PENDIENTE_REVISION', quality: 'PENDIENTE', reservedCents: 5000, blockedReasons: ['PURCHASE_COPY', 'PURCHASE_QUALITY_PENDING', 'PURCHASE_RESERVED_OTHER_ROUTE'] };
   const c = { saleId, saleLineKey: '0:sale-line', purchaseId: blocked.id, purchaseLineKey: '0:purchase-line', level: 'BAJA', score: 20, quantity: null, amountCents: null, daysBeforeSale: 2, evidence: ['REFERENCIA'], missingEvidence: ['CALIDAD'], blockedReasons: ['RESERVA'] };

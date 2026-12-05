@@ -7,10 +7,12 @@ import {
   AREA4_GROUPED_MENU,
   AREA4_MENU_GROUPS,
   AREA4_SECTION_REGISTRY,
+  area4RegisteredSurface,
   area4RegisteredSurfaceArea,
   area4RegisteredSurfacePaths,
   area4SectionByKey,
 } from '../lib/area4/section-registry'
+import { area4CommandBodyLimit, area4RequestCapabilities } from '../lib/area4/request-policy'
 
 const root = process.cwd()
 
@@ -123,6 +125,26 @@ test('CRM, Rentabilidad y Subida de precios incorporan las superficies reales de
   for (const [path, kind, area] of expected) assert.equal(area4RegisteredSurfaceArea(path, kind), area, path)
   // La rentabilidad financiera anterior no se reclasifica como el nuevo módulo aislado.
   assert.equal(area4RegisteredSurfaceArea('/api/admin/finanzas/rentabilidad', 'api'), 'admin.finanzas')
+})
+
+test('la API de estimación de instalaciones conserva el contrato Stage de imputaciones, sin baseline ni permisos nuevos', () => {
+  const path = '/api/admin/rentabilidad/imputaciones/instalaciones'
+  const parent = area4RegisteredSurface('/api/admin/rentabilidad/imputaciones', 'api')!
+  const match = area4RegisteredSurface(path, 'api')!
+  assert.ok(match)
+  assert.equal(match.section, parent.section)
+  assert.equal(match.section.areaCode, 'admin.rentabilidad')
+  assert.equal(match.baseline, false)
+  assert.equal(match.surface.baselineDescriptor, undefined)
+  assert.deepEqual(match.surface, { ...parent.surface, path })
+  assert.deepEqual(match.surface.actions, ['V', 'E', 'C'])
+  assert.deepEqual(match.surface.availability, { stagingOnly: true })
+  assert.equal(area4RegisteredSurfacePaths('api').filter(candidate => candidate === path).length, 1)
+  assert.equal(area4CommandBodyLimit(path, 'POST'), 65536)
+  assert.deepEqual(area4RequestCapabilities({ path, method: 'GET' }), ['lectura'])
+  assert.deepEqual(area4RequestCapabilities({ path, method: 'POST', action: 'SIMULAR' }), ['lectura', 'escritura'])
+  assert.deepEqual(area4RequestCapabilities({ path, method: 'POST', action: 'GUARDAR' }), ['lectura', 'escritura', 'confirmar'])
+  assert.equal(area4RegisteredSurface(`${path}/no-existe`, 'api'), null)
 })
 
 test('la guardia global de páginas/APIs usa el registro y evalúa V/E/C/X antes de high-risk', () => {

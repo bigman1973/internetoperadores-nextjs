@@ -2215,6 +2215,13 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         request: { commandBodyLimit: 65536, confirmCommands: ["GUARDAR"], requiredActions: { GET: ["V"], POST: ["V","E"] } },
       },
       {
+        path: "/api/admin/rentabilidad/imputaciones/instalaciones",
+        kind: "api",
+        actions: ["V","E","C"],
+        availability: { stagingOnly: true },
+        request: { commandBodyLimit: 65536, confirmCommands: ["GUARDAR"], requiredActions: { GET: ["V"], POST: ["V","E"] } },
+      },
+      {
         path: "/api/admin/rentabilidad/plazas",
         kind: "api",
         actions: ["V","E","C"],

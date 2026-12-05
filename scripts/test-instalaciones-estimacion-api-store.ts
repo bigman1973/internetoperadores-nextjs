@@ -69,19 +69,32 @@ test('source/draft changed rejects confirmation; no replays/no automatic retries
   p=probe({denied:true});await assert.rejects(()=>p.store.getInstallationRules('2026-11',7));assert.equal(p.inserted(),0);
 });
 function routeProbe(patch:any={}) {
-  let services=0,authCalls=0;const contextEnv={...env,...patch.env};
+  let services=0,authCalls=0,liveReads=0;const contextEnv={...env,...patch.env};
+  const session=patch.noSession?null:{user:{id:patch.nonOwner?'8':'7',userType:patch.userType??'admin'},...(patch.acting?{impersonation:{sessionId:'synthetic'}}:{})};
+  const liveAuth=patch.liveAuth?load('lib/rentabilidad/auth.ts',n=>{
+    if(n==='next-auth')return {getServerSession:async()=>session};
+    if(n==='next/server')return {NextResponse:{json:(body:any,options:any)=>({body,...options})}};
+    if(n==='next/navigation')return {redirect(){throw Error('UNEXPECTED_REDIRECT');}};
+    if(n==='@/lib/auth')return {authOptions:{}};
+    if(n==='./store')return {assertRentabilidadConfiguration:()=>runtime.assertMayoristaRuntime(contextEnv)};
+    if(n==='@/lib/prisma')return {prisma:{usuarioAdmin:{findUnique:async(args:any)=>{
+      liveReads++;assert.equal(args.where.id,patch.nonOwner?8:7);assert.deepEqual(Object.keys(args.select).sort(),['activo','rol','roles']);
+      return patch.missingAdmin?null:{activo:patch.active??true,rol:patch.role??'SUPER_ADMIN',roles:['SUPER_ADMIN']};
+    }}}};
+    throw Error('UNEXPECTED_AUTH_IMPORT '+n);
+  },contextEnv):null;
   const route=load('app/api/admin/rentabilidad/imputaciones/instalaciones/route.ts',n=>{
     if(n==='next/server')return {};if(n==='zod')return native(n);
     if(n==='@/lib/rentabilidad/types')return types;if(n==='@/lib/rentabilidad/instalaciones-estimacion')return core;
     if(n==='@/lib/rentabilidad/imputaciones-store')return {assertImputacionesRuntime:()=>runtime.assertMayoristaRuntime(contextEnv)};
-    if(n==='@/lib/rentabilidad/auth')return {requireRentabilidadAdmin:async()=>{authCalls++;return patch.noSession?{error:{status:401}}:{userId:patch.nonOwner?8:7,session:{user:{id:patch.nonOwner?'8':'7',userType:'admin'},...(patch.acting?{impersonation:{sessionId:'synthetic'}}:{})}};}};
+    if(n==='@/lib/rentabilidad/auth')return {requireRentabilidadAdmin:async()=>{authCalls++;return liveAuth?liveAuth.requireRentabilidadAdmin():patch.noSession?{error:{status:401}}:{userId:patch.nonOwner?8:7,session};}};
     if(n==='@/lib/rentabilidad/mayorista')return {assertMayoristaSession:(a:any)=>{if(a.session.impersonation)throw new types.RentabilidadError('NO_ACTING',403);owner.assertMayoristaOwner(a.userId,contextEnv);}};
     if(n==='@/lib/rentabilidad/instalaciones-estimacion-store')return Object.fromEntries(['getInstallationRules','simulateInstallationRules','saveInstallationRules'].map(k=>[k,async()=>{services++;return {ok:true};}]));
     if(n==='../../_shared')return {reply:(body:any)=>({status:200,body}),failure:(e:any)=>({status:e.status??400}),readJson:async(req:Request)=>{if(req.headers.get('origin')!==new URL(req.url).origin)throw new types.RentabilidadError('ORIGIN',403);return req.json();}};
     throw Error('UNEXPECTED_ROUTE_IMPORT '+n);
   },contextEnv);
   const request=(body?:any,headers:any={})=>{const r=new Request('https://synthetic.invalid/api/admin/rentabilidad/imputaciones/instalaciones?month=2026-11',body?{method:'POST',headers:{origin:'https://synthetic.invalid',...headers},body:JSON.stringify(body)}:{headers});Object.defineProperty(r,'nextUrl',{value:new URL(r.url)});return r;};
-  return {route,request,services:()=>services,authCalls:()=>authCalls};
+  return {route,request,services:()=>services,authCalls:()=>authCalls,liveReads:()=>liveReads};
 }
 test('real route requires owner native identity, no acting/session injection, stage before auth, strict DTO and same origin',async()=>{
   for(const [patch,status] of [[{nonOwner:true},403],[{acting:true},403],[{noSession:true},401],[{env:{VERCEL_ENV:'production'}},404]] as const){const p=routeProbe(patch),r=await p.route.GET(p.request());assert.equal(r.status,status);assert.equal(p.services(),0);if(status===404)assert.equal(p.authCalls(),0);}
@@ -91,4 +104,17 @@ test('real route requires owner native identity, no acting/session injection, st
   assert.equal((await p.route.POST(p.request({...body,actorId:7}))).status,400);
   assert.equal((await p.route.POST(p.request({...body,config:{...config,installationMargins:{INSTALACIONES_DRAXTON:101,INSTALACIONES_RESTO:8}}}))).status,400);
   assert.equal(p.services(),0);assert.equal((await p.route.POST(p.request(body))).status,200);assert.equal(p.services(),1);
+});
+
+test('registered installation API uses real live native SUPER_ADMIN auth; revoked/role/acting/non-owner remain closed',async()=>{
+  const body={action:'SIMULAR',month:'2026-11',config,headVersion:0};
+  for(const method of ['GET','POST'] as const){
+    for(const [patch,status,reads] of [[{active:false},403,1],[{role:'ADMIN'},403,1],[{missingAdmin:true},403,1],[{nonOwner:true},403,1],[{acting:true},403,0],[{noSession:true},401,0],[{userType:'empleado'},401,0]] as const){
+      const p=routeProbe({liveAuth:true,...patch});
+      assert.equal((await p.route[method](p.request(method==='POST'?body:undefined))).status,status);
+      assert.equal(p.services(),0);assert.equal(p.liveReads(),reads);
+    }
+    const p=routeProbe({liveAuth:true});assert.equal((await p.route[method](p.request(method==='POST'?body:undefined))).status,200);
+    assert.equal(p.services(),1);assert.equal(p.liveReads(),1);
+  }
 });
