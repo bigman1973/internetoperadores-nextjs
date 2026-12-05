@@ -13,6 +13,7 @@ import { assertMayoristaOwner } from '../lib/rentabilidad/mayorista';
 import { projectIspMaterialLines } from '../lib/area1/isp-material-lines';
 import { materialTargetIdentityMatches } from '../lib/area1/isp-material-probe';
 import { createHash } from 'node:crypto';
+import * as proposalModule from '../lib/rentabilidad/instalaciones-material-propuestas';
 
 // SYNTHETIC_FIXTURE_ONLY: no .env/corpus, HTTP, DB, Prisma, users, sessions,
 // builds, install, timers/polling or writes to application/source data.
@@ -237,7 +238,7 @@ test('new GET view: Stage before auth; live ACL/no acting/SA3, strict year/dupli
 });
 
 function loadUI(react: object = React, request: any = () => { throw new Error('REAL_HTTP_FORBIDDEN'); }) {
-  return load(panelPath, { react, 'react/jsx-runtime': jsxRuntime }, { fetch: request });
+  return load(panelPath, { react, 'react/jsx-runtime': jsxRuntime, '@/lib/rentabilidad/instalaciones-material-propuestas': proposalModule }, { fetch: request });
 }
 const response = (body: unknown, status = 200) => ({ ok: status === 200, status, json: async () => body });
 function nodes(tree: unknown): React.ReactElement<any>[] {

@@ -8,6 +8,7 @@ import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { InstallationMaterialRow, InstallationMaterialPilot, InstallationDecision, ParsedMaterialLines } from '../lib/rentabilidad/instalaciones-material-core';
+import * as proposalModule from '../lib/rentabilidad/instalaciones-material-propuestas';
 
 // SYNTHETIC_FIXTURE_ONLY. SSR + pure helpers + in-memory hook harness.
 // No HTTP, DB, sessions, users, browser, Production, build or writes to real data.
@@ -17,7 +18,7 @@ const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKi
 const saleId = 'factura:123', hash = 'a'.repeat(64), sourceHash = 'b'.repeat(64), previewHash = 'c'.repeat(64);
 function load(react: object = React, fetch: any = () => { throw new Error('HTTP real PROHIBIDO'); }, reload: () => void = () => {}) {
   const module = { exports: {} as any };
-  vm.runInNewContext(code, { module, exports: module.exports, require(name: string) { if (name === 'react') return react; if (name === 'react/jsx-runtime') return jsxRuntime; throw new Error(`Import runtime inesperado: ${name}`); }, fetch, URLSearchParams, AbortController, window: { location: { reload } } }, { filename: file });
+  vm.runInNewContext(code, { module, exports: module.exports, require(name: string) { if (name === 'react') return react; if (name === 'react/jsx-runtime') return jsxRuntime; if (name === '@/lib/rentabilidad/instalaciones-material-propuestas') return proposalModule; throw new Error(`Import runtime inesperado: ${name}`); }, fetch, URLSearchParams, AbortController, window: { location: { reload } } }, { filename: file });
   return module.exports;
 }
 const ui = load();
@@ -91,11 +92,11 @@ test('SYNTHETIC: SSR líneas reales sin genérico inventado e historial actor/fe
 });
 
 type Detail = Awaited<ReturnType<typeof import('../lib/rentabilidad/instalaciones-material-store').getInstallationMaterialDetail>>;
-const purchase = (): Detail['allPurchasesSearch']['purchases'][number] => ({ id: 'synthetic-purchase', provider: 'SYNTHETIC Otro proveedor', number: 'SYNTHETIC-PURCHASE-123', date: '2026-11-01', baseCents: 5000, state: 'VALIDADA', quality: 'VALIDA', nature: 'FACTURA_RECIBIDA', copyOfId: null, identityConflict: false, externalDuplicate: false, materialLabel: true, reservedCents: 0, blockedReasons: [], lines: { ...lines(), baseCents: 5000, detailCents: 5000, lines: [{ ...lines().lines[0], key: '0:purchase-line', unitPriceCents: 2500, amountCents: 5000 }] }, fingerprint: hash });
+const purchase = (): Detail['allPurchasesSearch']['purchases'][number] => ({ id: 'synthetic-purchase', provider: 'SYNTHETIC Otro proveedor', number: 'SYNTHETIC-PURCHASE-123', date: '2026-11-01', baseCents: 5000, state: 'VALIDADA', quality: 'VALIDA', nature: 'FACTURA_RECIBIDA', copyOfId: null, identityConflict: false, externalDuplicate: false, materialLabel: true, reservedCents: 0, blockedReasons: [], lines: { ...lines(), baseCents: 5000, detailCents: 5000, lines: [{ ...lines().lines[0], key: '0:purchase-line', unitPriceCents: 2500, amountCents: 5000 }] }, fingerprint: hash, proposalReservations: [] });
 const detail = (extra: Partial<Detail> = {}): Detail => ({ schema: 'instalaciones-material-20261204-v1', sale: row().sale, lines: lines(), candidates: [], current: null, history: [], hasMoreHistory: false, sourceHash, allPurchasesSearch: { purchases: [purchase()], q: '', page: 0, limit: 50, hasMore: false }, ...extra });
 const pilotDTO = () => ({ ...pilot(), sourceHash, latestVersions: [] });
 function previewResult(payload: any) { return { previewHash, sourceHash, plan: { saleId: payload.saleId, allocations: [...payload.allocations].reverse(), materialComplete: payload.materialComplete, reason: payload.reason }, summary: { valid: true, knownCostCents: payload.allocations.reduce((s: number, a: any) => s + a.amountCents, 0), materialComplete: payload.materialComplete, purchaseUsage: payload.allocations.length ? [{ purchaseId: 'synthetic-purchase', amountCents: 2500, reservedCents: 0, usagePct: 50 }] : [] }, expectedVersion: payload.expectedVersion, expectedHash: payload.expectedHash }; }
-function harness(options: { getStatus?: number; simulationStatus?: number; saveStatus?: number; data?: Detail; year?: string; } = {}) {
+function harness(options: { getStatus?: number; simulationStatus?: number; saveStatus?: number; data?: Detail; year?: string; isp?: unknown; } = {}) {
   const states: any[] = [], refs: any[] = [], effects: { deps?: any[]; cleanup?: () => void }[] = [], pending: (() => void)[] = [], calls: { url: string; init: any }[] = [];
   let si = 0, ri = 0, ei = 0, saves = 0, reloads = 0, closes = 0;
   let data = options.data ?? detail(), saveStatus = options.saveStatus ?? 200, simulationStatus = options.simulationStatus ?? 200;
@@ -108,6 +109,7 @@ function harness(options: { getStatus?: number; simulationStatus?: number; saveS
     calls.push({ url, init });
     if (init.method === 'POST') { const payload = JSON.parse(init.body); return payload.action === 'INSTALACIONES_MATERIAL_SIMULAR' ? response(previewResult(payload), simulationStatus) : response({ ok: true, requiresReload: true, inserted: 1 }, saveStatus); }
     const params = new URL(url, 'https://synthetic.invalid').searchParams;
+    if (params.get('view') === 'instalaciones-material-isp') return response(options.isp);
     return response(params.has('saleId') ? { ...data, allPurchasesSearch: { ...data.allPurchasesSearch, page: Number(params.get('page')), q: params.get('q') ?? '' } } : pilotDTO(), options.getStatus ?? 200);
   }, () => { reloads++; });
   const props = { year: options.year ?? '2026', onSaved() { saves++; }, onClose() { closes++; } };
@@ -204,4 +206,47 @@ test('SYNTHETIC: catálogo renderiza bloqueos OCR/calidad/reserva y evidencia si
   const h = await opened({ data: detail({ candidates: [c] as any, allPurchasesSearch: { ...detail().allPurchasesSearch, purchases: [blocked] } }) }); const card = nodes(h.render()).find(n => typeof n.type === 'function' && n.type.name === 'PurchaseCard')!;
   const html = renderToStaticMarkup(card); for (const expected of ['SYNTHETIC Saltoki', 'PENDIENTE_REVISION', 'PURCHASE_COPY', '5000', 'no probabilidad', 'Calidad/OCR']) { if (expected === '5000') continue; assert.ok(html.includes(expected), expected); }
   assert.match(html, /disabled=""/); assert.match(html, /\/admin\/finanzas\/facturas\/synthetic-purchase/); assert.doesNotMatch(html, /\/admin\/facturas-recibidas/);
+});
+
+test('SYNTHETIC: leer ISP y seleccionar propuesta sólo añade borrador; nativos Simular/Guardar siguen obligatorios', async () => {
+  const invoices = Array.from({ length: 15 }, (_, i) => ({ saleId: i === 0 ? saleId : `factura:${500 + i}`,
+    number: `INST26/${i === 0 ? 123 : 500 + i}`, date: row().sale.date, baseCents: row().sale.baseCents,
+    status: 'READ', detailState: 'PRESENT', costStatus: 'PENDING', costCents: null, errorCode: null,
+    lines: [{ description: lines().lines[0].description, reference: lines().lines[0].reference, quantityText: '1',
+      unitPriceText: '999999', importeRemesarText: '1210000', priceCostText: null, priceCostBasis: 'UNKNOWN', source: 'ISP' }] }));
+  const isp = { schema: 'instalaciones-material-isp-20261205-v1', scope: { year: 2026, limit: 15, series: 'INST', noMayorista: true, readOnly: true, concurrency: 2, retries: 0 },
+    status: 'COMPLETE', costStatus: 'PENDING', costCents: null, invoices, counters: { expected: 15, attempted: 15, succeeded: 15, failed: 0, lines: 15, pendingCost: 15 } };
+  // The ordinary panel pilot can have fewer rows in synthetic tests. Real ISP
+  // transport continues to require its exact native census15 on the server.
+  const h = await opened({ isp });
+  assert.equal(posts(h).length, 0);
+  button(h.render(), 'Leer líneas de ISP (15)').props.onClick(); await tick();
+  const ispState = nodes(h.render()).find(n => n.type === h.modules.InstallationIspLines)!; assert.ok(ispState);
+  const matchedInvoice = { ...invoices[0], number: row().sale.number };
+  const proposals = proposalModule.buildInstallationMaterialProposals({ invoices: [matchedInvoice] as any, sales: [row().sale], purchases: [purchase()] });
+  const c = proposals.rows[0].candidates[0]; assert.ok(c); assert.equal(c.selectable, true);
+  const panel = nodes(h.render()).find(n => n.type === h.modules.InstallationProposalView)!; assert.ok(panel);
+  panel.props.onSelect(c); assert.equal(posts(h).length, 0); assert.equal(h.saves(), 0);
+  assert.equal(byLabel(h.render(), 'Importe BASE 1').props.value, '25.00');
+  assert.equal(byLabel(h.render(), 'Cantidad 1').props.value, '1');
+  assert.equal(byLabel(h.render(), 'Línea venta 1').props.value, '');
+  assert.equal(byLabel(h.render(), 'Víctor confirma material completo').props.checked, false);
+  panel.props.onSelect(c); assert.match(text(h.render()), /ya está en el plan/);
+  await simulate(h); assert.equal(posts(h).length, 1);
+  assert.equal(JSON.parse(posts(h)[0].init.body).allocations[0].saleLineKey, null);
+  assert.equal(JSON.parse(posts(h)[0].init.body).materialComplete, false);
+  assert.equal(h.saves(), 0);
+  assert.match(text(byLabel(h.render(), 'Confirmar plan simulado')), /Margen TRAS MATERIAL: Pendiente/);
+});
+
+test('SYNTHETIC: SSR propuestas explica cobertura técnica parcial, nulls, confianza y límites sin confirmar', () => {
+  const invoice = { ...row().sale, status: 'READ', detailState: 'PRESENT', lines: [{ description: lines().lines[0].description,
+    reference: lines().lines[0].reference, quantityText: '4', unitPriceText: '1000', importeRemesarText: '4840', priceCostText: null,
+    priceCostBasis: 'UNKNOWN', source: 'ISP' }], costStatus: 'PENDING', costCents: null, errorCode: null };
+  const data = proposalModule.buildInstallationMaterialProposals({ sales: [row().sale], invoices: [invoice] as any, purchases: [purchase()] });
+  const html = renderToStaticMarkup(React.createElement(ui.InstallationProposalView, { data, selectedSaleId: saleId, disabled: false, onSelect() {} }));
+  for (const expected of ['sin confirmar', 'Catálogo parcial', '50 %', 'Cobertura parcial', 'Pendiente', 'no probabilidad', 'no margen final', 'igual peso por línea', 'resumen financiero', 'Simular sin guardar', 'saleLineKey']) assert.ok(html.includes(expected), expected);
+  assert.doesNotMatch(html, /<script>/);
+  assert.throws(() => ui.readInstallationDetail({ ...detail(), allPurchasesSearch: { ...detail().allPurchasesSearch,
+    purchases: [{ ...purchase(), proposalReservations: [{ saleId: 'invalid', amountCents: 1 }] }] } }, saleId), /Reservas globales/);
 });

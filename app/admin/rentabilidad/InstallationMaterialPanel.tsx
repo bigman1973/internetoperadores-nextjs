@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import type { InstallationMaterialPilot, InstallationMaterialRow, InstallationDecision, MaterialAllocation, MaterialLine, ParsedMaterialLines, MaterialCandidate } from '@/lib/rentabilidad/instalaciones-material-core';
 import type { getInstallationMaterialPilot, getInstallationMaterialDetail, previewInstallationMaterial } from '@/lib/rentabilidad/instalaciones-material-store';
 import type { InstallationMaterialIspDTO, InstallationMaterialIspInvoice } from '@/lib/rentabilidad/instalaciones-material-isp';
+import { buildInstallationMaterialProposals, installationMaterialProposalAllocation, type InstallationMaterialProposals, type InstallationMaterialProposal } from '@/lib/rentabilidad/instalaciones-material-propuestas';
 
 type PilotDTO = Awaited<ReturnType<typeof getInstallationMaterialPilot>>;
 type DetailDTO = Awaited<ReturnType<typeof getInstallationMaterialDetail>>;
@@ -110,6 +111,7 @@ export function readInstallationDetail(v: unknown, saleId: string): DetailDTO {
   if (!record(v) || !record(v.sale) || v.sale.saleId !== saleId || !Array.isArray(v.candidates) || !Array.isArray(v.history) || v.history.length > 50 || !Object.prototype.hasOwnProperty.call(v, 'current') || !record(v.allPurchasesSearch) || !Array.isArray(v.allPurchasesSearch.purchases) || v.allPurchasesSearch.purchases.length > 50 || !integer(v.allPurchasesSearch.page) || v.allPurchasesSearch.page < 0 || v.allPurchasesSearch.limit !== 50 || typeof v.allPurchasesSearch.hasMore !== 'boolean' || typeof v.hasMoreHistory !== 'boolean' || !hashValid(v.sourceHash)) throw new Error('Detalle o catálogo no verificable. Recarga.');
   const purchases = v.allPurchasesSearch.purchases.map((p: unknown) => {
     if (!record(p) || typeof p.id !== 'string' || typeof p.provider !== 'string' || typeof p.date !== 'string' || !nullableCents(p.baseCents) || !integer(p.reservedCents) || !strings(p.blockedReasons) || typeof p.state !== 'string' || typeof p.quality !== 'string' || !hashValid(p.fingerprint)) throw new Error('Compra no verificable. Recarga.');
+    if (p.proposalReservations !== undefined && (!Array.isArray(p.proposalReservations) || p.proposalReservations.some(r => !record(r) || !isInstallationSaleId(r.saleId) || !(r.purchaseLineKey === null || typeof r.purchaseLineKey === 'string') || !integer(r.amountCents) || r.amountCents <= 0 || !(r.quantity === null || typeof r.quantity === 'string' && installationQuantity(r.quantity) !== null)))) throw new Error('Reservas globales de compra no verificables. Recarga.');
     return { ...p, lines: readLines(p.lines) } as PurchaseDTO;
   });
   for (const c of v.candidates) if (!record(c) || c.saleId !== saleId || typeof c.purchaseId !== 'string' || typeof c.score !== 'number' || !strings(c.evidence) || !strings(c.missingEvidence) || !strings(c.blockedReasons)) throw new Error('Evidencia candidata no verificable.');
@@ -198,6 +200,24 @@ export async function saveInstallationMaterial(preview: InstallationPreview | nu
 }
 const fieldStyle = { display: 'block', width: '100%', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box', marginTop: 4 } as const;
 const gridStyle = { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(min(100%,220px),1fr))', gap: 12 } as const;
+export function InstallationProposalView({ data, selectedSaleId, disabled, onSelect }: {
+  data: InstallationMaterialProposals; selectedSaleId: string | null; disabled: boolean;
+  onSelect: (proposal: InstallationMaterialProposal) => void;
+}) {
+  return <div className="note" aria-label="Propuestas de cruce de material" style={{ marginTop: 16 }}>
+    <h3>Propuestas de líneas · sin confirmar</h3>
+    <p>Catálogo parcial: {data.catalogueCount} compras ya leídas en esta revisión. Busca y pagina las recibidas para ampliar el cruce; no acredita el inventario completo. También faltan líneas de ventas fuera de las 15. Confianza heurística, no probabilidad ni vínculo inequívoco global.</p>
+    <p>Escenario conservador: sólo pares sin alternativas ni inventario compartido en lo cargado. Importe de coste exclusivamente desde BASE de compra reconciliada, proporcional a unidades. Precio de venta, importe_remesar y precio_costo de base desconocida nunca se convierten en coste.</p>
+    <div className="tablewrap" style={{ overflowX: 'auto', maxWidth: '100%' }} tabIndex={0} role="region" aria-label="Escenario propuesto por instalación"><table><thead><tr><th>Instalación</th><th>Ingreso BASE</th><th>Coste propuesto parcial</th><th>% líneas materiales cubiertas</th><th>Margen propuesto TRAS MATERIAL</th></tr></thead><tbody>{data.rows.map(row => <tr key={row.saleId}><td>{row.number}<div className="small">{row.candidates.length} pares · {row.materialLineCount} líneas materiales · {row.unknownLineCount} sin clasificar</div></td><td>{installationMoney(row.revenueCents)}</td><td>{installationMoney(row.proposedCostCents)}<div className="small">No confirmado · {row.status}</div></td><td>{installationPercent(row.coveragePct)}</td><td>{installationMoney(row.proposedMarginAfterMaterialCents)}<div className="small">Sólo escenario completo, no margen final</div></td></tr>)}</tbody></table></div>
+    <p className="small">Cobertura técnica = media de la fracción de cantidad cubierta en cada línea material, con igual peso por línea. No suma unidades heterogéneas, no es cobertura por valor fiscal ni coste/ingreso. Líneas desconocidas o cantidades ausentes: pendiente. Un subtotal parcial no permite calcular margen completo. Ninguna cifra de esta propuesta cambia el coste confirmado ni el resumen financiero.</p>
+    {data.rows.map(row => <details key={row.saleId} open={row.saleId === selectedSaleId}><summary>{row.number} · {row.candidates.length} propuestas revisables</summary>
+      {row.warnings.length > 0 && <p>{row.warnings.join(' · ')}</p>}
+      {!row.candidates.length && <p>Sin correspondencias acreditables en las compras cargadas. No significa coste cero; amplía el catálogo mediante búsqueda nativa.</p>}
+      {row.candidates.map(c => <article key={c.id} style={{ marginTop: 12 }}><strong>Venta ISP línea {c.saleLineIndex + 1}: {c.saleDescription || 'Pendiente'}</strong><div><a href={installationPurchaseHref(c.purchaseId)}>Compra {c.purchaseId}</a> · {c.purchaseDescription || 'Descripción pendiente'} · Ref. {c.purchaseReference || 'Pendiente'}</div><p className="small">Confianza {c.confidence} · score {c.score} (no probabilidad) · Compra anterior {c.daysBeforeSale ?? 'Pendiente'} días · Cantidad compra {c.purchaseQuantity ?? 'Pendiente'} · BASE ítem {installationMoney(c.purchaseLineCents)} · Cantidad propuesta {c.quantity ?? 'Pendiente'} · Coste propuesto {installationMoney(c.amountCents)}{c.partial ? ' · Cobertura parcial' : ''}{c.includedInScenario ? ' · Incluida en escenario sin confirmar' : ' · No incluida en escenario'}</p><p className="small">Evidencia: {c.evidence.join(' · ')}<br />Falta/revisar: {c.missingEvidence.join(' · ') || 'Sin carencias declaradas'}<br />Bloqueos: {c.blockedReasons.join(' · ') || 'Sin bloqueos en lo cargado'}</p><button type="button" className="btn small" aria-label={`Seleccionar propuesta ${c.id}`} disabled={disabled || row.saleId !== selectedSaleId || !c.selectable} onClick={() => onSelect(c)}>Seleccionar propuesta en plan manual</button></article>)}
+    </details>)}
+    <p className="small">Seleccionar sólo añade un borrador al plan de la instalación abierta. Las líneas ISP no se guardan como líneas nativas: se conserva ítem de compra y cantidad, sin inventar saleLineKey. Motivo obligatorio → Simular sin guardar → Confirmar y guardar nativos. Nunca marca material completo ni cierra el trabajo.</p>
+  </div>;
+}
 export function InstallationIspLines({ data }: { data: InstallationMaterialIspDTO }) {
   return <div aria-label="Líneas técnicas ISP" style={{ marginTop: 16 }}>
     <h3>Lectura ISP · {data.counters.succeeded}/15 facturas leídas · {data.counters.failed} fallos · {data.counters.lines} líneas</h3>
@@ -241,8 +261,9 @@ export default function InstallationMaterialPanel({ year, onClose, onSaved }: { 
   const [isp, setIsp] = useState<InstallationMaterialIspDTO | null>(null), [ispLoading, setIspLoading] = useState(false), [ispError, setIspError] = useState('');
   const ispBusy = useRef(false), ispSerial = useRef(0);
   const busyRef = useRef(false), blockedRef = useRef(false), savedRef = useRef(false), previewRef = useRef<InstallationPreview | null>(null);
+  const formRef = useRef(form); formRef.current = form;
   function invalidate() { revision.current++; previewRef.current = null; setPreview(null); }
-  function change(next: InstallationMaterialForm) { if (busyRef.current || blockedRef.current || savedRef.current) return; invalidate(); setForm({ ...next, materialComplete: next.materialComplete && installationCanDeclareComplete(next) }); setError(''); }
+  function change(next: InstallationMaterialForm) { if (busyRef.current || blockedRef.current || savedRef.current) return; invalidate(); const checked = { ...next, materialComplete: next.materialComplete && installationCanDeclareComplete(next) }; formRef.current = checked; setForm(checked); setError(''); }
   async function loadIsp() {
     if (ispBusy.current || busyRef.current || year !== '2026') return;
     const token = ++ispSerial.current;
@@ -286,6 +307,17 @@ export default function InstallationMaterialPanel({ year, onClose, onSaved }: { 
   function add(p: PurchaseDTO, line: MaterialLine | null) {
     change({ ...form, allocations: [...form.allocations, { purchaseId: p.id, purchaseLineKey: line?.key ?? null, saleLineKey: null, amount: '', quantity: '' }] });
   }
+  function selectProposal(c: InstallationMaterialProposal) {
+    const currentForm = formRef.current;
+    if (!detail || disabled || busyRef.current || blockedRef.current || savedRef.current || c.saleId !== detail.sale.saleId || currentForm.allocations.length >= 50) return;
+    try {
+      const a = installationMaterialProposalAllocation(c);
+      if (currentForm.allocations.some(r => r.purchaseId === a.purchaseId && r.purchaseLineKey === a.purchaseLineKey)) throw new Error('Ese ítem ya está en el plan. Revisa su cantidad e importe; no se duplica.');
+      change({ ...currentForm, materialComplete: false, allocations: [...currentForm.allocations, { purchaseId: a.purchaseId,
+        purchaseLineKey: a.purchaseLineKey, saleLineKey: null, amount: centsText(a.amountCents), quantity: a.quantity ?? '' }],
+        reason: currentForm.reason || `Revisar propuesta ISP línea ${c.saleLineIndex + 1}: ${c.saleDescription ?? 'material'}; selección manual pendiente de confirmar.` });
+    } catch (cause) { setError(cause instanceof Error ? cause.message : 'Propuesta no seleccionable.'); }
+  }
   function changeRow(index: number, delta: Partial<MaterialAllocationForm>) { change({ ...form, allocations: form.allocations.map((row, i) => i === index ? { ...row, ...delta } : row) }); }
   async function simulate(event: FormEvent) {
     event.preventDefault(); if (!detail || busyRef.current || blockedRef.current || savedRef.current || loading || searching) return;
@@ -313,6 +345,9 @@ export default function InstallationMaterialPanel({ year, onClose, onSaved }: { 
   const sourceDateValue: unknown = record(pilot) ? (pilot as Record<string, unknown>).bookDateMax : null;
   const sourceBookDate = validSourceDate(sourceDateValue) ? sourceDateValue : null;
   const outsideCandidates = detail?.candidates.filter(c => !detail.allPurchasesSearch.purchases.some(p => p.id === c.purchaseId)) ?? [];
+  const proposals = isp && pilot && detail && !pilotStale && detail.sourceHash === pilot.sourceHash ? buildInstallationMaterialProposals({
+    invoices: isp.invoices, sales: pilot.pilot15.map(row => row.sale), purchases: Object.values(purchases),
+  }) : null;
   return <section className="panel" aria-label="Material de instalaciones" style={{ minWidth: 0, maxWidth: '100%', overflowWrap: 'anywhere' }}>
     <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}><h2 tabIndex={-1} ref={heading}>Material de instalaciones · revisión de Víctor</h2><button type="button" className="btn small" disabled={busy} onClick={onClose}>Cerrar revisión de material</button></div>
     <p className="help">Sólo STAGING · piloto anual 2026, máximo 15 INST de mayor importe sin Mayorista. No cambia de alcance al abrir un trimestre. El servidor verifica owner SUPER_ADMIN; este panel no crea sesiones ni concede permisos. Abrir, seleccionar y buscar sólo lee.</p>
@@ -328,6 +363,9 @@ export default function InstallationMaterialPanel({ year, onClose, onSaved }: { 
       {ispError && <p role="alert">{ispError}</p>}
       {isp && <InstallationIspLines data={isp} />}
     </div>
+    {isp && !detail && <p className="note">Abre «Revisar material» para cruzar estas líneas con las compras recibidas ya leídas, sin otra lectura ISP.</p>}
+    {isp && detail && !proposals && <p className="note">Fuentes cambiadas o ranking obsoleto: recarga piloto e instalación antes de revisar propuestas. Ningún coste propuesto se aplica.</p>}
+    {proposals && <InstallationProposalView data={proposals} selectedSaleId={detail?.sale.saleId ?? null} disabled={disabled || form.allocations.length >= 50} onSelect={selectProposal} />}
     {error && <p className="note" role="alert">{error}</p>}
     {detail && <><div className="note" style={{ marginTop: 16 }}><h3>{detail.sale.number} · {detail.sale.clientName}</h3><p>{detail.sale.date} · {detail.sale.saleId} · BASE {installationMoney(detail.sale.baseCents)} · Versión {detail.current?.version ?? 0}</p>{selected && <p>Coste material completo {installationMoney(selected.fullMaterialCostCents)} · Cobertura {installationPercent(selected.coveragePct)} · Margen TRAS MATERIAL {installationMoney(selected.marginAfterMaterialCents)} (no margen final).</p>}<p className="small">AUTO_INEQUIVOCO es overlay analítico sin guardar. Manual sustituye AUTO en esta venta; nunca lo suma. Coincidencias de proveedor y fecha no prueban material.</p></div>
       <InstallationSaleLines lines={detail.lines} />

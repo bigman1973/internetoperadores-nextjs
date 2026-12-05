@@ -298,9 +298,12 @@ export async function getInstallationMaterialPilot(year: number, actorId: number
     return { ...pilotOf(source), sourceHash: source.sourceHash, bookDateMax: source.bookDateMax, latestVersions: source.latestVersions };
   });
 }
-function purchaseDTO(p: MaterialPurchase) {
+function purchaseDTO(p: MaterialPurchase, decisions: InstallationDecision[]) {
   const { rawLines, ...safe } = p;
-  return { ...safe, lines: parseMaterialLines(rawLines, p.baseCents), fingerprint: purchaseFingerprint(p) };
+  const proposalReservations = decisions.flatMap(d => d.allocations.filter(a => a.purchaseId === p.id).map(a => ({
+    saleId: d.saleId, purchaseLineKey: a.purchaseLineKey, amountCents: a.amountCents, quantity: a.quantity,
+  })));
+  return { ...safe, lines: parseMaterialLines(rawLines, p.baseCents), fingerprint: purchaseFingerprint(p), proposalReservations };
 }
 export async function getInstallationMaterialDetail(saleId: string, actorId: number, options: { q?: string; page?: number } = {}) {
   assertMayoristaRuntime(); assertMayoristaOwner(actorId); saleIdSchema.parse(saleId);
@@ -319,7 +322,7 @@ export async function getInstallationMaterialDetail(saleId: string, actorId: num
     const search = await query(`SELECT id FROM facturas_recibidas WHERE fecha >= $1::date AND fecha < $2::date AND (proveedor ILIKE $3 ESCAPE '\\' OR coalesce(num_factura,'') ILIKE $3 ESCAPE '\\' OR coalesce(lineas_detalle,'') ILIKE $3 ESCAPE '\\' OR id=ANY($5::text[])) ORDER BY fecha DESC,id ASC LIMIT 51 OFFSET $4`, ['2025-09-01', '2027-01-01', term, opts.page * 50, lineMatches]);
     const found = new Map(source.purchases.map(p => [p.id, p]));
     return { schema: INSTALLATION_MATERIAL_SCHEMA, sale: row.sale, lines: row.lines, candidates: row.candidates,
-      allPurchasesSearch: { purchases: search.slice(0, 50).map(r => found.get(r.id)).filter((p): p is MaterialPurchase => !!p).map(purchaseDTO), q: opts.q, page: opts.page, limit: 50, hasMore: search.length > 50 },
+      allPurchasesSearch: { purchases: search.slice(0, 50).map(r => found.get(r.id)).filter((p): p is MaterialPurchase => !!p).map(p => purchaseDTO(p, source.decisions)), q: opts.q, page: opts.page, limit: 50, hasMore: search.length > 50 },
       current: source.decisions.find(d => d.saleId === saleId) ?? null, history, hasMoreHistory: historyRows.length > 50, sourceHash: source.sourceHash };
   });
 }
