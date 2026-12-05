@@ -1,5 +1,6 @@
 import { RentabilidadError, sourceHash } from './types';
 import { configuredArea4OwnerId } from '../area4/policy';
+import { validateSaleCostCoverage, type SaleCostCoverage } from './instalaciones-estimacion';
 
 /** Pure, read-only analytical overlay. No DB, invoice mutations, estimates or VAT.
  * DTO v1: scope + pilot15[] + totals + recommendations + source references.
@@ -34,6 +35,7 @@ export type MaterialAllocation = {
 };
 export type InstallationDecision = {
   saleId: string; allocations: MaterialAllocation[]; materialComplete: boolean; reason: string;
+  saleCostCoverage?: SaleCostCoverage;
   version: number; hash: string; actorId: number; recordedAt: string;
   saleFingerprint: string; purchaseFingerprints: Record<string, string>;
 };
@@ -55,6 +57,7 @@ export type MaterialCandidate = {
 export type MaterialPlanInput = {
   sale: InstallationSale; purchases: MaterialPurchase[]; allocations: MaterialAllocation[];
   materialComplete: boolean; reason: string; actorId: number;
+  saleCostCoverage?: SaleCostCoverage;
   /** ALL latest decisions, including outside the pilot/year. Current sale is replaced. */
   decisions: InstallationDecision[]; allSales?: InstallationSale[];
   /** Optimistic source proofs, required for every saved manual plan. */
@@ -404,6 +407,10 @@ export function validateMaterialPlan(input: MaterialPlanInput): MaterialPlanVali
   if (!safeInt(input.actorId) || input.actorId <= 0) fail('ACTOR_REQUIRED');
   if (typeof input.reason !== 'string' || !input.reason.trim() || input.reason.length > 4000) fail('REASON_REQUIRED');
   if (input.materialComplete && input.actorId !== configuredArea4OwnerId()) fail('OWNER_DECLARATION_REQUIRED');
+  if (input.saleCostCoverage !== undefined) {
+    if (input.actorId !== configuredArea4OwnerId()) fail('OWNER_DECLARATION_REQUIRED');
+    validateSaleCostCoverage(input.saleCostCoverage, sale.baseCents, allocations.length);
+  }
   const purchases = assertUnique(input.purchases, p => p.id, 'DUPLICATE_PURCHASE');
   const decisions = decisionsMap(input.decisions);
   if (allocations.some(a => !a || typeof a !== 'object')) fail('ALLOCATION_INVALID');
@@ -601,7 +608,7 @@ export function buildInstallationMaterialPilot(input: InstallationMaterialPilotI
     if (graphError) { manualResults.set(d.saleId, { valid: false, stale: false, warning: graphError }); continue; }
     try {
       validateMaterialPlan({ sale, purchases: input.purchases, allocations: d.allocations, materialComplete: d.materialComplete,
-        reason: d.reason, actorId: d.actorId, decisions: input.decisions, allSales: globalSales,
+        reason: d.reason, actorId: d.actorId, saleCostCoverage: d.saleCostCoverage, decisions: input.decisions, allSales: globalSales,
         saleFingerprint: d.saleFingerprint, purchaseFingerprints: d.purchaseFingerprints });
       manualResults.set(d.saleId, { valid: true, stale: false, warning: null });
     } catch (e) { manualResults.set(d.saleId, { valid: false, stale: false, warning: e instanceof RentabilidadError ? e.code : 'INSTALLATION_MATERIAL_MANUAL_PLAN_INVALID' }); }

@@ -22,6 +22,19 @@ function load(react: object = React, fetch: any = () => { throw new Error('HTTP 
   return module.exports;
 }
 const ui = load();
+test('SYNTHETIC: explicit sale BASE coverage survives form and token; not inferred from material complete', async () => {
+  const f=form({coveredSaleBase:'40,00',saleCoverageEvidence:'Línea 1: parte de venta documentada y todos sus costes confirmados'});
+  const payload=ui.prepareInstallationSimulation(saleId,null,f);
+  assert.equal(payload.saleCostCoverage.coveredBaseCents,4000);assert.equal(payload.saleCostCoverage.scope,'ALL_COSTS_OF_SALE_SLICE');assert.equal(payload.materialComplete,false);
+  assert.equal(ui.prepareInstallationSimulation(saleId,null,form({materialComplete:true})).saleCostCoverage,undefined);
+  for(const patch of [{coveredSaleBase:'1e2'},{coveredSaleBase:'40',saleCoverageEvidence:'ok'},{coveredSaleBase:'0'},{allocations:[]}])assert.throws(()=>ui.prepareInstallationSimulation(saleId,null,{...f,...patch}));
+  const restored=ui.installationFormFromCurrent(decision({saleCostCoverage:payload.saleCostCoverage}));assert.equal(restored.coveredSaleBase,'40.00');
+  const result={...previewResult(payload),plan:{...previewResult(payload).plan,saleCostCoverage:payload.saleCostCoverage}};
+  const preview=await ui.simulateInstallationMaterial(payload,async()=>response(result));
+  assert.equal(ui.prepareInstallationSave(preview,payload).saleCostCoverage.coveredBaseCents,4000);
+  assert.throws(()=>ui.prepareInstallationSave(preview,{...payload,saleCostCoverage:{...payload.saleCostCoverage,coveredBaseCents:5000}}));
+  await assert.rejects(()=>ui.simulateInstallationMaterial(payload,async()=>response({...result,plan:{...result.plan,saleCostCoverage:{...payload.saleCostCoverage,coveredBaseCents:5000}}})),/Simulación no verificable/);
+});
 const lines = (): ParsedMaterialLines => ({ lines: [{ key: '0:sale-line', index: 0, description: 'SYNTHETIC Switch', reference: 'SYNTHETIC-SW-1234', specificReference: true, quantity: '2', unitPriceCents: 5000, amountCents: 10000, kind: 'MATERIAL', issues: [] }], status: 'KNOWN', issues: [], reconciled: true, baseCents: 10000, detailCents: 10000 });
 const allocation = () => ({ purchaseId: 'synthetic-purchase', purchaseLineKey: '0:purchase-line', saleLineKey: '0:sale-line', amountCents: 2500, quantity: '1' });
 const row = (extra: Partial<InstallationMaterialRow> = {}): InstallationMaterialRow => ({ sale: { saleId, number: 'INST26/SYNTHETIC123', series: 'INST', date: '2026-11-03', clientName: 'SYNTHETIC_FIXTURE_ONLY', idCliente: 100, baseCents: 10000, nativeId: 123, issuedId: null, identityConflict: false }, saleFingerprint: hash, lines: lines(), revenueCents: 10000, knownCostCents: 0, costCents: null, fullMaterialCostCents: null, marginAfterMaterialCents: null, marginAfterMaterialPct: null, materialComplete: false, status: 'PENDIENTE', costStatus: 'PENDIENTE', label: 'PENDIENTE', coveragePct: null, coverageBasis: 'DESCONOCIDA', allocations: [], candidates: [], warnings: [], history: null, sourceHref: '/admin/finanzas/analitica-costes?facturaIspId=123', ...extra });

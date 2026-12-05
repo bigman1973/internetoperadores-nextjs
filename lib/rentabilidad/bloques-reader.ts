@@ -1,6 +1,9 @@
 import { buildBusinessBlocks, type BusinessBlocks, type BusinessBlocksInput, type NativeSale, type NativePurchase, type NativeLink } from './bloques';
 import { projectEstimatedPublicPersonal, reviewedDraxtonOneOff } from './bloques-public-year';
 import { readNativeSalesCursorPages } from './native-sales-cursor';
+import { readInstallationRules } from './instalaciones-estimacion-store';
+import { effectiveInstallationRule, type InstallationRuleVersion } from './instalaciones-estimacion';
+import { validateMaterialPlan } from './instalaciones-material-core';
 export type { BusinessBlocks } from './bloques';
 export type { BusinessInstallationSubgroup, BusinessInstallationSubgroupId } from './bloques';
 
@@ -48,13 +51,13 @@ const nativeMirrorConflict = (issued: string) => `(${issued}.num_factura<>f.nume
  * Caller must also validate the connection URL before creating a connection, and start a READ ONLY transaction.
  * No users/sessions, OCR, payrolls, secrets or complete snapshot payloads are read or returned.
  */
-export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, report: any): Promise<BusinessBlocks> {
+export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, report: any, simulatedRules?: InstallationRuleVersion[], expectedReadOnly: 'on' | 'off' = 'on'): Promise<BusinessBlocks> {
   const period = String(report?.period ?? '');
   if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(period) || report?.mode === 'contratado') throw Error('BUSINESS_BLOCKS_REPORT_INVALID');
   const identitySql = "SELECT current_database() AS db,current_user AS usuario,current_setting('transaction_read_only') AS readonly LIMIT 1";
   assertBusinessBlocksSelect(identitySql);
   const identity = await query(identitySql);
-  if (identity.length !== 1 || identity[0].db !== 'io_staging_finanzas' || identity[0].usuario !== 'io_staging_finanzas' || identity[0].readonly !== 'on') throw Error('BUSINESS_BLOCKS_STAGING_REQUIRED');
+  if (identity.length !== 1 || identity[0].db !== 'io_staging_finanzas' || identity[0].usuario !== 'io_staging_finanzas' || identity[0].readonly !== expectedReadOnly) throw Error('BUSINESS_BLOCKS_STAGING_REQUIRED');
   const start = `${period.slice(0, 4)}-01-01`, end = `${Number(period.slice(0, 4)) + 1}-01-01`;
   // Only this native PK-ordered census uses keyset. Preserve every selected column,
   // mirror identity/conflict predicate and the caller's existing RO transaction.
@@ -241,8 +244,30 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const overrides = await readMayoristaOverrides({ $queryRawUnsafe: async (sql: string, ...args: unknown[]) => {
     assertBusinessBlocksSelect(sql); return query(sql, args);
   } }, sales.map(s => s.id));
+  const installationRules = simulatedRules ?? await readInstallationRules(query);
+  const installationManualBySale: NonNullable<BusinessBlocksInput['installationManualBySale']> = {};
+  if (installationRules.length) {
+    const { readInstallationMaterialSource } = await import('./instalaciones-material-store');
+    const material = await readInstallationMaterialSource(query, expectedReadOnly);
+    for (const d of material.decisions) {
+      const sale = material.allSales.find(s => s.saleId === d.saleId);
+      let valid = false;
+      try {
+        if (sale) { validateMaterialPlan({ sale, purchases: material.purchases, allocations: d.allocations, materialComplete: d.materialComplete,
+          saleCostCoverage: d.saleCostCoverage, reason:d.reason, actorId:d.actorId, decisions:material.decisions, allSales:material.allSales,
+          saleFingerprint:d.saleFingerprint, purchaseFingerprints:d.purchaseFingerprints }); valid=true; }
+      } catch { /* Stale/ambiguous plans block estimation; never erase their history or promote unknown to zero. */ }
+      installationManualBySale[d.saleId] = { valid, costCents:d.allocations.reduce((s,a)=>s+a.amountCents,0), count:d.allocations.length,
+        ...(d.saleCostCoverage ? {coverage:d.saleCostCoverage} : {}), hash:d.hash, version:d.version };
+    }
+  }
+  const installationRulesByMonth = Object.fromEntries(Array.from({length:12},(_,i)=>{
+    const month=`${period.slice(0,4)}-${String(i+1).padStart(2,'0')}`;
+    return [month,effectiveInstallationRule(installationRules,month)];
+  }));
   const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
     incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', draxtonMonthlyCostsByMonth, draxtonCompanies,
+    installationRulesByMonth, installationManualBySale,
     comparisonProductsByMonth, comparisonPersonalByMonth, publicPersonalByMonth, draxtonSupplierCostsByMonth, analyticalSalesByMonth,
     source: { environment: 'STAGING', database: 'io_staging_finanzas', readOnly: true, bookCount: invoices.length,
       bookDateMax: nullableDate(sales.map(s => s.date).sort().at(-1)), relationshipCount: links.length,

@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { RentabilidadError, sourceHash } from './types';
 import { assertMayoristaRuntime, readMayoristaOverrides } from './mayorista-store';
 import { assertMayoristaOwner, mayoristaBaseCents, mayoristaSaleIdSchema, resolveMayoristaCost } from './mayorista';
+import { saleCostCoverageSchema, type SaleCostCoverage } from './instalaciones-estimacion';
 import { hayErrorOcrHistorico } from '../finanzas/invoice-quality';
 import {
   INSTALLATION_MATERIAL_SCHEMA, buildInstallationMaterialPilot, parseMaterialLines, saleFingerprint,
@@ -34,6 +35,7 @@ const inputSchema = z.object({
   saleId: saleIdSchema, allocations: z.array(allocationSchema).max(50), materialComplete: z.boolean(),
   reason: z.string().trim().min(1).max(2000), expectedVersion: z.number().int().min(0).max(2_147_483_646),
   expectedHash: HASH.nullable(), expectedSourceHash: HASH.optional(), previewHash: HASH.optional(),
+  saleCostCoverage: saleCostCoverageSchema.optional(),
 }).strict().superRefine((v, ctx) => {
   if ((v.expectedVersion === 0) !== (v.expectedHash === null)) ctx.addIssue({ code: 'custom', message: 'EXPECTED_HEAD_REQUIRED' });
   if (v.action === 'INSTALACIONES_MATERIAL_GUARDAR' && (!v.expectedSourceHash || !v.previewHash)) ctx.addIssue({ code: 'custom', message: 'SIMULATION_PROOF_REQUIRED' });
@@ -44,6 +46,7 @@ const payloadSchema = z.object({
   allocations: z.array(allocationSchema).max(50), materialComplete: z.boolean(), reason: z.string().trim().min(1).max(2000),
   saleFingerprint: HASH, purchaseFingerprints: z.record(identifier, HASH), sourceHash: HASH, previewHash: HASH,
   actorId: z.number().int().positive(), actorLabel: z.literal('Víctor'), recordedAt: z.string().datetime(),
+  saleCostCoverage: saleCostCoverageSchema.optional(),
 }).strict();
 type VersionRow = { key: string; version: number; hash: string; actorId: number; recordedAt: Date | string; payload: unknown };
 const stableKey = (id: string) => `inst-material:${saleIdSchema.parse(id)}`;
@@ -234,9 +237,9 @@ async function readSource(query: InstallationMaterialQuery): Promise<Installatio
 }
 /** Same supplied READ ONLY transaction for the five-block report. No user/session/client lookup.
  * Caller must prove URL before opening connection; DB role/read-only verified BEFORE source SQL. */
-export async function readInstallationMaterialSource(query: InstallationMaterialQuery): Promise<InstallationMaterialSource> {
+export async function readInstallationMaterialSource(query: InstallationMaterialQuery, expectedReadOnly: 'on' | 'off' = 'on'): Promise<InstallationMaterialSource> {
   const identity = await query("SELECT current_database() AS db,current_user AS usuario,current_setting('transaction_read_only') AS readonly LIMIT 1");
-  if (identity.length !== 1 || identity[0].db !== 'io_staging_finanzas' || identity[0].usuario !== 'io_staging_finanzas' || identity[0].readonly !== 'on') throw new RentabilidadError('RENTABILIDAD_STAGING_REQUIRED', 404);
+  if (identity.length !== 1 || identity[0].db !== 'io_staging_finanzas' || identity[0].usuario !== 'io_staging_finanzas' || identity[0].readonly !== expectedReadOnly) throw new RentabilidadError('RENTABILIDAD_STAGING_REQUIRED', 404);
   return readSource(query);
 }
 async function database(actorId: number, write: boolean) {
@@ -271,10 +274,10 @@ function requirePilot(source: InstallationMaterialSource, id: string) {
 function assertHead(input: Input, current: InstallationDecision | null) {
   if (input.expectedVersion !== (current?.version ?? 0) || input.expectedHash !== (current?.hash ?? null)) conflict('VERSION_CONFLICT');
 }
-function planOf(input: Input): { saleId: string; allocations: MaterialAllocation[]; materialComplete: boolean; reason: string } {
+function planOf(input: Input): { saleId: string; allocations: MaterialAllocation[]; materialComplete: boolean; reason: string; saleCostCoverage?: SaleCostCoverage } {
   const allocations = input.allocations.map(a => ({ ...a })) as MaterialAllocation[];
   allocations.sort((a, b) => JSON.stringify([a.purchaseId, a.purchaseLineKey, a.saleLineKey, a.quantity, a.amountCents]).localeCompare(JSON.stringify([b.purchaseId, b.purchaseLineKey, b.saleLineKey, b.quantity, b.amountCents])));
-  return { saleId: input.saleId, allocations, materialComplete: input.materialComplete, reason: input.reason };
+  return { saleId: input.saleId, allocations, materialComplete: input.materialComplete, reason: input.reason, ...(input.saleCostCoverage ? { saleCostCoverage: input.saleCostCoverage } : {}) };
 }
 function simulation(input: Input, actorId: number, source: InstallationMaterialSource) {
   const current = source.decisions.find(d => d.saleId === input.saleId) ?? null;
@@ -285,7 +288,7 @@ function simulation(input: Input, actorId: number, source: InstallationMaterialS
     const p = source.purchases.find(p => p.id === id); if (!p) conflict('PURCHASE_NOT_FOUND'); return [id, purchaseFingerprint(p)];
   }));
   const summary = validateMaterialPlan({ sale, purchases: source.purchases, allocations: plan.allocations, materialComplete: plan.materialComplete,
-    reason: plan.reason, actorId, decisions: source.decisions, allSales: source.allSales, saleFingerprint: sf, purchaseFingerprints });
+    reason: plan.reason, saleCostCoverage: plan.saleCostCoverage, actorId, decisions: source.decisions, allSales: source.allSales, saleFingerprint: sf, purchaseFingerprints });
   const proof = sourceHash({ schema: INSTALLATION_MATERIAL_SCHEMA, actorId, plan, sourceHash: source.sourceHash,
     otherHeads: source.latestVersions.filter(d => d.saleId !== input.saleId) });
   return { previewHash: proof, sourceHash: source.sourceHash, plan, summary, expectedVersion: current?.version ?? 0,
@@ -351,6 +354,7 @@ export async function saveInstallationMaterial(raw: unknown, actorId: number) {
       const simulated = simulation(input, actorId, source);
       if (input.previewHash !== simulated.previewHash) conflict('PREVIEW_CHANGED');
       const same = current && sourceHash({ saleId: current.saleId, allocations: current.allocations, materialComplete: current.materialComplete, reason: current.reason,
+        ...(current.saleCostCoverage ? { saleCostCoverage: current.saleCostCoverage } : {}),
         saleFingerprint: current.saleFingerprint, purchaseFingerprints: current.purchaseFingerprints }) === sourceHash({ ...simulated.plan, saleFingerprint: simulated.saleFingerprint, purchaseFingerprints: simulated.purchaseFingerprints });
       if (same) return { ok: true, current, inserted: 0, unchanged: true, requiresReload: true };
       const recordedAt = new Date().toISOString(), version = (current?.version ?? 0) + 1;

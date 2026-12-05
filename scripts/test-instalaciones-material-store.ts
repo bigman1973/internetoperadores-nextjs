@@ -90,6 +90,7 @@ const prisma = {
 const allowed = new Set(['lib/area4/policy.ts', 'lib/area4/section-registry.ts', 'lib/impuestos/auth-permisos.ts',
   'lib/finanzas/invoice-quality.ts',
   'lib/rentabilidad/types.ts', 'lib/rentabilidad/mayorista.ts', 'lib/rentabilidad/mayorista-store.ts',
+  'lib/rentabilidad/instalaciones-estimacion.ts',
   'lib/rentabilidad/instalaciones-material-core.ts', 'lib/rentabilidad/instalaciones-material-store.ts']);
 const cache = new Map<string, any>();
 function load(path: string): any {
@@ -125,12 +126,25 @@ let passed = 0;
 async function check(name: string, operation: () => any) { await operation(); passed++; console.log(`PASS ${name}`); }
 function reset() { rows = []; sales = [clone(saleFixture)]; purchases = [clone(purchaseFixture)]; links = []; imputations = []; splits = []; documents = []; costs = []; overrides = []; snapshots = []; }
 async function run() {
+  await check('sale BASE coverage persists independently from material completeness and is CAS-bound', async () => {
+    reset();
+    const saleCostCoverage={coveredBaseCents:40000,evidence:'Línea venta 1, base documentada de la parte cubierta con todos sus costes',scope:'ALL_COSTS_OF_SALE_SLICE'};
+    const input={...baseInput(),saleCostCoverage};
+    const p=await preview(input);assert.deepEqual(p.plan.saleCostCoverage,saleCostCoverage);assert.equal(p.plan.materialComplete,false);
+    await rejected(()=>store.saveInstallationMaterial({...input,saleCostCoverage:{...saleCostCoverage,coveredBaseCents:50000},action:'INSTALACIONES_MATERIAL_GUARDAR',expectedSourceHash:p.sourceHash,previewHash:p.previewHash},3));
+    assert.equal(rows.length,0);
+    const saved=await store.saveInstallationMaterial({...input,action:'INSTALACIONES_MATERIAL_GUARDAR',expectedSourceHash:p.sourceHash,previewHash:p.previewHash},3);
+    assert.deepEqual(saved.current.saleCostCoverage,saleCostCoverage);assert.equal(saved.current.materialComplete,false);
+    const detail=await store.getInstallationMaterialDetail('factura:1',3);assert.deepEqual(detail.current.saleCostCoverage,saleCostCoverage);assert.deepEqual(detail.history[0].saleCostCoverage,saleCostCoverage);
+    reset();await rejected(()=>preview({...baseInput(),saleCostCoverage:{...saleCostCoverage,coveredBaseCents:100001}}));
+    await rejected(()=>preview({...baseInput(),allocations:[],saleCostCoverage}));reset();
+  });
   await check('runtime and owner BEFORE Prisma; native session helper rejects impersonation', async () => {
-    assert.equal(loads, 0);
+    const beforeLoads=loads;
     for (const patch of [{ VERCEL_ENV: 'production' }, { VERCEL_GIT_COMMIT_REF: 'main' }, { DATABASE_URL: 'postgresql://postgres@fixture.invalid/production' }, { FINANCE_STAGING_SANDBOX: '0' }, { RENTABILIDAD_ENABLED: '0' }, { IO_PRODUCTION_READ_ONLY: '1' }]) {
       Object.assign(process.env, patch); await rejected(() => preview(), 404); Object.assign(process.env, env);
     }
-    await rejected(() => store.previewInstallationMaterial(baseInput(), 4), 403); assert.equal(loads, 0);
+    await rejected(() => store.previewInstallationMaterial(baseInput(), 4), 403); assert.equal(loads, beforeLoads);
     for (const session of [{ user: { id: '3', userType: 'cliente' } }, { user: { id: '4', userType: 'admin' } }, { user: { id: '3', userType: 'admin' }, impersonation: { actorId: 3 } }]) assert.throws(() => pure.assertMayoristaSession({ userId: 3, session }));
   });
   await check('strict schema, mandatory simulation proof, cents and exact decimal limits', async () => {

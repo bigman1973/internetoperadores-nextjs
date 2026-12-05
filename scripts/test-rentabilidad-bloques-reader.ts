@@ -133,6 +133,7 @@ test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una 
       return [{ issued_id: uuid, number: 'INST26/issued-only', series: 'INST', date: '2026-11-04',
         client_name: 'Sin FK nativo', base: '2.00', total: '2.42', state: 'EMITIDA', identity_conflict: false }];
     }
+    if (args[0] === 'installation-estimates:config:v1') { assert.match(sql,/stable_key=\$1/); return []; }
     if (sql.includes('FROM rentabilidad_versiones')) {
       const keys = args[0] as string[]; assert.ok(keys.length <= 100); sidecarKeys.push(...keys);
       assert.ok(!/INSERT|UPDATE|DELETE|usuarios_admin|nominas/i.test(sql));
@@ -220,6 +221,7 @@ test('overrides sidecar versionados aplicados mediante consultas validadas, sin 
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
     if (sql.startsWith('SELECT f.id AS native_id')) return [{ native_id: 1, issued_id: null, number: 'CLL26/1', series: 'CLL',
       date: '2026-11-05', client_name: 'Cliente no selector', id_cliente: 100, base: '100.00', total: '121.00', identity_conflict: false }];
+    if (args[0] === 'installation-estimates:config:v1') { assert.match(sql,/stable_key=\$1/); return []; }
     if (sql.includes('FROM rentabilidad_versiones')) {
       sidecarReads++; assert.deepEqual(args, [['mayorista:factura:1']]);
       return [{ key: 'mayorista:factura:1', version: 4, hash, actorId: 1, recordedAt: payload.recordedAt, payload }];
