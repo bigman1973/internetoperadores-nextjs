@@ -23,3 +23,9 @@ Un `precio_costo` informado sólo se aplica como coste de material por línea co
 ## Evidencia de cierre
 
 Se registrarán SHA y READY de staging y Production, PR/checks, copia nueva con restauración o verificación equivalente, rollback, pruebas de partición mensual/YTD y de no doble cómputo, alcance efectivo de líneas y resultado de la API. Humo autenticado: Víctor/Claude con su sesión existente; ningún usuario ni sesión nuevos. Historial de desarrollos obligatorio al cerrar.
+
+## Adenda de diagnóstico material-v1 · 05/12/2026
+
+El primer piloto real localizó las quince INST objetivo mediante número, fecha y base exactos. No se reconocieron líneas en los ocho contenedores previstos. Eso no demuestra ausencia upstream: el saneado anterior no conservaba tipos de campos planos ni wrappers alternativos. Se añade exclusivamente en staging un catálogo acotado de nombres/rutas/tipos, sin valores, para cerrar ese punto ciego. Los siete campos planos se identifican por tipo; claves desconocidas se representan con hash de nombre y las ramas sensibles se podan. Presupuestos/profundidad incompletos quedan explícitos. `ABSENT` significa «sin contenedor reconocido», nunca coste cero ni ausencia definitiva de líneas. No cambia el query de siete campos, parser monetario, rutas, allowlist nginx ni permisos; ninguna escritura ISP, usuario o sesión.
+
+Las pruebas sintéticas de este añadido y regresión del inspector pasan 139/139. La publicación y la repetición real del diagnóstico requieren build propio y READY nuevos; esta adenda no anticipa su resultado. Se mantiene separado de la candidata Production de cinco bloques.

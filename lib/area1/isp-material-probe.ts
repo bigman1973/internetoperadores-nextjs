@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+
 /** Inspector puro del preset RO material-v1 (05/12/2026).
  * No red, BD, sesiones, escritores ni interpretación de costes de personal.
  * La documentación p.106 describe precio_producto SIN IVA y total_linea CON IVA
@@ -31,6 +33,124 @@ function ownValue(row: Readonly<Record<string, unknown>>, field: string): { pres
   // No getters ni propiedades heredadas: sólo datos JSON propios.
   return descriptor ? { present: true, value: 'value' in descriptor ? descriptor.value : undefined } : { present: false }
 }
+
+/** Metadatos exclusivamente de forma, ANTES de safeHeader/selección de detalle.
+ * Allowlist exacta y cerrada de NOMBRES, no de nuevos valores ni contenedores.
+ * No reutilizar projectBookInspection: sus muestras/hashes de valores no son
+ * parte de este diagnóstico. Un nombre desconocido también puede ser PII.
+ */
+const SHAPE_CLEAR_KEYS = new Set<string>([
+  ...HEADER_FIELDS, ...DETAIL_CONTAINERS, ...ISP_MATERIAL_FIELDS,
+  'cabecera', 'data', 'datos', 'records', 'resultados', 'results', 'resultado',
+  'facturas_avanzadas', 'meta', 'pagination', 'paginacion',
+])
+const SHAPE_PRIVATE_KEY = /(?:password|passwd|secret|token|credencial|authorization|banco|iban|domicilio|email|correo|telefono|movil|nif|cif|cuenta|cliente|nombrecompleto|nombre_comercial|salario|coste_personal|observaciones|direccion|contacto)/i
+export const ISP_MATERIAL_SHAPE_LIMITS = Object.freeze({
+  maxDepth: 6, maxNodesPerRow: 2_000, maxKeysPerRow: 512, maxEntriesPerRow: 256,
+  maxNodesPerPage: 20_000, maxKeysPerPage: 10_000, maxEntriesPerPage: 4_096,
+})
+export type MaterialShapeType = 'NULL' | 'STRING' | 'NUMBER' | 'BOOLEAN' | 'ARRAY' | 'OBJECT' | 'ACCESSOR' | 'NON_JSON'
+export type MaterialOwnShapeType = 'ABSENT' | MaterialShapeType
+export type MaterialShapeEntry = Readonly<{ ruta: readonly string[]; tipo: MaterialShapeType }>
+type ShapeBudget = { nodes: number; keys: number; entries: number }
+type ShapeLimit = 'NODE_BUDGET' | 'KEY_BUDGET' | 'CATALOG_BUDGET' | 'PAGE_NODE_BUDGET' | 'PAGE_KEY_BUDGET'
+  | 'PAGE_CATALOG_BUDGET' | 'DEPTH_LIMIT' | 'SENSITIVE_BRANCH' | 'ACCESSOR' | 'NON_JSON' | 'CYCLE'
+function shapeType(value: unknown): MaterialShapeType {
+  if (value === null) return 'NULL'
+  if (Array.isArray(value)) return 'ARRAY'
+  if (typeof value === 'string') return 'STRING'
+  if (typeof value === 'number' && Number.isFinite(value)) return 'NUMBER'
+  if (typeof value === 'boolean') return 'BOOLEAN'
+  return plain(value) ? 'OBJECT' : 'NON_JSON'
+}
+function ownShapeType(row: Readonly<Record<string, unknown>>, field: string): MaterialOwnShapeType {
+  const descriptor = Object.getOwnPropertyDescriptor(row, field)
+  return !descriptor ? 'ABSENT' : 'value' in descriptor ? shapeType(descriptor.value) : 'ACCESSOR'
+}
+function shapeKey(key: string): string {
+  return SHAPE_CLEAR_KEYS.has(key) ? key : `key_sha256_${createHash('sha256').update(key).digest('hex')}`
+}
+function privateShapeKey(key: string): boolean {
+  // Claves con texto libre/PII o sintaxis no acreditada: sólo hash+tipo, sin hijos.
+  // Las claves numéricas de mapas se hashean también, nunca son índices de ruta.
+  return !SHAPE_CLEAR_KEYS.has(key) && (SHAPE_PRIVATE_KEY.test(key) || !/^(?:[a-zA-Z_][a-zA-Z0-9_]{0,79}|[0-9]{1,80})$/.test(key))
+}
+function newShapeBudget(): ShapeBudget { return { nodes: 0, keys: 0, entries: 0 } }
+function catalogMaterialShape(value: unknown, page: ShapeBudget) {
+  const used = newShapeBudget(), reasons = new Set<ShapeLimit>()
+  const catalog = new Map<string, MaterialShapeEntry>(), ancestors = new WeakSet<object>()
+  const limits = ISP_MATERIAL_SHAPE_LIMITS
+  // Cada elemento se visita, aunque su ruta/tipo ya exista. No muestra de cinco
+  // elementos: si no se llega al final, el presupuesto deja INCOMPLETE explícito.
+  function visit(node: unknown, ruta: readonly string[], depth: number, hidden = false, accessor = false): boolean {
+    if (used.nodes >= limits.maxNodesPerRow) { reasons.add('NODE_BUDGET'); return false }
+    if (page.nodes >= limits.maxNodesPerPage) { reasons.add('PAGE_NODE_BUDGET'); return false }
+    used.nodes++; page.nodes++
+    const tipo = accessor ? 'ACCESSOR' : shapeType(node)
+    const identity = JSON.stringify([ruta, tipo]) // Sólo ruta sanitizada+tipo, nunca valores.
+    if (!catalog.has(identity)) {
+      if (used.entries >= limits.maxEntriesPerRow) { reasons.add('CATALOG_BUDGET'); return false }
+      if (page.entries >= limits.maxEntriesPerPage) { reasons.add('PAGE_CATALOG_BUDGET'); return false }
+      catalog.set(identity, { ruta, tipo }); used.entries++; page.entries++
+    }
+    if (tipo === 'ACCESSOR' || tipo === 'NON_JSON') { reasons.add(tipo); return true }
+    if (tipo !== 'ARRAY' && tipo !== 'OBJECT') return true
+    if (hidden) { reasons.add('SENSITIVE_BRANCH'); return true }
+    if (ancestors.has(node as object)) { reasons.add('CYCLE'); return true }
+    if (depth >= limits.maxDepth) { reasons.add('DEPTH_LIMIT'); return true }
+    ancestors.add(node as object)
+    try {
+      if (Array.isArray(node)) {
+        for (let index = 0; index < node.length; index++) {
+          const descriptor = Object.getOwnPropertyDescriptor(node, String(index))
+          if (!visit(descriptor && 'value' in descriptor ? descriptor.value : undefined,
+            [...ruta, '[]'], depth + 1, false, !!descriptor && !('value' in descriptor))) return false
+        }
+      } else {
+        // Enumera nombres propios, sin Object.entries/Object.values ni getters.
+        for (const key in node as Readonly<Record<string, unknown>>) {
+          const descriptor = Object.getOwnPropertyDescriptor(node, key)
+          if (!descriptor?.enumerable) continue
+          if (used.keys >= limits.maxKeysPerRow) { reasons.add('KEY_BUDGET'); return false }
+          if (page.keys >= limits.maxKeysPerPage) { reasons.add('PAGE_KEY_BUDGET'); return false }
+          used.keys++; page.keys++
+          if (!visit('value' in descriptor ? descriptor.value : undefined, [...ruta, shapeKey(key)],
+            depth + 1, privateShapeKey(key), !('value' in descriptor))) return false
+        }
+      }
+    } finally { ancestors.delete(node as object) }
+    return true
+  }
+  visit(value, [], 0)
+  return {
+    tipoRaiz: shapeType(value), catalogo: [...catalog.values()],
+    completo: reasons.size === 0, estado: reasons.size === 0 ? 'COMPLETE_TYPES_ONLY' as const : 'INCOMPLETE' as const,
+    motivosIncompleto: [...reasons], ausenciaDetalleAcreditada: false as const,
+  }
+}
+/** Helper puro para cualquier raíz sintética. No acepta nuevas raíces HTTP ni
+ * parsea strings como JSON; ARRAY/OBJECT describen sólo el valor inspeccionado.
+ */
+export function inspectMaterialShape(value: unknown) {
+  return catalogMaterialShape(value, newShapeBudget())
+}
+function projectMaterialShapes(records: readonly Readonly<Record<string, unknown>>[]) {
+  const page = newShapeBudget()
+  const filas = records.map((row, index) => ({
+    index,
+    planos: Object.fromEntries(ISP_MATERIAL_FIELDS.map(field => [field, ownShapeType(row, field)])) as Record<IspMaterialField, MaterialOwnShapeType>,
+    contenedores: Object.fromEntries(DETAIL_CONTAINERS.map(field => [field, ownShapeType(row, field)])),
+    ...catalogMaterialShape(row, page),
+  }))
+  return {
+    version: 'MATERIAL_SHAPE_V1', soloDiagnostico: true, sinValores: true,
+    alcance: 'FILAS_ORIGINALES_ANTES_PROYECCION_NO_ENVELOPE_HTTP',
+    raizInspeccionada: 'ARRAY_DE_REGISTROS_EXTRAIDOS', limites: ISP_MATERIAL_SHAPE_LIMITS,
+    completo: filas.every(row => row.completo), ausenciaDetalleAcreditada: false,
+    interpretacionABSENT: 'SIN_CONTENEDOR_RECONOCIDO_NO_ACREDITA_AUSENCIA_UPSTREAM', filas,
+  }
+}
+
 /** Decimal estricto, sin separadores de miles ni exponenciales; hasta 6 decimales.
  * El resultado de cálculo es entero de millonésimas, nunca float monetario.
  * Un formato no acreditado no se normaliza por conjetura ni se convierte a cero.
@@ -132,9 +252,11 @@ function safeHeader(row: Readonly<Record<string, unknown>>) {
  * campos de línea y cabeceras de identidad/cuadre: ni contactos, hashes de
  * clientes, bancos, salarios, observaciones ni valores de campos desconocidos.
  * Contenedor desconocido/ambiguo no se acredita como ausencia de líneas.
+ * shapes es diagnóstico independiente SIN valores ni adaptación de formatos.
  */
 export function projectMaterialBookInspection(records: readonly Readonly<Record<string, unknown>>[]) {
   if (records.length > 100) throw Error('MATERIAL_PAGE_TOO_LARGE')
+  const shapes = projectMaterialShapes(records)
   const material = records.map((row, index) => {
     const sources = DETAIL_CONTAINERS.map(field => ({ field, ...ownValue(row, field) })).filter(v => v.present)
     const source = sources.length === 1 ? sources[0] : undefined
@@ -151,5 +273,6 @@ export function projectMaterialBookInspection(records: readonly Readonly<Record<
     campos: [...new Set(records.flatMap(row => [...HEADER_FIELDS, ...DETAIL_CONTAINERS].filter(field => ownValue(row, field).present)))],
     estructuras: material.map(doc => ({ index: doc.index, fields: doc.contenedores.map(campo => ({ campo, estado: doc.estadoDetalle })) })),
     material,
+    shapes,
   }
 }
