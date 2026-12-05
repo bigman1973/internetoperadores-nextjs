@@ -38,7 +38,7 @@ function material(blocks: any): FastMaterial | null {
 }
 /** All twelve projections are produced by the existing engine, not by summing rounded DTOs. */
 export function prepareFastSummary(blocks: any, snapshot: FastSummary['snapshot'], revision: string, preparedAt: string): FastSummary {
-  const dto = projectPublicSummary(blocks);
+  const dto = projectPublicSummary(blocks, true);
   const body = { schema: FAST_SUMMARY_SCHEMA, scope: FAST_SCOPE, graph: GET_GRAPH, engine: dto.engine, period: dto.period,
     revision, snapshot, preparedAt, selected: dto.selected, ytd: dto.ytd,
     selectedMaterial: material(blocks.selected), ytdMaterial: material(blocks.ytd) };

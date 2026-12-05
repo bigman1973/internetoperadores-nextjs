@@ -14,7 +14,7 @@ import * as TypesModule from '../lib/rentabilidad/types';
 import * as BlocksModule from '../lib/rentabilidad/bloques';
 import { buildBusinessBlocks } from '../lib/rentabilidad/bloques';
 import { prepareFastSummary, validateFastSummary, memoizeSnapshotQueries } from '../lib/rentabilidad/fast-summary';
-import { projectPublicSummary } from '../lib/rentabilidad/public-summary-cache';
+import { projectPublicSummary } from '../lib/rentabilidad/fast-summary-projection';
 const root=path.resolve(__dirname,'..'), native=createRequire(path.join(root,'package.json'));
 const snapshot={id:'00000000-0000-4000-8000-000000000001',version:1,sourceHash:'a'.repeat(64)};
 const fixture=()=>buildBusinessBlocks({report:{period:'2026-11',mode:'real',monthly:Array.from({length:12},(_,i)=>({month:`2026-${String(i+1).padStart(2,'0')}`,products:[]}))},incomeBasis:'INVOICE_LEDGER_PROVISIONAL',sales:[],purchases:[],links:[],contractsByMonth:{},draxtonIds:[],source:{environment:'STAGING',database:'io_staging_finanzas',readOnly:true,bookCount:0,bookDateMax:null,relationshipCount:0}});
@@ -34,14 +34,21 @@ function loader(mocks:Record<string,any>={}) {
  fetch(){throw Error('OFFLINE_NO_HTTP');}});return module.exports; }return load;
 }
 test('monthly transport strict, exact projection, no unexpected data, no financial arithmetic',()=>{
- const b=fixture(),r=seal(b),p=projectPublicSummary(b);assert.deepEqual(r.selected,p.selected);assert.deepEqual(r.ytd,p.ytd);
+ const b=fixture(),r=seal(b),p=projectPublicSummary(b,true);assert.deepEqual(r.selected,p.selected);assert.deepEqual(r.ytd,p.ytd);
  assert.ok(Buffer.byteLength(JSON.stringify(r))<65536);
  for(const patch of [{scope:'b'.repeat(64)},{projectionHash:'b'.repeat(64)},{privatePeople:[]},{selected:{...r.selected,documents:[]}}])assert.throws(()=>validateFastSummary({...r,...patch}));
 });
+test('Stage retains Production public labels, cost labels and nulls without extra fields',()=>{
+ const b:any=fixture();const r=seal(b);
+ for(const kind of ['selected','ytd'] as const){
+  assert.equal(r[kind].total.label,b[kind].total.label);assert.equal(r[kind].total.costLabel,b[kind].total.costLabel);
+  for(let i=0;i<5;i++){assert.equal(r[kind].blocks[i].label,b[kind].blocks[i].label);assert.equal(r[kind].blocks[i].costLabel,b[kind].blocks[i].costLabel);assert.equal(r[kind].blocks[i].cost,b[kind].blocks[i].cost);}
+ }
+});
 test('all 12 selected periods and YTD copied exactly from private real corpus', {skip:!process.env.RENTABILIDAD_PERF_CORPUS},()=>{
- const b=JSON.parse(fs.readFileSync(process.env.RENTABILIDAD_PERF_CORPUS!,'utf8')),r=seal(b),p=projectPublicSummary(b);
+ const b=JSON.parse(fs.readFileSync(process.env.RENTABILIDAD_PERF_CORPUS!,'utf8')),r=seal(b),p=projectPublicSummary(b,true);
  assert.deepEqual(r.selected,p.selected);assert.deepEqual(r.ytd,p.ytd);
- for(const m of b.months){const bm={...b,period:m.month,selected:m};assert.deepEqual(seal(bm).selected,projectPublicSummary(bm).selected);}
+ for(const m of b.months){const bm={...b,period:m.month,selected:m};assert.deepEqual(seal(bm).selected,projectPublicSummary(bm,true).selected);}
  const accepted=JSON.parse(fs.readFileSync(process.env.RENTABILIDAD_ACCEPTED_CORPUS!,'utf8'));assert.equal(accepted.verified,true);
  for(const rep of accepted.reports){const m=b.months.find((m:any)=>m.month===rep.month);assert.ok(m);for(const [i,v]of rep.selected.blocks.entries())for(const [k,n]of Object.entries(v))if(typeof n==='number'||n===null)assert.deepEqual(m.blocks[i][k],n,rep.month+':'+k);}
  console.log('PRIVATE_CORPUS_MONTH_BYTES',Buffer.byteLength(JSON.stringify(r)));
