@@ -29,3 +29,25 @@ Los campos materiales previstos son `product_name`, `id_articulo`, `cantidad`, `
 - Sin correos, Brevo, Azure, escrituras ISP, cambios de variables, scheduler ni nuevas automatizaciones.
 - Historial de desarrollos al cierre, sin convertir la aceptación de Production en una nueva autorización de publicación.
 - Los resultados, tiempos reales, evidencia y estado READY se añadirán una vez verificados; este registro de alcance no anticipa que estén completados.
+
+## Primera integración verificada · 05/12/2026 15:18 CET
+
+Staging `5e8eb57eae07fc622b14bb4c3d5d8348c48fb4b1`, deployment `dpl_G8HtdhsBfU3Sms7qKNB26ucGiFnW`, READY Preview, región `sfo1`, alias `staging.internetoperadores.com` comprobado por Vercel. Build limpio con dependencias propias y fuente exacta: PASS. Regresión ampliada: **1.109/1.109**, cero fallos y cero omisiones, con los dos corpora privados reales activados. Se conservaron los recibos del primer intento: el build ya había pasado, pero el runner forzaba READ_ONLY también sobre tests sintéticos y dos loaders de pruebas estaban desactualizados; se corrigieron sólo el entorno del runner y esos mocks, no las guardas de aplicación.
+
+Humo anónimo del alias: Rentabilidad redirige a acceso (HTTP final 200), API del reporte devuelve 401 y proveedores de autenticación 200; ningún 5xx. No equivale al humo de una sesión autenticada ni mide el tiempo del reporte. Sin usuarios ni sesiones nuevos.
+
+La Action del historial terminó en éxito, pero omitió el insert al faltar `STAGING_DATABASE_URL` exclusivo. Se suplió manualmente sólo en BD `io_staging_finanzas`, con host/puerto/usuario corroborados y transacción deduplicada: registros **1092–1095**, uno por los cuatro commits. No se cambió ningún secreto ni configuración, ni se acudió a Production como alternativa.
+
+### Quince INST: el límite de 512 ya no interviene
+
+El primer objetivo se contrastó expresamente con número/cabecera mínima página 0, número/cabecera original página 0 y número/mínimo página 1: las tres variantes fallaron la validación cerrada con `ISP_ADVANCED_RESPONSE_INVALID`. No se reintentaron automáticamente ni se aceptaron identidades por conjetura.
+
+El preset de página original, mismos siete campos de detalle, dio **15/15 HTTP 200, identidad exacta y escaneo completo**: cada objetivo tiene **598 propiedades escalares, una sola estructura raíz y cero estructuras ARRAY/OBJECT hijas**. En esa forma recibida, seis campos materiales están ABSENT y `iva` es STRING de cabecera. Los ocho contenedores conocidos están ausentes. Se ejecutó un GET por objetivo, con concurrencia máxima dos y cero retries; no escrituras ni importaciones. Los recibos son exclusivamente tipos/contadores, no filas de cliente ni valores de material.
+
+Esto demuestra que ya se inspecciona más allá de las 512 claves. **No demuestra que ISP carezca de detalle**: queda resolver si existen columnas serializadas o si el formato de selección/filtro enviado no es el que espera el proveedor. Se continúa la investigación de la forma efectiva y de los parámetros; no se anuncia extracción de líneas/precio_costo ni incorporación al panel todavía.
+
+### Zoom y rendimiento: pendientes explícitos
+
+La auditoría identifica la factura Westelco `2026/741`, base 5.309,67 €, cargada íntegra por legacy, y `2026/739`, base 134,91 €, tratada como 11,25 € de noviembre. Las ventanas guardadas son candidatas documentales; seis recibidas y las diez ventas carecen de período acreditado en el panel. La comprobación RO adicional de conceptos, líneas y todo el OCR guardado no encontró otras ventanas; los once originales sólo tienen referencia OneDrive, sin URL de archivo descargable. No se accedió a correos ni SharePoint. **15.200,11 € de IO es sólo el escenario quirúrgico condicionado de dos facturas, nunca un coste Zoom/IO completo aprobado.**
+
+El cursor conserva filas/columnas y cifras; el resumen precalculado y la carga diferida siguen en desarrollo separado. El objetivo de pocos segundos aún no se declara cumplido. Production y sus cifras aceptadas siguen intactas.

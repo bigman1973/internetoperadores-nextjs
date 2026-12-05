@@ -41,10 +41,13 @@ const bookDetailPresets: Readonly<Record<IspBookPreset, string>> = Object.freeze
   'material-v1': 'product_name,id_articulo,cantidad,precio_producto,total_linea,precio_costo,iva',
 })
 
-export const ISP_MATERIAL_TARGET_VARIANTS = ['pagina-original', 'numero-minimo', 'numero-cabecera'] as const
-export type IspMaterialTargetRequest = Readonly<{ objetivo: number; variante: typeof ISP_MATERIAL_TARGET_VARIANTS[number]; pagina?: 0 | 1 }>
-// Manifiesto SERVER cerrado. Fuente: selección privada 05/12 + match exacto
-// previo 15/15; digest interno de [número,fecha ISO,base en millonésimas].
+ export const ISP_MATERIAL_TARGET_VARIANTS = ['pagina-original', 'numero-minimo', 'numero-cabecera',
+   'pagina-minima', 'pagina-json', 'pagina-array'] as const
+ export const ISP_MATERIAL_HEADER_FIELDS = Object.freeze(['factura', 'fecha', 'base_imponible', 'base_imponible_operacion'])
+ export function isIspMaterialPageVariant(variant: string): boolean { return variant.startsWith('pagina-') }
+ export type IspMaterialTargetRequest = Readonly<{ objetivo: number; variante: typeof ISP_MATERIAL_TARGET_VARIANTS[number]; pagina?: 0 | 1 }>
+ // Manifiesto SERVER cerrado. Fuente: selección privada 05/12 + match exacto
+ // previo 15/15; digest interno de [número,fecha ISO,base en millonésimas].
 // No clientes, fechas/importes en claro, env nuevo ni IDs upstream conjeturados.
 const materialTargets = Object.freeze([
   ['INST26/105','2026-08',3,'c66283ac22ea12cb83ebb45e222262fdec82b256bef6f587d10eaed2d7fb1afb'],
@@ -92,8 +95,12 @@ export type IspAdvancedResponseEvidence = Readonly<{
   characters: number; topLevelKeys: readonly string[]; authenticationError: boolean; jsonRecords: number | null;
   safeTextTokens?: readonly string[];
   safeHtmlTags?: readonly string[];
-}>
-export class IspAdvancedError extends Error {
+  errorFlags?: Readonly<{ emptyResult: boolean; sqlError: boolean; unknownColumn: boolean; querySyntax: boolean; projectionMention: boolean }>;
+  materialTarget?: Readonly<{ phase: 'CONTENT_TYPE' | 'JSON_PARSE' | 'EXTRACT' | 'ROW_LIMIT' | 'NUMBER_MATCH' | 'IDENTITY_MATCH';
+    extractedRows: number | null; rowLimitSatisfied: boolean | null; numberMatches: number | null;
+    uniqueNumberMatch: boolean | null; identityChecked: boolean; identityMatch: boolean | null; responseBytes: number }>;
+ }>
+ export class IspAdvancedError extends Error {
   readonly code: IspAdvancedErrorCode
   readonly responseEvidence?: IspAdvancedResponseEvidence
   constructor(code: IspAdvancedErrorCode, evidence?: IspAdvancedResponseEvidence) { super(code); this.name = 'IspAdvancedError'; this.code = code; this.responseEvidence = evidence }
@@ -168,6 +175,15 @@ function responseEvidence(text: string, type: string, http: number): IspAdvanced
   const envelopeError = object(value) ? Object.entries(value).filter(([k, v]) => messageKeys.has(k.toLowerCase()) && typeof v === 'string').map(([, v]) => String(v)).join(' ') : ''
   const errorText = typeof value === 'string' ? value : envelopeError || (jsonKind === 'INVALID' && !text.includes('<') ? text : '')
   const authenticationError = /(?:usuario|user|contrase[nñ]a|password|credencial|unauthori[sz]ed|autorizad|ip.{0,15}(?:no|invalid|denegad))/i.test(errorText)
+  const classificationText = (errorText || (jsonKind === 'INVALID' ? text.replace(/<[^>]*>/g, ' ') : ''))
+    .normalize('NFKD').replace(/\p{M}/gu, '')
+  const errorFlags = Object.freeze({
+    emptyResult: /no (?:hay|existen|se han encontrado|se encontraron) (?:datos|resultados|registros)|no ha devuelto (?:ningun )?resultado/i.test(classificationText),
+    sqlError: /\b(?:sql|sqlstate|mysqli|pdoexception)\b|error.{0,30}consulta/i.test(classificationText),
+    unknownColumn: /unknown column|columna.{0,20}(?:desconocid|no existe)|campo.{0,20}(?:desconocid|no existe)/i.test(classificationText),
+    querySyntax: /syntax|sintaxis|malformed query/i.test(classificationText),
+    projectionMention: /campos_(?:cabecera|detalle)/i.test(classificationText),
+  })
   // Solo vocabulario de ausencia/estructura; cualquier otro token se oculta.
   const safeWords = new Set('no se ha han encontrado encontraron hay existen existe ningun ningunos ninguno resultado resultados dato datos registro registros para con los las el la de del en esta este consulta busqueda parametros parametro criterios criterio especificados especificado indicados indicado realizada realizado devuelto devuelve error pagina vacia vacio fin que mostrar devuelve devuelto sin informacion filtro filtros listado solicitado solicitados seleccionado seleccionados rango periodo actual aplicado'.split(' '))
   const visibleText = text.replace(/<[^>]*>/g, ' ')
@@ -175,7 +191,7 @@ function responseEvidence(text: string, type: string, http: number): IspAdvanced
   const safeTags = new Set(['br', 'b', 'strong', 'span', 'p', 'h1', 'h2', 'h3', 'html', 'body', 'div', 'font'])
   const safeHtmlTags = jsonKind === 'INVALID' && text.length <= 500 ? [...text.matchAll(/<\/?([a-z][a-z0-9-]*)\b/gi)].map(m => safeTags.has(m[1].toLowerCase()) ? m[1].toLowerCase() : '<hidden>') : undefined
   return Object.freeze({ http, contentType: type.includes('json') ? 'JSON' : type === 'text/html' ? 'HTML' : type === 'text/plain' ? 'TEXT' : 'OTHER',
-    jsonKind, characters: text.length, topLevelKeys: Object.freeze(topLevelKeys), authenticationError, jsonRecords: Array.isArray(value) ? value.length : null,
+    jsonKind, characters: text.length, topLevelKeys: Object.freeze(topLevelKeys), authenticationError, errorFlags, jsonRecords: Array.isArray(value) ? value.length : null,
     ...(safeTextTokens ? { safeTextTokens: Object.freeze(safeTextTokens), safeHtmlTags: Object.freeze(safeHtmlTags || []) } : {}) })
 }
 function target(operation: unknown, request: IspAdvancedRequest, sampleLimit: number, comparison = false): URL {
@@ -413,33 +429,65 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
       exactKeys(request, ['objetivo', 'variante', 'pagina'])
       if (!Number.isSafeInteger(request.objetivo) || request.objetivo < 1 || request.objetivo > materialTargets.length
         || !(ISP_MATERIAL_TARGET_VARIANTS as readonly unknown[]).includes(request.variante)
-        || (request.variante === 'pagina-original' ? request.pagina !== undefined : ![0, 1].includes(request.pagina ?? 0))) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+        || (isIspMaterialPageVariant(request.variante) ? request.pagina !== undefined : ![0, 1].includes(request.pagina ?? 0))) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       const [numero, periodo, pageHint, identity] = materialTargets[request.objetivo - 1]
-      const filtered = request.variante !== 'pagina-original'
+      const filtered = !isIspMaterialPageVariant(request.variante)
       const [year, month] = periodo.split('-').map(Number)
       const url = target('facturas_avanzadas', { query: { mostrar: filtered ? 1 : 100,
         pagina: filtered ? request.pagina ?? 0 : pageHint, orden: 'ASC', fecha_inicio: `${periodo}-01`,
         fecha_fin: `${periodo}-${new Date(Date.UTC(year, month, 0)).getUTCDate()}` } }, 100, true)
-      url.searchParams.set('campos_detalle', bookDetailPresets['material-v1'])
+      // Tres ensayos explícitos de proyección: mismo mes/página acreditados,
+      // sin filtro global ni fallback/retry. PDF p96 acredita strings, NO encoding.
+      const detail = bookDetailPresets['material-v1'].split(',')
+      if (request.variante === 'pagina-array') {
+        for (const field of detail) url.searchParams.append('campos_detalle[]', field)
+        for (const field of ISP_MATERIAL_HEADER_FIELDS) url.searchParams.append('campos_cabecera[]', field)
+      } else if (request.variante === 'pagina-json') {
+        url.searchParams.set('campos_detalle', JSON.stringify(detail))
+        url.searchParams.set('campos_cabecera', JSON.stringify(ISP_MATERIAL_HEADER_FIELDS))
+      } else {
+        url.searchParams.set('campos_detalle', bookDetailPresets['material-v1'])
+        if (request.variante === 'pagina-minima') url.searchParams.set('campos_cabecera', ISP_MATERIAL_HEADER_FIELDS.join(','))
+      }
       // PDF local v2026-09 p96 acredita parámetros GET. Nombres de cabecera
       // corroborados en piloto previo. Eficacia del filtro/CSV sigue por medir.
       if (filtered) {
         url.searchParams.set('filtrar', 'factura')
         url.searchParams.set('valor_filtro', numero)
         url.searchParams.set('simbolo_filtro', '=')
-        if (request.variante === 'numero-minimo') url.searchParams.set('campos_cabecera', 'factura,fecha,base_imponible,base_imponible_operacion')
+        if (request.variante === 'numero-minimo') url.searchParams.set('campos_cabecera', ISP_MATERIAL_HEADER_FIELDS.join(','))
       }
-      return execute(url, undefined, (text, type, attempts, _status, bytes) => {
-        if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type) && type !== 'text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')
-        const extracted = extract(JSON.parse(text), 'facturas_avanzadas')
-        if (extracted.records.length > (filtered ? 1 : 100)) fail('ISP_ADVANCED_RESPONSE_INVALID')
-        const matches = extracted.records.filter(row => Object.getOwnPropertyDescriptor(row, 'factura')?.value === numero)
-        // Si el proveedor ignora filtro/mostrar, cambia identidad o duplica:
-        // STOP; no se publica ninguna fila ajena ni se adapta la forma HTTP.
-        if (matches.length !== 1) fail('ISP_ADVANCED_RESPONSE_INVALID')
-        const { materialTargetIdentityMatches } = require('./isp-material-probe') as typeof import('./isp-material-probe')
-        if (!materialTargetIdentityMatches(matches[0], numero, identity)) fail('ISP_ADVANCED_RESPONSE_INVALID')
-        return result('facturas_avanzadas', matches, extracted.envelope, attempts, 1, bytes)
+      return execute(url, undefined, (text, type, attempts, httpStatus, bytes) => {
+        let phase: NonNullable<IspAdvancedResponseEvidence['materialTarget']>['phase'] = 'CONTENT_TYPE'
+        let extractedRows: number | null = null, numberMatches: number | null = null,
+          rowLimitSatisfied: boolean | null = null, identityMatch: boolean | null = null, identityChecked = false
+        try {
+          if (type !== 'application/json' && !/^application\/[a-z0-9.+_-]+\+json$/.test(type) && type !== 'text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')
+          phase = 'JSON_PARSE'
+          const decoded = JSON.parse(text)
+          phase = 'EXTRACT'
+          const extracted = extract(decoded, 'facturas_avanzadas')
+          extractedRows = extracted.records.length
+          const matches = extracted.records.filter(row => Object.getOwnPropertyDescriptor(row, 'factura')?.value === numero)
+          numberMatches = matches.length
+          rowLimitSatisfied = extractedRows <= (filtered ? 1 : 100)
+          phase = 'ROW_LIMIT'
+          if (!rowLimitSatisfied) fail('ISP_ADVANCED_RESPONSE_INVALID')
+          phase = 'NUMBER_MATCH'
+          if (matches.length !== 1) fail('ISP_ADVANCED_RESPONSE_INVALID')
+          phase = 'IDENTITY_MATCH'; identityChecked = true
+          const { materialTargetIdentityMatches } = require('./isp-material-probe') as typeof import('./isp-material-probe')
+          identityMatch = materialTargetIdentityMatches(matches[0], numero, identity)
+          if (!identityMatch) fail('ISP_ADVANCED_RESPONSE_INVALID')
+          return result('facturas_avanzadas', matches, extracted.envelope, attempts, 1, bytes)
+        } catch (error) {
+          // Mismo saneador ya usado en libro: ninguna excepción upstream/raw ni
+          // factura/fecha/base sale. null distingue no comprobado de mismatch.
+          throw new IspAdvancedError(error instanceof IspAdvancedError ? error.code : 'ISP_ADVANCED_RESPONSE_INVALID',
+            Object.freeze({ ...responseEvidence(text, type, httpStatus), materialTarget: Object.freeze({ phase,
+              extractedRows, rowLimitSatisfied, numberMatches, uniqueNumberMatch: numberMatches === null ? null : numberMatches === 1,
+              identityChecked, identityMatch, responseBytes: bytes }) }))
+        }
       }, 0)
     },
     readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: IspBookPage) {

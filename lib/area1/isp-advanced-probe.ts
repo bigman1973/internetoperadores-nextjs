@@ -20,13 +20,15 @@ export function probeRequestGate(request: Request, env: Env = process.env): { st
   if (request.method !== 'GET' || u.pathname !== '/api/cron/rentabilidad-daily' || u.searchParams.get('diagnostico') !== ISP_ADVANCED_DIAGNOSTIC) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   if ([...u.searchParams.keys()].some(k => !['diagnostico', 'modo', 'operacion', 'pagina', 'periodo','campos','objetivo','variante'].includes(k)) || [...u.searchParams.keys()].some(k => u.searchParams.getAll(k).length !== 1)) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   const mode = u.searchParams.get('modo') || 'puente'
-  if (mode !== 'material-objetivo' && (u.searchParams.has('objetivo') || u.searchParams.has('variante'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
+  const materialMode = mode === 'material-objetivo' || mode === 'material-descubrimiento'
+  if (!materialMode && (u.searchParams.has('objetivo') || u.searchParams.has('variante'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   if(u.searchParams.has('campos')&&(mode!=='libro'||u.searchParams.get('operacion')!=='facturas_avanzadas'||!['detalle-v1','material-v1'].includes(u.searchParams.get('campos')||'')))return {status:400,code:'INVALID_DIAGNOSTIC'}
-  if (mode === 'material-objetivo') {
+  if (materialMode) {
     const variant = u.searchParams.get('variante') || 'pagina-original'
     if (u.searchParams.get('operacion') !== 'facturas_avanzadas' || !/^(?:[1-9]|1[0-5])$/.test(u.searchParams.get('objetivo') || '')
-      || !['pagina-original', 'numero-minimo', 'numero-cabecera'].includes(variant) || u.searchParams.has('periodo')
-      || (variant === 'pagina-original' ? u.searchParams.has('pagina') : !['0', '1'].includes(u.searchParams.get('pagina') || '0'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
+      || !['pagina-original', 'numero-minimo', 'numero-cabecera', 'pagina-minima', 'pagina-json', 'pagina-array'].includes(variant) || u.searchParams.has('periodo')
+      || (mode === 'material-objetivo' && !['pagina-original', 'numero-minimo', 'numero-cabecera'].includes(variant))
+      || (variant.startsWith('pagina-') ? u.searchParams.has('pagina') : !['0', '1'].includes(u.searchParams.get('pagina') || '0'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   } else if (mode === 'libro') {
     const operation=u.searchParams.get('operacion')||'',page=u.searchParams.get('pagina')||'0',period=u.searchParams.get('periodo')
     if(!['clientes','contratos_todos','facturas_avanzadas'].includes(operation)||!/^(0|[1-9]\d{0,2})$/.test(page)||Number(page)>200
@@ -95,7 +97,7 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
   const gate = probeRequestGate(request, env)
   if (gate) return { status: gate.status, body: { codigo: gate.code } }
   const u = new URL(request.url)
-  if (u.searchParams.get('modo') === 'material-objetivo') {
+  if (['material-objetivo', 'material-descubrimiento'].includes(u.searchParams.get('modo') || '')) {
     if (!materialTarget) return { status: 503, body: { codigo: 'MATERIAL_TARGET_READER_REQUIRED' } }
     const params: IspMaterialTargetRequest = { objetivo: Number(u.searchParams.get('objetivo')),
       variante: (u.searchParams.get('variante') || 'pagina-original') as IspMaterialTargetRequest['variante'],
@@ -104,6 +106,14 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
     if (result.records.length !== 1 || result.receivedRecords !== 1 || !Number.isSafeInteger(result.responseBytes)
       || result.responseBytes! < 1 || result.responseBytes! > 10 * 1024 * 1024) throw Error('MATERIAL_TARGET_INVALID')
     // Selección/identidad verificadas por el lector cerrado antes de este punto.
+    if (u.searchParams.get('modo') === 'material-descubrimiento') {
+      const { inspectMaterialDiscovery } = await import('./isp-material-discovery')
+      return { status: 200, body: { diagnostico: ISP_ADVANCED_DIAGNOSTIC, modo: 'material-descubrimiento',
+        operacion: 'facturas_avanzadas', ...params, identidadVerificada: true, recibidos: 1,
+        bytesEntradaHTTP: result.responseBytes, descubrimiento: inspectMaterialDiscovery(result.records[0]),
+        cobertura: 'SOLO_OBJETIVO_MANIFIESTO_NO_TOTAL', ausenciaDetalleAcreditada: false,
+        escriturasISP: 0, importaciones: 0, recalculos: 0 } }
+    }
     // No se reutiliza projectMaterialBookInspection ni se hashea el payload.
     const { inspectMaterialTargetShape } = await import('./isp-material-probe')
     return { status: 200, body: { diagnostico: ISP_ADVANCED_DIAGNOSTIC, modo: 'material-objetivo',
