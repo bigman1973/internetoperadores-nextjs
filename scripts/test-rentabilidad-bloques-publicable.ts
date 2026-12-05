@@ -223,3 +223,15 @@ test('PUBLICABLE: sin universo mensual observado y sin censo íntegro no hay cer
   assert.equal(r.selected.reconciliation.ledgerBasisIncome, null);
   assert.equal(r.selected.total.personal, 10.01);
 });
+
+test('PUBLICABLE: reparto IO/Draxton desconocido no inventa personal pendiente a Mayorista ni INST', () => {
+  const input = fixture({ incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', sales: [sale(1, { idCliente: 1969 }), sale(2), sale(3, { series: 'CLL', base: '1000' })] });
+  input.report.monthly[0].imputaciones.blockPools = null;
+  const r = buildBusinessBlocks(input), wholesale = b(r, 'MAYORISTA');
+  assert.equal(wholesale.personal, 0); assert.equal(wholesale.margin, 8); assert.equal(wholesale.afterPersonal, 8);
+  assert.equal(r.ytd.blocks.find(x => x.id === 'MAYORISTA')!.afterPersonal, 8);
+  assert.equal(b(r, 'INSTALACIONES_PROYECTOS').personal, 0); assert.equal(b(r, 'INSTALACIONES_PROYECTOS').margin, null);
+  assert.equal(b(r, 'IO_TELECOM').personal, null); assert.equal(b(r, 'DRAXTON_RECURRENTE').personal, null);
+  assert.equal(r.selected.total.personal, 10.01); assert.equal(r.selected.total.afterPersonal, r.selected.total.margin! - 10.01);
+  assertAdditive(r);
+});

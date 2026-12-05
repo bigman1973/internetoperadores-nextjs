@@ -355,7 +355,7 @@ function provisionalMetric(metric: BusinessMetric, incomeComplete: boolean, cost
   }
   finalize(metric, metric.income !== null && metric.cost !== null, metric.provisional ? 'ESTIMADO' : 'REAL');
 }
-function allocatePersonal(period: BusinessPeriod, monthly: any) {
+function allocatePersonal(period: BusinessPeriod, monthly: any, publicLedger = false) {
   const pool = centsValue(monthly.imputaciones?.totals?.poolCents);
   const io = centsValue(monthly.imputaciones?.blockPools?.ioTelecomCents);
   const draxton = centsValue(monthly.imputaciones?.blockPools?.draxtonGroupCents);
@@ -366,7 +366,10 @@ function allocatePersonal(period: BusinessPeriod, monthly: any) {
     period.blocks.find(b => b.id === 'DRAXTON_RECURRENTE')!.personal = draxton / 100;
     period.total.personal = pool / 100;
   } else {
-    rows.forEach(r => r.personal = null); period.total.personal = pool === null ? null : pool / 100;
+    // The shared pool's scope is IO/Internet Draxton only. An unknown split does
+    // not create an unknown charge to businesses explicitly outside that scope.
+    rows.forEach(r => r.personal = publicLedger && !['IO_TELECOM', 'DRAXTON_RECURRENTE'].includes(r.id) ? 0 : null);
+    period.total.personal = pool === null ? null : pool / 100;
     period.total.notes.push('Bolsa agregada conservada; reparto no conciliado, no se inventan horas ni una segunda bolsa.');
   }
   rows.forEach(r => { r.afterPersonal = r.status === 'OBSERVADO_NO_CONSOLIDABLE' || r.margin === null || r.personal === null ? null : money(r.margin - r.personal); });
@@ -788,7 +791,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     const currentIO = centsValue(monthly.imputaciones?.blockPools?.ioTelecomCents), currentDraxton = centsValue(monthly.imputaciones?.blockPools?.draxtonGroupCents);
     const personalMonth = referenceMatches && (currentIO === null || currentDraxton === null) ? { ...monthly, imputaciones: { ...monthly.imputaciones, blockPools: {
       ioTelecomCents: referencePersonal.ioTelecomCents, draxtonGroupCents: referencePersonal.draxtonGroupCents } } } : monthly;
-    allocatePersonal(result, personalMonth);
+    allocatePersonal(result, personalMonth, input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL');
     bridge.afterPersonal = bridge.margin; bridge.afterPersonalMarginPct = null;
     if (personalMonth !== monthly) total.notes.push('Reparto agregado provisional conservado de la referencia del mismo mes; bolsa vigente idéntica al céntimo, sin recalcular personas.');
     all.forEach(b => { b.weightPct = !total.income || b.income === null ? null : money(100 * b.income / total.income); });
