@@ -32,6 +32,14 @@ export const ISP_ADVANCED_OPERATIONS: readonly IspAdvancedOperation[] = Object.f
 export const ISP_COMPARISON_OPERATIONS = ['clientes', 'contratos_todos', 'facturas_avanzadas', 'facturacion', 'efectos'] as const
 export type IspComparisonOperation = typeof ISP_COMPARISON_OPERATIONS[number]
 export type IspComparisonPage = Readonly<{ pagina: number; periodo?: '2026-10' | '2026-11' }>
+export type IspBookPreset = 'detalle-v1' | 'material-v1'
+export type IspBookPage = Readonly<{ pagina: number; periodo?: string; campos?: IspBookPreset }>
+// 05/12: proyecciones cerradas. Nunca campos/filtros/IDs de factura del caller.
+// material-v1 conserva la cabecera anterior (sin campos_cabecera explícito).
+const bookDetailPresets: Readonly<Record<IspBookPreset, string>> = Object.freeze({
+  'detalle-v1': 'id,id_factura,id_linea,contrato,id_contrato,conm_id,concepto,concepto_facturacion,descripcion,fecha_inicio,fecha_fin,periodo,unidades,cantidad,precio,precio_unitario,base_imponible,base,iva,total,total_linea,descuento',
+  'material-v1': 'product_name,id_articulo,cantidad,precio_producto,total_linea,precio_costo,iva',
+})
 
 // Projections and generic filtrar/valor_filtro/simbolo_filtro remain closed pending
 // accredited field lists. Only the documented safe subset above is accepted.
@@ -282,7 +290,7 @@ export type IspAdvancedClient = Readonly<{
   read(operation: IspAdvancedOperation, request?: IspAdvancedRequest): Promise<IspAdvancedDiagnosticResult>;
   readComparisonPage(operation: IspComparisonOperation, page: IspComparisonPage): Promise<IspAdvancedDiagnosticResult>;
   /** Decisión Víctor 02/12: libro completo 2026. Una página RO, no sincroniza ni escribe. */
-  readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: Readonly<{ pagina:number; periodo?:string; campos?:'detalle-v1' }>): Promise<IspAdvancedDiagnosticResult>;
+  readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: IspBookPage): Promise<IspAdvancedDiagnosticResult>;
   healthz(request?: Readonly<{ signal?: AbortSignal }>): Promise<Readonly<{ operation: 'healthz'; status: 'TRANSPORT_OK'; attempts: number }>>;
 }>
 /** Inactive by default. Flag=1 + exact Preview/staging + existing isolated DSN
@@ -375,12 +383,12 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
     } finally { clearTimeout(timer); callerSignal?.removeEventListener('abort', callerAbort); release?.() }
   }
   return Object.freeze({
-    readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: Readonly<{ pagina:number; periodo?:string; campos?:'detalle-v1' }>) {
+    readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: IspBookPage) {
       if (!['clientes','contratos_todos','facturas_avanzadas'].includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       exactKeys(page,['pagina','periodo','campos'])
       if (!Number.isSafeInteger(page.pagina)||page.pagina<0||page.pagina>200) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       if (operation==='facturas_avanzadas' ? !/^2026-(0[1-9]|1[0-2])$/.test(page.periodo||'') : page.periodo!==undefined) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
-      if(page.campos!==undefined&&(operation!=='facturas_avanzadas'||page.campos!=='detalle-v1'))fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      if(page.campos!==undefined&&(operation!=='facturas_avanzadas'||typeof page.campos!=='string'||!Object.hasOwn(bookDetailPresets,page.campos)))fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       const query:Record<string,string|number>={mostrar:100,pagina:page.pagina,orden:'ASC'}
       if(operation==='facturas_avanzadas') {
         const [year,month]=page.periodo!.split('-').map(Number)
@@ -390,7 +398,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
       const url=target(operation,{query},100,true)
       // Parámetro GET documentado: preset literal, nunca nombre/campo del caller.
       // El formato CSV aún requiere acreditar el shape real antes del adaptador.
-      if(page.campos==='detalle-v1')url.searchParams.set('campos_detalle','id,id_factura,id_linea,contrato,id_contrato,conm_id,concepto,concepto_facturacion,descripcion,fecha_inicio,fecha_fin,periodo,unidades,cantidad,precio,precio_unitario,base_imponible,base,iva,total,total_linea,descuento')
+      if(page.campos!==undefined)url.searchParams.set('campos_detalle',bookDetailPresets[page.campos])
       return execute(url,undefined,(text,type,attempts,httpStatus)=>{
         try {
           if(type!=='application/json'&&!/^application\/[a-z0-9.+_-]+\+json$/.test(type)&&type!=='text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')

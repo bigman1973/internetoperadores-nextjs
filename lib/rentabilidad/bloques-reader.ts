@@ -1,6 +1,7 @@
 import { buildBusinessBlocks, type BusinessBlocks, type BusinessBlocksInput, type NativeSale, type NativePurchase, type NativeLink } from './bloques';
 import { projectEstimatedPublicPersonal, reviewedDraxtonOneOff } from './bloques-public-year';
 export type { BusinessBlocks } from './bloques';
+export type { BusinessInstallationSubgroup, BusinessInstallationSubgroupId } from './bloques';
 
 /** No connection/client import before this proof. NODE_ENV alone is never sufficient. */
 export function businessBlocksStageConfigured(env: Record<string, string | undefined> = process.env): boolean {
@@ -77,6 +78,17 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const references = await pages(query, `SELECT r.id,r.factura_emitida_id AS issued_id FROM proveedores_venta_referencia r
     JOIN facturas_emitidas e ON e.id=r.factura_emitida_id WHERE e.fecha >= $1::date AND e.fecha < $2::date ORDER BY r.id`, [start, end]);
   const ggcc = await pages(query, 'SELECT id,tipo AS type,estado AS state,fecha_inicio_servicio::text AS service_start,fecha_inicio::text AS start,fecha_fin::text AS finish FROM contratos_draxton ORDER BY id');
+  // Group society IDs are not GGCC contract IDs. cliente_web_id is not the ISP
+  // id_cliente on invoices: bridge it through the existing native customer map.
+  // Include historical/inactive societies too: this is invoice identity, not an
+  // active-contract revenue allocation. Only native names become exact aliases.
+  const companies = await pages(query, `SELECT g.id,g.nombre AS name,c.isp_gestion_id AS isp_client_id
+    FROM empresas_grupo_draxton g LEFT JOIN clientes_web c ON c.id=g.cliente_web_id ORDER BY g.id`);
+  const draxtonCompanies: NonNullable<BusinessBlocksInput['draxtonCompanies']> = companies.map(c => ({
+    id: String(c.id), name: typeof c.name === 'string' ? c.name : '',
+    idCliente: /^\d+$/.test(String(c.isp_client_id)) && Number.isSafeInteger(Number(c.isp_client_id)) && Number(c.isp_client_id) > 0
+      ? Number(c.isp_client_id) : null,
+  }));
   // Same supplier reference used by Production's monthly GGCC module, without private staff/payroll reads.
   const suppliers = await pages(query, `SELECT id,contrato_cliente_id AS contract_id,importe_mensual::text AS amount,estado AS state,
     fecha_inicio_servicio::text AS service_start,fecha_inicio::text AS start,fecha_fin::text AS finish
@@ -227,7 +239,7 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     assertBusinessBlocksSelect(sql); return query(sql, args);
   } }, sales.map(s => s.id));
   const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
-    incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', draxtonMonthlyCostsByMonth,
+    incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', draxtonMonthlyCostsByMonth, draxtonCompanies,
     comparisonProductsByMonth, comparisonPersonalByMonth, publicPersonalByMonth, draxtonSupplierCostsByMonth, analyticalSalesByMonth,
     source: { environment: 'STAGING', database: 'io_staging_finanzas', readOnly: true, bookCount: invoices.length,
       bookDateMax: nullableDate(sales.map(s => s.date).sort().at(-1)), relationshipCount: links.length,

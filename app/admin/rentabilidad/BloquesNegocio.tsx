@@ -34,6 +34,8 @@ export interface BusinessBlockMetric {
   excludedMarginIncome?: number | null;
   excludedMarginBlocks?: { id: string; label: string; income: number | null }[];
   personalEstimated?: boolean;
+  installationSubgroups?: BusinessBlockMetric[];
+  weightInBlockPct?: number | null;
 }
 export interface BusinessBlockPeriod {
   month?: string | null;
@@ -49,6 +51,7 @@ export interface BusinessBlockDocument {
   clientName?: string | null;
   block?: string | null;
   subgroup?: string | null;
+  installationSubgroupId?: string | null;
   income?: number | null;
   cost?: number | null;
   margin?: number | null;
@@ -75,7 +78,7 @@ export interface BusinessBlocksReport {
 export const BUSINESS_BLOCKS = [
   { id: 'io_telecom', label: 'IO telecom', help: 'Telecomunicaciones IO; Internet Draxton no pertenece a este bloque.' },
   { id: 'draxton_recurrente', label: 'Draxton recurrente', help: 'Incluye Internet Draxton. Los proyectos se presentan en Instalaciones y proyectos.' },
-  { id: 'instalaciones_proyectos', label: 'Instalaciones y proyectos', help: 'Subgrupo: Proyectos Draxton Atxondo.' },
+  { id: 'instalaciones_proyectos', label: 'Instalaciones y proyectos', help: 'Instalaciones Draxton: proyectos y facturas no recurrentes de las sociedades del grupo, incluido Atxondo. Instalaciones resto de clientes: las demás. Los dos subgrupos suman el bloque, no son ingresos adicionales.' },
   { id: 'it_fuera_draxton', label: 'IT fuera de Draxton', help: 'Servicios IT ajenos a Draxton.' },
   { id: 'mayorista', label: 'MAYORISTA', help: 'Mismo selector de Facturación: idCliente 1969, 1851 y 1967, cualquier serie; decisión AUTO/ON/OFF por factura. No se clasifica por nombres. Coste ESTIMADO del 92% BASE hasta coste MANUAL (Víctor) con evidencia de IPS Norte, Arrow y V-Valley.' },
 ] as const;
@@ -117,6 +120,20 @@ export function selectedBusinessPeriod(report: BusinessBlocksReport, period: str
 }
 function metricFor(period: BusinessBlockPeriod | null | undefined, id: BusinessBlockId): BusinessBlockMetric | null {
   return list(period?.blocks).find(row => businessBlockId(row.id) === id || businessBlockId(row.label) === id) ?? null;
+}
+const INSTALLATION_SUBGROUPS = [
+  { id: 'INSTALACIONES_DRAXTON', label: 'Instalaciones Draxton' },
+  { id: 'INSTALACIONES_RESTO', label: 'Instalaciones resto de clientes' },
+] as const;
+/** Identidades y etiquetas cerradas: no interpreta nombres de clientes en el navegador. */
+export function installationSubgroupRows(metric?: BusinessBlockMetric | null) {
+  return INSTALLATION_SUBGROUPS.flatMap(definition => {
+    const value = list(metric?.installationSubgroups).find(item => item.id === definition.id);
+    return value ? [{ label: definition.label, metric: value }] : [];
+  });
+}
+function installationSubgroupLabel(id: unknown): string {
+  return INSTALLATION_SUBGROUPS.find(item => item.id === id)?.label ?? '';
 }
 function hasEstimate(metric: BusinessBlockMetric | null | undefined) { return (finite(metric?.estimatedCost) ?? 0) !== 0 || /ESTIMAD|ESTIMAT|REFERENCE|REFERENCIA/i.test(text(metric?.status)); }
 function isObserved(metric: BusinessBlockMetric | BusinessBlockDocument | null | undefined) { return (metric?.reconciliationPending === true && metric?.provisional !== true) || /OBSERVADO_NO_CONSOLIDABLE|OBSERVED|OBSERVADO/i.test(text(metric?.status)); }
@@ -189,9 +206,17 @@ function MetricTable({ period, label, onBlock }: { period?: BusinessBlockPeriod 
     const excluded = prudent && metric && finite(metric.cost) === null;
     return <tr key={label} className={total ? 'tot' : undefined} data-business-block={id}><th scope="row">{id ? <button type="button" className="lnk" onClick={() => onBlock(id)} title={`Filtrar documentos de ${label}`}>{label}</button> : label}</th>{metricColumns.map(column => <td key={column.field} className="n"><MetricCell metric={metric} field={column.field} />{id === 'mayorista' && column.field === 'income' && <div className="small muted">cobertura de ventas pendiente de acreditar</div>}</td>)}<td style={{ whiteSpace: 'normal', minWidth: 190 }}><span className={`pill ${businessMetricStatus(metric, prudent) === 'Real · fuentes del informe' ? 'ok' : 'mod'}`}>{businessMetricStatus(metric, prudent)}</span>{excluded && <div className="small">Ingreso {MARGIN_EXCLUSION_LABEL}: {businessMetricText(metric, 'income')}</div>}<div className="small">{businessCostLabel(metric)}</div>{id === 'mayorista' && <p className="small muted">Un cero observado no acredita ausencia de negocio. Coste estimado al 92% BASE (margen 8%) hasta coste manual con evidencia. La conciliación sigue pendiente.</p>}<Notes value={metric?.notes} prudent={prudent} /></td></tr>;
   }
+  function installationRows(metric: BusinessBlockMetric | null) {
+    return installationSubgroupRows(metric).map(({ label: subgroupLabel, metric: subgroup }) => <tr key={subgroupLabel} data-installation-subgroup={subgroup.id}>
+      <th scope="row" style={{ paddingLeft: 24 }}>{subgroupLabel}<div className="small muted">Incluido en Instalaciones y proyectos{finite(subgroup.weightInBlockPct) !== null ? ` · ${pct(subgroup.weightInBlockPct!)} del bloque` : ''}</div></th>
+      {metricColumns.map(column => <td key={column.field} className="n"><MetricCell metric={subgroup} field={column.field} /></td>)}
+      <td style={{ whiteSpace: 'normal', minWidth: 190 }}><span className="pill mod">{businessMetricStatus(subgroup, prudent)}</span>{prudent && finite(subgroup.cost) === null && <div className="small">Ingreso {MARGIN_EXCLUSION_LABEL}: {businessMetricText(subgroup, 'income')}</div>}<div className="small">{businessCostLabel(subgroup)}</div><Notes value={subgroup.notes} prudent={prudent} /></td>
+    </tr>);
+  }
   return <>
     <MarginScopeSummary period={period} label={label} />
-    <div className="tablewrap"><table aria-label={label}><thead>{headers}</thead><tbody>{BUSINESS_BLOCKS.map(block => row(block.label, metricFor(period, block.id), block.id))}</tbody></table></div>
+    <div className="tablewrap"><table aria-label={label}><thead>{headers}</thead><tbody>{BUSINESS_BLOCKS.flatMap(block => [row(block.label, metricFor(period, block.id), block.id), ...(block.id === 'instalaciones_proyectos' ? installationRows(metricFor(period, block.id)) : [])])}</tbody></table></div>
+    {installationSubgroupRows(metricFor(period, 'instalaciones_proyectos')).length > 0 && <p className="small muted">Instalaciones Draxton + Instalaciones resto de clientes = Instalaciones y proyectos. Sus ingresos y costes no se suman otra vez al consolidado. Peso % sobre el ingreso total del periodo; el peso dentro del bloque se indica bajo cada subgrupo. Un coste o margen pendiente no se convierte en cero.</p>}
     <p className="small muted" style={{ marginTop: 10 }}>Sin clasificar es un residual separado, no un sexto negocio. {prudent ? 'El ingreso total suma los cinco bloques y el residual sobre un único libro de emisiones, sin añadir otra vez el listado 299. El margen sólo incluye la base de ingreso con coste disponible; Instalaciones e IT con coste pendiente conservan ingreso y peso, pero quedan fuera del margen consolidado. MAYORISTA incluye su coste al 92 % una sola vez. El resultado es estimado e incompleto, no beneficio definitivo.' : 'El total del informe conserva la base analítica conocida y muestra el ajuste de subconjunto pendiente en el puente. Las filas con libro sin intersección acreditada no se suman automáticamente ni se descuentan de IO.'}</p>
     <div className="tablewrap"><table aria-label={`${label} · residual y total`}><thead>{headers}</thead><tbody>{row('Sin clasificar', period?.unclassified, 'unclassified')}{row('Total informe · incluye residual', period?.total, undefined, true)}</tbody></table></div>
   </>;
@@ -216,7 +241,7 @@ export function filteredBusinessDocuments(report: BusinessBlocksReport, period: 
   return list(report.documents).filter(document => {
     const month = text(document.date).slice(0, 7);
     const inScope = filters.scope === 'ytd' ? /^\d{4}-(0[1-9]|1[0-2])$/.test(month) && month.startsWith(`${year}-`) && month <= period : month === period;
-    return inScope && (!filters.block || businessBlockId(document.block) === filters.block) && (!filters.subgroup || document.subgroup === filters.subgroup) && (!client || text(document.clientName).toLocaleLowerCase('es').includes(client)) && (!invoice || text(document.number).toLocaleLowerCase('es').includes(invoice));
+    return inScope && (!filters.block || businessBlockId(document.block) === filters.block) && (!filters.subgroup || (installationSubgroupLabel(filters.subgroup) ? document.installationSubgroupId === filters.subgroup : document.subgroup === filters.subgroup)) && (!client || text(document.clientName).toLocaleLowerCase('es').includes(client)) && (!invoice || text(document.number).toLocaleLowerCase('es').includes(invoice));
   });
 }
 export function businessEvolution(report: BusinessBlocksReport, period: string) {
@@ -268,7 +293,7 @@ export function businessBlocksWorkbookData(report: BusinessBlocksReport, period:
   const headers = ['Periodo', 'Bloque', ...metricColumns.map(column => column.label), 'Estado', 'Notas', 'Base analítica · partición provisional', 'Libro observado · evidencia de reemplazo', 'Estado / etiqueta de coste', 'Base de ingreso usada en margen', 'Ingreso excluido del margen: coste pendiente', 'Bloques excluidos del margen · ingreso', 'Personal agregado estimado', 'Base del porcentaje de margen'];
   const exclusionsText = (metric?: BusinessBlockMetric | null) => marginExclusions(metric).map(block => `${block.label} · ${MARGIN_EXCLUSION_LABEL} · ingreso: ${block.income === null ? 'pendiente' : eur(block.income, 2)}`).join('\n');
   function rowsFor(entry: BusinessBlockPeriod | null | undefined, month: string, blank = false) {
-    const metrics = [...BUSINESS_BLOCKS.map(block => ({ label: block.label, metric: metricFor(entry, block.id) })), { label: 'Sin clasificar', metric: entry?.unclassified }, { label: 'Total informe · incluye residual', metric: entry?.total }];
+    const metrics = [...BUSINESS_BLOCKS.flatMap(block => [{ label: block.label, metric: metricFor(entry, block.id) }, ...(block.id === 'instalaciones_proyectos' ? installationSubgroupRows(metricFor(entry, block.id)) : [])]), { label: 'Sin clasificar', metric: entry?.unclassified }, { label: 'Total informe · incluye residual', metric: entry?.total }];
     return metrics.map(({ label, metric }) => [excelText(month), excelText(label), ...metricColumns.map(column => blank ? '' : businessMetricValue(metric, column.field) === null ? 'pendiente' : column.field === 'marginPct' || column.field === 'weightPct' ? businessMetricValue(metric, column.field)! / 100 : businessMetricValue(metric, column.field)!), blank ? '' : excelText(businessMetricStatus(metric, prudentPeriod(entry))), blank ? '' : excelText(publicNotes(metric?.notes, prudentPeriod(entry)).join(' · ')), blank ? '' : excelNumber(metric?.analyticalIncome), blank ? '' : excelNumber(metric?.observedIncome), blank ? '' : excelText(businessCostLabel(metric)), blank ? '' : excelNumber(metric?.marginIncome), blank ? '' : excelNumber(metric?.excludedMarginIncome), blank ? '' : excelText(exclusionsText(metric)), blank ? '' : metric?.personalEstimated === true ? 'ESTIMADO' : metric?.personalEstimated === false ? 'No estimado según informe' : 'pendiente', blank ? '' : prudentPeriod(entry) ? 'Base de ingreso usada en margen, no ingreso total' : 'Según informe · modo anterior']);
   }
   const documents = filteredBusinessDocuments(report, period, filters);
@@ -278,12 +303,13 @@ export function businessBlocksWorkbookData(report: BusinessBlocksReport, period:
     if (entry?.total?.personalEstimated === true || list(entry?.blocks).some(metric => metric.personalEstimated === true)) metadata.push([`${label} · Personal agregado ESTIMADO`, PERSONAL_ESTIMATE_NOTE]);
   }
   for (const [label, entry] of [['Mes', selectedBusinessPeriod(report, period)], ['Acumulado', report.ytd]] as const) if (entry?.reconciliation) for (const { field, label: fieldLabel } of visibleBridgeFields(entry)) metadata.push([`${label} · ${fieldLabel}`, excelNumber(entry.reconciliation[field])]);
+  if ([selectedBusinessPeriod(report, period), report.ytd].some(entry => installationSubgroupRows(metricFor(entry, 'instalaciones_proyectos')).length > 0)) metadata.push(['Subgrupos de instalaciones', 'Las dos filas de subgrupo desglosan Instalaciones y proyectos: no se suman de nuevo. Peso % sobre el ingreso total del periodo. Coste/margen pendiente nunca equivale a cero.']);
   if (prudent) metadata.push(['Universo único', `ESTIMADO/provisional: emisiones una vez; 299/devengo sólo contraste. ${PRUDENT_MARGIN_NOTE}`]);
   else if (businessReconciliationPending(report)) metadata.push(['Dos fuentes', 'ESTIMADO/provisional: total de particiones con reemplazo, no segunda suma del libro ni cierre fiscal.']);
   return [
     { name: 'Mensual', rows: [headers, ...businessEvolution(report, period).flatMap(({ month, entry }) => rowsFor(entry, month, !entry))], moneyColumns: [2, 4, 5, 6, 7, 9, 10, 13, 14, 16, 17], percentColumns: [3, 8] },
     { name: 'Acumulado', rows: [headers, ...rowsFor(report.ytd, `enero–${period}`)], moneyColumns: [2, 4, 5, 6, 7, 9, 10, 13, 14, 16, 17], percentColumns: [3, 8] },
-    { name: 'Documentos', rows: [['ID documento', 'Factura', 'Fecha', 'Cliente', 'Bloque', 'Subgrupo / proyecto', 'Ingreso', 'Coste', 'Margen', 'Estado', 'Enlace fuente', 'Notas', 'Coste conocido · incompleto', 'Compras: documentos y enlaces', 'Estado / etiqueta de coste'], ...documents.map(document => [excelText(document.id), excelText(document.number), excelText(document.date), excelText(document.clientName), excelText(blockLabel(document.block)), excelText(document.subgroup), excelNumber(document.income), excelNumber(document.cost), documentMargin(document) ?? 'pendiente', excelText(documentState(document, prudent)), excelText(safeBusinessSourceHref(document.sourceHref)) || 'pendiente', excelText(publicNotes(document.notes, prudent).join(' · ')), excelNumber(document.knownCost), excelText(purchaseSources(document).map(purchase => `${purchase.number} · ${purchase.status} · ${purchase.href ?? 'Enlace pendiente'}`).join('\n')), excelText(businessCostLabel(document))])], moneyColumns: [6, 7, 8, 12] },
+    { name: 'Documentos', rows: [['ID documento', 'Factura', 'Fecha', 'Cliente', 'Bloque', 'Subgrupo / proyecto', 'Ingreso', 'Coste', 'Margen', 'Estado', 'Enlace fuente', 'Notas', 'Coste conocido · incompleto', 'Compras: documentos y enlaces', 'Estado / etiqueta de coste', 'Subgrupo de instalaciones'], ...documents.map(document => [excelText(document.id), excelText(document.number), excelText(document.date), excelText(document.clientName), excelText(blockLabel(document.block)), excelText(document.subgroup), excelNumber(document.income), excelNumber(document.cost), documentMargin(document) ?? 'pendiente', excelText(documentState(document, prudent)), excelText(safeBusinessSourceHref(document.sourceHref)) || 'pendiente', excelText(publicNotes(document.notes, prudent).join(' · ')), excelNumber(document.knownCost), excelText(purchaseSources(document).map(purchase => `${purchase.number} · ${purchase.status} · ${purchase.href ?? 'Enlace pendiente'}`).join('\n')), excelText(businessCostLabel(document)), excelText(installationSubgroupLabel(document.installationSubgroupId))])], moneyColumns: [6, 7, 8, 12] },
     { name: 'Fuente y cobertura', rows: metadata },
   ];
 }
@@ -418,7 +444,7 @@ export default function BloquesNegocio({ report, period }: { report: BusinessBlo
   const columns: TCol<BusinessBlockDocument>[] = [
     { key: 'number', label: 'Factura', render: document => text(document.number) || 'pendiente' },
     { key: 'date', label: 'Fecha' }, { key: 'clientName', label: 'Cliente' },
-    { key: 'block', label: 'Bloque', render: document => blockLabel(document.block) }, { key: 'subgroup', label: 'Subgrupo / proyecto' },
+    { key: 'block', label: 'Bloque', render: document => blockLabel(document.block) }, { key: 'subgroup', label: 'Subgrupo / proyecto', render: document => <>{installationSubgroupLabel(document.installationSubgroupId)}{document.subgroup && <div className="small">{document.subgroup}</div>}</> },
     { key: 'income', label: 'Ingreso', n: true, value: document => finite(document.income), render: document => finite(document.income) === null ? 'pendiente' : eur(document.income, 2) },
     { key: 'cost', label: 'Coste', n: true, value: document => finite(document.cost), render: document => finite(document.cost) === null ? 'pendiente' : eur(document.cost, 2) },
     { key: 'knownCost', label: 'Coste conocido · incompleto', n: true, value: document => finite(document.knownCost), render: document => finite(document.knownCost) === null ? 'pendiente' : <>{eur(document.knownCost, 2)}<div className="small muted">no acredita coste completo</div></> },
@@ -457,7 +483,7 @@ export default function BloquesNegocio({ report, period }: { report: BusinessBlo
         <select className="f" aria-label="Periodo de documentos" value={scope} onChange={event => setScope(event.target.value as 'month' | 'ytd')}><option value="month">Mes seleccionado</option><option value="ytd">Acumulado hasta el mes</option></select>
         <input className="search" type="search" aria-label="Filtrar cliente en documentos" placeholder="Cliente…" value={client} onChange={event => setClient(event.target.value)} />
         <input className="search" type="search" aria-label="Filtrar factura en documentos" placeholder="Factura…" value={invoice} onChange={event => setInvoice(event.target.value)} />
-        <select className="f" aria-label="Filtrar subgrupo de proyectos" value={subgroup} onChange={event => { setSubgroup(event.target.value); if (event.target.value) setBlock('instalaciones_proyectos'); }}><option value="">Todos los subgrupos</option><option value="Proyectos Draxton Atxondo">Proyectos Draxton Atxondo</option></select>
+        <select className="f" aria-label="Filtrar subgrupo de proyectos" value={subgroup} onChange={event => { setSubgroup(event.target.value); if (event.target.value) setBlock('instalaciones_proyectos'); }}><option value="">Todos los subgrupos</option>{INSTALLATION_SUBGROUPS.map(item => <option key={item.id} value={item.id}>{item.label}</option>)}<option value="Proyectos Draxton Atxondo">Proyectos Draxton Atxondo</option></select>
         <button type="button" className="btn small" onClick={() => { setBlock(''); setClient(''); setInvoice(''); setSubgroup(''); }}>Limpiar filtros</button>
       </div>
       <FilterTable rows={documents} cols={columns} rowKey={document => `${text(document.id)}:${text(document.number)}:${text(document.date)}:${text(document.subgroup)}:${list(report.documents).indexOf(document)}`} ariaLabel="Documentos fuente de los cinco bloques" pageSize={25} empty="Sin documentos para esta selección; cobertura pendiente." count={`${documents.length} documentos · Excel: todas las filas filtradas, no sólo la página`} />

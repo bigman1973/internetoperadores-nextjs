@@ -297,3 +297,79 @@ test('PRUDENTE XLSX: libro real en memoria conserva formato dinero/porcentaje y 
     assert.doesNotMatch(String(cell.v), /SYNTHETIC_PRIVATE|UNKNOWN_TECH_CODE|INSTALACIONES_PROYECTOS|IT_EXTERNO|HYPERLINK|marginIncome|excludedMarginIncome|excludedMarginBlocks|personalEstimated/);
   }
 });
+
+// Orden Víctor 05/12 13:27: desglose aditivo del bloque, nunca un sexto/séptimo negocio.
+function withInstallationSubgroups(): BusinessBlocksReport {
+  const data = fixture();
+  for (const period of [data.selected!, data.ytd!]) {
+    const parent = period.blocks![2];
+    parent.installationSubgroups = [
+      metric('INSTALACIONES_DRAXTON', parent.income! * 0.75, null, 0, { label: 'Instalaciones Draxton', weightPct: parent.weightPct! * 0.75, weightInBlockPct: 75 }),
+      metric('INSTALACIONES_RESTO', parent.income! * 0.25, null, 0, { label: 'Instalaciones resto de clientes', weightPct: parent.weightPct! * 0.25, weightInBlockPct: 25 }),
+    ];
+  }
+  data.documents = [
+    { id: 'SYNTHETIC_DRAXTON', number: 'SYNTHETIC_DRAX_NONRECURRING', date: '2026-11-01', block: 'INSTALACIONES_PROYECTOS', installationSubgroupId: 'INSTALACIONES_DRAXTON', subgroup: 'Proyectos Draxton Atxondo', income: 900, cost: null },
+    { id: 'SYNTHETIC_OTHER', number: 'SYNTHETIC_OTHER_INV', date: '2026-11-02', block: 'INSTALACIONES_PROYECTOS', installationSubgroupId: 'INSTALACIONES_RESTO', income: 300, cost: null },
+  ];
+  return data;
+}
+
+test('INSTALACIONES UI: mes y acumulado muestran exactamente dos subgrupos con ingreso, peso y margen pendiente', () => {
+  const data = withInstallationSubgroups(), before = JSON.stringify(data), html = render(data);
+  for (const [scope, period] of [['mes', data.selected!], ['acumulado', data.ytd!]] as const) {
+    const content = table(html, `Cinco bloques · ${scope} 2026-11`);
+    const subgroups = period.blocks![2].installationSubgroups!;
+    assert.equal((content.match(/data-installation-subgroup=/g) ?? []).length, 2);
+    for (const subgroup of subgroups) {
+      const subgroupHtml = content.match(new RegExp(`<tr[^>]*data-installation-subgroup="${subgroup.id}"[^>]*>[\\s\\S]*?<\\/tr>`))?.[0];
+      assert.ok(subgroupHtml);
+      assert.ok(subgroupHtml.includes(subgroup.label!));
+      assert.ok(subgroupHtml.includes(money(subgroup.income!)));
+      assert.ok(subgroupHtml.includes(ui.kit.pct(subgroup.weightPct!)));
+      assert.ok(subgroupHtml.includes(EXCLUDED));
+      assert.match(subgroupHtml, /del bloque/);
+      assert.doesNotMatch(subgroupHtml, /987\.654|876\.543/);
+    }
+    const totalHtml = totalRow(html, scope);
+    assert.ok(totalHtml.includes(money(period.total!.income!)));
+    assert.ok(totalHtml.includes(money(period.total!.margin!)));
+  }
+  assert.match(html, /no se suman otra vez al consolidado/);
+  assert.equal(JSON.stringify(data), before);
+});
+
+test('INSTALACIONES XLSX: subgrupos junto al padre sin duplicar total ni alterar columnas existentes', () => {
+  const data = withInstallationSubgroups(), sheets = ui.blocks.businessBlocksWorkbookData(data, '2026-11');
+  for (const [sheet, month, period] of [[sheets[0], '2026-11', data.selected!], [sheets[1], 'enero–2026-11', data.ytd!]] as const) {
+    const parent = sheetRow(sheet, month, 'Instalaciones y proyectos');
+    const draxton = sheetRow(sheet, month, 'Instalaciones Draxton');
+    const rest = sheetRow(sheet, month, 'Instalaciones resto de clientes');
+    assert.equal(draxton[2] + rest[2], parent[2]);
+    assert.equal(typeof draxton[3], 'number');
+    assert.equal(typeof rest[3], 'number');
+    for (const value of [draxton, rest]) {
+      for (const index of [4, 7, 8, 10]) assert.equal(value[index], 'pendiente');
+      assert.equal(value[11], EXCLUDED);
+    }
+    assert.equal(sheetRow(sheet, month, 'Total informe · incluye residual')[2], period.total!.income);
+    assert.equal(sheetRow(sheet, month, 'Total informe · incluye residual')[7], period.total!.margin);
+    assert.equal(sheet.rows[0][16], 'Base de ingreso usada en margen');
+  }
+  assert.ok(sheets[3].rows.some((entry: any) => entry[0] === 'Subgrupos de instalaciones' && String(entry[1]).includes('no se suman de nuevo')));
+});
+
+test('INSTALACIONES filtros: grupo y detalle de proyecto son independientes, con identidades cerradas', () => {
+  const data = withInstallationSubgroups();
+  for (const subgroup of ['INSTALACIONES_DRAXTON', 'INSTALACIONES_RESTO']) {
+    const documents = ui.blocks.filteredBusinessDocuments(data, '2026-11', { block: 'instalaciones_proyectos', subgroup });
+    assert.equal(documents.length, 1);
+    assert.equal(documents[0].installationSubgroupId, subgroup);
+  }
+  assert.equal(ui.blocks.filteredBusinessDocuments(data, '2026-11', { subgroup: 'Proyectos Draxton Atxondo' })[0].id, 'SYNTHETIC_DRAXTON');
+  const metric = data.selected!.blocks![2];
+  metric.installationSubgroups!.push({ id: 'UNKNOWN_PRIVATE_SUBGROUP', label: '=SYNTHETIC_PRIVATE_LABEL', income: 999 });
+  assert.equal(ui.blocks.installationSubgroupRows(metric).length, 2);
+  assert.doesNotMatch(render(data), /UNKNOWN_PRIVATE_SUBGROUP|SYNTHETIC_PRIVATE_LABEL/);
+  assert.doesNotMatch(JSON.stringify(ui.blocks.businessBlocksWorkbookData(data, '2026-11')), /UNKNOWN_PRIVATE_SUBGROUP|SYNTHETIC_PRIVATE_LABEL/);
+});

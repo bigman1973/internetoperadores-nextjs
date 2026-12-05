@@ -4,7 +4,7 @@ import { sourceHash } from './types';
 import type { InstallationMaterialPilot, InstallationMaterialRow } from './instalaciones-material-core';
 
 /** Read-only analytical view. This engine never replaces or persists the legacy report. */
-export const BUSINESS_BLOCKS_ENGINE = '2026-12-05.business-blocks-v6-publicable-prudent';
+export const BUSINESS_BLOCKS_ENGINE = '2026-12-05.business-blocks-v7-installation-subgroups';
 export const BUSINESS_BLOCK_LABELS = {
   IO_TELECOM: 'IO telecom',
   DRAXTON_RECURRENTE: 'Draxton recurrente',
@@ -16,6 +16,21 @@ export type BusinessBlockId = keyof typeof BUSINESS_BLOCK_LABELS;
 export type Classification = BusinessBlockId | 'SIN_CLASIFICAR';
 export type BlockStatus = 'REAL' | 'ESTIMADO' | 'PENDIENTE' | 'OBSERVADO_NO_CONSOLIDABLE';
 export type BusinessCostStatus = 'ESTIMADO' | 'MANUAL' | 'DOCUMENTAL' | 'PENDIENTE';
+export const BUSINESS_INSTALLATION_SUBGROUP_LABELS = {
+  INSTALACIONES_DRAXTON: 'Instalaciones Draxton',
+  INSTALACIONES_RESTO: 'Instalaciones resto de clientes',
+} as const;
+export type BusinessInstallationSubgroupId = keyof typeof BUSINESS_INSTALLATION_SUBGROUP_LABELS;
+export type BusinessInstallationSubgroup = {
+  id: BusinessInstallationSubgroupId; label: string;
+  income: number | null; cost: number | null; knownCost: number | null; estimatedCost: number | null;
+  margin: number | null; marginPct: number | null; personal: number | null; afterPersonal: number | null;
+  /** Signed weight in the entire period, and separately inside installations. */
+  weightPct: number | null; weightInBlockPct: number | null;
+  marginIncome: number | null; excludedMarginIncome: number | null;
+  status: BlockStatus; costStatus?: BusinessCostStatus; costLabel?: string;
+  documents: string[]; notes: string[];
+};
 /** Euros unless explicitly suffixed Cents. Material is NEVER additive to legacy knownCost.
  * Scope is the annual top15; period totals only use documents in the indicated period.
  * A pilot margin is not a block/company margin; the latter remains null while any
@@ -51,6 +66,7 @@ export type BusinessMetric = {
   analyticalIncome?: number | null; observedIncome?: number | null;
   costStatus?: BusinessCostStatus; costLabel?: string;
   installationMaterial?: BusinessInstallationMaterialSummary;
+  installationSubgroups?: BusinessInstallationSubgroup[];
   provisional?: boolean; incomeCoverageComplete?: boolean; costCoverageComplete?: boolean;
   afterPersonalMarginPct?: number | null;
 };
@@ -63,6 +79,7 @@ export type BusinessDocument = {
   costStatus?: BusinessCostStatus; costLabel?: string;
   overrideMode?: MayoristaOverride['mode']; overrideVersion?: number | null; overrideHash?: string | null;
   installationMaterial?: BusinessDocumentInstallationMaterial;
+  installationSubgroupId?: BusinessInstallationSubgroupId;
 };
 export type BusinessPeriod = {
   month?: string; blocks: BusinessMetric[]; unclassified: BusinessMetric; total: BusinessMetric;
@@ -127,6 +144,8 @@ export type BusinessBlocksInput = {
   /** Correct month's stored selected contracts, never a November contract applied to January. */
   contractsByMonth: Record<string, any[]>;
   draxtonIds: string[]; draxtonMetricsByMonth?: Record<string, any>;
+  /** Society census, NOT GGCC contract IDs or cliente_web_id. Names are exact accredited aliases only. */
+  draxtonCompanies?: { id: string; idCliente: number | null; name: string }[];
   /** Same-month legacy product projection, used only as an explicitly estimated reference. */
   comparisonProductsByMonth?: Record<string, any[]>;
   comparisonPersonalByMonth?: Record<string, { poolCents?: string; ioTelecomCents?: string; draxtonGroupCents?: string }>;
@@ -418,6 +437,84 @@ function allocatePersonal(period: BusinessPeriod, monthly: any, publicLedger = f
 }
 const centsValue = (v: unknown): number | null => /^-?\d+$/.test(String(v)) && Number.isSafeInteger(Number(v)) ? Number(v) : null;
 
+/** Exact normalized legal names only. This alias is accredited by the reviewed
+ * DRAX26/71 tuple; all other names must come from the native society census.
+ * A DRAX series/project alone NEVER identifies the invoice customer. */
+function installationSubgroup(sale: NativeSale, companies: BusinessBlocksInput['draxtonCompanies'], declaredAtxondo: boolean): BusinessInstallationSubgroupId {
+  const nativeIdentity = sale.idCliente !== null && companies?.some(c => c.idCliente === sale.idCliente);
+  const accreditedName = ['DRAXTON POWERTRAIN & CHASSIS, S.L.', ...(companies ?? []).map(c => c.name)]
+    .some(name => !!norm(name) && norm(name) === norm(sale.clientName));
+  // The existing versioned Atxondo declaration identifies this exact project,
+  // not every other document with the same series, number fragment or amount.
+  return nativeIdentity || accreditedName || declaredAtxondo ? 'INSTALACIONES_DRAXTON' : 'INSTALACIONES_RESTO';
+}
+
+/** Public-ledger-only projection: no new cost rule, material overlay or margin
+ * universe. Nonempty INST documents still have unknown full cost in this engine.
+ * Empty counterpart has zero OBSERVED income only when the parent is observed;
+ * a wholly unobserved month stays null. Cost/margin inherit the parent's pending
+ * gate even for an empty counterpart: otherwise alternating empty subgroups
+ * would manufacture a numeric YTD cost while the parent's cost is all-null.
+ * knownCost remains the separate signed documentary fragment subtotal. */
+function attachInstallationSubgroups(period: BusinessPeriod, documents: BusinessDocument[]) {
+  const block = period.blocks.find(b => b.id === 'INSTALACIONES_PROYECTOS')!;
+  const docs = documents.filter(d => d.block === block.id && d.date.slice(0, 7) === period.month);
+  block.installationSubgroups = (Object.keys(BUSINESS_INSTALLATION_SUBGROUP_LABELS) as BusinessInstallationSubgroupId[]).map(id => {
+    const rows = docs.filter(d => d.installationSubgroupId === id);
+    // A null monthly parent is omitted by its existing YTD SQL-SUM. Do not add
+    // one child's amount from that month back into the accumulated partition.
+    const income = block.income === null ? null : rows.length ? ledgerSum(rows.map(d => d.income)) : 0;
+    const cost = block.cost === null ? null : rows.length ? ledgerSum(rows.map(d => d.cost)) : income === null ? null : 0;
+    const pending = income === null || cost === null;
+    const marginIncome = pending ? income === null ? null : 0 : income;
+    const { margin } = observedMargin(income, cost);
+    return { id, label: BUSINESS_INSTALLATION_SUBGROUP_LABELS[id], income, cost,
+      knownCost: ledgerSum(rows.map(d => d.knownCost)), estimatedCost: cost === null ? null : 0,
+      margin, marginPct: margin === null || !marginIncome ? null : money(100 * margin / marginIncome),
+      personal: 0, afterPersonal: margin,
+      weightPct: !period.total.income || income === null ? null : money(100 * income / period.total.income),
+      weightInBlockPct: !block.income || income === null ? null : money(100 * income / block.income),
+      marginIncome, excludedMarginIncome: pending ? income : 0,
+      status: pending ? 'PENDIENTE' : block.status,
+      costStatus: pending ? 'PENDIENTE' : block.costStatus,
+      costLabel: pending ? 'PENDIENTE · coste completo desconocido; conocido/parcial separado' : block.costLabel,
+      documents: rows.map(d => d.id), notes: [
+        'Partición del bloque Instalaciones y proyectos por identidad estable de sociedad o alias exacto acreditado; MAYORISTA se clasifica antes. El subgroup de detalle no se sustituye.',
+        'Sin segunda bolsa de personal ni coste material añadido. knownCost conserva fragmentos firmados; no acredita coste completo ni beneficio.',
+        'Ingreso/coste/margen sujetos a la cobertura y prudencia mensual del bloque, también en la contraparte sin documentos; importes de documento siguen en detalle. No se promueve un cero parcial a coste acumulado completo.',
+        pending ? 'Excluido del margen: coste completo o ingreso pendiente; conserva ingreso y pesos.'
+          : 'Cero observado en este subgrupo sin documentos; no acredita ausencia definitiva de negocio ni cierre del censo.',
+      ] };
+  });
+}
+
+/** Same SQL-SUM semantics as the existing PUBLIC_LEDGER YTD: missing months are
+ * ignored, all-missing remains null. A numeric subtotal (including zero) does
+ * NOT close pending months: preserve PENDIENTE status/label explicitly. Never
+ * recompute margin as YTD income minus a partial cost. */
+function mergeInstallationSubgroups(period: BusinessPeriod, months: BusinessPeriod[]) {
+  const block = period.blocks.find(b => b.id === 'INSTALACIONES_PROYECTOS')!;
+  const monthlySum = (values: (number | null)[]) => values.some(v => v !== null)
+    ? ledgerSum(values.filter((v): v is number => v !== null)) : null;
+  block.installationSubgroups = (Object.keys(BUSINESS_INSTALLATION_SUBGROUP_LABELS) as BusinessInstallationSubgroupId[]).map(id => {
+    const rows = months.map(m => m.blocks.find(b => b.id === block.id)!.installationSubgroups!.find(r => r.id === id)!);
+    const fields = ['income', 'cost', 'knownCost', 'estimatedCost', 'margin', 'personal', 'afterPersonal', 'marginIncome', 'excludedMarginIncome'] as const;
+    const amounts = Object.fromEntries(fields.map(field => [field, monthlySum(rows.map(r => r[field]))])) as Pick<BusinessInstallationSubgroup, typeof fields[number]>;
+    const pending = rows.some(r => r.status === 'PENDIENTE');
+    return { ...amounts, id, label: BUSINESS_INSTALLATION_SUBGROUP_LABELS[id],
+      marginPct: amounts.margin === null || !amounts.marginIncome ? null : money(100 * amounts.margin / amounts.marginIncome),
+      weightPct: !period.total.income || amounts.income === null ? null : money(100 * amounts.income / period.total.income),
+      weightInBlockPct: !block.income || amounts.income === null ? null : money(100 * amounts.income / block.income),
+      status: pending ? 'PENDIENTE' : block.status,
+      costStatus: pending ? 'PENDIENTE' : block.costStatus,
+      costLabel: pending ? 'PENDIENTE · suma mensual parcial; no coste completo acumulado' : block.costLabel,
+      documents: rows.flatMap(r => r.documents),
+      notes: [...new Set(rows.flatMap(r => r.notes)),
+        'Acumulado = suma de meses firmados con semántica SQL-SUM del bloque: ignora null, todo no observado permanece null. Un subtotal numérico/0 con meses pendientes no es coste completo ni margen cerrado; marginIncome/excludedMarginIncome conservan la base mensual.'],
+    };
+  });
+}
+
 /** Source identity/coverage is independent of the financial labels shown by a legacy snapshot. */
 function analyticalMonth(input: BusinessBlocksInput, month: string, products: any[]) {
   const lines = input.analyticalLinesByMonth?.[month];
@@ -506,6 +603,8 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     else notes.push('Coste completo y periodo de servicio/hito pendientes; margen definitivo desconocido.');
     documents.push({ id: sale.id, number: sale.number, date: sale.date, clientName: sale.clientName, block,
       subgroup: publicOneOff?.subgroup ?? (declaredAtxondo ? 'Proyectos Draxton Atxondo' : project ? 'Proyectos' : null),
+      ...(input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' && block === 'INSTALACIONES_PROYECTOS'
+        ? { installationSubgroupId: installationSubgroup(sale, input.draxtonCompanies, declaredAtxondo) } : {}),
       idCliente: sale.idCliente, total: euros(cents(sale.total)), income, cost, knownCost,
       ...observedMargin(income, cost), status: input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' ? cost === null ? 'PENDIENTE' : 'ESTIMADO' : 'OBSERVADO_NO_CONSOLIDABLE',
       ...(chosen ? { costStatus: chosen.costStatus, costLabel: costLabels[chosen.costStatus] } : {}),
@@ -844,6 +943,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     } else if (personalMonth !== monthly) total.notes.push('Reparto agregado provisional conservado de la referencia del mismo mes; bolsa vigente idéntica al céntimo, sin recalcular personas.');
     all.forEach(b => { b.weightPct = !total.income || b.income === null ? null : money(100 * b.income / total.income); });
     total.weightPct = total.income ? 100 : null;
+    if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') attachInstallationSubgroups(result, documents);
     return result;
   });
   const selected = months.find(m => m.month === period); if (!selected) throw Error('BUSINESS_BLOCKS_MONTH_UNAVAILABLE');
@@ -933,6 +1033,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
   ytd.total.afterPersonalMarginPct = ytd.total.afterPersonal === null || !ytdMarginBasis ? null : money(100 * ytd.total.afterPersonal / ytdMarginBasis);
   [...ytd.blocks, ytd.unclassified].forEach(b => { b.weightPct = !ytd.total.income || b.income === null ? null : money(100 * b.income / ytd.total.income); });
   ytd.total.weightPct = ytd.total.income ? 100 : null;
+  if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') mergeInstallationSubgroups(ytd, ytdMonths);
   const overrideVersions = [...overrides.values()].filter(o => identities.has(o.saleId)).map(o => ({ saleId: o.saleId, version: o.version, hash: o.hash })).sort((a, b) => a.saleId.localeCompare(b.saleId));
   const classificationHash = sourceHash({ engine: BUSINESS_BLOCKS_ENGINE, policy: 'MAYORISTA_FACTURACION_20261204',
     partition: months.map(m => ({ month: m.month, blocks: m.blocks.map(b => ({ id: b.id, income: b.income, cost: b.cost, knownCost: b.knownCost,
@@ -941,6 +1042,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
       idCliente: s.idCliente ?? null, base: s.base === null ? null : String(s.base), total: s.total == null ? null : String(s.total),
       state: s.state ?? null, identityConflict: !!s.identityConflict, documentaryCostComplete: !!s.documentaryCostComplete })).sort((a, b) => a.id.localeCompare(b.id)),
     documents: documents.map(d => ({ id: d.id, block: d.block, income: d.income, cost: d.cost, costStatus: d.costStatus ?? null,
+      ...(d.installationSubgroupId ? { installationSubgroupId: d.installationSubgroupId } : {}),
       knownCost: d.knownCost, purchaseDocuments: d.purchaseDocuments.map(p => ({ id: p.id, status: p.status })).sort((a, b) => a.id.localeCompare(b.id)) })).sort((a, b) => a.id.localeCompare(b.id)), overrideVersions });
   return { engine: BUSINESS_BLOCKS_ENGINE, period, generatedAt: report.generatedAt, months, ytd, selected, documents,
     notes: [input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL'

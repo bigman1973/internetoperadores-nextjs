@@ -282,6 +282,7 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
       || /FROM componentes_venta_servicio c/.test(sql)
       || /FROM proveedores_venta_referencia r/.test(sql)
       || /FROM contratos_draxton ORDER BY/.test(sql)
+      || /FROM empresas_grupo_draxton g/.test(sql)
       || /FROM contratos_proveedor_draxton ORDER BY/.test(sql)
       || /FROM rentabilidad_lineas l/.test(sql)) return [];
     assert.fail(`SELECT no previsto en fixture offline: ${sql}`);
