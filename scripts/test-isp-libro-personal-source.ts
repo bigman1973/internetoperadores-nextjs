@@ -3,6 +3,7 @@ import test from 'node:test';
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+import { z } from 'zod';
 import { parsePersonalLibroQuery, summarizeMonthlyPersonalSource, selectPersonalStaffCandidates, PersonalSourceError, type PersonalMonthlyPrivateSource } from '../lib/rentabilidad/isp-libro-personal-source';
 const fixture = (patch:Partial<PersonalMonthlyPrivateSource> = {}):PersonalMonthlyPrivateSource => ({month:'2026-10',
   staff:[{id:'fixture-a',nombreCompleto:'David Fixture'},{id:'fixture-b',nombreCompleto:'Esteve Fixture'}],
@@ -64,6 +65,11 @@ test('consulta de ruta requiere autenticación existente antes de leer personal'
   for(const denied of [true,false]){
     let reads=0,reports=0;const mod={exports:{} as any};
     vm.runInNewContext(transpile('app/api/admin/rentabilidad/route.ts'),{module:mod,exports:mod.exports,require:(name:string)=>{
+      if(name==='next/server')return {NextResponse:{json:(body:any,options:any={})=>({body,status:options.status??200})}};
+      if(name==='zod')return {z};
+      if(name==='@/lib/rentabilidad/mayorista-store')return {assertMayoristaRuntime:()=>{throw Error('UNEXPECTED_MAYORISTA_BRANCH');}};
+      if(name==='@/lib/rentabilidad/mayorista')return {assertMayoristaSession:()=>{throw Error('UNEXPECTED_MAYORISTA_BRANCH');},parseMayoristaQuery:()=>{throw Error('UNEXPECTED_MAYORISTA_BRANCH');}};
+      if(name==='@/lib/rentabilidad/types')return {RentabilidadError:FixedError};
       if(name==='@/lib/rentabilidad/auth')return {requireRentabilidadAdmin:async()=>denied?{error:{status:403}}:{userId:3}};
       if(name==='./_shared')return {failure:()=>({status:500}),reply:(body:any,status=200)=>({body,status}),parseQuery:()=>({}),viewReport:async()=>{reports++;return {};}};
       if(name==='@/lib/rentabilidad/isp-libro-personal-source')return {parsePersonalLibroQuery,PersonalSourceError};

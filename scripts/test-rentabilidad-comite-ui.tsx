@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
@@ -32,8 +32,9 @@ function loadUi(react: typeof React | object = React, fetch?: Function) {
         if (name === './Legacy') return { Comparison: () => null, SystemState: () => null };
         const candidate = name.startsWith('@/') ? path.resolve(root, name.slice(2)) : name.startsWith('.') ? path.resolve(path.dirname(absolute), name) : null;
         if (candidate) {
-          const extension = ['kit', 'charts', 'EscenarioPlantilla', 'ReglasImputacion', 'BloquesNegocio'].includes(path.basename(candidate)) ? '.tsx' : '.ts';
-          return load(candidate + extension);
+          const resolved = [candidate, candidate + '.tsx', candidate + '.ts'].find(file => existsSync(file) && /\.tsx?$/.test(file));
+          if (!resolved) throw new Error(`Módulo TS/TSX de prueba no encontrado: ${name}`);
+          return load(resolved);
         }
         throw new Error(`Import de runtime inesperado: ${name}`);
       },
