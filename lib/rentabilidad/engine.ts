@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { allocateServiceCents, devengarOperacionServicio, devengarOperacionesServicios, serviceMoneyToCents, servicePeriodCandidate } from './devengo-servicios';
 import type { AccruedServiceOperation, ApprovedServicePolicy, ServicePeriodEvidence, ServiceProduct } from './devengo-servicios';
+import { resolveZoomServicePeriod } from './zoom-devengo';
 
 export function normalize(value: unknown): string {
   return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -253,16 +254,17 @@ function imputeServiceInvoice(invoice: any, rule: any, product: ServiceProduct, 
     const source = `factura:${invoice.id}:linea:${index}`, description = String(line.descripcion || line.description || '');
     const candidate = servicePeriodCandidate(description || invoice.servicePeriod || invoice.periodoServicio || invoice.concepto || invoice.concept || '', `${source}:${native.length ? 'lineas' : lines.length ? 'ocr' : 'cabecera'}`);
     const explicitPeriod = options.approvedPeriods?.[source] || line.servicePeriodEvidence || (pieces.length === 1 ? invoice.servicePeriodEvidence : null);
-    const period = explicitPeriod || candidate.period;
+    const zoomPeriod = product === 'Zoom' ? resolveZoomServicePeriod({ sourceKey: source, lineDescription: description, linePeriod: line.servicePeriod || line.periodoServicio, invoicePeriod: invoice.servicePeriod || invoice.periodoServicio, invoiceConcept: invoice.concepto || invoice.concept, approvedPeriod: explicitPeriod }) : null;
+    const period = zoomPeriod ? zoomPeriod.period : explicitPeriod || candidate.period;
     const invalidIdentity = invoice.conflicto_identidad === true || invoice.duplicado_externo === true || !!invoice.copia_de_id || /rechazada|invalida/.test(normalize(`${invoice.estado || ''} ${invoice.calidad || ''}`));
-    const conflicts = invalidIdentity ? ['IDENTIDAD_DOCUMENTAL_CONFLICTIVA'] : candidate.conflict && !explicitPeriod ? ['PERIODO_DOCUMENTAL_CONFLICTIVO'] : [];
+    const conflicts = invalidIdentity ? ['IDENTIDAD_DOCUMENTAL_CONFLICTIVA'] : zoomPeriod ? zoomPeriod.conflicts : candidate.conflict && !explicitPeriod ? ['PERIODO_DOCUMENTAL_CONFLICTIVO'] : [];
     const nativePending = /pendiente|pending/.test(normalize(`${invoice.estado || ''} ${invoice.documentState || ''}`));
     const validated = options.validatedSourceKeys?.includes(source) === true && !nativePending;
     const credit = BigInt(amounts[index]) < BigInt(0) || /abono|credit/.test(normalize(invoice.naturaleza_documento || invoice.documentKind));
     const operation = devengarOperacionServicio({
       operationKey: source, product, provider, serviceIdentity: line.serviceId || line.lineId || null, income: null,
       cost: {
-        sourceKey: source, amountCents: amounts[index], amountBasis: 'TOTAL',
+        sourceKey: source, amountCents: amounts[index], amountBasis: product === 'Zoom' ? line.amountBasis ?? invoice.amountBasis ?? 'TOTAL' : 'TOTAL',
         documentKind: credit ? 'CREDIT' : /referencia/.test(normalize(invoice.status)) ? 'REFERENCE' : /estimado/.test(normalize(invoice.status)) ? 'ESTIMATE' : 'INVOICE',
         documentState: conflicts.length ? 'CONFLICT' : validated ? 'VALIDATED' : 'PENDING',
         period, financialDates: { invoice: originalDate || null, transfer: invoice.transferDate ?? invoice.fecha_transferencia ?? null, collection: invoice.collectionDate ?? invoice.fecha_cobro ?? null, payment: invoice.paymentDate ?? invoice.fecha_pago ?? null },
