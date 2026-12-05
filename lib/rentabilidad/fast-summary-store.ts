@@ -98,13 +98,10 @@ export async function publishFastSummaryYear(prepared: FastSummary[], actorId: n
   return prisma.$transaction(async tx => {
     await identity(tx, false); await actor(tx, actorId);
     await tx.$queryRawUnsafe(`SELECT pg_advisory_xact_lock(hashtextextended('rentabilidad:fast-get-revision:v1',0))::text AS locked LIMIT 1`);
-    // ReadCommitted plus the revision advisory lock observes the latest committed
-    // head. Also lock source tables (NOWAIT) before CAS and the short insert.
-    // SHARE permits source reads; source writes wait until this short publish ends.
-    await tx.$executeRawUnsafe(`LOCK TABLE facturas,facturas_emitidas,facturas_recibidas,vinculaciones_facturas,componentes_venta_servicio,
-      proveedores_venta_referencia,contratos_draxton,empresas_grupo_draxton,clientes_web,contratos_proveedor_draxton,
-      rentabilidad_snapshots,rentabilidad_versiones,rentabilidad_lineas,historial_ubicaciones_facturas_recibidas,soportes_confirming_draxton,
-      imputaciones_coste_cliente,repartos_coste_cliente,documentos_coste_operadora,fuentes_coste_operadora IN SHARE MODE NOWAIT`);
+    // ReadCommitted observes the latest committed head after this shared lock.
+    // Every dependency has the same BEFORE STATEMENT revision lock, held through
+    // COMMIT; source mutation cannot pass its trigger during this short publish.
+    // No LOCK TABLE or exception to the independent ISP-origin SQL guard.
     for (const r of rows) {
       const heads: any[] = await tx.$queryRawUnsafe(FAST_HEAD_SQL,r.period,GET_GRAPH);
       const h = heads[0];

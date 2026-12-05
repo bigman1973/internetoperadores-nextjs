@@ -81,3 +81,26 @@ test('connected store: head + one row, dirty/missing never stale, corruption/cro
  row=seal(fixture());row.selected.total.income=123;await assert.rejects(()=>store.readFastSummary('2026-11'),/HASH_MISMATCH/);badIdentity=true;await assert.rejects(()=>store.readFastSummary('2026-11'),/IDENTITY_REQUIRED/);
  }finally{for(const k of Object.keys(process.env))if(!(k in previous))delete process.env[k];Object.assign(process.env,previous);}
 });
+
+test('publisher uses common revision barrier before CAS, no source LOCK/DML or ISP bypass; dirty rejected',async()=>{
+ const previous={...process.env};Object.assign(process.env,{DATABASE_URL:'postgresql://io_staging_finanzas:offline@yamanote.proxy.rlwy.net:34880/io_staging_finanzas',FINANCE_STAGING_SANDBOX:'1',VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',RENTABILIDAD_ENABLED:'1',IO_PRODUCTION_READ_ONLY:'0',FINANCE_DEPLOYMENT_READ_ONLY:'0'});
+ try {
+  const prepared=Array.from({length:12},(_,i)=>{const b=fixture();b.period=`2026-${String(i+1).padStart(2,'0')}`;b.selected=b.months[i];return seal(b);});
+  const events:string[]=[],stored=new Map<string,any>();let dirty=false;
+  const tx={$queryRawUnsafe:async(sql:string,...args:any[])=>{
+   if(sql.includes('current_database'))return [{db:'io_staging_finanzas',usr:'io_staging_finanzas',ro:'off',isolation:'read committed',replication:'origin'}];
+   if(sql.includes('usuarios_admin'))return [{id:3}];
+   if(sql.includes('pg_advisory_xact_lock')){events.push('barrier');return [{locked:''}];}
+   if(sql.includes('CROSS JOIN LATERAL')){assert.equal(events[0],'barrier');events.push('cas');return [{revision:dirty?'2':'1',id:snapshot.id,version:snapshot.version,hash:snapshot.sourceHash}];}
+   if(sql.includes('FROM rentabilidad_public_month_summaries'))return [stored.get(args[2])];
+   throw Error('UNREVIEWED_QUERY');
+  },$executeRawUnsafe:async(sql:string,...args:any[])=>{
+   assert.match(sql,/^INSERT INTO rentabilidad_public_month_summaries/);assert.equal(events.at(-1),'cas');events.push('cache-insert');stored.set(args[2],{payload:JSON.parse(args[9]),hash:args[8]});return 1;
+  }};
+  const load=loader({'./fast-summary':FastModule,'./bloques-reader':ReaderModule,'./types':TypesModule,'./bloques':BlocksModule,'../prisma':{prisma:{$transaction:async(op:any,options:any)=>{assert.equal(options.isolationLevel,'ReadCommitted');return op(tx);}}}});
+  const store=load('lib/rentabilidad/fast-summary-store.ts'),published=await store.publishFastSummaryYear(prepared,3);
+  assert.equal(published.ready,true);assert.equal(stored.size,12);assert.equal(events.filter(e=>e==='barrier').length,1);assert.equal(events.filter(e=>e==='cas').length,12);
+  dirty=true;stored.clear();events.length=0;await assert.rejects(()=>store.publishFastSummaryYear(prepared,3),/SOURCE_CHANGED/);assert.equal(stored.size,0);
+  assert.doesNotMatch(fs.readFileSync(path.join(root,'lib/rentabilidad/fast-summary-store.ts'),'utf8'),/runWithIspSourceWrite|new PrismaClient|LOCK TABLE[^\n]*facturas/);
+ }finally{for(const k of Object.keys(process.env))if(!(k in previous))delete process.env[k];Object.assign(process.env,previous);}
+});

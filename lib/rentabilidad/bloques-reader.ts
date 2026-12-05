@@ -262,6 +262,7 @@ export async function readStagingBusinessBlocks(report: any): Promise<BusinessBl
     await tx.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);
     const query: BusinessBlocksReadQuery = async (sql, args = []) => { assertBusinessBlocksSelect(sql); return tx.$queryRawUnsafe(sql, ...args); };
     const blocks = await readBusinessBlocksSource(query, report);
+    if (!String(report.period).startsWith('2026-')) return blocks;
     return readBusinessBlocksMaterialOverlay(query, blocks);
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000, maxWait: 10000 });
 }
