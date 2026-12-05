@@ -242,7 +242,7 @@ test('UI staging mantiene acciones de escritura y SSR transmite readOnly desde s
   const options = h.nodes(h.render()).filter(n => n.type === 'option').map(n => n.props.value)
   for (const option of ['recalc', 'cierre', 'sync', 'excel']) assert.ok(options.includes(option))
   const server = harness()
-  const page = execute('app/admin/rentabilidad/page.tsx', { 'react/jsx-runtime': jsx, '@/lib/rentabilidad/auth': server.auth, '@/lib/rentabilidad/report': server.report, '@/lib/rentabilidad/types': types, '@/lib/rentabilidad/status': { rentabilidadAutomationStatus: () => { throw new Error('UNEXPECTED_FALLBACK') } }, './RentabilidadClient': { __esModule: true, default: () => null } }, production)
+  const page = execute('app/admin/rentabilidad/page.tsx', { 'react/jsx-runtime': jsx, '@/lib/rentabilidad/auth': server.auth, '@/lib/rentabilidad/report': { ...server.report, checkedMonth: () => '2026-10' }, '@/lib/rentabilidad/fast-summary-production': { readProductionFastSummary: async () => null }, './FastSummaryClient': { __esModule: true, default: () => { throw new Error('UNEXPECTED_FAST_HIT') } }, '@/lib/rentabilidad/types': types, '@/lib/rentabilidad/status': { rentabilidadAutomationStatus: () => { throw new Error('UNEXPECTED_FALLBACK') } }, './RentabilidadClient': { __esModule: true, default: () => null } }, production)
   const result = await page.default({ searchParams: Promise.resolve({ month: '2026-10' }) })
   assert.equal(result.props.initialReport.readOnly, true)
 })

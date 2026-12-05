@@ -50,8 +50,8 @@ export function reportEurosToCents(value: unknown): string | null {
   return Number.isSafeInteger(Number(signed)) ? signed.toString() : null;
 }
 
-export default function RentabilidadClient({ initialReport }: { initialReport: Report }) {
-  const [report, setReport] = useState(initialReport); const [view, setView] = useState<View>('resumen');
+export default function RentabilidadClient({ initialReport, initialView = 'resumen' }: { initialReport: Report; initialView?: View }) {
+  const [report, setReport] = useState(initialReport); const [view, setView] = useState<View>(initialView);
   const [busy, setBusy] = useState(''); const [error, setError] = useState(''); const [message, setMessage] = useState('');
   const [focusType, setFocusType] = useState<string | null>(null); const [openProd, setOpenProd] = useState<string | null>(null);
   const [preset, setPreset] = useState<Preset>({ n: 0 }); const [acc, setAcc] = useState('');
