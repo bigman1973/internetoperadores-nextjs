@@ -8,6 +8,11 @@ export const VVALLEY_ID_CLIENTE = 1969
 export const ARROW_ID_CLIENTE = 1851
 export const IPSNORTE_ID_CLIENTE = 1967
 
+/** Exact ISP customer identity, independent of invoice series, supplier names or links. */
+export function isWholesalerClient(idCliente: number | null): boolean {
+  return idCliente === VVALLEY_ID_CLIENTE || idCliente === ARROW_ID_CLIENTE || idCliente === IPSNORTE_ID_CLIENTE
+}
+
 export type LegacyIspInvoice = Readonly<{ id: number; fechaISO: string | null; totalText: string | null; serieFactura: string | null; idCliente: number | null }>
 export type LegacyRemittance = Readonly<{ id: number; fechaISO: string | null; totalText: string | null }>
 export type MonthlyInvoicingQuery = Readonly<{ mes: string | null }>

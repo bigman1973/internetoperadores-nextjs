@@ -430,6 +430,18 @@ export async function rebuildRentabilidadReport(month:string,actorId:number,kind
   const { ensureExceptions }=await import('./store');await ensureExceptions(report.alerts,actorId);
   const snapshot=await saveSnapshot(month,report,actorId,kind);await appendRun({actorId,process:kind==='CIERRE'?'MONTHLY_CLOSE':'RECALCULATE',estado:report.summary.month.pending||report.summary.month.estimatedCost?'PROVISIONAL':'COMPLETADO',month,snapshotId:snapshot.id,version:snapshot.version,idempotent:snapshot.idempotente,sourceHash:report.controls.sourceHash});return {...report,snapshot};
 }
+/** GET-only derived attachment; existing saved report, readOnly and publication
+ * precedence remain untouched. No recalculation or private graph in this path. */
+export async function attachRentabilidadBusinessBlocks(report:any):Promise<any> {
+  if(report?.mode==='contratado'||!report?.monthly?.length)return report;
+  const {readRentabilidadBusinessBlocks,businessBlocksProductionConfigured}=await import('./bloques-reader');
+  const businessBlocks=await readRentabilidadBusinessBlocks(report);
+  if(!businessBlocks)return businessBlocksProductionConfigured()
+    ? {...report,notices:[...(report.notices||[]),'Cinco bloques pendientes de publicación de la matriz pública anual Production; se conserva el informe legado. GET no recalcula ni utiliza datos de Stage.']}
+    : report;
+  const {toBusinessBlocksPublicDTO}=await import('./business-blocks-public-dto');
+  return {...report,businessBlocks:toBusinessBlocksPublicDTO(businessBlocks)};
+}
 export async function getRentabilidadReport(month?:string,mode='real'):Promise<any> {
   const readOnly=assertRentabilidadReadConfiguration()==='production-read-only';
   const period=checkedMonth(month);
@@ -439,5 +451,5 @@ export async function getRentabilidadReport(month?:string,mode='real'):Promise<a
   const live={readOnly,runs:runs.map(r=>({...r.payload,id:r.id,process:r.process,sourceHash:r.sourceHash,createdAt:r.createdAt})).reverse(),syncStatus:rentabilidadAutomationStatus(runs),ruleHistory:flatten(ruleHistory),externalCostHistory:flatten(externalCostHistory),resolvedExceptions:flatten(resolved),snapshots:snapshots.map((s:any)=>({id:s.id,month:s.month,version:s.version,kind:s.kind,createdAt:s.createdAt,sourceHash:s.sourceHash}))};
   if(!latest)return {period,mode,snapshot:null,summary:null,products:[],monthly:[],clients:[],contracts:[],comparison:[],alerts:[],rules:[],externalCosts:[],controls:{},references:[],notices:[readOnly?'Aún no hay una proyección preparada para este mes. En producción solo se consultan informes guardados; no se recalcula.':'Aún no hay una proyección preparada para este mes. Recalcular solo para el superadmin.'],...live};
   const snapshot={id:latest.id,month:latest.month,version:latest.version,kind:latest.kind,sourceHash:latest.sourceHash,createdAt:latest.createdAt};
-  return compactReportPresentation(applyReportMode({...latest.payload,period,...live,snapshot},mode));
+  return attachRentabilidadBusinessBlocks(compactReportPresentation(applyReportMode({...latest.payload,period,...live,snapshot},mode)));
 }
