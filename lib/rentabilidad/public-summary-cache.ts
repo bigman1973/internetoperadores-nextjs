@@ -21,7 +21,7 @@ const baseMetric = z.object({ id: z.enum(ids), ...numericShape, ...booleanShape,
   excludedMarginBlocks: z.array(z.object({ id: z.enum(ids), income: nullableNumber }).strict()).max(8).optional(),
 }).strict();
 const metric = baseMetric.extend({ installationSubgroups: z.array(baseMetric).max(2).optional() }).strict();
-const reconciliation = z.object({ ...Object.fromEntries(SUMMARY_RECONCILIATION_NUMBERS.map(k => [k, nullableNumber.optional()])),
+const reconciliation = z.object({ ...Object.fromEntries(SUMMARY_RECONCILIATION_NUMBERS.map(k => [k, nullableNumber.optional()])) as Record<typeof SUMMARY_RECONCILIATION_NUMBERS[number], z.ZodOptional<typeof nullableNumber>>,
   fiscalReconciled: z.literal(false), overlap: z.enum(['UNKNOWN', 'VERIFIED_DISJOINT']),
   totalBasis: z.enum(['KNOWN_ANALYTICAL_WITH_UNRESOLVED_SUBSET', 'INVOICE_LEDGER_PROVISIONAL']).optional(),
   analyticalCoverage: z.object({ lineCount: z.number().int().nonnegative(), identifiedLineCount: z.number().int().nonnegative(), seriesLineCount: z.number().int().nonnegative(), verified: z.boolean() }).strict().optional(),
@@ -43,6 +43,12 @@ function projectPeriod(row: any) {
     ...(row.bridge ? { bridge: projectMetric(row.bridge) } : {}),
     reconciliation: { ...pick(row.reconciliation, [...SUMMARY_RECONCILIATION_NUMBERS, 'fiscalReconciled', 'overlap', 'totalBasis']),
       ...(row.reconciliation.analyticalCoverage ? { analyticalCoverage: pick(row.reconciliation.analyticalCoverage, ['lineCount', 'identifiedLineCount', 'seriesLineCount', 'verified']) } : {}) } };
+}
+export function validatePublicSummaryPeriod(raw: unknown) {
+  const p = periodSchema.parse(raw);
+  if (JSON.stringify(p.blocks.map(b => b.id)) !== JSON.stringify(ids.slice(0,5)) || p.total.id !== 'TOTAL'
+    || p.unclassified.id !== 'SIN_CLASIFICAR' || p.bridge && p.bridge.id !== 'PUENTE_CONCILIACION') throw Error('SUMMARY_BLOCK_IDENTITY_INVALID');
+  return p;
 }
 export function validatePublicSummary(raw: unknown): PublicBlocksSummary {
   const value = summarySchema.parse(raw), expected = Array.from({ length: 12 }, (_, i) => `${value.period.slice(0, 4)}-${String(i + 1).padStart(2, '0')}`);

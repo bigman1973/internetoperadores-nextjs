@@ -262,7 +262,13 @@ export async function readStagingBusinessBlocks(report: any): Promise<BusinessBl
     await tx.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);
     const query: BusinessBlocksReadQuery = async (sql, args = []) => { assertBusinessBlocksSelect(sql); return tx.$queryRawUnsafe(sql, ...args); };
     const blocks = await readBusinessBlocksSource(query, report);
-    if (!String(report.period).startsWith('2026-')) return blocks;
+    return readBusinessBlocksMaterialOverlay(query, blocks);
+  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000, maxWait: 10000 });
+}
+
+/** Shared exact GET overlay for controlled annual precalculation, same RR/RO transaction. */
+export async function readBusinessBlocksMaterialOverlay(query: BusinessBlocksReadQuery, blocks: BusinessBlocks): Promise<BusinessBlocks> {
+    if (!String(blocks.period).startsWith('2026-')) return blocks;
     const { readInstallationMaterialSource } = await import('./instalaciones-material-store');
     const { buildInstallationMaterialPilot } = await import('./instalaciones-material-core');
     const { applyInstallationMaterialOverlay } = await import('./instalaciones-material-bloques');
@@ -272,5 +278,4 @@ export async function readStagingBusinessBlocks(report: any): Promise<BusinessBl
       year: 2026, limit: 15 });
     return applyInstallationMaterialOverlay(blocks, { pilot, materialSourceHash: source.sourceHash,
       bookDateMax: source.bookDateMax });
-  }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000, maxWait: 10000 });
 }
