@@ -1,4 +1,5 @@
 import { buildBusinessBlocks, type BusinessBlocks, type BusinessBlocksInput, type NativeSale, type NativePurchase, type NativeLink } from './bloques';
+import { projectEstimatedPublicPersonal, reviewedDraxtonOneOff } from './bloques-public-year';
 export type { BusinessBlocks } from './bloques';
 
 /** No connection/client import before this proof. NODE_ENV alone is never sufficient. */
@@ -108,7 +109,41 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     ORDER BY s.month,CASE WHEN s.kind='PROYECCION' THEN 0 ELSE 1 END,s.version DESC LIMIT 12`;
   assertBusinessBlocksSelect(snapshotSql);
   const snapshots = await query(snapshotSql, [`${period.slice(0, 4)}-01`, `${Number(period.slice(0, 4)) + 1}-01`]);
-  const enrichedReport = { ...report, monthly: (report.monthly ?? []).map((m: any) => ({ ...m, products: (m.products ?? []).map((p: any) => {
+  // One public annual matrix for every selected month. Old January/August photos
+  // must not discard monthly GGCC costs already projected in a later year photo.
+  // Closed JSON projection only: never fetch payroll, employees or private config.
+  const yearSql = `SELECT s.id,s.month,s.version,s.source_hash,
+    s.payload->'businessBlockMonthlyCosts' AS monthly_costs,
+    (SELECT jsonb_agg(jsonb_build_object('month',m->'month','serviceDevengo',jsonb_build_object('products',
+      (SELECT jsonb_agg(jsonb_build_object('product',d->'product','knownLegacyIncome',d->'knownLegacyIncome',
+        'knownLegacyCost',d->'knownLegacyCost','knownLegacyEstimatedCost',d->'knownLegacyEstimatedCost',
+        'knownLegacyExcludedAnalyticIncome',d->'knownLegacyExcludedAnalyticIncome'))
+        FROM jsonb_array_elements(coalesce(m#>'{serviceDevengo,products}','[]'::jsonb)) d)), 'products',
+      (SELECT jsonb_agg(jsonb_build_object('product',p->'product','rawIncome',coalesce(p->'rawIncome',p->'income'),
+        'rawCost',coalesce(p->'rawCost',p->'cost'),'rawEstimatedCost',coalesce(p->'rawEstimatedCost',p->'estimatedCost'),
+        'pending',p->'pending','pendingCost',p->'pendingCost','costPending',p->'costPending','status',p->'status',
+        'knownIncome',p->'knownIncome','knownCost',p->'knownCost','hasCost',p->'hasCost','incomeOneOff',p->'incomeOneOff',
+        'sources',(SELECT jsonb_agg(jsonb_build_object('sourceId',c->'sourceId','amount',c->'amount','status',c->'status'))
+          FROM jsonb_array_elements(coalesce(p->'sources','[]'::jsonb)) c)))
+        FROM jsonb_array_elements(coalesce(m->'products','[]'::jsonb)) p)))
+      FROM jsonb_array_elements(coalesce(s.payload->'monthly','[]'::jsonb)) m) AS annual_monthly,
+    (SELECT jsonb_agg(jsonb_build_object('key',r->'key','enabled',r->'enabled','schema',r->'schema','projects',
+      (SELECT jsonb_agg(jsonb_build_object('invoiceNumber',p->'invoiceNumber','date',p->'date','base',p->'base'))
+        FROM jsonb_array_elements(coalesce(r->'projects','[]'::jsonb)) p)))
+      FROM jsonb_array_elements(coalesce(s.payload->'references','[]'::jsonb)) r
+      WHERE r->>'key'='draxton:billing:20261202:noviembre' AND r->>'schema'='draxton-billing-supplement-20261202-v1') AS project_references,
+    (SELECT jsonb_agg(jsonb_build_object('contractCode',c->'contractCode','product',c->'product',
+      'description',c->'description','tariff',c->'tariff'))
+      FROM jsonb_array_elements(coalesce(s.payload->'contracts','[]'::jsonb)) c) AS scope_contracts
+    FROM rentabilidad_snapshots s WHERE s.month >= $1 AND s.month < $2 AND s.kind='PROYECCION'
+      AND jsonb_typeof(s.payload->'businessBlockMonthlyCosts')='object'
+    ORDER BY s.created_at DESC,s.version DESC,s.id DESC LIMIT 1`;
+  assertBusinessBlocksSelect(yearSql);
+  const yearRows = await query(yearSql, [`${period.slice(0, 4)}-01`, `${Number(period.slice(0, 4)) + 1}-01`]);
+  const year = yearRows.find(r => Array.isArray(r.annual_monthly) && r.monthly_costs && typeof r.monthly_costs === 'object');
+  const annualMonthly = year?.annual_monthly ?? report.monthly ?? [];
+  const enrichedReport = { ...report, references: year ? year.project_references ?? [] : report.references,
+    monthly: annualMonthly.map((m: any) => ({ ...m, products: (m.products ?? []).map((p: any) => {
     if (Object.prototype.hasOwnProperty.call(p, 'sources')) return p;
     const native = (snapshots.find(s => s.month === m.month)?.product_sources ?? []).find((n: any) => n.product === p.product);
     // A later native snapshot cannot silently substitute costs of the accepted report matrix.
@@ -122,14 +157,14 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const purchases: NativePurchase[] = purchaseRows.map(p => ({ id: p.id, provider: p.provider, number: p.number, base: p.base, state: p.state, quality: p.quality, nature: p.nature, copyOfId: p.copy_of_id, identityConflict: p.identity_conflict, externalDuplicate: p.external_duplicate }));
   const contractsByMonth: Record<string, any[]> = Object.fromEntries(snapshots.map(s => [s.month, s.contracts ?? []]));
   const current = selectedContracts(report);
-  if (current.length) contractsByMonth[period] = current.filter((c: any) => c.product === 'Servicios IT').map((c: any) => ({ product: c.product, contractCode: c.contractCode, ggccId: c.ggccId, income: c.income,
+  if (!year && current.length) contractsByMonth[period] = current.filter((c: any) => c.product === 'Servicios IT').map((c: any) => ({ product: c.product, contractCode: c.contractCode, ggccId: c.ggccId, income: c.income,
     cost: c.cost, ...(Object.prototype.hasOwnProperty.call(c, 'rawCost') ? { rawCost: c.rawCost } : {}), estimatedCost: c.estimatedCost, hasCost: c.hasCost, pendingCost: c.pendingCost,
     businessIdentity: !c.ggccId && c.clientName && !['Cliente sin identificar', 'Sin identificar'].includes(c.clientName) ? 'IT_EXTERNO' : undefined,
     ...(Object.prototype.hasOwnProperty.call(c, 'rawIncome') ? { rawIncome: c.rawIncome } : {}) }));
   const draxtonMetricsByMonth: Record<string, any> = Object.fromEntries(snapshots.map(s => [s.month, s.draxton]));
   if (report.consolidated?.draxtonGroup ?? report.summary?.draxtonGroup) draxtonMetricsByMonth[period] = report.consolidated?.draxtonGroup ?? report.summary?.draxtonGroup;
   const draxtonMonthlyCostsByMonth: NonNullable<BusinessBlocksInput['draxtonMonthlyCostsByMonth']> = {};
-  const costs = { ...Object.fromEntries(snapshots.map(s => [s.month, s.monthly_contract_cost])), ...(report.businessBlockMonthlyCosts ?? {}) };
+  const costs = { ...Object.fromEntries(snapshots.map(s => [s.month, s.monthly_contract_cost])), ...(report.businessBlockMonthlyCosts ?? {}), ...(year?.monthly_costs ?? {}) };
   for (const [month, value] of Object.entries(costs)) {
     const row = value as any;
     if (!month.startsWith(`${period.slice(0, 4)}-`) || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(month) || !row
@@ -140,6 +175,18 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   }
   const comparisonProductsByMonth = Object.fromEntries(snapshots.map(s => [s.month, s.comparison_products ?? []]));
   const comparisonPersonalByMonth = Object.fromEntries(snapshots.map(s => [s.month, s.comparison_personal ?? {}]));
+  const publicContracts = year ? await pages(query, `SELECT v.stable_key,
+    coalesce(v.payload->>'contractCode',v.payload->>'codigoContratoIsp') AS "contractCode",
+    coalesce(v.payload->>'product',v.payload->>'productoId') AS product,
+    coalesce(v.payload->>'description',v.payload->>'descripcion') AS description,
+    coalesce(v.payload->>'tariff',v.payload->>'tarifa') AS tariff,
+    coalesce(v.payload->>'startDate',v.payload->>'fechaAlta') AS "startDate",
+    coalesce(v.payload->>'endDate',v.payload->>'fechaBaja') AS "endDate",
+    coalesce(v.payload->'active',v.payload->'activo') AS active FROM rentabilidad_versiones v
+    WHERE v.kind='contract' AND NOT EXISTS (SELECT 1 FROM rentabilidad_versiones newer
+      WHERE newer.kind=v.kind AND newer.stable_key=v.stable_key AND newer.version>v.version)
+    ORDER BY v.stable_key`) : [];
+  const publicPersonalByMonth = projectEstimatedPublicPersonal(enrichedReport.monthly, publicContracts, year?.scope_contracts ?? []);
   const active = (r: any, month: string) => {
     const first = `${month}-01`, last = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).toISOString().slice(0, 10);
     const start = nullableDate(r.service_start ?? r.start), finish = nullableDate(r.finish);
@@ -171,6 +218,7 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     const entireProject = project.length > 0 && cs.every(c => c.type === 'PROYECTO') && Math.round(project.reduce((sum, c) => sum + Number(c.base), 0) * 100) === Math.round(Number(s.base) * 100);
     return { id: s.native_id !== undefined ? `factura:${s.native_id}` : `emitida:${s.issued_id}`, nativeId: s.native_id ?? null, issuedId: s.issued_id ?? null, number: s.number, series: s.series ?? '', date: s.date, clientName: s.client_name,
       idCliente: s.id_cliente ?? null, total: s.total ?? null, base: s.base, state: s.state, projectId: s.project_id, projectEvidence: entireProject, projectMixed: project.length > 0 && !entireProject,
+      oneOffEvidence: reviewedDraxtonOneOff(s),
       hasSupplierReference: references.some(r => r.issued_id === s.issued_id), identityConflict: s.identity_conflict };
   });
   // Same supplied READ ONLY transaction. Never create a second Prisma client/transaction for decisions.
@@ -180,12 +228,14 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   } }, sales.map(s => s.id));
   const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
     incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', draxtonMonthlyCostsByMonth,
-    comparisonProductsByMonth, comparisonPersonalByMonth, draxtonSupplierCostsByMonth, analyticalSalesByMonth,
+    comparisonProductsByMonth, comparisonPersonalByMonth, publicPersonalByMonth, draxtonSupplierCostsByMonth, analyticalSalesByMonth,
     source: { environment: 'STAGING', database: 'io_staging_finanzas', readOnly: true, bookCount: invoices.length,
       bookDateMax: nullableDate(sales.map(s => s.date).sort().at(-1)), relationshipCount: links.length,
-      sourceHash: report.controls?.sourceHash ?? report.snapshot?.sourceHash,
+      sourceHash: year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash,
       snapshots: snapshots.map(s => ({ month: s.month, id: s.id, version: s.version })) } };
-  return buildBusinessBlocks(input);
+  const blocks = buildBusinessBlocks(input);
+  if (year) blocks.notes.push(`Matriz pública anual común ${year.month} v${year.version}: costes de Contratos y referencias del mismo ejercicio para todos los meses. Lectura derivada; no modifica las fotos antiguas. Bolsa 2026 estimada de 8.587,60 €/mes por orden de Víctor 05/12.`);
+  return blocks;
 }
 
 /** Public report attachment: outside the isolated staging target returns null without importing Prisma or SQL. */

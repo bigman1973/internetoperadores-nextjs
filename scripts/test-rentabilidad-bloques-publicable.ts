@@ -160,8 +160,10 @@ test('PUBLICABLE: el libro único incluye MAYORISTA ingreso/coste 92% una vez, s
   const before = JSON.stringify(input), r = buildBusinessBlocks(input);
   assert.equal(r.selected.total.income, 1215); assert.equal(b(r, 'MAYORISTA').income, 100);
   assert.equal(b(r, 'MAYORISTA').cost, 92); assert.equal(b(r, 'IO_TELECOM').income, 980);
-  assert.equal(r.selected.total.cost, 562); assert.equal(r.selected.total.margin, 653);
-  assert.equal(r.selected.total.afterPersonal, 642.99); assert.equal(r.selected.total.personal, 10.01);
+  // INST 25 + IT 20 retain income/weight, but pending costs do not create profit.
+  assert.equal(r.selected.total.marginIncome, 1170); assert.equal(r.selected.total.excludedMarginIncome, 45);
+  assert.equal(r.selected.total.cost, 562); assert.equal(r.selected.total.margin, 608);
+  assert.equal(r.selected.total.afterPersonal, 597.99); assert.equal(r.selected.total.personal, 10.01);
   assert.equal(r.selected.bridge!.income, 0); assert.equal(r.selected.bridge!.cost, 0);
   assert.equal(r.selected.reconciliation.totalBasis, 'INVOICE_LEDGER_PROVISIONAL');
   assert.equal(r.selected.reconciliation.unresolvedSubsetCost, 0);
