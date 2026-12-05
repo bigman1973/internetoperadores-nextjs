@@ -30,7 +30,8 @@ test('siete campos planos: tipos propios sin valores ni conversión a líneas o 
     precio_producto: 'ARRAY', total_linea: 'OBJECT', precio_costo: 'NULL', iva: 'ABSENT' })
   assert.equal(shapes.sinValores, true)
   assert.equal(shapes.soloDiagnostico, true)
-  assert.equal(shapes.version, 'MATERIAL_SHAPE_V1')
+  assert.equal(shapes.version, 'MATERIAL_SHAPE_V2')
+  assert.equal(shapes.criterioCatalogo, 'RAIZ_RUTAS_ARRAY_OBJECT_Y_SIETE_CAMPOS_MATERIAL')
   assert.equal(result.material[0].estadoDetalle, 'ABSENT')
   assert.equal(result.material[0].lineasRecibidas, null)
   assert.deepEqual(result.material[0].lineas, [])
@@ -53,7 +54,8 @@ test('el diagnóstico depende sólo de claves/tipos, no de valores, longitudes o
   let calls = 0
   const array = Object.defineProperty([null], '0', { get() { calls++; throw Error('ARRAY_GETTER_NO_EJECUTAR') } })
   const shape = inspectMaterialShape(array)
-  assert.ok(has(shape.catalogo, ['[]'], 'ACCESSOR'))
+  assert.ok(shape.motivosIncompleto.includes('ACCESSOR'))
+  assert.equal(has(shape.catalogo, ['[]'], 'ACCESSOR'), false)
   assert.equal(shape.completo, false)
   assert.equal(calls, 0)
 })
@@ -119,11 +121,11 @@ test('PII en claves/valores: sólo hashes DE CLAVES, sin muestras ni hashes de c
   const secret = 'PII_VALUE_ANA_12345678Z_ES9121000418450200051332'
   const keys = ['ANA_PEREZ', 'ana.perez@example.invalid', '12345678Z', 'ES9121000418450200051332',
     'password', 'email', 'banco', 'nombre_cliente', 'salario', 'observaciones', '<script>PII</script>', '[]', '__proto__']
-  const input = Object.fromEntries(keys.map(key => [key, secret]))
+  const input = Object.fromEntries(keys.map(key => [key, { cantidad: secret }]))
   const shape = rowShape(input), text = JSON.stringify(shape)
   for (const key of keys) {
     assert.equal(text.includes(JSON.stringify(key)), false, `clave no acreditada expuesta: ${key}`)
-    assert.ok(has(shape.catalogo, [hashKey(key)], 'STRING'))
+    assert.ok(has(shape.catalogo, [hashKey(key)], 'OBJECT'))
   }
   assert.equal(text.includes(secret), false)
   assert.equal(text.includes(createHash('sha256').update(secret).digest('hex')), false)
@@ -167,7 +169,9 @@ test('no muestra de cinco elementos: descubre campo en el último elemento/fila 
   assert.equal(result.shapes.filas.length, 15)
   assert.ok(has(result.shapes.filas[14].catalogo, [hashKey('otro'), '[]', 'precio_costo'], 'STRING'))
   const union = inspectMaterialShape({ otro: [null, 1, 'PII', false, {}, [], { iva: 2 }, { iva: 'PII' }, { iva: 2 }] })
-  for (const type of ['NULL', 'NUMBER', 'STRING', 'BOOLEAN', 'OBJECT', 'ARRAY']) assert.ok(has(union.catalogo, [hashKey('otro'), '[]'], type))
+  for (const type of ['OBJECT', 'ARRAY']) assert.ok(has(union.catalogo, [hashKey('otro'), '[]'], type))
+  for (const type of ['NULL', 'NUMBER', 'STRING', 'BOOLEAN']) assert.equal(has(union.catalogo, [hashKey('otro'), '[]'], type), false)
+  for (const type of ['NUMBER', 'STRING']) assert.ok(has(union.catalogo, [hashKey('otro'), '[]', 'iva'], type))
   assert.equal(union.catalogo.filter(entry => JSON.stringify(entry.ruta) === JSON.stringify([hashKey('otro'), '[]', 'iva']) && entry.tipo === 'NUMBER').length, 1)
   assert.equal(JSON.stringify(result.shapes).includes('PII_LATE'), false)
   assert.equal(union.completo, true)
@@ -213,7 +217,7 @@ test('budgets de nodos, claves y catálogo por fila: acotados, explícitos y sin
   const cases = [
     { row: { otro: Array.from({ length: limits.maxNodesPerRow + 2 }, () => null) }, reason: 'NODE_BUDGET' },
     { row: { otro: Array.from({ length: limits.maxKeysPerRow + 2 }, () => ({ cantidad: 1 })) }, reason: 'KEY_BUDGET' },
-    { row: Object.fromEntries(Array.from({ length: limits.maxEntriesPerRow + 2 }, (_, index) => [`campo_${index}`, 1])), reason: 'CATALOG_BUDGET' },
+    { row: Object.fromEntries(Array.from({ length: limits.maxEntriesPerRow + 2 }, (_, index) => [`campo_${index}`, {}])), reason: 'CATALOG_BUDGET' },
   ]
   for (const { row, reason } of cases) {
     const result = projectMaterialBookInspection([row]), shape = result.shapes.filas[0]
@@ -227,21 +231,103 @@ test('budgets de nodos, claves y catálogo por fila: acotados, explícitos y sin
   }
 })
 
-test('budgets de página: no reiniciar para ocultar omisión de filas finales; planos siguen por fila', () => {
+test('reservas de página: ninguna fila temprana agota el catálogo ni las visitas de las finales', () => {
   const cases = [
-    { rows: Array.from({ length: 100 }, () => ({ otro: Array.from({ length: 600 }, () => null), precio_costo: null })), reason: 'PAGE_NODE_BUDGET' },
-    { rows: Array.from({ length: 100 }, () => ({ otro: Array.from({ length: 120 }, () => ({ cantidad: 1, iva: 2, precio_costo: 3 })) })), reason: 'PAGE_KEY_BUDGET' },
-    { rows: Array.from({ length: 100 }, () => Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`campo_${index}`, null]))), reason: 'PAGE_CATALOG_BUDGET' },
+    { rows: Array.from({ length: 100 }, () => ({ otro: Array.from({ length: 800 }, () => null), precio_costo: null })), reason: 'PAGE_NODE_RESERVATION' },
+    { rows: Array.from({ length: 100 }, () => Object.fromEntries(Array.from({ length: 100 }, (_, index) => [`campo_${index}`, {}]))), reason: 'PAGE_CATALOG_RESERVATION' },
   ]
   for (const { rows, reason } of cases) {
     const result = projectMaterialBookInspection(rows)
     assert.equal(result.shapes.filas.length, 100)
     assert.equal(result.shapes.completo, false)
     assert.ok(result.shapes.filas.some(shape => shape.motivosIncompleto.includes(reason as typeof shape.motivosIncompleto[number])))
+    assert.ok(result.shapes.filas.every(shape => shape.catalogo.length > 0))
     assert.ok(result.shapes.filas.reduce((sum, shape) => sum + shape.catalogo.length, 0) <= ISP_MATERIAL_SHAPE_LIMITS.maxEntriesPerPage)
+    const page = result.shapes.coberturaPagina
+    assert.ok(page.consumido.nodes <= ISP_MATERIAL_SHAPE_LIMITS.maxNodesPerPage)
+    assert.ok(page.consumido.keys <= ISP_MATERIAL_SHAPE_LIMITS.maxKeysPerPage)
+    assert.equal(page.consumido.entries, result.shapes.filas.reduce((sum, shape) => sum + shape.catalogo.length, 0))
+    assert.equal(page.registrosCompletos + page.registrosIncompletos, 100)
+    assert.ok(page.motivosIncompleto.includes(reason as typeof page.motivosIncompleto[number]))
     assert.ok(Object.hasOwn(result.shapes.filas[99].planos, 'precio_costo'))
     notDefinitive(result)
   }
+})
+
+test('100 cabeceras anchas: 15 slots incluyendo la última fila completos sin gastar catálogo en hojas irrelevantes', () => {
+  const headers = Object.fromEntries(Array.from({ length: 320 }, (_, index) => [`cabecera_${index}`, 'VALOR_NO_PUBLICAR']))
+  const rows = Array.from({ length: 100 }, () => ({ ...headers, iva: 'IVA_CABECERA_NO_LINEA' }))
+  const result = projectMaterialBookInspection(rows), page = result.shapes.coberturaPagina
+  assert.equal(page.registrosCompletos, 100)
+  assert.equal(page.registrosIncompletos, 0)
+  assert.equal(result.shapes.completo, true)
+  assert.equal(page.consumido.entries, 200)
+  for (const index of [0, ...Array.from({ length: 14 }, (_, index) => index + 86)]) {
+    const shape = result.shapes.filas[index]
+    assert.equal(shape.completo, true)
+    assert.equal(shape.cobertura.hojasEscalaresNoMaterialOmitidas, 320)
+    assert.equal(shape.cobertura.consumido.keys, 321)
+    assert.equal(shape.cobertura.consumido.nodes, 322)
+    assert.equal(shape.catalogo.length, 2)
+    assert.ok(has(shape.catalogo, ['iva'], 'STRING'))
+    assert.equal(shape.planos.precio_costo, 'ABSENT')
+    assert.equal(result.material[index].lineasDevueltas, 0)
+    assert.equal(result.material[index].conciliacion.base.sumaLineas, null)
+  }
+  assert.equal(JSON.stringify(result.shapes).includes('VALOR_NO_PUBLICAR'), false)
+  assert.equal(JSON.stringify(result.shapes).includes('IVA_CABECERA_NO_LINEA'), false)
+  assert.equal(JSON.stringify(result.shapes).includes(hashKey('cabecera_319')), false)
+  notDefinitive(result)
+})
+
+test('quince registros conservan 256 entradas cada uno sin agotar la página; página vacía informa cero', () => {
+  const headers = Object.fromEntries(Array.from({ length: ISP_MATERIAL_SHAPE_LIMITS.maxEntriesPerRow - 1 },
+    (_, index) => [`wrapper_${index}`, {}]))
+  const result = projectMaterialBookInspection(Array.from({ length: 15 }, () => ({ ...headers })))
+  assert.equal(result.shapes.completo, true)
+  assert.equal(result.shapes.coberturaPagina.registrosCompletos, 15)
+  assert.equal(result.shapes.coberturaPagina.consumido.entries, 15 * 256)
+  assert.ok(result.shapes.filas.every(shape => shape.catalogo.length === 256 && shape.completo))
+  assert.deepEqual(result.shapes.coberturaPagina.motivosIncompleto, [])
+  const empty = projectMaterialBookInspection([]).shapes
+  assert.equal(empty.completo, true)
+  assert.equal(empty.coberturaPagina.registros, 0)
+  assert.equal(empty.coberturaPagina.registrosCompletos, 0)
+  assert.equal(empty.coberturaPagina.registrosIncompletos, 0)
+  assert.deepEqual(empty.coberturaPagina.consumido, { nodes: 0, keys: 0, entries: 0 })
+  notDefinitive(result)
+})
+
+test('hojas omitidas siguen consumiendo claves y visitas; wrapper tardío conserva rutas y los siete campos', () => {
+  const headers = Object.fromEntries(Array.from({ length: 300 }, (_, index) => [`cabecera_${index}`, null]))
+  const shape = rowShape({ ...headers, wrapper: { otro: [line()] } })
+  assert.equal(shape.completo, true)
+  assert.equal(shape.cobertura.hojasEscalaresNoMaterialOmitidas, 300)
+  assert.ok(shape.cobertura.consumido.keys > 300)
+  for (const field of ISP_MATERIAL_FIELDS) {
+    assert.ok(has(shape.catalogo, [hashKey('wrapper'), hashKey('otro'), '[]', field], field === 'cantidad' ? 'NUMBER' : 'STRING'))
+  }
+  const wide = rowShape(Object.fromEntries(Array.from({ length: 513 }, (_, index) => [`cabecera_${index}`, null])))
+  assert.equal(wide.completo, false)
+  assert.ok(wide.motivosIncompleto.includes('KEY_BUDGET'))
+  assert.equal(wide.catalogo.length, 1)
+  assert.equal(wide.cobertura.consumido.keys, 512)
+})
+
+test('una primera fila patológica no oculta precio_costo en la última; siete null planos no son una línea', () => {
+  const rows = [{ otro: Array.from({ length: 100_000 }, () => null) },
+    ...Array.from({ length: 98 }, () => ({})), { otro: [{ precio_costo: null }] }]
+  const result = projectMaterialBookInspection(rows)
+  assert.equal(result.shapes.filas[0].completo, false)
+  assert.ok(result.shapes.filas[0].motivosIncompleto.includes('PAGE_NODE_RESERVATION'))
+  assert.equal(result.shapes.filas[99].completo, true)
+  assert.ok(has(result.shapes.filas[99].catalogo, [hashKey('otro'), '[]', 'precio_costo'], 'NULL'))
+  const flat = projectMaterialBookInspection([Object.fromEntries(ISP_MATERIAL_FIELDS.map(field => [field, null]))])
+  assert.ok(ISP_MATERIAL_FIELDS.every(field => flat.shapes.filas[0].planos[field] === 'NULL'))
+  assert.equal(flat.material[0].lineasDevueltas, 0)
+  assert.equal(flat.material[0].conciliacion.base.sumaLineas, null)
+  assert.equal(flat.material[0].conciliacion.total.sumaLineas, null)
+  notDefinitive(flat)
 })
 
 test('ciclos/accesores/no JSON se marcan incompletos, nunca ejecutan valores ni se serializan', () => {

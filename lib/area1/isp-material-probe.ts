@@ -47,14 +47,17 @@ const SHAPE_CLEAR_KEYS = new Set<string>([
 const SHAPE_PRIVATE_KEY = /(?:password|passwd|secret|token|credencial|authorization|banco|iban|domicilio|email|correo|telefono|movil|nif|cif|cuenta|cliente|nombrecompleto|nombre_comercial|salario|coste_personal|observaciones|direccion|contacto)/i
 export const ISP_MATERIAL_SHAPE_LIMITS = Object.freeze({
   maxDepth: 6, maxNodesPerRow: 2_000, maxKeysPerRow: 512, maxEntriesPerRow: 256,
-  maxNodesPerPage: 20_000, maxKeysPerPage: 10_000, maxEntriesPerPage: 4_096,
+  // Hasta 100 registros: 600 visitas y 512 claves garantizadas por registro.
+  // No se elevan profundidad, catálogo ni límites individuales; nunca millones.
+  maxNodesPerPage: 60_000, maxKeysPerPage: 51_200, maxEntriesPerPage: 4_096,
 })
 export type MaterialShapeType = 'NULL' | 'STRING' | 'NUMBER' | 'BOOLEAN' | 'ARRAY' | 'OBJECT' | 'ACCESSOR' | 'NON_JSON'
 export type MaterialOwnShapeType = 'ABSENT' | MaterialShapeType
 export type MaterialShapeEntry = Readonly<{ ruta: readonly string[]; tipo: MaterialShapeType }>
 type ShapeBudget = { nodes: number; keys: number; entries: number }
 type ShapeLimit = 'NODE_BUDGET' | 'KEY_BUDGET' | 'CATALOG_BUDGET' | 'PAGE_NODE_BUDGET' | 'PAGE_KEY_BUDGET'
-  | 'PAGE_CATALOG_BUDGET' | 'DEPTH_LIMIT' | 'SENSITIVE_BRANCH' | 'ACCESSOR' | 'NON_JSON' | 'CYCLE'
+  | 'PAGE_CATALOG_BUDGET' | 'PAGE_NODE_RESERVATION' | 'PAGE_KEY_RESERVATION' | 'PAGE_CATALOG_RESERVATION'
+  | 'DEPTH_LIMIT' | 'SENSITIVE_BRANCH' | 'ACCESSOR' | 'NON_JSON' | 'CYCLE'
 function shapeType(value: unknown): MaterialShapeType {
   if (value === null) return 'NULL'
   if (Array.isArray(value)) return 'ARRAY'
@@ -76,22 +79,49 @@ function privateShapeKey(key: string): boolean {
   return !SHAPE_CLEAR_KEYS.has(key) && (SHAPE_PRIVATE_KEY.test(key) || !/^(?:[a-zA-Z_][a-zA-Z0-9_]{0,79}|[0-9]{1,80})$/.test(key))
 }
 function newShapeBudget(): ShapeBudget { return { nodes: 0, keys: 0, entries: 0 } }
-function catalogMaterialShape(value: unknown, page: ShapeBudget) {
+const SHAPE_MATERIAL_KEYS = new Set<string>(ISP_MATERIAL_FIELDS)
+const SHAPE_PAGE_BUDGET: Readonly<ShapeBudget> = Object.freeze({
+  nodes: ISP_MATERIAL_SHAPE_LIMITS.maxNodesPerPage,
+  keys: ISP_MATERIAL_SHAPE_LIMITS.maxKeysPerPage,
+  entries: ISP_MATERIAL_SHAPE_LIMITS.maxEntriesPerPage,
+})
+function catalogMaterialShape(value: unknown, page: ShapeBudget, reserved: Readonly<ShapeBudget> = newShapeBudget()) {
   const used = newShapeBudget(), reasons = new Set<ShapeLimit>()
   const catalog = new Map<string, MaterialShapeEntry>(), ancestors = new WeakSet<object>()
   const limits = ISP_MATERIAL_SHAPE_LIMITS
+  const available: ShapeBudget = {
+    nodes: SHAPE_PAGE_BUDGET.nodes - page.nodes - reserved.nodes,
+    keys: SHAPE_PAGE_BUDGET.keys - page.keys - reserved.keys,
+    entries: SHAPE_PAGE_BUDGET.entries - page.entries - reserved.entries,
+  }
+  const assigned: ShapeBudget = {
+    nodes: Math.min(limits.maxNodesPerRow, available.nodes),
+    keys: Math.min(limits.maxKeysPerRow, available.keys),
+    entries: Math.min(limits.maxEntriesPerRow, available.entries),
+  }
+  let omittedScalarLeaves = 0
+  function take(kind: keyof ShapeBudget, rowLimit: number, rowReason: ShapeLimit,
+    pageReason: ShapeLimit, reservationReason: ShapeLimit): boolean {
+    if (used[kind] >= rowLimit) { reasons.add(rowReason); return false }
+    if (page[kind] >= SHAPE_PAGE_BUDGET[kind]) { reasons.add(pageReason); return false }
+    if (used[kind] >= assigned[kind]) { reasons.add(reservationReason); return false }
+    used[kind]++; page[kind]++
+    return true
+  }
   // Cada elemento se visita, aunque su ruta/tipo ya exista. No muestra de cinco
   // elementos: si no se llega al final, el presupuesto deja INCOMPLETE explícito.
-  function visit(node: unknown, ruta: readonly string[], depth: number, hidden = false, accessor = false): boolean {
-    if (used.nodes >= limits.maxNodesPerRow) { reasons.add('NODE_BUDGET'); return false }
-    if (page.nodes >= limits.maxNodesPerPage) { reasons.add('PAGE_NODE_BUDGET'); return false }
-    used.nodes++; page.nodes++
+  // Omitir una hoja escalar irrelevante del catálogo NO ahorra su visita/clave.
+  function visit(node: unknown, ruta: readonly string[], depth: number, hidden = false, accessor = false, materialField = false): boolean {
+    if (!take('nodes', limits.maxNodesPerRow, 'NODE_BUDGET', 'PAGE_NODE_BUDGET', 'PAGE_NODE_RESERVATION')) return false
     const tipo = accessor ? 'ACCESSOR' : shapeType(node)
-    const identity = JSON.stringify([ruta, tipo]) // Sólo ruta sanitizada+tipo, nunca valores.
-    if (!catalog.has(identity)) {
-      if (used.entries >= limits.maxEntriesPerRow) { reasons.add('CATALOG_BUDGET'); return false }
-      if (page.entries >= limits.maxEntriesPerPage) { reasons.add('PAGE_CATALOG_BUDGET'); return false }
-      catalog.set(identity, { ruta, tipo }); used.entries++; page.entries++
+    if (ruta.length === 0 || tipo === 'ARRAY' || tipo === 'OBJECT' || materialField) {
+      const identity = JSON.stringify([ruta, tipo]) // Sólo ruta sanitizada+tipo, nunca valores.
+      if (!catalog.has(identity)) {
+        if (!take('entries', limits.maxEntriesPerRow, 'CATALOG_BUDGET', 'PAGE_CATALOG_BUDGET', 'PAGE_CATALOG_RESERVATION')) return false
+        catalog.set(identity, { ruta, tipo })
+      }
+    } else if (tipo !== 'ACCESSOR' && tipo !== 'NON_JSON') {
+      omittedScalarLeaves++ // Exclusión deliberada, no un truncamiento de visita.
     }
     if (tipo === 'ACCESSOR' || tipo === 'NON_JSON') { reasons.add(tipo); return true }
     if (tipo !== 'ARRAY' && tipo !== 'OBJECT') return true
@@ -111,11 +141,9 @@ function catalogMaterialShape(value: unknown, page: ShapeBudget) {
         for (const key in node as Readonly<Record<string, unknown>>) {
           const descriptor = Object.getOwnPropertyDescriptor(node, key)
           if (!descriptor?.enumerable) continue
-          if (used.keys >= limits.maxKeysPerRow) { reasons.add('KEY_BUDGET'); return false }
-          if (page.keys >= limits.maxKeysPerPage) { reasons.add('PAGE_KEY_BUDGET'); return false }
-          used.keys++; page.keys++
+          if (!take('keys', limits.maxKeysPerRow, 'KEY_BUDGET', 'PAGE_KEY_BUDGET', 'PAGE_KEY_RESERVATION')) return false
           if (!visit('value' in descriptor ? descriptor.value : undefined, [...ruta, shapeKey(key)],
-            depth + 1, privateShapeKey(key), !('value' in descriptor))) return false
+            depth + 1, privateShapeKey(key), !('value' in descriptor), SHAPE_MATERIAL_KEYS.has(key))) return false
         }
       }
     } finally { ancestors.delete(node as object) }
@@ -125,6 +153,7 @@ function catalogMaterialShape(value: unknown, page: ShapeBudget) {
   return {
     tipoRaiz: shapeType(value), catalogo: [...catalog.values()],
     completo: reasons.size === 0, estado: reasons.size === 0 ? 'COMPLETE_TYPES_ONLY' as const : 'INCOMPLETE' as const,
+    cobertura: { presupuestoAsignado: assigned, consumido: used, hojasEscalaresNoMaterialOmitidas: omittedScalarLeaves },
     motivosIncompleto: [...reasons], ausenciaDetalleAcreditada: false as const,
   }
 }
@@ -136,16 +165,34 @@ export function inspectMaterialShape(value: unknown) {
 }
 function projectMaterialShapes(records: readonly Readonly<Record<string, unknown>>[]) {
   const page = newShapeBudget()
+  const reservePerRow: ShapeBudget = {
+    nodes: records.length ? Math.min(ISP_MATERIAL_SHAPE_LIMITS.maxNodesPerRow, Math.floor(SHAPE_PAGE_BUDGET.nodes / records.length)) : 0,
+    keys: records.length ? Math.min(ISP_MATERIAL_SHAPE_LIMITS.maxKeysPerRow, Math.floor(SHAPE_PAGE_BUDGET.keys / records.length)) : 0,
+    entries: records.length ? Math.min(ISP_MATERIAL_SHAPE_LIMITS.maxEntriesPerRow, Math.floor(SHAPE_PAGE_BUDGET.entries / records.length)) : 0,
+  }
+  // Una fila temprana no puede consumir la reserva mínima de las posteriores.
+  // Se reutiliza sólo el presupuesto que dejaron sin usar filas ya visitadas.
   const filas = records.map((row, index) => ({
     index,
     planos: Object.fromEntries(ISP_MATERIAL_FIELDS.map(field => [field, ownShapeType(row, field)])) as Record<IspMaterialField, MaterialOwnShapeType>,
     contenedores: Object.fromEntries(DETAIL_CONTAINERS.map(field => [field, ownShapeType(row, field)])),
-    ...catalogMaterialShape(row, page),
+    ...catalogMaterialShape(row, page, {
+      nodes: reservePerRow.nodes * (records.length - index - 1),
+      keys: reservePerRow.keys * (records.length - index - 1),
+      entries: reservePerRow.entries * (records.length - index - 1),
+    }),
   }))
   return {
-    version: 'MATERIAL_SHAPE_V1', soloDiagnostico: true, sinValores: true,
+    version: 'MATERIAL_SHAPE_V2', soloDiagnostico: true, sinValores: true,
+    criterioCatalogo: 'RAIZ_RUTAS_ARRAY_OBJECT_Y_SIETE_CAMPOS_MATERIAL',
     alcance: 'FILAS_ORIGINALES_ANTES_PROYECCION_NO_ENVELOPE_HTTP',
     raizInspeccionada: 'ARRAY_DE_REGISTROS_EXTRAIDOS', limites: ISP_MATERIAL_SHAPE_LIMITS,
+    coberturaPagina: {
+      registros: filas.length, registrosCompletos: filas.filter(row => row.completo).length,
+      registrosIncompletos: filas.filter(row => !row.completo).length,
+      reservaMinimaPorRegistro: reservePerRow, consumido: page,
+      motivosIncompleto: [...new Set(filas.flatMap(row => row.motivosIncompleto))],
+    },
     completo: filas.every(row => row.completo), ausenciaDetalleAcreditada: false,
     interpretacionABSENT: 'SIN_CONTENEDOR_RECONOCIDO_NO_ACREDITA_AUSENCIA_UPSTREAM', filas,
   }
