@@ -267,7 +267,8 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
       ]);
       rows.push({ ...reviewed(), native_id: 53494, issued_id: null, identity_conflict: false } as any);
       if (options.projects) rows.push({ native_id: 9696, isp_gestion_id: 9696, issued_id: null, number: 'DRAX26/96', series: 'DRAX', date: '2026-10-15', client_name: 'Cliente sintético proyecto Draxton', base: '42.27', total: '51.15', identity_conflict: false });
-      return rows;
+      // Match the real SELECT's ORDER BY f.id (keyset rejects out-of-order adapters).
+      return rows.sort((a, b) => a.native_id - b.native_id);
     }
     if (sql.includes("kind='reference'")) {
       assert.match(sql, /^SELECT DISTINCT ON \(stable_key\)/);

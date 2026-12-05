@@ -88,7 +88,7 @@ test('lector pagina SELECT de columnas mínimas y usa contratos del mismo mes', 
     queries.push(sql); assertBusinessBlocksSelect(sql);
     assert.ok(!/empleados|nominas|usuarios_admin|datos_ocr_raw|payload\s*,|SELECT\s+\*/i.test(sql));
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
-    if (sql.startsWith('SELECT f.id AS native_id')) return /OFFSET 0$/.test(sql) ? Array.from({ length: 500 }, (_, i) => ({ native_id: i + 1, issued_id: `issued-${i}`, number: `INST26/${i}`, series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', id_cliente: i === 0 ? 1969 : null, total: '1.21', base: '1.00', state: 'EMITIDA' })) : [{ native_id: 501, issued_id: 'issued-501', number: 'INST26/501', series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', base: '1.00', state: 'EMITIDA' }];
+    if (sql.startsWith('SELECT f.id AS native_id')) return !sql.includes('f.id > $3') ? Array.from({ length: 500 }, (_, i) => ({ native_id: i + 1, issued_id: `issued-${i}`, number: `INST26/${i}`, series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', id_cliente: i === 0 ? 1969 : null, total: '1.21', base: '1.00', state: 'EMITIDA' })) : [{ native_id: 501, issued_id: 'issued-501', number: 'INST26/501', series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', base: '1.00', state: 'EMITIDA' }];
     if (sql.includes('FROM rentabilidad_snapshots')) return [{ id: 'snapshot-synth', month: '2026-11', version: 12, contracts: [{ product: 'Servicios IT', contractCode: '2585', ggccId: null, income: 425.48 }], draxton: null }];
     return [];
   };
@@ -96,7 +96,9 @@ test('lector pagina SELECT de columnas mínimas y usa contratos del mismo mes', 
   assert.equal(result.source.bookCount, 501); assert.equal(result.documents.length, 501);
   assert.equal(result.selected.blocks.find(b => b.id === 'IT_EXTERNO')!.income, 425.48);
   assert.equal(result.selected.reconciliation.analyticalDifference, 0);
-  assert.ok(queries.some(q => q.startsWith('SELECT f.id AS native_id') && q.endsWith('OFFSET 500')));
+  assert.ok(queries.some(q => q.startsWith('SELECT f.id AS native_id') && q.endsWith('AND f.id > $3::integer ORDER BY f.id LIMIT 500')));
+  assert.ok(queries.filter(q => q.startsWith('SELECT f.id AS native_id')).every(q => !q.includes('OFFSET')));
+  assert.ok(queries.some(q => q.startsWith('SELECT e.id AS issued_id') && q.endsWith('OFFSET 0')));
   assert.ok(queries.some(q => q.includes('FROM rentabilidad_versiones') && /LIMIT 100$/.test(q)));
   assert.equal(result.documents.find(d => d.id === 'factura:1')!.idCliente, 1969);
   assert.equal(result.documents.find(d => d.id === 'factura:1')!.total, 1.21);
@@ -111,14 +113,15 @@ test('SQL no admite mutaciones, select estrella ni LIMIT omitido', () => {
 
 
 test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una transacción adaptada', async () => {
-  const nativeOffsets: number[] = [], sidecarKeys: string[] = [];
+  const nativeCursors: number[] = [], sidecarKeys: string[] = [];
   const uuid = '00000000-0000-0000-0000-000000000099';
   const result = await readBusinessBlocksSource(async (sql, args = []) => {
     assertBusinessBlocksSelect(sql);
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
     if (sql.startsWith('SELECT f.id AS native_id')) {
-      const offset = Number(/OFFSET (\d+)$/.exec(sql)![1]); nativeOffsets.push(offset);
-      assert.deepEqual(args, ['2026-01-01', '2027-01-01']);
+      const offset = args.length === 2 ? 0 : Number(args[2]); nativeCursors.push(offset);
+      assert.deepEqual(args.slice(0, 2), ['2026-01-01', '2027-01-01']);
+      assert.equal(args.length, offset === 0 ? 2 : 3); assert.ok(!sql.includes('OFFSET'));
       assert.ok(sql.includes('f.id_cliente AS id_cliente')); assert.ok(sql.includes('f.total::text AS total'));
       return Array.from({ length: Math.min(500, 3973 - offset) }, (_, i) => ({ native_id: offset + i + 1,
         isp_gestion_id: offset + i + 1, issued_id: null, number: `INST26/${offset + i + 1}`, series: 'INST',
@@ -136,7 +139,7 @@ test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una 
     }
     return [];
   }, report());
-  assert.deepEqual(nativeOffsets, [0, 500, 1000, 1500, 2000, 2500, 3000, 3500]);
+  assert.deepEqual(nativeCursors, [0, 500, 1000, 1500, 2000, 2500, 3000, 3500]);
   assert.equal(result.source.bookCount, 3973); assert.equal(result.documents.length, 3974);
   assert.equal(new Set(result.documents.map(d => d.id)).size, 3974);
   assert.equal(result.selected.blocks.find(b => b.id === 'MAYORISTA')!.income, 10);

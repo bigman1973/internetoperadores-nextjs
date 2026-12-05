@@ -1,5 +1,6 @@
 import { buildBusinessBlocks, type BusinessBlocks, type BusinessBlocksInput, type NativeSale, type NativePurchase, type NativeLink } from './bloques';
 import { projectEstimatedPublicPersonal, reviewedDraxtonOneOff } from './bloques-public-year';
+import { readNativeSalesCursorPages } from './native-sales-cursor';
 export type { BusinessBlocks } from './bloques';
 export type { BusinessInstallationSubgroup, BusinessInstallationSubgroupId } from './bloques';
 
@@ -55,13 +56,15 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const identity = await query(identitySql);
   if (identity.length !== 1 || identity[0].db !== 'io_staging_finanzas' || identity[0].usuario !== 'io_staging_finanzas' || identity[0].readonly !== 'on') throw Error('BUSINESS_BLOCKS_STAGING_REQUIRED');
   const start = `${period.slice(0, 4)}-01-01`, end = `${Number(period.slice(0, 4)) + 1}-01-01`;
-  const invoices = await pages(query, `SELECT f.id AS native_id,f.isp_gestion_id,f.numero_documento AS number,f.serie_factura AS series,f.fecha::text AS date,f.nombre_completo AS client_name,f.id_cliente AS id_cliente,f.base::text AS base,f.total::text AS total,
+  // Only this native PK-ordered census uses keyset. Preserve every selected column,
+  // mirror identity/conflict predicate and the caller's existing RO transaction.
+  const invoices = await readNativeSalesCursorPages(query, `SELECT f.id AS native_id,f.isp_gestion_id,f.numero_documento AS number,f.serie_factura AS series,f.fecha::text AS date,f.nombre_completo AS client_name,f.id_cliente AS id_cliente,f.base::text AS base,f.total::text AS total,
     e.id AS issued_id,e.estado::text AS state,e.proyecto_singular_id AS project_id,
     ((e.id IS NOT NULL AND ${nativeMirrorConflict('e')})
       OR EXISTS (SELECT 1 FROM facturas_emitidas m WHERE m.factura_isp_id IS NULL
         AND ${nativeMirrorIdentity('m')} AND ${nativeMirrorConflict('m')})) AS identity_conflict
     FROM facturas f LEFT JOIN facturas_emitidas e ON e.factura_isp_id=f.id
-    WHERE f.fecha >= $1::date AND f.fecha < $2::date ORDER BY f.id`, [start, end]);
+    WHERE f.fecha >= $1::date AND f.fecha < $2::date ORDER BY f.id`, [start, end], assertBusinessBlocksSelect);
   // Native issued-only sales are allowed; never add a mirror alongside its Factura FK.
   const issuedOnly = await pages(query, `SELECT e.id AS issued_id,e.num_factura AS number,e.serie AS series,e.fecha::date::text AS date,e.cliente AS client_name,NULL::integer AS id_cliente,e.base::text AS base,e.total::text AS total,e.estado::text AS state,e.proyecto_singular_id AS project_id,
     (upper(coalesce(e.origen_sistema,''))='ISPGESTION' OR EXISTS (SELECT 1 FROM facturas_emitidas d WHERE d.id<>e.id AND (
