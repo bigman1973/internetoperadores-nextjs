@@ -646,7 +646,7 @@ export async function attachRentabilidadBusinessBlocks(report:any):Promise<any> 
   let projected = report;
   const businessBlocks=await readRentabilidadBusinessBlocks(report, value => { projected = value; });
   if(!businessBlocks)return report;
-  return {...projected,businessBlocks,...(!report.serviceDevengo?{notices:[...(report.notices||[]),'Snapshot legacy: todavía no incluye la política de devengo servicios STAGING_SERVICES_20261204. Recalcular en staging para obtener una nueva versión; GET no modifica la foto.']}: {})};
+  return {...projected,businessBlocks,...(!report.serviceDevengo?{notices:[...(projected.notices||[]),'Snapshot legacy: todavía no incluye la política de devengo servicios STAGING_SERVICES_20261204. Recalcular en staging para obtener una nueva versión; GET no modifica la foto.']}: {})};
 }
 export async function rebuildRentabilidadReport(month:string,actorId:number,kind='PROYECCION') {
   month=checkedMonth(month);
