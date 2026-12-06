@@ -157,7 +157,7 @@ export default function RentabilidadClient({ initialReport, initialView = 'resum
           ['Margen antes de personal', businessMetricText(blocksTotal, 'margin'), businessMetricStatus(blocksTotal)],
           ['Margen % · cinco bloques', businessMetricText(blocksTotal, 'marginPct'), 'mismo total del informe · no desglose anterior'],
           ['Después de personal', businessMetricText(blocksTotal, 'afterPersonal'), `personal agregado ${businessMetricText(blocksTotal, 'personal')}`],
-          ['Margen acumulado · cinco bloques', businessMetricText(businessBlocks.ytd?.total, 'margin'), `enero–${MESES_LARGO[mi]} · ${businessMetricStatus(businessBlocks.ytd?.total)}`],
+          ['Margen acumulado · cinco bloques', businessMetricText(businessBlocks.ytd?.total, 'margin'), `enero–${mlong(businessBlocks.ytd?.closedThrough ?? period)} · ${businessMetricStatus(businessBlocks.ytd?.total)}`],
         ] : committee ? [
           ['Ingreso consolidado', committeeMoney(committee.income), billingPending ? 'Carga parcial · falta facturación de Draxton' : 'fuente actual 299/devengo · no libro completo'],
           [incomplete || billingPending ? 'Coste conocido consolidado' : 'Coste consolidado', <>{billingPending ? committeeMoney(committee.knownCost ?? committee.cost) : committeeValue(committee, 'cost', 'knownCost')}{state === 'ESTIMADO' && <Dot />}</>, billingPending ? 'Carga parcial · costes conocidos, no cierre' : 'Draxton (grupo) incluido · bolsa aparte'],
@@ -275,7 +275,9 @@ function Resumen({ report, mode, groups, months, mi, showAlerts, showClients, go
 function Productos({ report, mode, months, mi, openProd, setOpenProd, showClients, abrir }: { report: Report; mode: Mode; months: string[]; mi: number; openProd: string | null; setOpenProd: (p: string | null) => void; showClients: (p: { prod?: string }) => void; abrir: Abrir }) {
   const period = report.period; const prevM = shiftMonth(period, -1);
   const rows = array(report.products).map(p => ({ p, name: String(p.product), t: rowTotals(p, mode) })).filter(r => (r.t.income ?? 0) !== 0 || (r.t.cost ?? 0) !== 0).sort((a, b) => (b.t.margin ?? -1e12) - (a.t.margin ?? -1e12));
-  const tot = totalsOf(rows.map(r => r.p), mode);
+  const legacyTot = totalsOf(rows.map(r => r.p), mode);
+  const native = mode==='real' && report.meetingProjection ? report.summary?.month : null;
+  const tot = native ? {...legacyTot,income:numeric(native.income),cost:numeric(native.cost),margin:numeric(native.margin),marginPct:numeric(native.marginPct)} : legacyTot;
   const clientsOf = (name: string) => { const m = new Map<string, { name: string; i: number; c: number; n: number; est: boolean }>(); for (const c of array(report.clients)) for (const k of array(c.contracts)) { if (k.product !== name) continue; const t = rowTotals(k, mode); const x = m.get(String(c.clientCode)) ?? { name: String(c.clientName), i: 0, c: 0, n: 0, est: false }; x.i += t.income ?? 0; x.c += t.cost ?? 0; x.n++; x.est ||= t.estimated; m.set(String(c.clientCode), x); } return Array.from(m.values()).sort((a, b) => b.i - a.i); };
   return <section className="view"><div className="panel"><h2>Por producto · {MESES_LARGO[mi]} {period.slice(0, 4)}</h2><p className="help">Pulsa una fila para ver los clientes de ese producto. Las cifras subrayadas (ingreso, coste y contratos) se pueden pulsar para ver de dónde salen.</p>
     <div className="tablewrap"><table><thead><tr><th>Producto</th><th className="n">Ingreso</th><th className="n">Coste</th><th className="n">Contratos</th><th className="n">Margen</th><th className="n">Margen %</th><th className="n hide-sm">vs mes anterior</th><th className="hide-sm">12 meses</th></tr></thead><tbody>
@@ -329,7 +331,7 @@ function Meses({ report, mode, months, mi }: { report: Report; mode: Mode; month
   const period = report.period;
   const names = Array.from(new Set([...array(report.products).map(p => String(p.product)), ...array(report.monthly).flatMap(m => array(m.products).map(p => String(p.product)))]));
   const rows: HeatRow[] = names.map(n => ({ name: n, cells: months.map(m => { if (m > period) return { m: null, est: false }; const x = productMonthMargin(report, n, m, mode); return { m: f100(x.value), est: x.estimated }; }) })).filter(r => r.cells.some(c => c.m != null));
-  const total = months.map(m => { if (m > period) return null; const t = totalsOf(monthProducts(report, m), mode); return t.hasData ? f100(t.marginPct) : null; });
+  const total = months.map(m => { if (m > period) return null; const t = totalsOf(monthProducts(report, m), mode); const native=mode==='real'&&report.meetingProjection?array(report.monthly).find(r=>r.month===m)?.consolidated:null; return native ? f100(numeric(native.marginPct)) : t.hasData ? f100(t.marginPct) : null; });
   return <section className="view"><div className="panel"><h2>Margen % por producto y mes</h2><p className="help">Rojo: pierde dinero. Ámbar: margen bajo. Verde: sano. El punto • indica coste estimado. Los meses posteriores al seleccionado aún no tienen datos.</p>
     {committeeOf(report, mode) && <p className="help">Desglose anterior/proveedor, antes de Draxton (grupo) y de la bolsa de personal; no compara el margen consolidado del titular.</p>}
     <div className="tablewrap"><Heat rows={rows} total={total} cur={mi} months={MESES.map(cap)} /></div></div></section>;

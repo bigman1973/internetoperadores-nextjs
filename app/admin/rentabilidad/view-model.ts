@@ -22,6 +22,12 @@ export function costQuality(row: Row): number | null {
 }
 export function amount(row: Row, field: 'income' | 'cost' | 'costTotal' | 'margin' | 'marginPct', mode: Mode): number | null {
   const income = numeric(row.income);
+  if (mode === 'real' && row.financialProjection === 'NATIVE_INVOICE_LEDGER_ONCE') {
+    if (field === 'costTotal') return numeric(row.cost);
+    if (field === 'margin' || field === 'marginPct') return numeric(row[field]);
+    return numeric(row[field]);
+  }
+  if (mode === 'real' && row.periodBasis === 'INVOICE_MONTH_ZOOM_VICTOR_20261206' && (field === 'margin' || field === 'marginPct')) return numeric(row[field]);
   if (field === 'income') return income;
   if (mode === 'contratado') {
     if (isPending(row) || isEstimated(row)) return null;
