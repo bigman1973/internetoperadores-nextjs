@@ -27,7 +27,7 @@ const reconciliation = z.object({ ...Object.fromEntries(SUMMARY_RECONCILIATION_N
   totalBasis: z.enum(['KNOWN_ANALYTICAL_WITH_UNRESOLVED_SUBSET', 'INVOICE_LEDGER_PROVISIONAL']).optional(),
   analyticalCoverage: z.object({ lineCount: z.number().int().nonnegative(), identifiedLineCount: z.number().int().nonnegative(), seriesLineCount: z.number().int().nonnegative(), verified: z.boolean() }).strict().optional(),
 }).strict();
-const periodSchema = z.object({ month: month.optional(), blocks: z.array(metric).length(5), unclassified: metric, total: metric, bridge: metric.optional(), reconciliation }).strict();
+const periodSchema = z.object({ month: month.optional(), periodState: z.object({ state: z.enum(['ABIERTO','ACUMULADO_CERRADO']), asOf: z.string().regex(/^20\d{2}-\d{2}-\d{2}$/), reasonCode: z.enum(['DRAXTON_EMISSIONS_PENDING','OPEN_PERIODS_EXCLUDED']), reason: z.string().max(1000), evidence: z.string().max(200) }).strict().optional(), closedThrough: month.optional(), excludedOpenMonths: z.array(month).max(12).optional(), blocks: z.array(metric).length(5), unclassified: metric, total: metric, bridge: metric.optional(), reconciliation }).strict();
 const summarySchema = z.object({ schema: z.literal(PUBLIC_SUMMARY_SCHEMA), engine: z.string().regex(/^20\d{2}-\d{2}-\d{2}\.[a-z0-9.-]+$/), period: month,
   months: z.array(periodSchema).length(12), selected: periodSchema, ytd: periodSchema,
 }).strict();
@@ -40,7 +40,7 @@ function projectMetric(row: any, presentation = false): any {
     ...(row.installationSubgroups ? { installationSubgroups: row.installationSubgroups.map((r:any)=>projectMetric(r,presentation)) } : {}) };
 }
 function projectPeriod(row: any, presentation = false) {
-  return { ...pick(row, ['month']), blocks: row.blocks.map((r:any)=>projectMetric(r,presentation)), total: projectMetric(row.total,presentation), unclassified: projectMetric(row.unclassified,presentation),
+  return { ...pick(row, ['month','periodState','closedThrough','excludedOpenMonths']), blocks: row.blocks.map((r:any)=>projectMetric(r,presentation)), total: projectMetric(row.total,presentation), unclassified: projectMetric(row.unclassified,presentation),
     ...(row.bridge ? { bridge: projectMetric(row.bridge,presentation) } : {}),
     reconciliation: { ...pick(row.reconciliation, [...SUMMARY_RECONCILIATION_NUMBERS, 'fiscalReconciled', 'overlap', 'totalBasis']),
       ...(row.reconciliation.analyticalCoverage ? { analyticalCoverage: pick(row.reconciliation.analyticalCoverage, ['lineCount', 'identifiedLineCount', 'seriesLineCount', 'verified']) } : {}) } };

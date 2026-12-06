@@ -289,6 +289,7 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
       || /FROM empresas_grupo_draxton g/.test(sql)
       || /FROM contratos_proveedor_draxton ORDER BY/.test(sql)
       || /FROM rentabilidad_lineas l/.test(sql)) return [];
+    if(sql.includes('FROM facturas_recibidas WHERE fecha >= $1::date')) return []; // New Zoom supplier census; no synthetic invoices in this fixture.
     assert.fail(`SELECT no previsto en fixture offline: ${sql}`);
   }, report);
   assert.equal(JSON.stringify(report), before, 'El lector no modifica la foto seleccionada');

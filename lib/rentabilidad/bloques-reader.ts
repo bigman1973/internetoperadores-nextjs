@@ -1,3 +1,4 @@
+import { recoverMeetingMirrors, readZoomInvoiceMonthCosts, captureBusinessBlocksInput } from './meeting-reader';
 import { buildBusinessBlocks, type BusinessBlocks, type BusinessBlocksInput, type NativeSale, type NativePurchase, type NativeLink } from './bloques';
 import { projectEstimatedPublicPersonal, reviewedDraxtonOneOff } from './bloques-public-year';
 import { readNativeSalesCursorPages } from './native-sales-cursor';
@@ -51,7 +52,7 @@ const nativeMirrorConflict = (issued: string) => `(${issued}.num_factura<>f.nume
  * Caller must also validate the connection URL before creating a connection, and start a READ ONLY transaction.
  * No users/sessions, OCR, payrolls, secrets or complete snapshot payloads are read or returned.
  */
-export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, report: any, simulatedRules?: InstallationRuleVersion[], expectedReadOnly: 'on' | 'off' = 'on'): Promise<BusinessBlocks> {
+export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, report: any, simulatedRules?: InstallationRuleVersion[], expectedReadOnly: 'on' | 'off' = 'on', captureInput?: (input: BusinessBlocksInput) => void, captureProjection?: (report: any) => void): Promise<BusinessBlocks> {
   const period = String(report?.period ?? '');
   if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(period) || report?.mode === 'contratado') throw Error('BUSINESS_BLOCKS_REPORT_INVALID');
   const identitySql = "SELECT current_database() AS db,current_user AS usuario,current_setting('transaction_read_only') AS readonly LIMIT 1";
@@ -61,13 +62,14 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const start = `${period.slice(0, 4)}-01-01`, end = `${Number(period.slice(0, 4)) + 1}-01-01`;
   // Only this native PK-ordered census uses keyset. Preserve every selected column,
   // mirror identity/conflict predicate and the caller's existing RO transaction.
-  const invoices = await readNativeSalesCursorPages(query, `SELECT f.id AS native_id,f.isp_gestion_id,f.numero_documento AS number,f.serie_factura AS series,f.fecha::text AS date,f.nombre_completo AS client_name,f.id_cliente AS id_cliente,f.base::text AS base,f.total::text AS total,
+  let invoices = await readNativeSalesCursorPages(query, `SELECT f.id AS native_id,f.isp_gestion_id,f.numero_documento AS number,f.serie_factura AS series,f.fecha::text AS date,f.nombre_completo AS client_name,f.nif_cif AS nif,f.id_cliente AS id_cliente,f.base::text AS base,f.total::text AS total,
     e.id AS issued_id,e.estado::text AS state,e.proyecto_singular_id AS project_id,
     ((e.id IS NOT NULL AND ${nativeMirrorConflict('e')})
       OR EXISTS (SELECT 1 FROM facturas_emitidas m WHERE m.factura_isp_id IS NULL
         AND ${nativeMirrorIdentity('m')} AND ${nativeMirrorConflict('m')})) AS identity_conflict
     FROM facturas f LEFT JOIN facturas_emitidas e ON e.factura_isp_id=f.id
     WHERE f.fecha >= $1::date AND f.fecha < $2::date ORDER BY f.id`, [start, end], assertBusinessBlocksSelect);
+  invoices = await recoverMeetingMirrors(query, invoices);
   // Native issued-only sales are allowed; never add a mirror alongside its Factura FK.
   const issuedOnly = await pages(query, `SELECT e.id AS issued_id,e.num_factura AS number,e.serie AS series,e.fecha::date::text AS date,e.cliente AS client_name,NULL::integer AS id_cliente,e.base::text AS base,e.total::text AS total,e.estado::text AS state,e.proyecto_singular_id AS project_id,
     (upper(coalesce(e.origen_sistema,''))='ISPGESTION' OR EXISTS (SELECT 1 FROM facturas_emitidas d WHERE d.id<>e.id AND (
@@ -234,7 +236,7 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const sales: NativeSale[] = [...invoices, ...issuedOnly].map(s => {
     const cs = components.filter(c => c.issued_id === s.issued_id), project = cs.filter(c => c.type === 'PROYECTO');
     const entireProject = project.length > 0 && cs.every(c => c.type === 'PROYECTO') && Math.round(project.reduce((sum, c) => sum + Number(c.base), 0) * 100) === Math.round(Number(s.base) * 100);
-    return { id: s.native_id !== undefined ? `factura:${s.native_id}` : `emitida:${s.issued_id}`, nativeId: s.native_id ?? null, issuedId: s.issued_id ?? null, number: s.number, series: s.series ?? '', date: s.date, clientName: s.client_name,
+    return { id: s.native_id !== undefined ? `factura:${s.native_id}` : `emitida:${s.issued_id}`, ispId: s.isp_gestion_id == null ? null : Number(s.isp_gestion_id), nativeId: s.native_id ?? null, issuedId: s.issued_id ?? null, number: s.number, series: s.series ?? '', date: s.date, clientName: s.client_name,
       idCliente: s.id_cliente ?? null, total: s.total ?? null, base: s.base, state: s.state, projectId: s.project_id, projectEvidence: entireProject, projectMixed: project.length > 0 && !entireProject,
       oneOffEvidence: reviewedDraxtonOneOff(s),
       hasSupplierReference: references.some(r => r.issued_id === s.issued_id), identityConflict: s.identity_conflict };
@@ -265,28 +267,31 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     const month=`${period.slice(0,4)}-${String(i+1).padStart(2,'0')}`;
     return [month,effectiveInstallationRule(installationRules,month)];
   }));
+  const zoomInvoiceCostsByMonth = await readZoomInvoiceMonthCosts(query, period.slice(0, 4));
   const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
-    incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', draxtonMonthlyCostsByMonth, draxtonCompanies,
+    incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', zoomInvoiceCostsByMonth, draxtonMonthlyCostsByMonth, draxtonCompanies,
     installationRulesByMonth, installationManualBySale,
     comparisonProductsByMonth, comparisonPersonalByMonth, publicPersonalByMonth, draxtonSupplierCostsByMonth, analyticalSalesByMonth,
     source: { environment: 'STAGING', database: 'io_staging_finanzas', readOnly: true, bookCount: invoices.length,
       bookDateMax: nullableDate(sales.map(s => s.date).sort().at(-1)), relationshipCount: links.length,
       sourceHash: year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash,
       snapshots: snapshots.map(s => ({ month: s.month, id: s.id, version: s.version })) } };
+  captureInput?.(captureBusinessBlocksInput(input));
   const blocks = buildBusinessBlocks(input);
+  if (captureProjection) captureProjection((await import('./meeting-report')).projectMeetingReport(report, blocks, input));
   if (year) blocks.notes.push(`Matriz pública anual común ${year.month} v${year.version}: costes de Contratos y referencias del mismo ejercicio para todos los meses. Lectura derivada; no modifica las fotos antiguas. Bolsa 2026 estimada de 8.587,60 €/mes por orden de Víctor 05/12.`);
   return blocks;
 }
 
 /** Public report attachment: outside the isolated staging target returns null without importing Prisma or SQL. */
-export async function readStagingBusinessBlocks(report: any): Promise<BusinessBlocks | null> {
+export async function readStagingBusinessBlocks(report: any, captureProjection?: (report: any) => void): Promise<BusinessBlocks | null> {
   if (!businessBlocksStageConfigured() || report?.mode === 'contratado' || !report?.monthly?.length) return null;
   const { Prisma } = await import('@prisma/client');
   const { prisma } = await import('../prisma');
   return prisma.$transaction(async tx => {
     await tx.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);
     const query: BusinessBlocksReadQuery = async (sql, args = []) => { assertBusinessBlocksSelect(sql); return tx.$queryRawUnsafe(sql, ...args); };
-    const blocks = await readBusinessBlocksSource(query, report);
+    const blocks = await readBusinessBlocksSource(query, report, undefined, 'on', undefined, captureProjection);
     if (!String(report.period).startsWith('2026-')) return blocks;
     return readBusinessBlocksMaterialOverlay(query, blocks);
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000, maxWait: 10000 });

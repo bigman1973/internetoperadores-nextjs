@@ -1,3 +1,4 @@
+import { meetingInstallation, applyOpenPeriod, OPEN_PERIODS, MEETING_POLICY, type BusinessPeriodState } from './meeting-policy';
 import { isWholesalerClient } from '../finanzas/monthly-invoicing-core';
 import { mayoristaBaseCents, mayoristaInvoiceFingerprint, type MayoristaOverride } from './mayorista';
 import { sourceHash } from './types';
@@ -5,7 +6,7 @@ import type { InstallationMaterialPilot, InstallationMaterialRow } from './insta
 import { installationEstimateCost, type InstallationRuleVersion, type SaleCostCoverage } from './instalaciones-estimacion';
 
 /** Read-only analytical view. This engine never replaces or persists the legacy report. */
-export const BUSINESS_BLOCKS_ENGINE = '2026-12-05.business-blocks-v7-installation-subgroups';
+export const BUSINESS_BLOCKS_ENGINE = '2026-12-06.business-blocks-v8-meeting-invoice-month';
 export const BUSINESS_BLOCK_LABELS = {
   IO_TELECOM: 'IO telecom',
   DRAXTON_RECURRENTE: 'Draxton recurrente',
@@ -83,7 +84,7 @@ export type BusinessDocument = {
   installationSubgroupId?: BusinessInstallationSubgroupId;
 };
 export type BusinessPeriod = {
-  month?: string; blocks: BusinessMetric[]; unclassified: BusinessMetric; total: BusinessMetric;
+  month?: string; periodState?: BusinessPeriodState; closedThrough?: string; excludedOpenMonths?: string[]; blocks: BusinessMetric[]; unclassified: BusinessMetric; total: BusinessMetric;
   /** Technical signed row, NOT a sixth business. Five blocks + residual + bridge = provisional total.
    * Unknown block costs remain null; available cost subtotals are explicitly incomplete. */
   bridge?: BusinessMetric;
@@ -106,7 +107,7 @@ export type BusinessBlocks = {
   engine: string; period: string; generatedAt?: string; months: BusinessPeriod[];
   ytd: BusinessPeriod; selected: BusinessPeriod; documents: BusinessDocument[]; notes: string[];
   installationMaterial?: BusinessInstallationMaterial;
-  source: { environment: 'STAGING'; database: 'io_staging_finanzas'; readOnly: true;
+  source: { environment: 'STAGING' | 'PRODUCTION'; database: 'io_staging_finanzas' | 'railway'; readOnly: true;
     bookCount: number; bookDateMax: string | null; relationshipCount: number;
     invalidRelationshipCount: number; sourceHash?: string; snapshots?: { month: string; id: string; version: number }[];
     policy?: 'MAYORISTA_FACTURACION_20261204'; classificationHash?: string;
@@ -115,7 +116,7 @@ export type BusinessBlocks = {
     fiscalReconciled: false; overlap299: 'UNKNOWN'; individualEmployeeCostsIncluded: false };
 };
 export type NativeSale = {
-  id: string; nativeId: number | null; issuedId: string | null; number: string; series: string;
+  id: string; ispId?: number | null; nativeId: number | null; issuedId: string | null; number: string; series: string;
   date: string; clientName: string; base: string | number | null; state?: string | null;
   idCliente: number | null; total: string | number | null;
   projectId?: string | null; projectEvidence?: boolean; projectMixed?: boolean;
@@ -127,7 +128,7 @@ export type NativeSale = {
 };
 export type NativePurchase = {
   id: string; provider: string; number?: string | null; base: string | number | null;
-  state: string; quality: string; nature: string; copyOfId?: string | null;
+  date?: string; state: string; quality: string; nature: string; copyOfId?: string | null;
   identityConflict?: boolean; externalDuplicate?: boolean;
 };
 export type NativeLink = { id: string; purchaseId: string; issuedId: string; percentage: string | number };
@@ -137,9 +138,10 @@ export type BusinessAnalyticalLine = {
   product: string; income: number; oneOff: boolean; contractCode?: string;
 };
 export type BusinessBlocksInput = {
+  zoomInvoiceCostsByMonth?: Record<string, { cost: number | null; knownCost: number; sources: { sourceId: string; amount: number; status: 'REAL' | 'ESTIMADO' }[]; complete: boolean }>;
   report: any; sales: NativeSale[]; purchases: NativePurchase[]; links: NativeLink[];
   installationRulesByMonth?: Record<string, InstallationRuleVersion | null>;
-  installationManualBySale?: Record<string, { valid: boolean; costCents: number; count: number; coverage?: SaleCostCoverage; hash: string; version: number }>;
+  installationManualBySale?: Record<string, { valid: boolean; costCents: number; count: number; coverage?: SaleCostCoverage; nativeLinksCovered?: boolean; hash: string; version: number }>;
   /** Explicit publicable mode: emitted book is the sole income universe.
    * 299/devengo is a comparison/reference, NEVER an additional income source. */
   incomeBasis?: 'INVOICE_LEDGER_PROVISIONAL';
@@ -358,7 +360,10 @@ function provisionalCost(products: any[], purchases: Map<string, NativePurchase>
 /** A reference is not a new operation. Never use a different month's contract or overwrite the report. */
 function provisionalProducts(monthly: any, input: BusinessBlocksInput) {
   const reference = input.comparisonProductsByMonth?.[monthly.month] ?? [];
-  return (monthly.products ?? []).map((p: any) => {
+  const projected = (monthly.products ?? []).map((p: any) => {
+    const zoom = p.product === 'Zoom' ? input.zoomInvoiceCostsByMonth?.[monthly.month] : undefined;
+    if (zoom) return { ...p, rawCost: zoom.knownCost, rawEstimatedCost: zoom.cost === null ? 0 : money(zoom.cost-zoom.knownCost), cost: zoom.knownCost, estimatedCost: zoom.cost === null ? 0 : money(zoom.cost-zoom.knownCost),
+      knownCost: zoom.knownCost, sources: zoom.sources, pendingCost: !zoom.complete, costPending: !zoom.complete, hasCost: zoom.cost !== null, provisionalReference: true };
     const old = reference.find((r: any) => r.product === p.product);
     const service = (monthly.serviceDevengo?.products ?? []).find((s: any) => s.product === p.product);
     const excluded = p.product === 'Otros' ? numeric((monthly.serviceDevengo?.products ?? []).find((s: any) => s.product === 'Zoom')?.knownLegacyExcludedAnalyticIncome) : null;
@@ -375,6 +380,9 @@ function provisionalProducts(monthly: any, input: BusinessBlocksInput) {
       // Preserve source provenance only when using that exact reference cost, not current OCR labels.
       ...(missingCost && old ? { sources: old.sources ?? [] } : {}) };
   });
+  const zoom = input.zoomInvoiceCostsByMonth?.[monthly.month];
+  if (zoom && !projected.some((p: any) => p.product === 'Zoom')) projected.push({ product: 'Zoom', rawIncome: null, rawCost: zoom.cost === null ? null : zoom.knownCost, rawEstimatedCost: zoom.cost === null ? 0 : money(zoom.cost-zoom.knownCost), knownCost: zoom.knownCost, sources: zoom.sources, pendingCost: !zoom.complete, costPending: !zoom.complete, hasCost: zoom.cost !== null });
+  return projected;
 }
 function provisionalMetric(metric: BusinessMetric, incomeComplete: boolean, costComplete: boolean) {
   metric.incomeCoverageComplete = incomeComplete; metric.costCoverageComplete = costComplete;
@@ -450,7 +458,7 @@ function installationSubgroup(sale: NativeSale, companies: BusinessBlocksInput['
     .some(name => !!norm(name) && norm(name) === norm(sale.clientName));
   // The existing versioned Atxondo declaration identifies this exact project,
   // not every other document with the same series, number fragment or amount.
-  return nativeIdentity || accreditedName || declaredAtxondo ? 'INSTALACIONES_DRAXTON' : 'INSTALACIONES_RESTO';
+  return nativeIdentity || accreditedName || declaredAtxondo || !!meetingInstallation(sale) ? 'INSTALACIONES_DRAXTON' : 'INSTALACIONES_RESTO';
 }
 
 /** Public-ledger-only projection: no new cost rule, material overlay or margin
@@ -594,7 +602,8 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     // Only preserve the previous observed universe; a supplier link never activates MAYORISTA now.
     const legacyWholesaleScope = links.some(l => isWholesalePurchaseSupplier(purchases.get(l.purchaseId)!.provider));
     const declaredAtxondo = projects.some((p: any) => p.invoiceNumber === sale.number && p.date === sale.date && cents(p.base) === cents(sale.base));
-    const publicOneOff = input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' ? sale.oneOffEvidence : undefined;
+    const reviewedInstallation = meetingInstallation(sale);
+    const publicOneOff = reviewedInstallation ?? (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' ? sale.oneOffEvidence : undefined);
     const project = sale.projectEvidence || !!sale.projectId || declaredAtxondo || !!publicOneOff;
     const inst = /^INST(?:\d{2})?$/.test(sale.series) || /^INST\d{2}\//.test(sale.number);
     if (!selectedWholesale && mode !== 'OFF' && !inst && !project && !legacyWholesaleScope && !sale.hasSupplierReference
@@ -621,12 +630,13 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     const chosen = block === 'MAYORISTA' ? wholesaleCost(sale, override, links, invalidSales.has(sale.issuedId ?? ''), purchases, graph.costs) : null;
     const subgroupId = block === 'INSTALACIONES_PROYECTOS' ? installationSubgroup(sale,input.draxtonCompanies,declaredAtxondo) : null;
     const rule = input.installationRulesByMonth?.[sale.date.slice(0,7)];
+    const marginPct = reviewedInstallation ? 8 : subgroupId && rule ? rule.installationMargins[subgroupId] : null;
     const manual = input.installationManualBySale?.[sale.id];
     const saleCents=cents(sale.base);
-    const estimate = input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' && subgroupId && rule
-      ? installationEstimateCost({baseCents:saleCents===null ? null : Number(saleCents),marginPct:rule.installationMargins[subgroupId],
+    const estimate = input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' && subgroupId && (rule || reviewedInstallation)
+      ? installationEstimateCost({baseCents:saleCents===null ? null : Number(saleCents),marginPct,
         manualCostCents:manual?.costCents,manualAllocationCount:manual?.count,coverage:manual?.coverage,
-        blocked:!!manual && !manual.valid || links.length>0 || invalidSales.has(sale.issuedId ?? '') }) : null;
+        blocked:!!manual && !manual.valid || links.length>0 && !manual?.nativeLinksCovered || invalidSales.has(sale.issuedId ?? '') }) : null;
     const income = euros(cents(sale.base)), cost = estimate ? estimate.costCents===null ? null : euros(BigInt(estimate.costCents)) : chosen?.cost ?? null;
     const knownCost = estimate ? cost === null ? manual?.valid && !links.length ? manual.costCents/100 : fragments ?? 0 : estimate.manualCostCents/100 : chosen?.costStatus === 'MANUAL' || chosen?.costStatus === 'DOCUMENTAL' ? cost! : fragments ?? 0;
     if (estimate) notes.push(estimate.label,'La BASE cubierta de venta sustituye estimación; el coste de compra no determina cobertura. Material completo no equivale a coste completo del trabajo.');
@@ -905,7 +915,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
         }
         if (id === 'MAYORISTA' && ds.length) applyWholesaleMetricCost(block, ds);
         provisionalMetric(block, bookComplete, block.cost !== null && (id === 'MAYORISTA' || !ds.length && bookComplete));
-        if (id === 'INSTALACIONES_PROYECTOS' && ds.length && input.installationRulesByMonth?.[monthly.month]) {
+        if (id === 'INSTALACIONES_PROYECTOS' && ds.length && (input.installationRulesByMonth?.[monthly.month] || ds.some(d => d.costStatus))) {
           const eligible=ds.filter(d=>d.income!==null && d.cost!==null);
           const pending=ds.filter(d=>!eligible.includes(d));
           block.cost=eligible.length ? ledgerSum(eligible.map(d=>d.cost)) : null;
@@ -993,10 +1003,12 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     all.forEach(b => { b.weightPct = !total.income || b.income === null ? null : money(100 * b.income / total.income); });
     total.weightPct = total.income ? 100 : null;
     if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') attachInstallationSubgroups(result, documents);
+    if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') applyOpenPeriod(result);
     return result;
   });
   const selected = months.find(m => m.month === period); if (!selected) throw Error('BUSINESS_BLOCKS_MONTH_UNAVAILABLE');
-  const ytdMonths = months.filter(m => m.month! <= period);
+  const ytdMonths = months.filter(m => m.month! <= period && m.periodState?.state !== 'ABIERTO');
+  if (!ytdMonths.length) throw Error('BUSINESS_BLOCKS_NO_CLOSED_MONTHS');
   const merge = (rows: BusinessMetric[]): BusinessMetric => {
     if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') {
       // SQL-SUM semantics for observed amounts: preserve signed months, ignore
@@ -1075,6 +1087,9 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     provisionalPartitionIncome: partial(ytdMonths.map(m => m.reconciliation.provisionalPartitionIncome ?? null)),
     observedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.observedLedgerIncome)), excludedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.excludedLedgerIncome)), fiscalReconciled: false, overlap: 'UNKNOWN',
   } };
+  ytd.closedThrough = ytdMonths.at(-1)?.month;
+  ytd.excludedOpenMonths = months.filter(m => m.month! <= period && m.periodState?.state === 'ABIERTO').map(m => m.month!);
+  if (ytd.excludedOpenMonths.length) ytd.periodState = { state: 'ACUMULADO_CERRADO', asOf: '2026-12-06', reasonCode: 'OPEN_PERIODS_EXCLUDED', reason: 'Acumulado hasta noviembre; diciembre abierto excluido de todos los importes, costes y personal. No certifica cierre fiscal de los meses incluidos.', evidence: MEETING_POLICY };
   // Sum the actual monthly total basis, NOT the unresolved invoice-date blocks again.
   if (input.incomeBasis !== 'INVOICE_LEDGER_PROVISIONAL') {
     ytd.total.income = ytdMonths.some(m => m.total.income !== null) ? partial(ytdMonths.map(m => m.total.income)) : null;
@@ -1088,8 +1103,8 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
   ytd.total.weightPct = ytd.total.income ? 100 : null;
   if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') mergeInstallationSubgroups(ytd, ytdMonths);
   const overrideVersions = [...overrides.values()].filter(o => identities.has(o.saleId)).map(o => ({ saleId: o.saleId, version: o.version, hash: o.hash })).sort((a, b) => a.saleId.localeCompare(b.saleId));
-  const classificationHash = sourceHash({ engine: BUSINESS_BLOCKS_ENGINE, policy: 'MAYORISTA_FACTURACION_20261204',
-    installationRules: input.installationRulesByMonth ?? null, installationManual: input.installationManualBySale ?? null,
+  const classificationHash = sourceHash({ engine: BUSINESS_BLOCKS_ENGINE, policy: 'MAYORISTA_FACTURACION_20261204', meetingPolicy:MEETING_POLICY, openPeriods:OPEN_PERIODS, zoomInvoiceCostsByMonth:input.zoomInvoiceCostsByMonth??null,
+    meetingPolicy: MEETING_POLICY, openPeriods: OPEN_PERIODS, zoomInvoiceCostsByMonth: input.zoomInvoiceCostsByMonth ?? null, installationRules: input.installationRulesByMonth ?? null, installationManual: input.installationManualBySale ?? null,
     partition: months.map(m => ({ month: m.month, blocks: m.blocks.map(b => ({ id: b.id, income: b.income, cost: b.cost, knownCost: b.knownCost,
       estimatedCost: b.estimatedCost, personal: b.personal, incomeComplete: b.incomeCoverageComplete, costComplete: b.costCoverageComplete })), reconciliation: m.reconciliation })),
     ledger: input.sales.map(s => ({ id: s.id, issuedId: s.issuedId, number: s.number, series: s.series, date: s.date,
@@ -1103,7 +1118,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
       ? 'Cinco bloques + residual suman el universo único de emisiones ESTIMADO/provisional. 299/devengo es referencia comparativa, no ingreso adicional; MAYORISTA con coste único 92 % o sustituto no se neutraliza. No conciliación fiscal ni cierre de costes desconocidos.'
       : 'Cinco bloques de negocio + residual + puente técnico firmado, sumables al subtotal ESTIMADO/provisional; no reconciliación fiscal ni cierre de costes desconocidos.',
       'Vista derivada de fuentes actuales; no cambia la foto histórica. Política y versiones de overrides identificadas por classificationHash independiente del sourceHash de la foto.',
-      `Libro STAGING: ${input.source.bookCount} facturas, hasta ${input.source.bookDateMax ?? 'fecha desconocida'}; meses posteriores no cerrados. La ausencia de libro no es ingreso económico cero.`,
+      `Libro ${input.source.environment}: ${input.source.bookCount} facturas, hasta ${input.source.bookDateMax ?? 'fecha desconocida'}; fecha máxima no determina cierre de periodos. La ausencia de libro no es ingreso económico cero.`,
       'MAYORISTA sustituye el criterio anterior de compra validada: selector exacto Facturación por idCliente, cualquier serie, con overrides ON/OFF antes de AUTO. La falta de vínculo de compra no bloquea el bloque. Base sin IVA para margen; total con IVA sólo diagnóstico.',
       input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL'
         ? 'Cabeceras canónicas del libro como universo único; contratos del mismo mes sólo reparten ese ingreso cuando no hay identidad. No se añaden 299/devengo, ofertas, referencias ni snapshots como operaciones nuevas.'

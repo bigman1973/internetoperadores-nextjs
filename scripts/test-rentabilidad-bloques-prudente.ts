@@ -31,7 +31,7 @@ const sumCents = (values: (number | null)[]) => values.some(v => v !== null)
 const pct = (margin: number, income: number) => Math.round(10000 * margin / income) / 100;
 const summedFields = ['income', 'cost', 'margin', 'personal', 'afterPersonal', 'marginIncome', 'excludedMarginIncome'] as const;
 function assertMonthlySum(result: ReturnType<typeof buildBusinessBlocks>) {
-  const months = result.months.filter(m => m.month! <= result.period);
+  const months = result.months.filter(m => m.month! <= result.period && m.periodState?.state !== 'ABIERTO');
   const assertRow = (ytd: BusinessMetric, rows: BusinessMetric[]) => {
     for (const field of summedFields) assert.equal(cents(ytd[field]), sumCents(rows.map(r => r[field])), `${ytd.id}.${field} must sum monthly results`);
     assert.equal(cents(ytd.knownCost), sumCents(rows.map(r => r.knownCost)));
@@ -42,6 +42,7 @@ function assertMonthlySum(result: ReturnType<typeof buildBusinessBlocks>) {
   result.ytd.blocks.forEach((b, i) => assertRow(b, months.map(m => m.blocks[i])));
 }
 function assertPrudent(period: BusinessPeriod) {
+  if (period.periodState?.state === 'ABIERTO') { assert.equal(period.total.margin,null); assert.equal(period.total.afterPersonal,null); return; }
   const rows = [...period.blocks, period.unclassified];
   const included = rows.filter(b => b.income !== null && b.cost !== null && b.margin !== null);
   const excluded = rows.filter(b => !included.includes(b));
@@ -130,13 +131,13 @@ test('PUBLIC PRUDENTE: YTD suma meses firmados y bases mensuales aunque un bloqu
   const result = buildBusinessBlocks(input);
   for (const period of result.months) assertPrudent(period);
   assertMonthlySum(result);
-  const expectedMargin = result.months.reduce((n, m) => n + cents(m.total.margin)!, 0) / 100;
+  const expectedMargin = result.months.filter(m => m.periodState?.state !== 'ABIERTO').reduce((n, m) => n + cents(m.total.margin)!, 0) / 100;
   assert.equal(result.ytd.total.margin, expectedMargin);
   assert.notEqual(result.ytd.total.margin, result.ytd.total.income! - result.ytd.total.cost!);
   assert.equal(result.ytd.total.marginPct, pct(result.ytd.total.margin!, result.ytd.total.marginIncome!));
   assert.equal(result.ytd.total.afterPersonalMarginPct, pct(result.ytd.total.afterPersonal!, result.ytd.total.marginIncome!));
-  assert.ok(result.ytd.total.margin! < result.months[0].total.margin!); // Signed refunds/losses need not grow YTD.
-  assert.equal(result.ytd.total.excludedMarginBlocks?.find(b => b.id === 'INSTALACIONES_PROYECTOS')!.income, 100 - 40);
+  assert.equal(result.ytd.total.margin!, result.months[0].total.margin!); // Signed refunds/losses need not grow YTD.
+  assert.equal(result.ytd.total.excludedMarginBlocks?.find(b => b.id === 'INSTALACIONES_PROYECTOS')!.income, 100);
   assert.equal(result.ytd.total.excludedMarginBlocks?.find(b => b.id === 'IT_EXTERNO')!.income, 20);
 });
 
@@ -148,7 +149,7 @@ test('PUBLIC PRUDENTE: sin universo mensual no inventa ingresos ni márgenes y Y
     assert.equal(result.ytd.total[field], result.months[0].total[field], `YTD.${field}`);
   }
   assert.equal(missing.total.personal, 10.01);
-  assert.equal(result.ytd.total.personal, 2 * 10.01);
+  assert.equal(result.ytd.total.personal, 10.01);
   assertMonthlySum(result);
   const allMissing = buildBusinessBlocks(fixture({ sales: [] }));
   assert.equal(allMissing.ytd.total.income, null); assert.equal(allMissing.ytd.total.margin, null);
@@ -174,7 +175,7 @@ test('PUBLIC PRUDENTE: bolsa pública estimada se aplica en los doce meses de 20
     assert.match(period.total.notes.join(' '), /SYNTHETIC public aggregate \/ 12 months/);
     assertPrudent(period);
   }
-  assert.equal(result.ytd.total.personal, 12 * 123.45); assert.equal(result.ytd.total.personalEstimated, true);
+  assert.equal(result.ytd.total.personal, 11 * 123.45); assert.equal(result.ytd.total.personalEstimated, true);
   assert.equal(result.ytd.blocks.find(b => b.id === 'IO_TELECOM')!.personalEstimated, true);
   assert.equal(result.ytd.blocks.find(b => b.id === 'DRAXTON_RECURRENTE')!.personalEstimated, true);
   assertMonthlySum(result); assert.equal(JSON.stringify(input), before);

@@ -28,7 +28,7 @@ function lineDTO(row:any):any { return {...row,contractCode:String(row.contractC
 function costDTO(row:any):any { return {...row,month:row.month ?? row.mes,amount:monetary(row),product:canonicalProduct(row.product ?? row.producto ?? row.productoId ?? row.provider ?? row.proveedor),provider:row.provider ?? row.proveedor ?? '',status:row.status ?? row.estado ?? 'REFERENCIA',payer:row.payer ?? row.sociedadPagadora ?? 'IO',directClient:row.directClient ?? row.clienteDirecto ?? null,directContract:row.directContract ?? row.contratoDirecto ?? null,source:row.source ?? row.origen,allocation:row.allocation ?? row.tipoReparto}; }
 function ruleDTO(row:any):any { return {...row,provider:row.provider ?? row.proveedor ?? row.proveedorNombre,product:row.product ?? row.productoId,cif:row.cif ?? row.proveedorCif,allocation:({DIRECTA:'DIRECT',INGRESO:'REVENUE',MB:'MB'} as any)[row.allocation ?? row.method ?? row.imputacion] ?? row.allocation,period:({MES:'MONTH',BIMESTRAL_VENCIDO:'BIMONTH',ANUAL:'YEAR'} as any)[row.period] ?? row.period}; }
 const noSupplierCost=new Set(['Comisiones Aire','Comisiones Xfera','Hotspot','Servicios IO sin coste de proveedor']);
-const SERVICE_PRODUCTS: readonly ServiceProduct[] = ['Zoom','Acens','Cloud 101','Google Workspace'];
+const SERVICE_PRODUCTS: readonly ServiceProduct[] = ['Acens','Cloud 101','Google Workspace'];
 export const STAGING_SERVICE_REPORT_VERSION = '2026-12-04.service-report-v1';
 /** Pure/offline callers opt in explicitly. Runtime preparation enables this only after its exact staging guard. */
 export interface RentabilidadServiceSources {
@@ -108,7 +108,7 @@ function prepareServiceProjection(lines:any[],byCode:Map<string,any>,extra:any,c
   const operations:AccruedServiceOperation[]=[],lineOperations=new Map<any,AccruedServiceOperation>(),lineProducts=new Map<any,ServiceProduct>(),excludedZoom:any[]=[];
   for(const l of lines){
     const product=byCode.get(l.contractCode)?.product;
-    const zoomCandidate=product==='Zoom'||/\bzoom\b/.test(normalize(`${l.concept} ${l.tariff}`));
+    const zoomCandidate=false; // Zoom is invoice-month business, excluded from the service-accrual universe.
     if(zoomCandidate){excludedZoom.push(l);lineProducts.set(l,'Zoom');continue;}
     if(!SERVICE_PRODUCTS.includes(product))continue;
     lineProducts.set(l,product);
@@ -116,7 +116,7 @@ function prepareServiceProjection(lines:any[],byCode:Map<string,any>,extra:any,c
     const op=devengarOperacionServicio({operationKey:sourceKey,product,income:leg,cost:null},policy);
     operations.push(op);lineOperations.set(l,op);
   }
-  for(const h of heads){
+  for(const h of []){
     const prefix=`facturas:${h.id}`,detail=parsedServiceLines(h.invoiceDetail),total=exactServiceAmount(h);
     const amounts=detail.map(l=>exactServiceAmount({base:l.importeNeto??l.netAmount??l.importe??l.amount??l.base}));
     const reconciled=detail.length&&total!==null&&amounts.every(a=>a!==null)&&amounts.reduce((s,a)=>s+BigInt(a!),BigInt(0))===BigInt(total);
@@ -223,6 +223,7 @@ const costActive=(c:any,m:string)=>activeInMonth({startDate:c.startDate||c.fecha
 const recurringCost=(c:any)=>c.recurring!==false&&c.recurrent!==false&&c.nonRecurrent!==true&&!/\b(one off|puntual|instalacion|setup|alta unica)\b/.test(normalize(c.description));
 /** Estimación de hueco: si el mes trae menos factura REAL que la referencia reciente de su proveedor, estima solo la diferencia (siempre ESTIMADO, nunca real). */
 function shortfallEstimates(product:string,month:string,costs:any[],rules:any[],invoices:Map<string,any>,existing:any[]):any[] {
+  if(product==='Zoom')return []; // A previous licence purchase is never a recurring monthly expectation.
   const fam=(c:any)=>{const inv=invoices.get(String(c.sourceId)),rule=inv?invoiceRule(inv,rules):null;return rule?{key:normalize(rule.provider),name:String(rule.provider)}:null;};
   const from=shiftMonth(month,-6),by=new Map<string,{name:string;months:Map<string,number>;now:number;est:number}>();
   const bucket=(f:{key:string;name:string})=>{let b=by.get(f.key);if(!b){b={name:f.name,months:new Map(),now:0,est:0};by.set(f.key,b);}return b;};
@@ -246,6 +247,7 @@ function shortfallEstimates(product:string,month:string,costs:any[],rules:any[],
 }
 /** A rule states a supplier expectation, never documentary coverage or an amount. */
 function supplierCoverage(product:string,month:string,costs:any[],rules:any[],invoices:Map<string,any>,hasContracts:boolean,identities:WeakMap<object,any>,policy?:ApprovedServicePolicy) {
+  if(product==='Zoom')return {missing:[],estimates:[]};
   const applicable=(r:any)=>canonicalProduct(r.product)===product||product==='Wildix Borges'&&canonicalProduct(r.product)==='Wildix';
   const costRule=(r:any)=>r.kind==='COSTE'||r.type==='cost'||r.type==='costRule';
   const enabled=(r:any)=>r.active!==false&&r.activo!==false&&r.method!=='EXCLUIR'&&r.allocation!=='EXCLUDE'&&r.allocation!=='EXCLUIR';
@@ -415,7 +417,7 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     const draxtonGgcc=draxtonTelecoInForce(extra.ggcc||[],m),overridden=new Set<string>();
     const isActive=(c:any,mm:string)=>{const natural=activeInMonth(c,mm);if(natural)return true;if(c.product!=='Draxton telecomunicaciones'||!draxtonGgcc)return false;const start=String(c.startDate||c.fechaAlta||'').slice(0,10),last=new Date(Date.UTC(Number(mm.slice(0,4)),Number(mm.slice(5,7)),0)).toISOString().slice(0,10);if(start&&start>last)return false;overridden.add(c.contractCode);return true;};
     // Cuotas trimestrales/semestrales/anuales: se reparten por meses cubiertos desde el mes de facturación (devengo), para que el margen mensual sea comparable.
-    const legacyShare=(l:any)=>{const k=Number(l.periodicityMonths)>1?Number(l.periodicityMonths):1;if(k===1)return l.month===m?l.baseAmount:0;return l.month<=m&&m<shiftMonth(l.month,k)?l.baseAmount/k:0;};
+    const legacyShare=(l:any)=>{if(/\bzoom\b/.test(normalize(`${l.concept} ${l.tariff}`)))return 0;const k=byCode.get(l.contractCode)?.product==='Zoom'?1:Number(l.periodicityMonths)>1?Number(l.periodicityMonths):1;if(k===1)return l.month===m?l.baseAmount:0;return l.month<=m&&m<shiftMonth(l.month,k)?l.baseAmount/k:0;};
     const coverShare=(l:any)=>{
       if(!serviceProjection?.lineProducts.has(l))return legacyShare(l);
       if(serviceProjection.excludedZoom.includes(l))return 0;
@@ -458,10 +460,10 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     const csvIncome=new Map(products.map(p=>[p.product,p.income])),seriesProducts=new Set<string>();
     for(const series of (extra.series||[]).filter((s:any)=>s.month===m)){
       const product=/^AF\//i.test(series.serie)?'Comisiones Aire':/^F26/i.test(series.serie)?'Comisiones Xfera':series.serie==='HTSP'?'Hotspot':series.serie==='ZOOM'?'Zoom':null;
-      if(servicePolicy&&product==='Zoom')continue; // Native service ledger, not a second series amount by invoice month.
+      // Zoom series replaces, never adds to, the product's analytic representation in invoice month.
       if(!product)continue;const p=pm.get(product)!;seriesProducts.add(product);
-      if(csvIncome.get(product)){p.pending=true;if(m===month)alerts.push({key:`serie-solapada:${m}:${series.serie}`,type:'SERIE_REVISAR_SOLAPAMIENTO',title:`${series.serie}: ingreso por contrato y serie; segunda fuente excluida hasta acreditar identidad`,product});continue;}
-      p.income+=Number(series.amount);if(product.startsWith('Comisiones'))p.commission+=Number(series.amount);
+      if(csvIncome.get(product)&&product!=='Zoom'){p.pending=true;if(m===month)alerts.push({key:`serie-solapada:${m}:${series.serie}`,type:'SERIE_REVISAR_SOLAPAMIENTO',title:`${series.serie}: ingreso por contrato y serie; segunda fuente excluida hasta acreditar identidad`,product});continue;}
+      if(product==='Zoom')p.income=Number(series.amount);else p.income+=Number(series.amount);if(product.startsWith('Comisiones'))p.commission+=Number(series.amount);
       p.sources.push({source:'ISP_FACTURAS_SERIE',serie:series.serie,amount:Number(series.amount),status:'REAL',rows:Number(series.rows)});
     }
     for(const commission of bill.commissions.filter(c=>c.month===m)){
@@ -501,6 +503,21 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     clients.sort((a,b)=>b.income-a.income||a.clientCode.localeCompare(b.clientCode));
     const monthResult:any={month:m,products:products.filter(p=>p.contracts||p.income||p.cost||p.estimatedCost||p.pending),contracts:rows,clients,vigenciaGgcc:draxtonGgcc?{codigoContrato:draxtonGgcc.codigoContrato,estado:draxtonGgcc.estado,fechaFin:draxtonGgcc.fechaFin?String(draxtonGgcc.fechaFin).slice(0,10):null,contratosForzados:[...overridden].sort()}:null};
     if(serviceProjection)applyServiceMonth(monthResult,serviceProjection,lines,legacyCosts,extra);
+    // Zoom is a fiscal invoice-month projection, not part of the service-cycle ledger.
+    const zoomHeads=(extra.serviceIncomeInvoices||[]).filter((h:any)=>(h.serie??h.series??h.serie_factura)==='ZOOM'&&String(h.date??h.fecha??'').slice(0,7)===m);
+    const zoomSeries=(extra.series||[]).filter((r:any)=>r.serie==='ZOOM'&&r.month===m);
+    const zoomCost=relevant.filter((c:any)=>c.product==='Zoom');
+    let zoom=monthResult.products.find((p:any)=>p.product==='Zoom');
+    if(zoom||zoomHeads.length||zoomSeries.length||zoomCost.length||(extra.serviceIncomeInvoices||[]).some((h:any)=>(h.serie??h.series??h.serie_factura)==='ZOOM')){
+      if(!zoom){zoom={product:'Zoom',contracts:0};monthResult.products.push(zoom);}
+      const amounts=zoomHeads.map((h:any)=>exactServiceAmount(h));
+      const income=zoomHeads.length?sumServiceCents(amounts):zoomSeries.length?money(zoomSeries.reduce((s:number,r:any)=>s+Number(r.amount),0)):null;
+      const cost=zoomCost.length?money(zoomCost.reduce((s:number,c:any)=>s+c.amount,0)):null;
+      Object.assign(zoom,{income,rawIncome:income,incomeRecurring:0,incomeOneOff:income,cost,rawCost:cost,estimatedCost:0,rawEstimatedCost:0,knownCost:cost,
+        incomePending:income===null,costPending:cost===null,pending:income===null||cost===null,status:income===null||cost===null?'PENDIENTE':'ESTIMADO',
+        margin:income===null||cost===null?null:money(income-cost),marginPct:income===null||cost===null||!income?null:money(100*(income-cost)/income),
+        periodBasis:'INVOICE_MONTH_ZOOM_VICTOR_20261206'});
+    }
     const personal=extra.imputacionesByMonth?.[m];
     if(personal){
       // Documentary coverage is independent of income amount: an explicit zero or credit is still a line.
@@ -625,10 +642,11 @@ export async function prepareRentabilidadSources(month:string,actorId:number) {
   return {...operational,imputacionesByMonth,draxtonCostsByMonth,stagingServicePolicy,approvedPeriods:{},validatedSourceKeys:[]};
 }
 export async function attachRentabilidadBusinessBlocks(report:any):Promise<any> {
-  const { readStagingBusinessBlocks }=await import('./bloques-reader');
-  const businessBlocks=await readStagingBusinessBlocks(report);
+  const { readRentabilidadBusinessBlocks }=await import('./production-bloques-reader');
+  let projected = report;
+  const businessBlocks=await readRentabilidadBusinessBlocks(report, value => { projected = value; });
   if(!businessBlocks)return report;
-  return {...report,businessBlocks,...(!report.serviceDevengo?{notices:[...(report.notices||[]),'Snapshot legacy: todavía no incluye la política de devengo servicios STAGING_SERVICES_20261204. Recalcular en staging para obtener una nueva versión; GET no modifica la foto.']}: {})};
+  return {...projected,businessBlocks,...(!report.serviceDevengo?{notices:[...(report.notices||[]),'Snapshot legacy: todavía no incluye la política de devengo servicios STAGING_SERVICES_20261204. Recalcular en staging para obtener una nueva versión; GET no modifica la foto.']}: {})};
 }
 export async function rebuildRentabilidadReport(month:string,actorId:number,kind='PROYECCION') {
   month=checkedMonth(month);

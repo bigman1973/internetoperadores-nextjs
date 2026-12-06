@@ -211,9 +211,9 @@ test('PUBLICABLE: YTD suma meses de libro único y costes elegidos sin reintrodu
   input.report.period = '2026-12'; input.report.monthly.push({ ...nov, month: '2026-12', products: nov.products.map((p: any) => ({ ...p, incomeOneOff: p.product === 'Red propia' ? 30 : 0 })) });
   input.contractsByMonth['2026-12'] = input.contractsByMonth['2026-11']; input.draxtonMetricsByMonth!['2026-12'] = { income: 90, cost: 80 };
   const r = buildBusinessBlocks(input);
-  assert.equal(r.ytd.total.income, 2050); assert.equal(r.ytd.total.cost, 1088); assert.equal(r.ytd.total.personal, 20.02);
+  assert.equal(r.ytd.total.income, 1100); assert.equal(r.ytd.total.cost, r.months[0].total.cost); assert.equal(r.ytd.total.personal, 10.01);
   assert.equal(r.ytd.reconciliation.totalBasis, 'INVOICE_LEDGER_PROVISIONAL'); assert.equal(r.ytd.bridge!.income, 0);
-  assert.equal(r.ytd.blocks.find(b => b.id === 'MAYORISTA')!.cost, 138); assertAdditive(r);
+  assert.equal(r.ytd.blocks.find(b => b.id === 'MAYORISTA')!.cost, 92); assertAdditive(r);
 });
 
 

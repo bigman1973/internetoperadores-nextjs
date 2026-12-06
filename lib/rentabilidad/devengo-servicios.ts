@@ -196,6 +196,21 @@ export function devengarOperacionServicio(operation: ServiceOperation, policy: A
   if (!operation.operationKey || !['Zoom', 'Acens', 'Cloud 101', 'Google Workspace'].includes(operation.product)) throw new Error('INVALID_SERVICE_OPERATION');
   const resolve = (leg: ServiceLeg | null): AccruedServiceLeg | null => {
     if (!leg) return null;
+    if (operation.product === 'Zoom') {
+      const result = accrueLeg(leg, policy);
+      // The approved Zoom basis is invoice date, not service coverage. Keep validation/conflicts,
+      // but never spread the fiscal amount or use an annual licence as future monthly business.
+      const date = String(leg.financialDates.invoice ?? '').slice(0, 10);
+      try {
+        day(date);
+        if (leg.amountBasis !== 'TOTAL' || leg.amountCents === null || leg.documentState === 'CONFLICT' || leg.conflicts?.length || leg.documentKind === 'REFERENCE' || leg.documentKind === 'CREDIT' && (!leg.creditOf || integer(leg.amountCents) > BigInt(0))) return result;
+        const amount = integer(leg.amountCents).toString();
+        result.period = null; result.monthly = [{ month: date.slice(0, 7), start: date, endExclusive: iso(day(date) + 1), cycle: 1, amountCents: amount }];
+        result.totalCents = amount; result.state = leg.documentState === 'VALIDATED' && leg.documentKind !== 'ESTIMATE' ? 'REAL' : 'ESTIMADO';
+        result.reasons = ['ZOOM_INVOICE_MONTH_VICTOR_20261206', ...(leg.documentState !== 'VALIDATED' ? ['DOCUMENTO_PENDIENTE_VALIDACION'] : [])];
+      } catch { result.monthly = null; result.totalCents = null; result.reasons.push('FECHA_FACTURA_PENDIENTE'); }
+      return result;
+    }
     const result = accrueLeg(leg, policy);
     // Un compromiso/licencia anual no prueba un pago/cobro anual Acens.
     // Se retiene como candidato; no se cambia su importe ni se convierte en /12.

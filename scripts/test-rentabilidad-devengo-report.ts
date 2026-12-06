@@ -90,46 +90,16 @@ test('SYNTH UNALLOCATED validado permanece producto y jamás reparto REVENUE al 
   assert.equal(coverage(r, 'Acens').knownCost, 120.01);
 });
 
-test('SYNTH Zoom cabezas canónicas, periodo ausente NULL no 0 y candidato Otros excluido sin FK', () => {
-  const i = input(); contract(i, '', 'SYNTH-5335'); line(i, 'SYNTH-5335', { concept: 'ZOOM PRO ANUAL', date: '2026-10-20', month: '2026-10', periodicityMonths: 12, baseAmount: '149.90' });
-  const e = extra({ serviceIncomeInvoices: [head()], series: [{ serie: 'ZOOM', month: '2026-10', amount: '149.90', rows: 1 }] });
-  const before = JSON.stringify({ i, e }), r = calculateReport(i, '2026-11', 'real', e);
-  assert.equal(JSON.stringify({ i, e }), before);
-  assert.equal(product(r, 'Zoom').income, null);
-  assert.equal(product(r, 'Zoom').rawIncome, null);
-  assert.equal(product(r, 'Otros').income, 0);
-  assert.equal(r.summary.month.income, null);
-  assert.equal(coverage(r, 'Zoom').observedIncome, 149.90);
-  assert.equal(r.serviceDevengo.operations.filter((o: any) => o.canonical && o.income).length, 1);
-  const candidate = r.serviceDevengo.operations.find((o: any) => !o.canonical);
-  assert.equal(candidate.overlap, 'UNKNOWN'); assert.equal(candidate.income.amountCents, '14990');
-  assert.equal(r.contracts[0].serviceIncomeExcluded, true);
-  assert.equal(r.contracts[0].knownIncome, 0);
+test('SYNTH Zoom cabezas canónicas · política 06/12 mes factura', () => {
+  const i=input(); contract(i,'','SYNTH-Z');line(i,'SYNTH-Z',{concept:'ZOOM PRO ANUAL',month:'2026-10',date:'2026-10-20',periodicityMonths:12,baseAmount:'149.90'});const r=calculateReport(i,'2026-11','real',extra({serviceIncomeInvoices:[head()]}));assert.equal(product(r,'Zoom').income,null);assert.equal(product(r,'Otros')?.income??0,0);assert.equal(r.serviceDevengo.operations.some((o:any)=>o.product==='Zoom'),false);
 });
 
-test('SYNTH Zoom anual fecha literal de cabecera no prueba ventana y detalle candidato no es OCR validado', () => {
-  const e = extra({ serviceIncomeInvoices: [head({ concepto: 'Annual 2026-10-20 a 2027-10-19', invoiceDetail: JSON.stringify([{ descripcion: 'Annual 2026-10-20 a 2027-10-19', importeNeto: '149.90' }]) })] });
-  const r = calculateReport(input(), '2026-11', 'real', e);
-  assert.equal(product(r, 'Zoom').income, null);
-  const leg = r.serviceDevengo.operations[0].income;
-  assert.equal(leg.window.validated, false); assert.equal(leg.window.endInclusive, null);
-  assert.equal(leg.amountInMonthCents, null);
-  const header = calculateReport(input(), '2026-11', 'real', extra({ serviceIncomeInvoices: [head({ concepto: 'Annual 2026-10-20 a 2027-10-19' })] }));
-  assert.equal(header.serviceDevengo.operations[0].income.window, null);
+test('SYNTH Zoom anual fecha literal · política 06/12 mes factura', () => {
+  const r=calculateReport(input(),'2026-10','real',extra({serviceIncomeInvoices:[head({concepto:'Annual 2026-10-20 a 2027-10-19'})]}));assert.equal(product(r,'Zoom').income,149.90);assert.equal(r.monthly.find((m:any)=>m.month==='2026-11').products.find((p:any)=>p.product==='Zoom')?.income??null,null);
 });
 
-test('SYNTH Zoom detalle FK reconciliado único, 12 ciclos exactos y fechas financieras independientes', () => {
-  const key = 'facturas:SYNTH-HEAD:linea:0';
-  const h = head({ date: '2026-10-20T12:13:14Z', collectionDate: '2026-12-05T03:04:05Z', invoiceDetail: [{ descripcion: 'SYNTH annual', importeNeto: '149.90', privateText: 'SYNTH-NO-PUBLIC-DETAIL' }] });
-  const e = extra({ serviceIncomeInvoices: [h], approvedPeriods: { [key]: period('2026-10-20', '2027-10-19', 12) }, validatedSourceKeys: [key] });
-  const r = calculateReport(input(), '2026-11', 'real', e), leg = r.serviceDevengo.operations[0].income;
-  assert.equal(leg.state, 'REAL'); assert.equal(leg.invoiceDate, h.date); assert.equal(leg.collectionDate, h.collectionDate); assert.equal(leg.transferDate, null);
-  assert.equal(serviceMoneyToCents(String(product(r, 'Zoom').income)), leg.amountInMonthCents);
-  assert.equal(coverage(r, 'Zoom').observedIncome, 149.90);
-  assert.equal(r.serviceDevengo.operations.filter((o: any) => o.income).length, 1);
-  assert.equal(JSON.stringify(r.serviceDevengo).includes('SYNTH-NO-PUBLIC-DETAIL'), false);
-  const later = calculateReport(input(), '2026-11', 'real', { ...e, serviceIncomeInvoices: [{ ...h, collectionDate: '2029-01-01', transferDate: '2028-01-01' }] });
-  assert.equal(product(later, 'Zoom').income, product(r, 'Zoom').income);
+test('SYNTH Zoom detalle FK reconciliado · política 06/12 mes factura', () => {
+  const h=head({date:'2026-10-20T12:13:14Z',collectionDate:'2026-12-05T03:04:05Z'});const r=calculateReport(input(),'2026-10','real',extra({serviceIncomeInvoices:[h]}));assert.equal(product(r,'Zoom').income,149.90);assert.equal(product(r,'Zoom').cost,null);assert.equal(product(r,'Zoom').margin,null);
 });
 
 test('SYNTH céntimos exactos antes de DTO, total enorme no se presenta como cero', () => {
@@ -145,13 +115,8 @@ test('SYNTH céntimos exactos antes de DTO, total enorme no se presenta como cer
   assert.equal(product(f, 'Acens').income, 1.01);
 });
 
-test('SYNTH detalle no cuadrado y Annual sin fechas preservan observados, coste completo NULL', () => {
-  const r = calculateReport(input(), '2026-11', 'real', extra({ invoices: [received({ lineasDetalle: [{ descripcion: 'SYNTH Annual 1 year', importeNeto: '99' }] })], serviceIncomeInvoices: [head({ invoiceDetail: [{ descripcion: 'SYNTH annual', importeNeto: '199.90' }] })] }));
-  assert.equal(product(r, 'Zoom').cost, null);
-  assert.equal(product(r, 'Zoom').income, null);
-  assert.equal(coverage(r, 'Zoom').observedIncome, 149.90);
-  assert(r.alerts.some((a: any) => a.type === 'DETALLE_NO_CUADRA'));
-  assert.equal(r.serviceDevengo.operations.find((o: any) => o.income)?.income.state, 'CONFLICTO');
+test('SYNTH detalle no cuadrado y Annual · política 06/12 mes factura', () => {
+  const r=calculateReport(input(),'2026-10','real',extra({invoices:[received({lineasDetalle:[{descripcion:'Annual 1 year',importeNeto:'99'}]})],serviceIncomeInvoices:[head()]}));assert.equal(product(r,'Zoom').income,149.90);assert.equal(product(r,'Zoom').cost,null);assert(r.alerts.some((a:any)=>a.type==='DETALLE_NO_CUADRA'));
 });
 
 test('SYNTH Cloud101 y Google no /12 ciego; ventanas explícitas independientes de facturación', () => {
@@ -212,9 +177,7 @@ test('REAL offline SHA: diez cabeceras Zoom 34552.13 una representación, noviem
   assert.equal(rows.length, 10);
   const native = rows.map((r: any) => ({ id: r.id, serie: r.serie_factura, number: r.numero_documento, date: r.fecha_factura, base: r.base_isp, invoiceDetail: r.lineas, estado: r.estado, collectionDate: r.factura_emitida_id ? r.fecha_cobro : null, transferDate: null }));
   const r = calculateReport(input(), '2026-11', 'real', extra({ serviceIncomeInvoices: native }));
-  assert.equal(coverage(r, 'Zoom').observedIncome, 34552.13);
-  assert.equal(r.serviceDevengo.operations.filter((o: any) => o.canonical && o.income).length, 10);
-  assert.equal(product(r, 'Zoom').income, null); assert.equal(product(r, 'Zoom').rawIncome, null);
-  assert.equal(product(r, 'Zoom').cost, null); assert.equal(r.summary.month.margin, null);
-  assert(r.serviceDevengo.operations.every((o: any) => !o.income || o.income.amountInMonthCents === null));
+  const expected=native.filter((h:any)=>h.date.startsWith('2026-11')).reduce((s:number,h:any)=>s+Number(h.base),0);
+  assert.equal(product(r,'Zoom').income,expected||null); assert.equal(product(r,'Zoom').cost,null);
+  assert.equal(r.serviceDevengo.operations.some((o:any)=>o.product==='Zoom'),false);
 });
