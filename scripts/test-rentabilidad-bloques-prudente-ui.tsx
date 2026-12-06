@@ -107,7 +107,10 @@ function table(html: string, label: string): string {
 function row(html: string, id: string): string {
   const match = html.match(new RegExp(`<tr[^>]*data-business-block="${id}"[^>]*>[\\s\\S]*?<\\/tr>`));
   assert.ok(match, `Fila ${id}`);
-  return match![0];
+  const detail = html.match(new RegExp(`<tr[^>]*data-summary-detail="${id}"[^>]*>[\\s\\S]*?<\\/tr>`));
+  assert.ok(detail?.[0].includes('hidden=""'), `Detalle ${id} plegado`);
+  assert.equal((match[0].match(/<(?:td|th)\b/g) ?? []).length, 6, 'Seis columnas visibles');
+  return match[0] + detail[0];
 }
 function summary(html: string, scope: 'mes' | 'acumulado', period = '2026-11'): string {
   const start = html.indexOf(`aria-label="Base del margen · Cinco bloques · ${scope} ${period}"`);
@@ -157,7 +160,7 @@ test('PRUDENTE UI: Instalaciones/IT conservan ingreso y peso; coste null protege
       assert.ok(pending.includes(EXCLUDED));
       assert.ok(pending.includes(`Ingreso ${EXCLUDED}: ${money(block.income!)}`));
       const cells = Array.from(pending.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/g), match => match[1]);
-      for (const index of [2, 5, 6, 8]) assert.equal(cells[index], 'pendiente', `${scope} ${id}: coste/margen/%/después de personal`);
+      for (const index of [1, 2, 3, 4]) assert.equal(cells[index], 'pendiente', `${scope} ${id}: coste/margen/%/después de personal`);
       assert.doesNotMatch(pending, /987\.654|876\.543|100,0 %/);
     }
   }
@@ -317,8 +320,11 @@ test('INSTALACIONES UI: mes y acumulado muestran exactamente dos subgrupos con i
     const subgroups = period.blocks![2].installationSubgroups!;
     assert.equal((content.match(/data-installation-subgroup=/g) ?? []).length, 2);
     for (const subgroup of subgroups) {
-      const subgroupHtml = content.match(new RegExp(`<tr[^>]*data-installation-subgroup="${subgroup.id}"[^>]*>[\\s\\S]*?<\\/tr>`))?.[0];
-      assert.ok(subgroupHtml);
+      const subgroupRow = content.match(new RegExp(`<tr[^>]*data-installation-subgroup="${subgroup.id}"[^>]*>[\\s\\S]*?<\\/tr>`))?.[0];
+      const subgroupDetail = content.match(new RegExp(`<tr[^>]*data-summary-detail="${subgroup.id}"[^>]*>[\\s\\S]*?<\\/tr>`))?.[0];
+      assert.ok(subgroupRow?.includes('hidden=""'), 'Subgrupo plegado bajo su bloque');
+      assert.ok(subgroupDetail?.includes('hidden=""'), 'Evidencia del subgrupo plegada');
+      const subgroupHtml = subgroupRow + subgroupDetail;
       assert.ok(subgroupHtml.includes(subgroup.label!));
       assert.ok(subgroupHtml.includes(money(subgroup.income!)));
       assert.ok(subgroupHtml.includes(ui.kit.pct(subgroup.weightPct!)));

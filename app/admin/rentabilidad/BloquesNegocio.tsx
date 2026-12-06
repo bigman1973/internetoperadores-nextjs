@@ -2,6 +2,7 @@
 import { useState } from 'react';
 import { Note, eur, monthLabel, pct } from '@/components/io-ui/kit';
 import { cleanExcelText } from './view-model';
+import CompactBusinessSummary, { type CompactSummaryRow } from './CompactBusinessSummary';
 
 /** Contrato mínimo de presentación. El servidor aplica su allowlist antes de SSR/GET.
  * No acepta ni usa documentos, clientes, facturas, propuestas ni fuentes privadas.
@@ -185,24 +186,31 @@ function MarginScopeSummary({ period, label }: { period?: BusinessBlockPeriod | 
 }
 function MetricTable({ period, label }: { period?: BusinessBlockPeriod | null; label: string }) {
   const prudent = prudentPeriod(period);
-  const headers = <tr><th>Bloque</th>{metricColumns.map(column => <th className="n" key={column.field}>{column.label}</th>)}<th>Estado / cobertura</th></tr>;
-  function row(label: string, metric: BusinessBlockMetric | null | undefined, id?: string, total = false) {
+  function row(label: string, metric: BusinessBlockMetric | null | undefined, id: string, total = false): CompactSummaryRow<BusinessBlockMetric> {
     const excluded = prudent && metric && finite(metric.cost) === null;
-    return <tr key={label} className={total ? 'tot' : undefined} data-business-block={id}><th scope="row">{label}</th>{metricColumns.map(column => <td key={column.field} className="n"><MetricCell metric={metric} field={column.field} />{id === 'mayorista' && column.field === 'income' && <div className="small muted">cobertura de ventas pendiente de acreditar</div>}</td>)}<td style={{ whiteSpace: 'normal', minWidth: 190 }}><span className={`pill ${businessMetricStatus(metric, prudent) === 'Real · fuentes del informe' ? 'ok' : 'mod'}`}>{businessMetricStatus(metric, prudent)}</span>{excluded && <div className="small">Ingreso {MARGIN_EXCLUSION_LABEL}: {businessMetricText(metric, 'income')}</div>}<div className="small">{businessCostLabel(metric)}</div>{id === 'mayorista' && <p className="small muted">Un cero observado no acredita ausencia de negocio. Coste estimado al 92% BASE (margen 8%) hasta coste acreditado. La conciliación sigue pendiente.</p>}<Notes value={metric?.notes} prudent={prudent} /></td></tr>;
-  }
-  function installationRows(metric: BusinessBlockMetric | null) {
-    return installationSubgroupRows(metric).map(({ label: subgroupLabel, metric: subgroup }) => <tr key={subgroupLabel} data-installation-subgroup={subgroup.id}>
-      <th scope="row" style={{ paddingLeft: 24 }}>{subgroupLabel}<div className="small muted">Incluido en Instalaciones y proyectos{finite(subgroup.weightInBlockPct) !== null ? ` · ${pct(subgroup.weightInBlockPct!)} del bloque` : ''}</div></th>
-      {metricColumns.map(column => <td key={column.field} className="n"><MetricCell metric={subgroup} field={column.field} /></td>)}
-      <td style={{ whiteSpace: 'normal', minWidth: 190 }}><span className="pill mod">{businessMetricStatus(subgroup, prudent)}</span>{prudent && finite(subgroup.cost) === null && <div className="small">Ingreso {MARGIN_EXCLUSION_LABEL}: {businessMetricText(subgroup, 'income')}</div>}<div className="small">{businessCostLabel(subgroup)}</div><Notes value={subgroup.notes} prudent={prudent} /></td>
-    </tr>);
+    return { id, label, metric, total, detail: <>
+      <p><span className={`pill ${businessMetricStatus(metric, prudent) === 'Real · fuentes del informe' ? 'ok' : 'mod'}`}>{businessMetricStatus(metric, prudent)}</span> · {businessCostLabel(metric)}</p>
+      <dl className="small">{([
+        { field: 'weightPct', label: 'Peso %' }, { field: 'knownCost', label: 'Coste conocido' },
+        { field: 'estimatedCost', label: 'Estimado · no real' }, { field: 'personal', label: 'Personal agregado' },
+        { field: 'marginIncome', label: 'Base de ingreso usada en margen' }, { field: 'excludedMarginIncome', label: 'Ingreso excluido del margen' },
+        { field: 'afterPersonalMarginPct', label: 'Después de personal %' },
+      ] as const).map(column => <div key={column.field}><dt>{column.label}</dt><dd><MetricCell metric={metric} field={column.field} /></dd></div>)}</dl>
+      {excluded && <p className="small">Ingreso {MARGIN_EXCLUSION_LABEL}: {businessMetricText(metric, 'income')}</p>}
+      {(isObserved(metric) || finite(metric?.observedIncome) !== null) && <p className="small muted">observado · partición provisional; cobertura pendiente</p>}
+      {id === 'mayorista' && <p className="small muted">cobertura de ventas pendiente de acreditar. Un cero observado no acredita ausencia de negocio. Coste estimado al 92% BASE (margen 8%) hasta coste acreditado. La conciliación sigue pendiente.</p>}
+      {INSTALLATION_SUBGROUPS.some(subgroup => subgroup.id === id) && <p className="small muted">Incluido en Instalaciones y proyectos{finite(metric?.weightInBlockPct) !== null ? ` · ${businessMetricText(metric, 'weightInBlockPct')} del bloque` : ''}</p>}
+      <Notes value={metric?.notes} prudent={prudent} />
+      {id === 'instalaciones_proyectos' && installationSubgroupRows(metric).length > 0 && <p className="small muted">Instalaciones Draxton + Instalaciones resto de clientes = Instalaciones y proyectos. Sus ingresos y costes no se suman otra vez al consolidado. Peso % sobre el ingreso total del periodo; el peso dentro del bloque se indica en el detalle de cada subgrupo. Un coste o margen pendiente no se convierte en cero.</p>}
+    </>, subgroups: id === 'instalaciones_proyectos' ? installationSubgroupRows(metric).map(subgroup => row(subgroup.label, subgroup.metric, subgroup.metric.id!)) : undefined };
   }
   return <>
+    <CompactBusinessSummary label={label} rows={BUSINESS_BLOCKS.map(block => row(block.label, metricFor(period, block.id), block.id))} value={businessMetricText} personalNote={false} />
+    <CompactBusinessSummary label={`${label} · residual y total`} rows={[row('Sin clasificar', period?.unclassified, 'unclassified'), row('TOTAL · incluye residual', period?.total, 'TOTAL', true)]} value={businessMetricText} />
+    <details className="fold"><summary>Detalles · base del margen y cobertura</summary><div className="foldbody">
     <MarginScopeSummary period={period} label={label} />
-    <div className="tablewrap"><table aria-label={label}><thead>{headers}</thead><tbody>{BUSINESS_BLOCKS.flatMap(block => [row(block.label, metricFor(period, block.id), block.id), ...(block.id === 'instalaciones_proyectos' ? installationRows(metricFor(period, block.id)) : [])])}</tbody></table></div>
-    {installationSubgroupRows(metricFor(period, 'instalaciones_proyectos')).length > 0 && <p className="small muted">Instalaciones Draxton + Instalaciones resto de clientes = Instalaciones y proyectos. Sus ingresos y costes no se suman otra vez al consolidado. Peso % sobre el ingreso total del periodo; el peso dentro del bloque se indica bajo cada subgrupo. Un coste o margen pendiente no se convierte en cero.</p>}
     <p className="small muted" style={{ marginTop: 10 }}>Sin clasificar es un residual separado, no un sexto negocio. {prudent ? 'El ingreso total suma los cinco bloques y el residual sobre un único libro de emisiones, sin añadir otra vez el contraste analítico. El margen sólo incluye la base de ingreso con coste disponible; Instalaciones e IT con coste pendiente conservan ingreso y peso, pero quedan fuera del margen consolidado. MAYORISTA incluye su coste al 92 % una sola vez. El resultado es estimado e incompleto, no beneficio definitivo.' : 'Se conserva el total proporcionado por el informe. Las filas pendientes no se suman automáticamente ni se reconstruye su margen en la pantalla.'}</p>
-    <div className="tablewrap"><table aria-label={`${label} · residual y total`}><thead>{headers}</thead><tbody>{row('Sin clasificar', period?.unclassified, 'unclassified')}{row('Total informe · incluye residual', period?.total, undefined, true)}</tbody></table></div>
+    </div></details>
   </>;
 }
 export function businessEvolution(report: BusinessBlocksReport, period: string) {
@@ -310,22 +318,27 @@ export default function BloquesNegocio({ report, period }: { report: BusinessBlo
     <div className="panel">
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}><div><h2>Cinco bloques de negocio · {monthLabel(period)}</h2><p className="help">El mes se selecciona en la cabecera. Importes agregados del informe, sin reconstruir márgenes ni sustituir datos ausentes por cero.</p></div><button className="btn small" type="button" disabled={exporting} onClick={() => void download()}>{exporting ? 'Preparando Excel…' : 'Exportar cinco bloques a Excel'}</button></div>
       {error && <div role="alert"><Note tone="bad">{error}</Note></div>}
+      <span className="pill mod">Provisional · incluye estimaciones</span>
+      {!selected && <Note>Sin datos para el mes seleccionado. Se mantiene pendiente; no se usan cifras de otro mes.</Note>}
+      {selected?.periodState?.state === 'ABIERTO' && <p role="status"><strong>Mes ABIERTO</strong> · {selected.periodState.reason} · corte {selected.periodState.asOf} · Costes observados informativos; margen y resultado pendientes, no pérdida cerrada.</p>}
+      <MetricTable period={selected} label={`Cinco bloques · mes ${period}`} />
+    </div>
+    <div className="panel"><h2>Acumulado · enero–{monthLabel(report.ytd?.closedThrough ?? period)}</h2><p className="help">Acumulado facilitado por el mismo informe hasta el corte indicado; los meses abiertos se excluyen de ingreso, coste y personal. No se recalcula ni se suman de nuevo los subgrupos.</p><MetricTable period={report.ytd} label={`Cinco bloques · acumulado ${report.ytd?.closedThrough ?? period}`} /></div>
+    <details className="fold"><summary>Detalles · criterios y fuentes agregadas</summary><div className="foldbody">
+      {selected?.periodState && selected.periodState.state !== 'ABIERTO' && <p role="status"><strong>{selected.periodState.state}</strong> · {selected.periodState.reason} · corte {selected.periodState.asOf}</p>}
+      {report.ytd?.periodState && <p role="status"><strong>{report.ytd.periodState.state}</strong> · {report.ytd.periodState.reason} · corte {report.ytd.periodState.asOf}</p>}
       <Note>Coste o margen desconocido: <b>pendiente</b>, nunca cero ni margen del 100 %. Costes conocidos y estimados se muestran separados; las estimaciones siguen <b>incompletas, no reales</b>. Personal sólo agregado, separado del coste; el resultado después de personal procede del informe.</Note>
       <SourceBridgeNotice report={report} selected={selected} />
       <p className="small muted">MAYORISTA: misma selección que Facturación, sin clasificar por nombres. Coste ESTIMADO del 92% de la base (margen 8%) hasta coste manual o documental acreditado. Ingreso y coste se incluyen una sola vez. Pesos y resultado después de personal son provisionales; conciliación fiscal pendiente.</p>
       <details className="small" style={{ marginBottom: 12 }}><summary>Qué incluye cada bloque</summary><ul>{BUSINESS_BLOCKS.map(item => <li key={item.id}><b>{item.label}:</b> {item.help}</li>)}</ul></details>
-      {!selected && <Note>Sin datos para el mes seleccionado. Se mantiene pendiente; no se usan cifras de otro mes.</Note>}
-      {selected?.periodState && <p role="status"><strong>{selected.periodState.state === 'ABIERTO' ? 'Mes ABIERTO' : selected.periodState.state}</strong> · {selected.periodState.reason} · corte {selected.periodState.asOf}{selected.periodState.state === 'ABIERTO' && ' · Costes observados informativos; margen y resultado pendientes, no pérdida cerrada.'}</p>}
-      <MetricTable period={selected} label={`Cinco bloques · mes ${period}`} />
-    </div>
-    <div className="panel"><h2>Acumulado · enero–{monthLabel(report.ytd?.closedThrough ?? period)}</h2><p className="help">Acumulado facilitado por el mismo informe hasta el corte indicado; los meses abiertos se excluyen de ingreso, coste y personal. No se recalcula ni se suman de nuevo los subgrupos.</p>{report.ytd?.periodState && <p role="status"><strong>{report.ytd.periodState.state}</strong> · {report.ytd.periodState.reason} · corte {report.ytd.periodState.asOf}</p>}<MetricTable period={report.ytd} label={`Cinco bloques · acumulado ${report.ytd?.closedThrough ?? period}`} /></div>
-    <div className="panel" aria-label="Evolución de los bloques 2026">
+      <p className="small muted">El Excel contiene únicamente Mensual, Acumulado y Fuente y cobertura; sin hoja Documentos ni enlaces a fuentes privadas.</p>
+      <Coverage report={report} prudent={prudent} />
+      <SourceBridge report={report} period={period} />
+    </div></details>
+    <details className="fold" aria-label="Evolución de los bloques 2026"><summary>Detalles · evolución mensual</summary><div className="foldbody">
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}><h2>Evolución 2026 · doce meses</h2><select className="f" aria-label="Métrica de evolución" value={evolutionField} onChange={event => setEvolutionField(event.target.value as keyof BusinessBlockMetric)}>{metricColumns.map(column => <option key={column.field} value={column.field}>{column.label}</option>)}</select></div>
       <p className="help">{metricColumns.find(column => column.field === evolutionField)?.label} por bloque y subgrupo. Meses futuros o ausentes en blanco, no cero; el coste desconocido mantiene el margen pendiente. Los subgrupos ya están incluidos en su bloque, no son sumandos adicionales.</p>
       <div className="tablewrap"><table aria-label="Evolución mensual 2026 por bloque"><thead><tr><th>Bloque</th>{evolution.map(({ month }) => <th className="n" key={month}>{monthLabel(month)}{selectedBusinessPeriod(report, month)?.periodState?.state === 'ABIERTO' ? ' · ABIERTO' : ''}</th>)}</tr></thead><tbody>{evolutionRows.map(item => <tr key={item.id} className={item.id === '' ? 'tot' : undefined}><th scope="row">{item.label}</th>{evolution.map(({ month, entry, future }) => <td key={month} data-month={month} className="n" aria-label={!entry ? `${month}: ${future ? 'futuro, sin datos' : 'sin datos'}` : undefined}>{entry ? <MetricCell metric={item.metric(entry)} field={evolutionField} /> : ''}</td>)}</tr>)}</tbody></table></div>
-    </div>
-    <p className="small muted">El Excel contiene únicamente Mensual, Acumulado y Fuente y cobertura; sin hoja Documentos ni enlaces a fuentes privadas.</p>
-    <Coverage report={report} prudent={prudent} />
-    <SourceBridge report={report} period={period} />
+    </div></details>
   </section>;
 }

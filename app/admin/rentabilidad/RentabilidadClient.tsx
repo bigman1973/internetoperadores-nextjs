@@ -13,6 +13,7 @@ import ReglasImputacion from './ReglasImputacion';
 import DraxtonGrupo from './DraxtonGrupo';
 import EscenarioPlantilla from './EscenarioPlantilla';
 import BloquesNegocio, { businessMetricStatus, businessMetricText, exportBusinessBlocks, selectedBusinessPeriod, type BusinessBlocksReport } from './BloquesNegocio';
+import UnmatchedSalesCosts from './UnmatchedSalesCosts';
 import { committeeState, committeeStateLabel, committeeBasisLabel, committeeGap, technicalBasis, technicalGaps, DRAXTON_SCOPE_TEXT, draxtonBillingNotice, type CommitteeMetric } from './committee-presentation';
 
 // The public static telecom evidence is split away from the initial client shell
@@ -377,13 +378,14 @@ function Meses({ report, mode, months, mi }: { report: Report; mode: Mode; month
 function Alertas({ report, groups, focusType, mutate, busy, readOnly, showClients }: { report: Report; groups: AlertGroup[]; focusType: string | null; mutate: Mutate; busy: boolean; readOnly: boolean; showClients: (p: { flag?: string }) => void }) {
   const [open, setOpen] = useState<string | null>(focusType); const resolved = array(report.resolvedExceptions);
   useEffect(() => setOpen(focusType), [focusType]);
-  return <section className="view"><div className="panel"><h2>Alertas</h2><p className="help">{readOnly ? 'Consulta de alertas guardadas. En modo solo lectura no se resuelven ni se reabren.' : 'Agrupadas por tipo, con lo que hay que hacer. Al resolver una se guarda como regla y no vuelve a salir.'}</p>
+  return <section className="view"><div className="panel"><h2>Alertas</h2><p className="help">{readOnly ? 'Consulta de alertas guardadas. En modo solo lectura no se resuelven ni se reabren.' : 'Agrupadas por tipo. Las ventas y costes sin casar se retiran automáticamente al resolverse en la fuente; las demás alertas permiten revisión manual.'}</p>
+    <UnmatchedSalesCosts report={report} />
     <div className="alerts">{groups.map(g => <Fragment key={g.type}>
       <AlertRow g={g} open={open === g.type} label={g.type === 'MARGEN_NEGATIVO' ? 'Ver clientes' : open === g.type ? 'Ocultar' : readOnly ? 'Ver alertas' : 'Ver y resolver'} onClick={() => g.type === 'MARGEN_NEGATIVO' ? showClients({ flag: 'neg' }) : setOpen(open === g.type ? null : g.type)} />
       {open === g.type && <div className="tablewrap"><FilterTable rows={g.items} pageSize={10} rowKey={a => String(a.key)} ariaLabel={g.title} searchText={a => `${a.title} ${a.contractCode ?? ''} ${a.product ?? ''}`} search="Buscar…"
         cols={[{ key: 'title', label: 'Qué pasa', render: a => <span style={{ whiteSpace: 'normal' }}>{String(a.title)}</span> }, { key: 'product', label: 'Producto', hideSm: true, render: a => String(a.product ?? a.suggestedProduct ?? '—') }, { key: 'amount', label: 'Importe', n: true, hideSm: true, value: a => numeric(a.amount), render: a => a.amount == null ? '—' : eur(numeric(a.amount), 2) },
           ...(!readOnly ? [{ key: 'act', label: '', noSort: true, render: (a: Row) => <div className="legacy" style={{ minWidth: 150 }}><AlertAction alert={a} report={report} mutate={mutate} busy={busy} /></div> }] : [])]} /></div>}
-    </Fragment>)}{!groups.length && <div className="empty">No hay nada pendiente de revisar.</div>}</div></div>
+    </Fragment>)}{!groups.length && <div className="empty">Sin otras alertas en el mes seleccionado.</div>}</div></div>
     {!!resolved.length && <details className="how"><summary>Ya resueltas ({resolved.length}){!readOnly && ' · se pueden reabrir'}</summary><div style={{ marginTop: 8 }}>
       <FilterTable rows={resolved} pageSize={10} rowKey={r => String(r.key ?? r.id)} ariaLabel="Alertas resueltas" cols={[{ key: 'title', label: 'Alerta', render: r => <span style={{ whiteSpace: 'normal' }}>{String(r.title)}</span> }, { key: 'createdAt', label: 'Fecha', hideSm: true, render: r => r.createdAt ? new Date(r.createdAt).toLocaleDateString('es-ES') : '—' },
         ...(!readOnly ? [{ key: 'act', label: '', noSort: true, render: (r: Row) => <button type="button" className="btn small" disabled={busy} onClick={() => void mutate('exceptions', { exceptionKey: String(r.key), action: 'REABRIR' }, 'Alerta reabierta. Queda constancia del cambio y no se borra nada.')}>Reabrir</button> }] : [])]} /></div></details>}
