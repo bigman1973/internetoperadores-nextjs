@@ -53,6 +53,7 @@ const costActive=(c:any,m:string)=>activeInMonth({startDate:c.startDate||c.fecha
 const recurringCost=(c:any)=>c.recurring!==false&&c.recurrent!==false&&c.nonRecurrent!==true&&!/\b(one off|puntual|instalacion|setup|alta unica)\b/.test(normalize(c.description));
 /** Estimación de hueco: si el mes trae menos factura REAL que la referencia reciente de su proveedor, estima solo la diferencia (siempre ESTIMADO, nunca real). */
 function shortfallEstimates(product:string,month:string,costs:any[],rules:any[],invoices:Map<string,any>,existing:any[]):any[] {
+  if(product==='Zoom')return [];
   const fam=(c:any)=>{const inv=invoices.get(String(c.sourceId)),rule=inv?invoiceRule(inv,rules):null;return rule?{key:normalize(rule.provider),name:String(rule.provider)}:null;};
   const from=shiftMonth(month,-6),by=new Map<string,{name:string;months:Map<string,number>;now:number;est:number}>();
   const bucket=(f:{key:string;name:string})=>{let b=by.get(f.key);if(!b){b={name:f.name,months:new Map(),now:0,est:0};by.set(f.key,b);}return b;};
@@ -76,6 +77,7 @@ function shortfallEstimates(product:string,month:string,costs:any[],rules:any[],
 }
 /** A rule states a supplier expectation, never documentary coverage or an amount. */
 function supplierCoverage(product:string,month:string,costs:any[],rules:any[],invoices:Map<string,any>,hasContracts:boolean,identities:WeakMap<object,any>) {
+  if(product==='Zoom')return {missing:[],estimates:[]};
   const applicable=(r:any)=>canonicalProduct(r.product)===product||product==='Wildix Borges'&&canonicalProduct(r.product)==='Wildix';
   const costRule=(r:any)=>r.kind==='COSTE'||r.type==='cost'||r.type==='costRule';
   const enabled=(r:any)=>r.active!==false&&r.activo!==false&&r.method!=='EXCLUIR'&&r.allocation!=='EXCLUDE'&&r.allocation!=='EXCLUIR';
@@ -238,7 +240,7 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     const draxtonGgcc=draxtonTelecoInForce(extra.ggcc||[],m),overridden=new Set<string>();
     const isActive=(c:any,mm:string)=>{const natural=activeInMonth(c,mm);if(natural)return true;if(c.product!=='Draxton telecomunicaciones'||!draxtonGgcc)return false;const start=String(c.startDate||c.fechaAlta||'').slice(0,10),last=new Date(Date.UTC(Number(mm.slice(0,4)),Number(mm.slice(5,7)),0)).toISOString().slice(0,10);if(start&&start>last)return false;overridden.add(c.contractCode);return true;};
     // Cuotas trimestrales/semestrales/anuales: se reparten por meses cubiertos desde el mes de facturación (devengo), para que el margen mensual sea comparable.
-    const coverShare=(l:any)=>{const k=Number(l.periodicityMonths)>1?Number(l.periodicityMonths):1;if(k===1)return l.month===m?l.baseAmount:0;return l.month<=m&&m<shiftMonth(l.month,k)?l.baseAmount/k:0;};
+    const coverShare=(l:any)=>{const k=byCode.get(l.contractCode)?.product==='Zoom'?1:Number(l.periodicityMonths)>1?Number(l.periodicityMonths):1;if(k===1)return l.month===m?l.baseAmount:0;return l.month<=m&&m<shiftMonth(l.month,k)?l.baseAmount/k:0;};
     const rows=contracts.filter((c:any)=>isActive(c,m)||(lineMap.get(c.contractCode)||[]).some((l:any)=>coverShare(l)!==0)||c.ggccId).map((c:any)=>({contractCode:c.contractCode,clientCode:c.clientCode,clientName:c.clientName,product:c.product,provider:c.provider,tariff:c.tariff,description:c.description,directSite:c.directSite||c.sede||null,site:c.site||c.ubicacion||null,operatorLineId:c.operatorLineId||c.identificadorLinea||null,clientCif:c.cif||c.clienteCif||null,speedMbps:c.speedMbps||0,active:isActive(c,m),income:0,contractedIncome:isActive(c,m)?c.monthlyContracted:0,contractedIncomePending:isActive(c,m)&&c.monthlyContracted==null,forecastIncome:isActive(c,m)?c.monthlyForecast:0,contractedCost:null as number|null,contractedCostPending:true,cost:0,estimatedCost:0,costSources:[] as any[],hasCost:false,pendingCost:false,origin:c.source,ggccId:c.ggccId,pendingProvider:c.pendingProvider,datesPending:!c.startDate,personalCost:0}));
     const map=new Map<string,any>(rows.map((r:any)=>[r.contractCode,r]));
     for(const r of rows){r.incomeIT=0;r.incomeOneOff=0;}
@@ -435,12 +437,13 @@ export async function rebuildRentabilidadReport(month:string,actorId:number,kind
 export async function attachRentabilidadBusinessBlocks(report:any):Promise<any> {
   if(report?.mode==='contratado'||!report?.monthly?.length)return report;
   const {readRentabilidadBusinessBlocks,businessBlocksProductionConfigured}=await import('./bloques-reader');
-  const businessBlocks=await readRentabilidadBusinessBlocks(report);
+  let projected=report;
+  const businessBlocks=await readRentabilidadBusinessBlocks(report,value=>{projected=value;});
   if(!businessBlocks)return businessBlocksProductionConfigured()
     ? {...report,notices:[...(report.notices||[]),'Cinco bloques pendientes de publicación de la matriz pública anual Production; se conserva el informe legado. GET no recalcula ni utiliza datos de Stage.']}
     : report;
   const {toBusinessBlocksPublicDTO}=await import('./business-blocks-public-dto');
-  return {...report,businessBlocks:toBusinessBlocksPublicDTO(businessBlocks)};
+  return {...projected,businessBlocks:toBusinessBlocksPublicDTO(businessBlocks)};
 }
 export async function getRentabilidadReport(month?:string,mode='real'):Promise<any> {
   const readOnly=assertRentabilidadReadConfiguration()==='production-read-only';

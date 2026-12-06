@@ -32,7 +32,7 @@ function metric(row: BusinessMetric) {
 function period(row: BusinessPeriod) {
   const r = row.reconciliation;
   return {
-    month: row.month, blocks: row.blocks.map(metric), unclassified: metric(row.unclassified),
+    month: row.month, periodState: row.periodState ? { state: row.periodState.state, asOf: row.periodState.asOf, reasonCode: row.periodState.reasonCode, reason: row.periodState.reason, evidence: row.periodState.evidence } : undefined, closedThrough: row.closedThrough, excludedOpenMonths: row.excludedOpenMonths?.slice(), blocks: row.blocks.map(metric), unclassified: metric(row.unclassified),
     total: metric(row.total), bridge: row.bridge ? metric(row.bridge) : undefined,
     reconciliation: {
       baseIncome: r.baseIncome, analyticalPartitionIncome: r.analyticalPartitionIncome,

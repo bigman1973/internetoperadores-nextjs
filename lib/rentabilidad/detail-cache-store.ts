@@ -1,0 +1,189 @@
+import { BUSINESS_BLOCKS_ENGINE } from './bloques';
+import { businessBlocksStageConfigured, assertBusinessBlocksSelect } from './bloques-reader';
+import { GET_DEPENDENCIES, FAST_HEAD_SQL } from './detail-cache-stage';
+import { GET_GRAPH, PRODUCTION_GET_GRAPH, memoizeSnapshotQueries } from './fast-summary';
+import { sourceHash } from './types';
+import { DETAIL_CACHE_SCHEMA, DETAIL_CACHE_CONVERSION, DETAIL_CACHE_PACKAGE, detailCacheScope, detailPrincipalSchema,
+  detailHeadSchema, sealDetailReport, validateDetailCacheRow, validatePreparedDetailCacheYear, assertDetailCacheContext,
+  type DetailEnvironment, type DetailHead, type DetailMode, type DetailPrincipal, type PreparedDetailCacheYear } from './detail-cache';
+
+type Env = Record<string,string|undefined>;
+type Tx = { $queryRawUnsafe: (sql:string,...args:any[])=>Promise<any[]>; $executeRawUnsafe:(sql:string,...args:any[])=>Promise<number>; $queryRaw?: any };
+const TABLE = 'public.rentabilidad_public_detail_reports';
+const LOCK = { STAGING:'rentabilidad:fast-get-revision:v1', PRODUCTION:'rentabilidad:production-fast-summary:revision:v1' };
+const STAGE_PINS = [...GET_DEPENDENCIES];
+/** Exact connection/environment proof before Prisma import. No environment override or guard bypass. */
+export function detailCacheEnvironment(env:Env=process.env): DetailEnvironment|null {
+  if (env.RENTABILIDAD_ENABLED !== '1') return null;
+  if (businessBlocksStageConfigured(env)) return 'STAGING';
+  try { const u=new URL(env.DATABASE_URL??'');
+    if (env.VERCEL_ENV==='production' && env.RENTABILIDAD_PRODUCTION_READ_ONLY==='1' && env.FINANCE_STAGING_SANDBOX!=='1'
+      && ['postgres:','postgresql:'].includes(u.protocol) && u.hostname==='yamanote.proxy.rlwy.net' && u.port==='34880'
+      && u.pathname==='/railway' && decodeURIComponent(u.username)==='postgres') return 'PRODUCTION';
+  } catch { /* redact configuration */ }
+  return null;
+}
+export function assertDetailCacheWrite(environment:DetailEnvironment, principal:DetailPrincipal, env:Env=process.env) {
+  const p=detailPrincipalSchema.parse(principal);
+  if (detailCacheEnvironment(env)!==environment || p.globalReadOnly || env.FINANCE_DEPLOYMENT_READ_ONLY==='1'
+    || env.IO_PRODUCTION_READ_ONLY==='1' || env.AREA4_OWNER_USER_ID!=='3'
+    || environment==='PRODUCTION' && env.FINANCE_EXTERNAL_ACTIONS_DISABLED!=='1') throw Error('DETAIL_CACHE_WRITE_FORBIDDEN');
+}
+async function database() { if(!detailCacheEnvironment())throw Error('DETAIL_CACHE_ENVIRONMENT_REQUIRED');return (await import('../prisma')).prisma; }
+async function identity(tx:Tx, environment:DetailEnvironment, readOnly:boolean) {
+  const rows=await tx.$queryRawUnsafe(`SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro,
+    current_setting('transaction_isolation') AS isolation,current_setting('session_replication_role') AS replication LIMIT 1`);
+  const db=environment==='PRODUCTION'?'railway':'io_staging_finanzas';
+  if(rows.length!==1||rows[0].db!==db||rows[0].usr!==(environment==='PRODUCTION'?'postgres':db)||rows[0].ro!==(readOnly?'on':'off')
+    ||rows[0].isolation!==(readOnly?'repeatable read':'read committed')||rows[0].replication!=='origin')throw Error('DETAIL_CACHE_IDENTITY_REQUIRED');
+}
+async function owner(tx:Tx,principal:DetailPrincipal,write:boolean) {
+  const p=detailPrincipalSchema.parse(principal);
+  if(process.env.AREA4_OWNER_USER_ID!=='3'||write&&p.globalReadOnly)throw Error('DETAIL_CACHE_OWNER_REQUIRED');
+  const rows=await tx.$queryRawUnsafe(`SELECT id FROM usuarios_admin WHERE id=$1 AND activo=true AND rol::text='SUPER_ADMIN' LIMIT 1${write?' FOR SHARE':''}`,3);
+  if(rows.length!==1||rows[0].id!==3)throw Error('DETAIL_CACHE_OWNER_REQUIRED');
+}
+async function productionAdapter() { return import('./detail-cache-production'); }
+/** Missing/disabled dependency triggers are a MISS, never a proof of freshness.
+ * The new ledger has no source triggers: only existing revision ledgers are reused. */
+export async function detailCacheInstalled(tx:Tx,environment:DetailEnvironment):Promise<boolean> {
+  const available=await tx.$queryRawUnsafe(`SELECT to_regclass('${TABLE}') IS NOT NULL AS installed LIMIT 1`);
+  if(available.length!==1||available[0].installed!==true)return false;
+  const immutable=await tx.$queryRawUnsafe(`SELECT count(t.oid)::int AS count FROM pg_trigger t
+    WHERE t.tgrelid=to_regclass('${TABLE}') AND t.tgname='rentabilidad_detail_immutable' AND t.tgenabled='A'
+      AND t.tgtype=58 AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs=0
+      AND t.tgfoid=to_regprocedure('public.rentabilidad_detail_append_only()') LIMIT 1`);
+  if(immutable[0]?.count!==1)return false;
+  if(environment==='PRODUCTION')return (await productionAdapter()).productionFastSummaryInstalled(tx);
+  const ready=await tx.$queryRawUnsafe(`SELECT to_regclass('public.rentabilidad_get_revisions') IS NOT NULL
+    AND to_regprocedure('public.rentabilidad_get_revision_bump()') IS NOT NULL AS installed LIMIT 1`);
+  if(ready[0]?.installed!==true)return false;
+  const coverage=await tx.$queryRawUnsafe(`SELECT count(t.oid)::int AS count FROM pg_trigger t
+    JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND t.tgname='rentabilidad_fast_get_revision' AND t.tgenabled='A' AND t.tgtype=62
+      AND NOT t.tgisinternal AND t.tgqual IS NULL AND t.tgnargs=0
+      AND t.tgfoid=to_regprocedure('public.rentabilidad_get_revision_bump()') AND c.relname=ANY($1::text[]) LIMIT 1`,GET_DEPENDENCIES);
+  return coverage[0]?.count===GET_DEPENDENCIES.length;
+}
+async function head(tx:Tx,environment:DetailEnvironment,period:string):Promise<DetailHead|null> {
+  const rows=environment==='STAGING'?await tx.$queryRawUnsafe(FAST_HEAD_SQL,period,GET_GRAPH)
+    :await tx.$queryRawUnsafe((await productionAdapter()).FAST_PRODUCTION_HEAD_SQL,PRODUCTION_GET_GRAPH);
+  return rows.length?detailHeadSchema.parse(rows[0]):null;
+}
+async function sourcePins(tx:Tx,environment:DetailEnvironment) {
+  if(environment==='PRODUCTION') {
+    const p=await (await productionAdapter()).readProductionFastSourcePin(tx);
+    // Historical pin is NEVER extended. This is a distinct cache-only derived pin.
+    return { historicalSourcePin:p.historicalSourcePin,installationsSourceHash:p.installationsSourceHash,fastSourcePin:p.sourcePin };
+  }
+  const result:Record<string,string>={};
+  for(const table of STAGE_PINS) {
+    const rows=await tx.$queryRawUnsafe(`SELECT count(*)::text AS rows,
+      md5(coalesce(string_agg(s.row_text,'' ORDER BY s.row_text COLLATE "C"),'')) AS fingerprint
+      FROM (SELECT row_to_json(r)::text AS row_text FROM public."${table}" r) s LIMIT 1`);
+    if(rows.length!==1||!/^\d+$/.test(rows[0].rows)||!Number.isSafeInteger(Number(rows[0].rows))||!/^[a-f0-9]{32}$/.test(rows[0].fingerprint))throw Error('DETAIL_CACHE_PIN_INVALID');
+    result[table]=sourceHash({rows:rows[0].rows,fingerprint:rows[0].fingerprint});
+  }
+  return result;
+}
+function pin(environment:DetailEnvironment,pins:Record<string,string>) {
+  return sourceHash({schema:DETAIL_CACHE_SCHEMA,conversion:DETAIL_CACHE_CONVERSION,engine:BUSINESS_BLOCKS_ENGINE,environment,pins});
+}
+/** Caller MUST run requireRentabilidadAdmin/Page live on EVERY request before this.
+ * RR/RO, one JSON at most, no full pin scan, publication payload, source graph or in-memory cache on HIT. */
+export async function readDetailCache(period:string,mode:DetailMode='real') {
+  if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(period)||!['real','contratado'].includes(mode))throw Error('DETAIL_CACHE_PERIOD_MODE_INVALID');
+  const environment=detailCacheEnvironment();if(!environment||environment==='PRODUCTION'&&!period.startsWith('2026-'))return null;
+  const db=await database();
+  return db.$transaction(async tx=>{
+    await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');await identity(tx,environment,true);
+    if(!await detailCacheInstalled(tx,environment))return null;
+    const h=await head(tx,environment,period);if(!h)return null;
+    const rows=await tx.$queryRawUnsafe<any[]>(`SELECT payload,report_hash AS hash,source_pin AS pin FROM ${TABLE}
+      WHERE environment=$1 AND scope_hash=$2 AND revision=$3::bigint AND period=$4 AND mode=$5
+        AND head_id=$6::uuid AND head_version=$7 AND head_hash=$8 AND engine=$9 AND schema_version=$10 AND conversion_version=$11 LIMIT 1`,
+      environment,detailCacheScope(environment),h.revision,period,mode,h.id,h.version,h.hash,BUSINESS_BLOCKS_ENGINE,DETAIL_CACHE_SCHEMA,DETAIL_CACHE_CONVERSION);
+    if(!rows.length)return null;
+    const row=validateDetailCacheRow(rows[0].payload);assertDetailCacheContext(row,{environment,period,mode,head:h});
+    if(row.reportHash!==rows[0].hash||row.sourcePin!==rows[0].pin)throw Error('DETAIL_CACHE_STORED_HASH_MISMATCH');
+    return {report:row.report,reportHash:row.reportHash,parityHash:row.parityHash,revision:h.revision,period,mode,hit:true as const};
+  },{isolationLevel:'RepeatableRead',timeout:15_000,maxWait:10_000});
+}
+/** Exported for controlled read-only rehearsals. Same snapshot, exact mode and
+ * compact presentation as legacy GET. Only annual SELECT results are memoized,
+ * cloned per use, discarded at transaction end. No global financial cache. */
+export async function prepareDetailCacheYear(year:string,principal:DetailPrincipal,mode:DetailMode='real'):Promise<PreparedDetailCacheYear> {
+  if(!/^20\d{2}$/.test(year)||!['real','contratado'].includes(mode))throw Error('DETAIL_CACHE_YEAR_MODE_INVALID');
+  const environment=detailCacheEnvironment();if(!environment||environment==='PRODUCTION'&&year!=='2026')throw Error('DETAIL_CACHE_ENVIRONMENT_REQUIRED');
+  const db=await database();
+  return db.$transaction(async tx=>{
+    await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');await identity(tx,environment,true);await owner(tx,principal,false);
+    if(!await detailCacheInstalled(tx,environment))throw Error('DETAIL_CACHE_INSTALLATION_REQUIRED');
+    const reader=await import('./bloques-reader'),{compactReportPresentation}=await import('./presentation'),{applyReportMode}=await import('./report');
+    const query=memoizeSnapshotQueries(async(sql,args=[])=>{assertBusinessBlocksSelect(sql);return tx.$queryRawUnsafe(sql,...args);});
+    const pins=await sourcePins(tx,environment),sourcePin=pin(environment,pins),preparedAt=new Date().toISOString(),rows=[];
+    let publication:any=null;
+    if(environment==='PRODUCTION')publication=await (await productionAdapter()).readDetailProductionPublication(tx);
+    for(let i=1;i<=12;i++) {
+      const period=`${year}-${String(i).padStart(2,'0')}`,h=await head(tx,environment,period);
+      if(!h)throw Error('DETAIL_CACHE_YEAR_PHOTO_MISSING');
+      const native=await query(`SELECT id,month,kind,version,source_hash AS "sourceHash",payload,created_at AS "createdAt"
+        FROM (SELECT DISTINCT ON (month,kind) id,month,kind,version,source_hash,payload,created_at
+          FROM rentabilidad_snapshots WHERE month=$1 ORDER BY month,kind,version DESC) latest ORDER BY month DESC,kind ASC LIMIT 50`,[period]);
+      const published=(publication?.payload.snapshots??[]).filter((s:any)=>s.month===period);
+      const keys=new Set(published.map((s:any)=>`${s.month}:${s.kind}`)),photos=[...published,...native.filter((s:any)=>!keys.has(`${s.month}:${s.kind}`))];
+      const latest=photos.find((s:any)=>s.kind==='PROYECCION')??photos[0];
+      if(!latest?.payload?.monthly?.length)throw Error('DETAIL_CACHE_YEAR_PHOTO_MISSING');
+      const {payload:_payload,...snapshot}=latest;
+      let report:any=compactReportPresentation(applyReportMode({...latest.payload,period,snapshot,
+        snapshots:photos.map(({payload:_p,...s}:any)=>s)},mode));
+      if(mode==='real') {
+        let projected:any=null;
+        const captureProjection=(value:any)=>{projected=value;};
+        const blocks=await (reader.readBusinessBlocksSource as any)(query,report,{environment,
+          publicYear:publication?.payload.batch?.businessBlocksPublicYear,publishedSnapshots:publication?.payload.snapshots,captureProjection});
+        // Shared financial reader owns policy/conversions. Never recalculate or
+        // copy those formulas into this cache adapter.
+        if(projected)report=projected;
+        report.businessBlocks=(await import('./business-blocks-public-dto')).toBusinessBlocksPublicDTO(blocks);
+      }
+      rows.push(sealDetailReport(report,{environment,mode,period,head:h,sourcePin,preparedAt}));
+    }
+    if(new Set(rows.map(r=>r.head.revision)).size!==1)throw Error('DETAIL_CACHE_REVISION_MISMATCH');
+    const body={schema:DETAIL_CACHE_PACKAGE,environment,year,mode,revision:rows[0].head.revision,sourcePin,pins,rows};
+    return validatePreparedDetailCacheYear({...body,seal:sourceHash(body)});
+  },{isolationLevel:'RepeatableRead',timeout:900_000,maxWait:15_000});
+}
+/** Native owner-3-only, explicit cache publisher. Append-only, no source writes,
+ * no retry and no API endpoint. Shared BEFORE-trigger fence + head/revision/source
+ * CAS BEFORE FIRST INSERT. A stale package aborts all 12 rows atomically. */
+export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,principal:DetailPrincipal) {
+  const p=validatePreparedDetailCacheYear(raw);assertDetailCacheWrite(p.environment,principal);
+  if(p.sourcePin!==pin(p.environment,p.pins))throw Error('DETAIL_CACHE_PIN_MISMATCH');
+  const db=await database();
+  return db.$transaction(async tx=>{
+    await identity(tx,p.environment,false);await owner(tx,principal,true);
+    await tx.$queryRawUnsafe(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))::text AS locked LIMIT 1`,LOCK[p.environment]);
+    if(!await detailCacheInstalled(tx,p.environment))throw Error('DETAIL_CACHE_INSTALLATION_REQUIRED');
+    for(const r of p.rows) {
+      const h=await head(tx,p.environment,r.period);
+      if(!h||sourceHash(h)!==sourceHash(r.head))throw Error('DETAIL_CACHE_SOURCE_CHANGED');
+    }
+    const pins=await sourcePins(tx,p.environment);
+    if(sourceHash(pins)!==sourceHash(p.pins)||pin(p.environment,pins)!==p.sourcePin)throw Error('DETAIL_CACHE_SOURCE_CHANGED');
+    await owner(tx,principal,true);assertDetailCacheWrite(p.environment,principal);
+    for(const r of p.rows) {
+      await tx.$executeRawUnsafe(`INSERT INTO ${TABLE}
+        (environment,scope_hash,revision,period,mode,head_id,head_version,head_hash,source_pin,engine,schema_version,conversion_version,report_hash,payload,prepared_at,actor_id)
+        VALUES($1,$2,$3::bigint,$4,$5,$6::uuid,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::timestamptz,3) ON CONFLICT DO NOTHING`,
+        r.environment,r.scope,r.head.revision,r.period,r.mode,r.head.id,r.head.version,r.head.hash,r.sourcePin,r.engine,r.schema,r.conversion,r.reportHash,JSON.stringify(r),r.preparedAt);
+      const stored=await tx.$queryRawUnsafe<any[]>(`SELECT payload,report_hash AS hash FROM ${TABLE}
+        WHERE environment=$1 AND scope_hash=$2 AND revision=$3::bigint AND period=$4 AND mode=$5 AND engine=$6 AND schema_version=$7 AND conversion_version=$8 LIMIT 1`,
+        r.environment,r.scope,r.head.revision,r.period,r.mode,r.engine,r.schema,r.conversion);
+      const old=validateDetailCacheRow(stored[0]?.payload);
+      const {preparedAt:_oldAt,seal:_oldSeal,...oldBody}=old,{preparedAt:_newAt,seal:_newSeal,...newBody}=r;
+      if(stored[0].hash!==r.reportHash||sourceHash(oldBody)!==sourceHash(newBody))throw Error('DETAIL_CACHE_PUBLICATION_CONFLICT');
+    }
+    return {published:true,revision:p.revision,mode:p.mode,periods:p.rows.map(r=>r.period),parityHashes:p.rows.map(r=>({period:r.period,hash:r.parityHash}))};
+  },{isolationLevel:'ReadCommitted',timeout:120_000,maxWait:15_000});
+}

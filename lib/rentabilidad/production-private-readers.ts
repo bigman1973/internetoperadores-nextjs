@@ -28,7 +28,7 @@ export async function readPrivateDraxtonCommission(month:string,actorId:number) 
       strings.push(sql.slice(start));
       return tx.$queryRaw<any[]>(Prisma.sql(strings as unknown as TemplateStringsArray,...values));
     };
-    const result=publicDraxtonCommissionDto(await readDraxtonCommissionSource(query,month,{stage:mode==='staging'?'staging':undefined,declarationDeclared:mode==='staging'}));
+    const result=publicDraxtonCommissionDto(await readDraxtonCommissionSource(query,month,{stage:mode==='staging'?'staging':undefined,declarationDeclared:mode==='staging',publicOnly:true}));
     // Approved code declaration, explicitly independent of identity/documentary coverage.
     return {...result,declaration:approvedDeclaration,readOnly:mode==='production-read-only'};
   });

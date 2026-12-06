@@ -88,16 +88,28 @@ test('native partial real matching: 50% of purchase30 = manual15; BASE40 yields7
  b=build([{...d,coverage:{...coverage,coveredBaseCents:10000}}]);assert.equal(b.documents[0].cost,15);assert.equal(b.documents[0].costStatus,'MANUAL');
  assert.equal(build([]).documents[0].cost,null);assert.equal(build([{...d,sourceFingerprint:'c'.repeat(64)}]).documents[0].cost,null);assert.equal(build([{...d,coverage:null}]).documents[0].cost,null);
  for(const change of [{quality:'PENDIENTE'},{date:'2026-12-01'},{base:'0.00'},{identityConflict:true}])assert.equal(nativeBase.nativeInstallationCostProof(sale,[{...purchase,...change}],links).valid,false);
- assert.equal(nativeBase.nativeInstallationCostProof(sale,[purchase],[...links,{id:'l3',purchaseId:'p1',issuedId:'third',percentage:'1'}]).valid,false);
- const dto=fast.prepareProductionFastSummary(build([d]),{id:'00000000-0000-4000-8000-000000000002',version:1,sourceHash:'a'.repeat(64)},'2','2026-12-06T01:00:00Z');assert.equal(dto.selected.blocks[2].cost,70.2);assert.doesNotMatch(JSON.stringify(dto),/sourceFingerprint|SYNTHETIC|factura:1|actorId|coverage.*evidence/);
+  assert.equal(nativeBase.nativeInstallationCostProof(sale,[purchase],[...links,{id:'l3',purchaseId:'p1',issuedId:'third',percentage:'1'}]).valid,false);
+  const dto=fast.prepareProductionFastSummary(build([d]),{id:'00000000-0000-4000-8000-000000000002',version:1,sourceHash:'a'.repeat(64)},'2','2026-12-06T01:00:00Z');assert.equal(dto.selected.blocks[2].cost,70.2);assert.doesNotMatch(JSON.stringify(dto),/sourceFingerprint|SYNTHETIC|factura:1|actorId|coverage.*evidence/);
 });
-test('no-rule selected/YTD twelve months retain every public field from base HEAD; engine isolates old/new cache',()=>{
+test('no-rule closed months retain every public field; December is open and YTD excludes it; engine isolates cache',()=>{
  const oldSource=execFileSync('git',['show','25803436d7c7d829557dc5fd278c0747533859be:lib/rentabilidad/bloques.ts'],{encoding:'utf8'});
  const old=loadSource(oldSource,{'../finanzas/monthly-invoicing-core':{isWholesalerClient:(id:any)=>[1969,1851,1967].includes(id)},'./mayorista':mayorista,'./types':realmTypes});
  for(let i=1;i<=12;i++){
   const period=`2026-${String(i).padStart(2,'0')}`;const original=input();original.report.period=period;original.sales=Array.from({length:12},(_,n)=>({...sale,id:`factura:${n+1}`,nativeId:n+1,issuedId:null,date:`2026-${String(n+1).padStart(2,'0')}-10`,base:n%3?'100.07':'-10.00'}));original.links=[];
   const before=old.buildBusinessBlocks(original),after=blocks.buildBusinessBlocks({...original,installationRulesByMonth:Object.fromEntries(original.report.monthly.map((m:any)=>[m.month,null])),installationManualBySale:{}});
-  assert.deepEqual(canonical(publicDto.toBusinessBlocksPublicDTO(after).selected),canonical(publicDto.toBusinessBlocksPublicDTO(before).selected));assert.deepEqual(canonical(publicDto.toBusinessBlocksPublicDTO(after).ytd),canonical(publicDto.toBusinessBlocksPublicDTO(before).ytd));
+  const actual=canonical(publicDto.toBusinessBlocksPublicDTO(after)),previous=canonical(publicDto.toBusinessBlocksPublicDTO(before));
+  const {closedThrough,excludedOpenMonths,periodState,...closedYtd}=actual.ytd;
+  assert.equal(closedThrough,i===12?'2026-11':period);assert.deepEqual(excludedOpenMonths,i===12?['2026-12']:[]);
+  if(i<12){assert.deepEqual(actual.selected,previous.selected);assert.deepEqual(closedYtd,previous.ytd);}
+  else{
+   assert.equal(actual.selected.periodState.state,'ABIERTO');assert.equal(actual.selected.total.margin,null);assert.equal(actual.selected.total.afterPersonal,null);
+   assert.equal(actual.selected.blocks[1].margin,null);assert.equal(periodState.state,'ACUMULADO_CERRADO');
+   for(const index of [0,2,3,4])assert.deepEqual(actual.selected.blocks[index],previous.selected.blocks[index]);
+   assert.deepEqual(actual.selected.unclassified,previous.selected.unclassified);assert.deepEqual(actual.selected.reconciliation,previous.selected.reconciliation);
+   for(const key of ['income','cost','personal'])assert.equal(actual.selected.total[key],previous.selected.total[key]);
+   const november=old.buildBusinessBlocks({...original,report:{...original.report,period:'2026-11'}});
+   assert.deepEqual(closedYtd,canonical(publicDto.toBusinessBlocksPublicDTO(november).ytd));
+  }
  }
  assert.notEqual(old.BUSINESS_BLOCKS_ENGINE,blocks.BUSINESS_BLOCKS_ENGINE);
  const b=blocks.buildBusinessBlocks(input());const row=fast.prepareProductionFastSummary(b,{id:'00000000-0000-4000-8000-000000000002',version:1,sourceHash:'a'.repeat(64)},'2','2026-12-06T01:00:00Z');
@@ -151,10 +163,13 @@ test('BASE native store SIMULAR/GUARDAR appends only reference, global matching 
  await assert.rejects(()=>store.simulateNativeInstallationBase({...draft,allocations:[]},3));
 });
 
-test('all twelve monthly rounded installation sums and subgroup sums equal YTD cents once, no personal leak',()=>{
+test('twelve visible monthly installation sums remain exact; closed YTD excludes December once, no personal leak',()=>{
  const rule={...core.VICTOR_INSTALLATION_PROPOSAL,version:1,actorId:3,createdAt:'2026-12-06T01:00:00Z'};
  const sales=Array.from({length:12},(_,i)=>({...sale,id:`factura:${i+1}`,nativeId:i+1,issuedId:null,date:`2026-${String(i+1).padStart(2,'0')}-10`,base:'0.07'}));
  const b=blocks.buildBusinessBlocks(input({report:{...input().report,period:'2026-12'},sales,links:[],purchases:[],installationRulesByMonth:Object.fromEntries(sales.map(s=>[s.date.slice(0,7),rule]))}));
- assert.equal(b.ytd.blocks[2].cost,0.72);assert.equal(b.ytd.blocks[2].margin,0.12);assert.equal(b.ytd.blocks[2].installationSubgroups?.[1].cost,0.72);assert.equal(b.ytd.total.personal,12);assert.equal(b.ytd.total.cost,0.72);
- assert.equal(b.months.reduce((sum,m)=>sum+Math.round(m.blocks[2].cost!*100),0),Math.round(b.ytd.blocks[2].cost!*100));
+ const closed=b.months.filter(m=>m.periodState?.state!=='ABIERTO');assert.equal(closed.length,11);
+ for(const m of b.months){assert.equal(m.blocks[2].cost,0.06);assert.equal(m.blocks[2].margin,0.01);}
+ const cost=6*closed.length/100,margin=closed.length/100;
+ assert.equal(b.ytd.blocks[2].cost,cost);assert.equal(b.ytd.blocks[2].margin,margin);assert.equal(b.ytd.blocks[2].installationSubgroups?.[1].cost,cost);assert.equal(b.ytd.total.personal,closed.length);assert.equal(b.ytd.total.cost,cost);
+ assert.equal(closed.reduce((sum,m)=>sum+Math.round(m.blocks[2].cost!*100),0),Math.round(b.ytd.blocks[2].cost!*100));
 });

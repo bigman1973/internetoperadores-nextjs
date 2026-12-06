@@ -51,7 +51,7 @@ export const INCOME_NATURES: readonly IncomeNature[] = ['RECURRENTE', 'SERVICIOS
 export function classifyIncomeLine(concept: unknown, tariff?: unknown, product?: unknown): IncomeNature {
   const c = normalize(concept), t = normalize(tariff);
   if (/\bcuota unica\b|\bunico pago\b|\bpago unico\b|\balta unica\b/.test(c)) return 'INSTALACION_PUNTUAL';
-  if (/^(puesta en marcha|instalacion|alta |cargo por|migracion|desplazamiento|configuracion inicial|setup)/.test(c)) return 'INSTALACION_PUNTUAL';
+  if (/^(?:pcl\d{2} \d+ )?(puesta en marcha|instalacion|alta |cargo por|migracion|desplazamiento|configuracion inicial|setup)/.test(c)) return 'INSTALACION_PUNTUAL';
   if (/servicios? de externalizacion it|servicio de horas mensuales|recurso it|bolsa horas|mantenimiento informatico/.test(`${c} ${t}`)) return 'SERVICIOS_IT';
   if (product === 'Servicios IT') return 'SERVICIOS_IT';
   return 'RECURRENTE';
@@ -200,10 +200,11 @@ export function parseLines(value: unknown): any[] {
 }
 
 export function invoiceRule(invoice: any, rules: any[]): any | null {
-  const supplier=normalize(invoice.provider || invoice.proveedor); const cif=normalize(invoice.cif); const concept=normalize(`${invoice.number || invoice.numFactura || ''} ${invoice.concept || invoice.concepto || ''}`);
+  const alias=(v:unknown)=>{const n=normalize(v);return ['west telco','westelco','west telco europe','west telco europa s l'].includes(n)?'west telco':n;};
+  const supplier=alias(invoice.provider || invoice.proveedor); const cif=normalize(invoice.cif); const concept=normalize(`${invoice.number || invoice.numFactura || ''} ${invoice.concept || invoice.concepto || ''}`);
   return rules.filter(r=>r.active!==false&&(r.kind==='COSTE'||r.type==='cost'||r.type==='costRule')).filter(r=>{
-    const supplierPattern=normalize(r.provider || r.proveedor || r.proveedorNombre || r.supplier || ''); const cifPattern=normalize(r.cif || r.proveedorCif || ''); const pattern=normalize(r.pattern || r.conceptPattern || '');const numberPattern=normalize(r.invoicePattern || '');
-    return ((cifPattern&&cif===cifPattern)||(!cifPattern&&supplierPattern&&supplier.includes(supplierPattern)))&&(!pattern||concept.includes(pattern))&&(!numberPattern||normalize(invoice.number||invoice.numFactura).startsWith(numberPattern));
+    const supplierPattern=alias(r.provider || r.proveedor || r.proveedorNombre || r.supplier || ''); const cifPattern=normalize(r.cif || r.proveedorCif || ''); const pattern=normalize(r.pattern || r.conceptPattern || '');const numberPattern=normalize(r.invoicePattern || '');
+    return ((cifPattern&&cif===cifPattern)||(!cifPattern&&supplierPattern&&(supplierPattern==='west telco'?supplier===supplierPattern:supplier.includes(supplierPattern))))&&(!pattern||concept.includes(pattern))&&(!numberPattern||normalize(invoice.number||invoice.numFactura).startsWith(numberPattern));
   }).sort((a,b)=>Number(b.priority||0)-Number(a.priority||0))[0]||null;
 }
 const noDetailFallbackOf=(direct:boolean,lines:any[],ruleProduct:string)=>direct&&!lines.length&&ruleProduct!=='Draxton telecomunicaciones';
@@ -244,9 +245,9 @@ export function imputeInvoices(invoices: any[], rules: any[]): { costs: any[]; a
       const amount=i===pieces.length-1?money(base-allocated):money(Number(line.importeNeto??line.netAmount??line.importe??line.amount));allocated=money(allocated+amount);
       const text=String(line.descripcion || line.description || '');
       const annual=normalize(text).includes('12 month')||normalize(text).includes('1 year');const monthly=normalize(text).includes('1 month');
-      const linePeriod=ruleProduct==='Acens'&&lines.length?(normalize(text).includes('panda')?'YEAR':'MONTH'):annual?'YEAR':monthly?'MONTH':period;
+      const linePeriod=ruleProduct==='Zoom'?'MONTH':ruleProduct==='Acens'&&lines.length?(normalize(text).includes('panda')?'YEAR':'MONTH'):annual?'YEAR':monthly?'MONTH':period;
       const periodText=linePeriod==='YEAR'?`${text} ${invoice.servicePeriod || invoice.periodoServicio || invoice.concepto || invoice.concept || ''}`:text;
-      const coverage=servicePeriod(date,periodText,linePeriod,rule.periodAnchor,String(invoice.concepto || invoice.concept || ''));
+      const coverage=ruleProduct==='Zoom'?{months:[date.slice(0,7)],status:'REAL' as const,periodBasis:'INVOICE_MONTH_ZOOM_VICTOR_20261206'}:servicePeriod(date,periodText,linePeriod,rule.periodAnchor,String(invoice.concepto || invoice.concept || ''));
       const months=coverage.months;
       if(!months){alerts.push({key:`periodo:${invoice.id}:${i}`,type:'PERIODO_PENDIENTE',title:`Factura ${number}: no se identifica el periodo bimestral`,provider,sourceId:invoice.id});return;}
       const client=line.clienteNombreBd||line.cliente||line.clientName||rule.directClient;

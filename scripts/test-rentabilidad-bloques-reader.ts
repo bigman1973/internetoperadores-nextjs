@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { businessBlocksStageConfigured, readStagingBusinessBlocks, readBusinessBlocksSource, assertBusinessBlocksSelect } from '../lib/rentabilidad/bloques-reader';
+import { businessBlocksStageConfigured, readProductionBusinessBlocksFromTransaction, readBusinessBlocksSource, assertBusinessBlocksSelect } from '../lib/rentabilidad/bloques-reader';
 import { mayoristaInvoiceFingerprint } from '../lib/rentabilidad/mayorista';
 
 const env = { FINANCE_STAGING_SANDBOX: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', DATABASE_URL: 'postgresql://io_staging_finanzas:NOT-A-CREDENTIAL@yamanote.proxy.rlwy.net:34880/io_staging_finanzas' };
@@ -64,10 +64,14 @@ test('guardia estricta valida nombre DB, usuario, rama y entorno, nunca NODE_ENV
   for (const url of ['postgresql://io_staging_finanzas@localhost:34880/io_staging_finanzas', 'postgresql://io_staging_finanzas@yamanote.proxy.rlwy.net:5432/io_staging_finanzas']) assert.equal(businessBlocksStageConfigured({ ...env, DATABASE_URL: url }), false);
 });
 
-test('fuera STAGING attachment devuelve null sin inicializar Prisma o SQL', async () => {
-  const keys = Object.keys(env), saved = Object.fromEntries(keys.map(k => [k, process.env[k]]));
-  try { delete process.env.FINANCE_STAGING_SANDBOX; assert.equal(await readStagingBusinessBlocks(report()), null); }
-  finally { for (const k of keys) { if (saved[k] === undefined) delete process.env[k]; else process.env[k] = saved[k]; } }
+test('attachment Production rechaza identidad Stage antes del carrier o fuentes, sin fallback', async () => {
+  const queries: string[] = [];
+  const tx = { $queryRawUnsafe: async (sql: string) => {
+    queries.push(sql); assertBusinessBlocksSelect(sql);
+    return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
+  }, $queryRaw: async () => assert.fail('No leer carrier antes de validar identidad Production') };
+  await assert.rejects(() => readProductionBusinessBlocksFromTransaction(tx, report()), /BUSINESS_BLOCKS_PRODUCTION_REQUIRED/);
+  assert.equal(queries.length, 1); assert.match(queries[0], /current_database\(\)/);
 });
 
 test('lector rechaza target runtime antes del primer SELECT de negocio', async () => {
@@ -84,11 +88,17 @@ test('conexión no READ ONLY y usuario no aislado fallan cerrado', async () => {
 
 test('lector pagina SELECT de columnas mínimas y usa contratos del mismo mes', async () => {
   const queries: string[] = [];
-  const q = async (sql: string) => {
+  const q = async (sql: string, args: unknown[] = []) => {
     queries.push(sql); assertBusinessBlocksSelect(sql);
     assert.ok(!/empleados|nominas|usuarios_admin|datos_ocr_raw|payload\s*,|SELECT\s+\*/i.test(sql));
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
-    if (sql.startsWith('SELECT f.id AS native_id')) return /OFFSET 0$/.test(sql) ? Array.from({ length: 500 }, (_, i) => ({ native_id: i + 1, issued_id: `issued-${i}`, number: `INST26/${i}`, series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', id_cliente: i === 0 ? 1969 : null, total: '1.21', base: '1.00', state: 'EMITIDA' })) : [{ native_id: 501, issued_id: 'issued-501', number: 'INST26/501', series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', base: '1.00', state: 'EMITIDA' }];
+    if (sql.startsWith('SELECT f.id AS native_id')) {
+      assert.deepEqual(args.slice(0, 2), ['2026-01-01', '2027-01-01']);
+      assert.doesNotMatch(sql, /\bOFFSET\b/);
+      if (args.length === 2) return Array.from({ length: 500 }, (_, i) => ({ native_id: i + 1, issued_id: `issued-${i}`, number: `INST26/${i}`, series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', id_cliente: i === 0 ? 1969 : null, total: '1.21', base: '1.00', state: 'EMITIDA' }));
+      assert.equal(args[2], 500); assert.match(sql, /AND f\.id > \$3::integer ORDER BY f\.id LIMIT 500$/);
+      return [{ native_id: 501, issued_id: 'issued-501', number: 'INST26/501', series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', base: '1.00', state: 'EMITIDA' }];
+    }
     if (sql.includes('FROM rentabilidad_snapshots')) return [{ id: 'snapshot-synth', month: '2026-11', version: 12, contracts: [{ product: 'Servicios IT', contractCode: '2585', ggccId: null, income: 425.48 }], draxton: null }];
     return [];
   };
@@ -96,7 +106,7 @@ test('lector pagina SELECT de columnas mínimas y usa contratos del mismo mes', 
   assert.equal(result.source.bookCount, 501); assert.equal(result.documents.length, 501);
   assert.equal(result.selected.blocks.find(b => b.id === 'IT_EXTERNO')!.income, 425.48);
   assert.equal(result.selected.reconciliation.analyticalDifference, 0);
-  assert.ok(queries.some(q => q.startsWith('SELECT f.id AS native_id') && q.endsWith('OFFSET 500')));
+  assert.ok(queries.some(q => q.startsWith('SELECT f.id AS native_id') && q.endsWith('AND f.id > $3::integer ORDER BY f.id LIMIT 500')));
   assert.ok(queries.some(q => q.includes('FROM rentabilidad_versiones') && /LIMIT 100$/.test(q)));
   assert.equal(result.documents.find(d => d.id === 'factura:1')!.idCliente, 1969);
   assert.equal(result.documents.find(d => d.id === 'factura:1')!.total, 1.21);
@@ -111,14 +121,18 @@ test('SQL no admite mutaciones, select estrella ni LIMIT omitido', () => {
 
 
 test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una transacción adaptada', async () => {
-  const nativeOffsets: number[] = [], sidecarKeys: string[] = [];
+  const nativeCursors: (number | null)[] = [], sidecarKeys: string[] = [];
   const uuid = '00000000-0000-0000-0000-000000000099';
   const result = await readBusinessBlocksSource(async (sql, args = []) => {
     assertBusinessBlocksSelect(sql);
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
     if (sql.startsWith('SELECT f.id AS native_id')) {
-      const offset = Number(/OFFSET (\d+)$/.exec(sql)![1]); nativeOffsets.push(offset);
-      assert.deepEqual(args, ['2026-01-01', '2027-01-01']);
+      const cursor = args.length === 3 ? Number(args[2]) : null; nativeCursors.push(cursor);
+      const offset = cursor ?? 0;
+      assert.deepEqual(args, cursor === null ? ['2026-01-01', '2027-01-01'] : ['2026-01-01', '2027-01-01', cursor]);
+      assert.doesNotMatch(sql, /\bOFFSET\b/);
+      assert.match(sql, /ORDER BY f\.id LIMIT 500$/);
+      if (cursor !== null) assert.match(sql, /AND f\.id > \$3::integer/);
       assert.ok(sql.includes('f.id_cliente AS id_cliente')); assert.ok(sql.includes('f.total::text AS total'));
       return Array.from({ length: Math.min(500, 3973 - offset) }, (_, i) => ({ native_id: offset + i + 1,
         isp_gestion_id: offset + i + 1, issued_id: null, number: `INST26/${offset + i + 1}`, series: 'INST',
@@ -136,7 +150,7 @@ test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una 
     }
     return [];
   }, report());
-  assert.deepEqual(nativeOffsets, [0, 500, 1000, 1500, 2000, 2500, 3000, 3500]);
+  assert.deepEqual(nativeCursors, [null, 500, 1000, 1500, 2000, 2500, 3000, 3500]);
   assert.equal(result.source.bookCount, 3973); assert.equal(result.documents.length, 3974);
   assert.equal(new Set(result.documents.map(d => d.id)).size, 3974);
   assert.equal(result.selected.blocks.find(b => b.id === 'MAYORISTA')!.income, 10);

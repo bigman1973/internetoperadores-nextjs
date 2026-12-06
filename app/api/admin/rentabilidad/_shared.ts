@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { RentabilidadError, monthSchema, INITIAL_PRODUCTS } from '@/lib/rentabilidad/types';
-import { getRentabilidadReport } from '@/lib/rentabilidad/report';
+import { checkedMonth, getRentabilidadReport } from '@/lib/rentabilidad/report';
 import { rentabilidadAutomationStatus } from '@/lib/rentabilidad/status';
+import { projectPublicDetailReport } from '@/lib/rentabilidad/detail-cache';
+import { readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
+import { readDetailLivePresentation, publicDetailLivePresentation } from '@/lib/rentabilidad/detail-cache-live';
 
 export const headers = { 'Cache-Control': 'private, no-store, max-age=0', 'X-Content-Type-Options': 'nosniff' };
 export const reply = (data: unknown, status = 200) => NextResponse.json(data, { status, headers });
@@ -82,8 +85,24 @@ export const externalSchema = z.union([
   z.object({ action: z.literal('end'), key: text, fechaBaja: date }).strict(),
 ]);
 export async function viewReport(month?: string, mode = 'real') {
-  const report = await getRentabilidadReport(month, mode);
-  return decorateReport(report);
+  // Keep the route/page gate AND prove current permission here, including HITs.
+  // A cached financial row is never an authentication/session/impersonation cache.
+  const { requireRentabilidadAdmin } = await import('@/lib/rentabilidad/auth');
+  const auth = await requireRentabilidadAdmin();
+  if ('error' in auth) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', auth.error.status);
+  if (mode !== 'real' && mode !== 'contratado') throw new RentabilidadError('INVALID_MODE');
+  const period = checkedMonth(month), cached = await readDetailCache(period, mode);
+  if (cached) {
+    const live = publicDetailLivePresentation(await readDetailLivePresentation());
+    return decorateReport({ ...cached.report, ...live });
+  }
+  // Missing table/photo, dirty revision or different engine is a traced legacy
+  // read, not a fabricated zero, stale acceptance, or an implicit cache writer.
+  const report = await getRentabilidadReport(period, mode);
+  const live = publicDetailLivePresentation(Object.fromEntries(
+    ['readOnly','runs','syncStatus','ruleHistory','externalCostHistory','resolvedExceptions']
+      .filter(key => Object.prototype.hasOwnProperty.call(report,key)).map(key => [key,report[key]])));
+  return decorateReport({ ...projectPublicDetailReport(report), ...live });
 }
 export function decorateReport(report: any) {
   return {
