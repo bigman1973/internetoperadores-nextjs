@@ -95,7 +95,7 @@ test('SYNTHETIC: exactamente cinco negocios y residual separado; kit y métricas
   assert.match(html, /Incluye Internet Draxton/); assert.match(html, /Proyectos Draxton Atxondo/);
   assert.match(html, /IPS Norte, Arrow y V-Valley/); assert.match(html, /cobertura de ventas pendiente de acreditar/);
   assert.match(row(selected, 'mayorista'), /Un cero observado no acredita ausencia de negocio/);
-  assert.match(table(html, 'Cinco bloques · acumulado 2026-11 · residual y total'), /4321,00 €/);
+  assert.match(table(html, 'Cinco bloques · acumulado 2026-11 · residual y total'), /4\.321,00 €/);
   assert.match(html, /class="panel"/); assert.match(html, /class="tablewrap"/); assert.doesNotMatch(html, /<img|<style/);
   assert.equal(JSON.stringify(data), before);
 });
@@ -199,13 +199,13 @@ test('SYNTHETIC: compras públicas enlazadas conservan href exacto y margen obse
 
 test('SYNTHETIC: resumen y KPIs usan exclusivamente mismos totales nuevos, no comité doble ni headline anterior', () => {
   const data = report(), before = JSON.stringify(data), html = renderReport(data), top = header(html);
-  assert.match(top, /Rentabilidad · cinco bloques de negocio/); assert.match(top, /5013,00 €/); assert.match(top, /3009,00 €/); assert.match(top, /2409,00 €/); assert.match(top, /4321,00 €/);
+  assert.match(top, /Rentabilidad · cinco bloques de negocio/); assert.match(top, /5\.013 €/); assert.match(top, /3\.009 €/); assert.match(top, /2\.409 €/); assert.match(top, /4\.321 €/);
   assert.doesNotMatch(top, /88\.000|88000|48\.000|48000|59,2|54,5|Ingreso consolidado|Margen % consolidado/);
   assert.match(html, /Resumen de cinco bloques de negocio/); assert.doesNotMatch(html, /Resumen consolidado para comité/);
   assert.match(html, /Por producto · contraste anterior/); assert.match(html, /Resumen anterior por producto \/ proveedor · sólo contraste/); assert.match(html, /SYNTHETIC_PRODUCT_CONTRAST/);
   assert.equal(JSON.stringify(data), before); assert.equal(data.snapshots[0].id, 'SYNTHETIC_OLD_SNAPSHOT');
   data.businessBlocks.selected.total.cost = null; data.businessBlocks.selected.total.marginPct = 100;
-  assert.doesNotMatch(header(renderReport(data)), /100,0 %|3009,00 €/);
+  assert.doesNotMatch(header(renderReport(data)), /100,0 %|3\.009 €/);
   const h = harness(), tree = h.render(h.modules.client.default, { initialReport: data });
   const child = nodes(tree).find(node => node.type === h.modules.blocks.default)!; assert.equal(child.props.report, data.businessBlocks); assert.equal(child.props.period, data.period); assert.ok(!('employees' in child.props));
 });

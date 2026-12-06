@@ -6,6 +6,7 @@ import type { PublicServiceDevengo, PublicServiceLeg, PublicServiceProduct } fro
 import MayoristaEditor, { isMayoristaSaleId } from './MayoristaEditor';
 import InstallationMaterialPanel from './InstallationMaterialPanel';
 import CompactBusinessSummary, { type CompactSummaryRow } from './CompactBusinessSummary';
+import { summaryValue, summaryMetricClass, summaryZeroMetric } from './summary-format';
 
 /** DTO exclusivamente agregado/público. Nunca recibe ni consulta personas o nóminas. */
 export interface BusinessBlockMetric {
@@ -37,6 +38,7 @@ export interface BusinessBlockMetric {
   personalEstimated?: boolean;
   installationSubgroups?: BusinessBlockMetric[];
   weightInBlockPct?: number | null;
+  summaryCostPart?: boolean;
 }
 export interface BusinessBlockPeriod {
   month?: string | null;
@@ -173,6 +175,16 @@ export function businessMetricText(metric: BusinessBlockMetric | null | undefine
   if (value === null && ['marginPct', 'afterPersonalMarginPct'].includes(field) && finite(metric?.income) === 0 && finite(metric?.cost) !== null) return '—';
   return value === null ? 'pendiente' : ['marginPct', 'afterPersonalMarginPct', 'weightPct'].includes(field) ? pct(value) : eur(value, 2);
 }
+/** PR20: sólo presentación del Resumen; los lectores y el Excel conservan los céntimos originales. */
+export function businessSummaryMetricText(metric: BusinessBlockMetric | null | undefined, field: keyof BusinessBlockMetric, decimals = 0): string {
+  if (metric?.summaryCostPart && field !== 'cost') return '—';
+  const value = businessMetricValue(metric, field);
+  if (value === null && ['marginPct', 'afterPersonalMarginPct'].includes(field) && finite(metric?.income) === 0 && finite(metric?.cost) !== null) return '—';
+  return summaryValue(value, field, decimals);
+}
+function businessSummaryMetricClass(metric: BusinessBlockMetric | null | undefined, field: keyof BusinessBlockMetric) {
+  return summaryMetricClass({ [field]: businessMetricValue(metric, field) }, field);
+}
 function MetricCell({ metric, field }: { metric?: BusinessBlockMetric | null; field: keyof BusinessBlockMetric }) {
   const incomplete = businessMetricStatus(metric) !== 'Real · fuentes del informe';
   return <>{businessMetricText(metric, field)}{field === 'personal' && metric?.personalEstimated === true && <div className="small"><span className="pill mod">Personal agregado ESTIMADO</span></div>}{field === 'income' && (isObserved(metric) || finite(metric?.observedIncome) !== null) && <div className="small muted">observado · partición provisional; cobertura pendiente</div>}{field === 'knownCost' && metric?.costCoverageComplete === false && <div className="small muted">conocido/parcial · no acredita coste completo ni cero real</div>}{businessMetricValue(metric, field) !== null && incomplete && ['cost', 'margin', 'marginPct', 'afterPersonal'].includes(field) && <div className="small muted">{metric?.provisional ? 'ESTIMADO/provisional · incompleto' : mayoristaCostComplete(metric) ? businessCostLabel(metric) : hasEstimate(metric) ? 'estimado · incompleto' : 'incompleto'}</div>}</>;
@@ -209,22 +221,32 @@ function MetricTable({ period, label, onBlock }: { period?: BusinessBlockPeriod 
     return { id, label, metric, total, onSelect: total || installationSubgroupLabel(id) ? undefined : () => onBlock(id), detail: <>
       <p><span className={`pill ${businessMetricStatus(metric, prudent) === 'Real · fuentes del informe' ? 'ok' : 'mod'}`}>{businessMetricStatus(metric, prudent)}</span> · {businessCostLabel(metric)}</p>
       <dl className="small">{([
+        { field: 'income', label: 'Facturación' }, { field: 'cost', label: 'Coste' },
+        { field: 'margin', label: 'Margen' }, { field: 'marginPct', label: 'Margen %' },
+        { field: 'afterPersonal', label: 'Después de personal' },
         { field: 'weightPct', label: 'Peso %' }, { field: 'knownCost', label: 'Coste conocido' },
         { field: 'estimatedCost', label: 'Estimado · no real' }, { field: 'personal', label: 'Personal agregado' },
         { field: 'marginIncome', label: 'Base de ingreso usada en margen' }, { field: 'excludedMarginIncome', label: 'Ingreso excluido del margen' },
         { field: 'afterPersonalMarginPct', label: 'Después de personal %' },
-      ] as const).map(column => <div key={column.field}><dt>{column.label}</dt><dd><MetricCell metric={metric} field={column.field} /></dd></div>)}</dl>
+      ] as const).map(column => <div key={column.field}><dt>{column.label}</dt><dd>{businessSummaryMetricText(metric, column.field, 2)}{column.field === 'personal' && metric?.personalEstimated && ' · Personal agregado ESTIMADO'}</dd></div>)}</dl>
       {excluded && <p className="small">Ingreso {MARGIN_EXCLUSION_LABEL}: {businessMetricText(metric, 'income')}</p>}
       {finite(metric?.observedIncome) !== null && <p className="small muted">observado · partición provisional; cobertura pendiente</p>}
       {id === 'mayorista' && <p className="small muted">cobertura de ventas pendiente de acreditar. Un cero observado no acredita ausencia de negocio. Coste estimado al 92% BASE (margen 8%) hasta coste manual con evidencia. La conciliación sigue pendiente.</p>}
       {metric?.id && installationSubgroupLabel(metric.id) && <p className="small muted">Incluido en Instalaciones y proyectos{finite(metric.weightInBlockPct) !== null ? ` · ${pct(metric.weightInBlockPct!)} del bloque` : ''}</p>}
       <Notes value={metric?.notes} prudent={prudent} />
       {id === 'instalaciones_proyectos' && <p className="small muted">Instalaciones Draxton + Instalaciones resto de clientes = Instalaciones y proyectos. Sus ingresos y costes no se suman otra vez al consolidado. Peso % sobre el ingreso total del periodo; el peso dentro del bloque se indica en el detalle de cada subgrupo. Un coste o margen pendiente no se convierte en cero.</p>}
-    </>, subgroups: id === 'instalaciones_proyectos' ? installationSubgroupRows(metric).map(subgroup => row(subgroup.label, subgroup.metric, subgroup.metric.id!)) : undefined };
+    </>, subgroups: id === 'instalaciones_proyectos' ? installationSubgroupRows(metric).map(subgroup => row(subgroup.label, subgroup.metric, subgroup.metric.id!)) : id === 'mayorista' ? ([
+      ['MAYORISTA_CONOCIDO', 'Coste documentado / manual', 'knownCost'],
+      ['MAYORISTA_ESTIMADO', 'Coste estimado (92 %)', 'estimatedCost'],
+    ] as const).map(([partId, partLabel, field]) => ({
+      id: partId, label: partLabel,
+      metric: { id: metric?.id, label: partLabel, summaryCostPart: true, income: null, cost: finite(metric?.[field]), margin: null, marginPct: null, personal: null, afterPersonal: null, afterPersonalMarginPct: null },
+      detail: <p className="small">{partLabel}: {summaryValue(finite(metric?.[field]), 'cost', 2)}. Incluido en Mayorista; no se suma otra vez ni se reparte entre proveedores sin evidencia.</p>,
+    })) : undefined };
   }
   return <>
-    <CompactBusinessSummary label={label} rows={BUSINESS_BLOCKS.map(block => row(block.label, metricFor(period, block.id), block.id))} value={businessMetricText} personalNote={false} />
-    <CompactBusinessSummary label={`${label} · residual y total`} rows={[row('Sin clasificar', period?.unclassified, 'unclassified'), row('TOTAL · incluye residual', period?.total, 'TOTAL', true)]} value={businessMetricText} />
+    <CompactBusinessSummary label={label} rows={BUSINESS_BLOCKS.map(block => row(block.label, metricFor(period, block.id), block.id))} value={businessSummaryMetricText} classForValue={businessSummaryMetricClass} zero={summaryZeroMetric} personalNote={false} />
+    <CompactBusinessSummary label={`${label} · residual y total`} rows={[row('Sin clasificar', period?.unclassified, 'unclassified'), row('TOTAL · incluye residual', period?.total, 'TOTAL', true)]} value={businessSummaryMetricText} classForValue={businessSummaryMetricClass} zero={summaryZeroMetric} />
     <details className="fold"><summary>Detalles · base del margen y cobertura</summary><div className="foldbody">
       <MarginScopeSummary period={period} label={label} />
       <p className="small muted">Sin clasificar es un residual separado, no un sexto negocio. {prudent ? 'El ingreso total suma los cinco bloques y el residual sobre un único libro de emisiones, sin añadir otra vez el listado 299. El margen sólo incluye la base de ingreso con coste disponible; Instalaciones e IT con coste pendiente conservan ingreso y peso, pero quedan fuera del margen consolidado. MAYORISTA incluye su coste al 92 % una sola vez. El resultado es estimado e incompleto, no beneficio definitivo.' : 'El total del informe conserva la base analítica conocida y muestra el ajuste de subconjunto pendiente en el puente. Las filas con libro sin intersección acreditada no se suman automáticamente ni se descuentan de IO.'}</p>

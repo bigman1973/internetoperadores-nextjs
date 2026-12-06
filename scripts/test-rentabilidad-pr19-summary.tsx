@@ -8,13 +8,14 @@ import ts from 'typescript';
 import * as React from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
-import CompactBusinessSummary, { COMPACT_SUMMARY_COLUMNS, PERSONAL_SCOPE_NOTE } from '../app/admin/rentabilidad/CompactBusinessSummary';
+import { summaryMoney } from '../app/admin/rentabilidad/summary-format';
 import type { FastSummary } from '../lib/rentabilidad/fast-summary';
 import type { BusinessBlocksReport } from '../app/admin/rentabilidad/BloquesNegocio';
 
 // Componentes reales + DTO sintético. Sin HTTP, DB, credenciales, sesiones ni navegador.
 // Exportable para el renderer local del principal: pasar un FastSummary autorizado real,
-// añadir components/io-ui/io-ui.css y renderizar la página local sin autenticación.
+// añadir components/io-ui/io-ui.css + app/admin/rentabilidad/compact-summary.css
+// y renderizar la página local sin autenticación.
 const root = path.resolve(__dirname, '..'), native = createRequire(path.join(root, 'package.json'));
 export function loadSummaryUi(react: object = React, request: typeof fetch = (() => { throw Error('OFFLINE_NO_HTTP'); }) as typeof fetch) {
   const cache = new Map<string, any>();
@@ -48,10 +49,11 @@ export function loadSummaryUi(react: object = React, request: typeof fetch = (()
   return { load, loaded, browser, effects };
 }
 const ui = loadSummaryUi();
+const { default: CompactBusinessSummary, COMPACT_SUMMARY_COLUMNS, PERSONAL_SCOPE_NOTE } = ui.load('app/admin/rentabilidad/CompactBusinessSummary.tsx');
 const fast = ui.load('app/admin/rentabilidad/FastSummaryClient.tsx');
 const legacy = ui.load('app/admin/rentabilidad/BloquesNegocio.tsx');
 const kit = ui.load('components/io-ui/kit.tsx');
-const money = (v: number | null) => v === null ? 'pendiente' : kit.eur(v, 2);
+const money = (v: number | null) => summaryMoney(v);
 const metric = (id: string, patch: object = {}) => ({ id, income: 1234.56, cost: 345.67, knownCost: 210.12, estimatedCost: 135.55,
   margin: 777.88, marginPct: 31.7, personal: 123.45, afterPersonal: 654.43, weightPct: 18.2,
   weightInBlockPct: null, marginIncome: 1020.04, excludedMarginIncome: 214.52, afterPersonalMarginPct: 24.6,
@@ -90,7 +92,7 @@ function visible(html: string) {
 }
 const table = (html: string, label: string) => { const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); const result = html.match(new RegExp(`<table aria-label="${escaped}">[\\s\\S]*?<\\/table>`)); assert.ok(result, label); return result[0]; };
 const headers = (html: string) => [...html.match(/<thead>[\s\S]*?<\/thead>/)![0].matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map(match => match[1]);
-const headings = ['Bloque', 'Facturación', 'Coste', 'Margen', 'Margen %', 'Después de personal'];
+const headings = ['Bloque', 'Facturación', 'Coste', 'Margen', 'Margen %', 'Después de personal', 'Después de personal %'];
 const blockRow = (html: string, id: string) => { const result = html.match(new RegExp(`<tr[^>]*data-business-block="${id}"[^>]*>[\\s\\S]*?<\\/tr>`)); assert.ok(result, id); return result[0]; };
 function elements(tree: unknown): React.ReactElement<any>[] {
   if (Array.isArray(tree)) return tree.flatMap(elements);
@@ -98,14 +100,15 @@ function elements(tree: unknown): React.ReactElement<any>[] {
   return [tree, ...elements(tree.props.children)];
 }
 
-test('componente puro usa sólo React: seis columnas exactas y nota personal exacta bajo TOTAL', () => {
-  assert.deepEqual(COMPACT_SUMMARY_COLUMNS.map(([, label]) => label), headings.slice(1));
+test('componente de presentación: siete columnas exactas y nota personal PR19 exacta bajo TOTAL', () => {
+  assert.deepEqual(Array.from(COMPACT_SUMMARY_COLUMNS, ([, label]) => label), headings.slice(1));
   const row = metric('TOTAL');
-  const html = renderToStaticMarkup(<CompactBusinessSummary label="Puro" rows={[{ id: 'TOTAL', label: 'TOTAL', metric: row, total: true }]} value={(metric, field) => field === 'marginPct' ? kit.pct(metric?.[field]) : money(metric?.[field] ?? null)} />);
+  const html = renderToStaticMarkup(<CompactBusinessSummary label="Puro" rows={[{ id: 'TOTAL', label: 'TOTAL', metric: row, total: true }]} value={(metric, field) => /Pct$/.test(field) ? kit.pct(metric?.[field]) : money(metric?.[field] ?? null)} />);
   assert.deepEqual(headers(html), headings); assert.ok(html.includes(PERSONAL_SCOPE_NOTE));
   assert.ok(html.indexOf(PERSONAL_SCOPE_NOTE) > html.indexOf('</table>'));
   const source = fs.readFileSync(path.join(root, 'app/admin/rentabilidad/CompactBusinessSummary.tsx'), 'utf8');
-  assert.doesNotMatch(source.replace(/\/\*[\s\S]*?\*\//g, ''), /from ['"](?:@\/|\.\/)|fetch\(|\.css['"]|fonts|Number\(|parseFloat\(/);
+  const pure = source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^import ['"]\.\/compact-summary\.css['"];?$/gm, '').replace(/^import[^\n]*from ['"]\.\/summary-format['"];?$/gm, '');
+  assert.doesNotMatch(pure, /from ['"](?:@\/|\.\/)|fetch\(|\.css['"]|fonts|Number\(|parseFloat\(/);
 });
 
 test('fast SSR real: pestañas estilizadas, KPIs arriba y sin legacy ni HTTP al cargar Resumen', () => {
@@ -114,7 +117,7 @@ test('fast SSR real: pestañas estilizadas, KPIs arriba y sin legacy ni HTTP al 
   const html = renderToStaticMarkup(React.createElement(Client, { initialSummary: data })), normal = visible(html);
   const nav = html.match(/<nav class="tabs"[\s\S]*?<\/nav>/)![0];
   assert.match(nav, /<a href="#resumen" aria-current="page"/); assert.match(nav, /<a href="#alertas"/);
-  assert.doesNotMatch(nav, /<button|<b>/); assert.equal((html.match(/class="kpi"/g) ?? []).length, 6);
+  assert.doesNotMatch(nav, /<button|<b>/); assert.equal((html.match(/class="kpi"/g) ?? []).length, 7);
   assert.ok(html.indexOf('class="kpis"') < html.indexOf('<main'));
   assert.match(normal, /Provisional · incluye estimaciones/);
   assert.doesNotMatch(normal, /Foto|Publicación v|preparada|grafo|Partición provisional|Coste conocido|Estimado · no real|Peso %|Estado del periodo|Material:|Instalaciones Draxton|Instalaciones resto de clientes/);
@@ -122,18 +125,19 @@ test('fast SSR real: pestañas estilizadas, KPIs arriba y sin legacy ni HTTP al 
   assert.equal(JSON.stringify(data), before);
 });
 
-test('fast mes + YTD: 6 celdas visibles, DTO exacto sin fórmulas, subgrupos plegados y null pendiente', () => {
+test('fast mes + YTD: 7 celdas visibles, DTO sin fórmulas y euro redondeado, subgrupos plegados y null pendiente', () => {
   const data = freeze(fixture()); const html = renderToStaticMarkup(React.createElement(fast.FastSummaryTables, { summary: data }));
   for (const [label, period] of [['Mes seleccionado', data.selected], ['Acumulado enero–2026-11', data.ytd]] as const) {
     const content = table(html, label), normal = visible(content);
     assert.deepEqual(headers(content), headings);
     const rows = [...normal.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/g)].slice(1);
     assert.equal(rows.length, 7); // cinco bloques, residual y total; no subgrupos ni puente
-    for (const row of rows) assert.equal((row[1].match(/<(?:td|th)\b/g) ?? []).length, 6);
+    for (const row of rows) assert.equal((row[1].match(/<(?:td|th)\b/g) ?? []).length, 7);
     for (const metric of [...period.blocks, period.unclassified]) {
       const row = blockRow(normal, metric.id);
       for (const key of ['income', 'cost', 'margin', 'afterPersonal'] as const) assert.ok(row.includes(money(metric[key])), `${label} ${metric.id} ${key}`);
       assert.ok(row.includes(metric.marginPct === null ? 'pendiente' : kit.pct(metric.marginPct)));
+      assert.ok(row.includes(metric.afterPersonalMarginPct === null ? 'pendiente' : kit.pct(metric.afterPersonalMarginPct)));
     }
     for (const key of ['income', 'cost', 'margin', 'afterPersonal'] as const) assert.ok(normal.includes(money(period.total[key])));
     assert.match(content, /hidden=""[^>]*data-installation-subgroup="INSTALACIONES_DRAXTON"/);
@@ -141,10 +145,10 @@ test('fast mes + YTD: 6 celdas visibles, DTO exacto sin fórmulas, subgrupos ple
     assert.doesNotMatch(content, /min-width|white-space:nowrap|width:[0-9]{4}/);
   }
   assert.equal((visible(html).match(/Personal imputado: David/g) ?? []).length, 2);
-  assert.match(html, /900,11 €/); assert.match(html, /70,5 %/); assert.match(html, /Material: detalle diferido/);
+  assert.match(html, /900 €/); assert.match(html, /210,12 €/); assert.match(html, /70,5 %/); assert.match(html, /Material: detalle diferido/);
 });
 
-test('Ver detalle abre el bloque, revela subgrupos como filas normales y no crea una séptima columna', () => {
+test('Ver detalle abre el bloque, revela subgrupos como filas normales y conserva siete columnas', () => {
   const states: any[] = []; let index = 0;
   const mockReact = { ...React, useId: () => 'synthetic', useState(initial: any) { const i = index++; if (!(i in states)) states[i] = initial; return [states[i], (value: any) => { states[i] = typeof value === 'function' ? value(states[i]) : value; }]; } };
   const Component = loadSummaryUi(mockReact).load('app/admin/rentabilidad/CompactBusinessSummary.tsx').default;
@@ -156,7 +160,7 @@ test('Ver detalle abre el bloque, revela subgrupos como filas normales y no crea
   button.props.onClick(); tree = render(); button = elements(tree).find(element => element.type === 'button')!;
   assert.equal(button.props['aria-expanded'], true);
   const html = renderToStaticMarkup(tree);
-  assert.match(html, /data-installation-subgroup="SUB"/); assert.match(html, /colSpan="6"/);
+  assert.match(html, /data-installation-subgroup="SUB"/); assert.match(html, /colSpan="7"/);
   assert.doesNotMatch(html, /hidden=""/); assert.deepEqual(headers(html), headings);
   button.props.onClick(); assert.match(renderToStaticMarkup(render()), /hidden=""/);
 });

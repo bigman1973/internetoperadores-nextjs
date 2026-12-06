@@ -1,0 +1,54 @@
+/* Sólo el resumen: no altera las tablas de documentos, Excel ni vistas legacy de detalle. */
+.compact-summary { max-width: 100%; overflow-x: auto; }
+.compact-summary table { width: 100%; min-width: 960px; table-layout: fixed; border-collapse: collapse; }
+.compact-summary .compact-summary-col-label { width: auto; }
+.compact-summary .compact-summary-col-money { width: 124px; }
+.compact-summary .compact-summary-col-percent { width: 116px; }
+.io-ui .compact-summary thead th,
+.compact-summary thead th { background: var(--surface, #fff); white-space: normal; vertical-align: bottom; }
+.io-ui .compact-summary tbody th,
+.compact-summary tbody th { position: static; white-space: normal; color: inherit; font-size: inherit; font-weight: 500; }
+.io-ui .compact-summary tbody .compact-summary-row > th,
+.io-ui .compact-summary tbody .compact-summary-row > td,
+.compact-summary tbody .compact-summary-row > th,
+.compact-summary tbody .compact-summary-row > td { background: var(--surface, #fff); }
+.io-ui .compact-summary tbody .compact-summary-stripe > th,
+.io-ui .compact-summary tbody .compact-summary-stripe > td,
+.compact-summary tbody .compact-summary-stripe > th,
+.compact-summary tbody .compact-summary-stripe > td { background: color-mix(in srgb, var(--fg, #2d2a26) 2.5%, var(--surface, #fff)); }
+.io-ui .compact-summary tbody .compact-summary-total > th,
+.io-ui .compact-summary tbody .compact-summary-total > td,
+.compact-summary tbody .compact-summary-total > th,
+.compact-summary tbody .compact-summary-total > td { border-top: 2px solid var(--line, #e2ded8); background: var(--surface, #fff); font-weight: 700; }
+.io-ui .compact-summary .n,
+.compact-summary .n { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.io-ui .compact-summary thead th.n,
+.compact-summary thead th.n { white-space: normal; }
+.compact-summary-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.compact-summary-label > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.compact-summary .compact-summary-toggle { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 28px; width: 28px; height: 28px; margin: -4px -4px -4px 0; padding: 0; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted, #6f6a63); cursor: pointer; }
+.compact-summary .compact-summary-toggle:hover { border-color: var(--line, #e2ded8); color: var(--fg, #2d2a26); }
+.compact-summary .compact-summary-toggle:focus-visible { outline: 2px solid var(--accent, #ff5300); outline-offset: 2px; }
+.io-ui .compact-summary .compact-summary-detail > td,
+.compact-summary .compact-summary-detail > td { background: var(--surface, #fff); padding: 12px 16px; white-space: normal; }
+.compact-summary [hidden] { display: none !important; }
+/* Compartidos con los KPI: el dato original decide el tono, no el número redondeado. */
+.io-ui .summary-pct--bad, .summary-pct--bad { color: var(--bad, #b3261e); }
+.io-ui .summary-pct--low, .summary-pct--low { color: var(--warn, #a86a00); }
+.io-ui .summary-pct--good, .summary-pct--good { color: var(--good, #2f7d4f); }
+.io-ui .summary-pct--neutral, .summary-pct--neutral { color: inherit; }
+.io-ui .compact-summary .compact-summary-zero > th,
+.io-ui .compact-summary .compact-summary-zero > td,
+.compact-summary .compact-summary-zero > th,
+.compact-summary .compact-summary-zero > td { color: var(--muted, #6f6a63); }
+/* Los dos adaptadores mantienen sus componentes KPI y comparten siete posiciones. */
+.io-ui .summary-kpis .kpis,
+.io-ui .kpis.summary-kpis { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+@media (max-width: 1100px) {
+  .io-ui .summary-kpis .kpis,
+  .io-ui .kpis.summary-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .io-ui .summary-kpis .kpis,
+  .io-ui .kpis.summary-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

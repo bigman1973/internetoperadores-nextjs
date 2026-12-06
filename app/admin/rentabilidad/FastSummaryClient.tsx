@@ -1,11 +1,12 @@
 'use client';
 import { useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
-import { IoShell, Kpis, Note, TopBar, eur, pct, monthLabel } from '@/components/io-ui/kit';
+import { IoShell, Kpis, Note, TopBar, monthLabel } from '@/components/io-ui/kit';
 import type { FastSummary, FastMaterial } from '@/lib/rentabilidad/fast-summary';
 import type { CostReview } from '@/lib/rentabilidad/cost-review';
 import CostReviewPanel, { CostReviewLink } from './CostReviewPanel';
 import CompactBusinessSummary, { COMPACT_SUMMARY_COLUMNS, type CompactSummaryRow } from './CompactBusinessSummary';
+import { summaryValue, summaryMetricClass, summaryPercentTone, summaryZeroMetric } from './summary-format';
 
 const LegacyClient = dynamic(() => import('./RentabilidadClient'), { loading: () => <p>Cargando vistas de detalle…</p> });
 const labels: Record<string, string> = {
@@ -16,13 +17,15 @@ const labels: Record<string, string> = {
   INSTALACIONES_RESTO: 'Instalaciones resto de clientes',
 };
 const detailFields = [
+  ...COMPACT_SUMMARY_COLUMNS,
   ['weightPct', 'Peso %'], ['weightInBlockPct', 'Peso dentro del bloque %'],
   ['knownCost', 'Coste conocido'], ['estimatedCost', 'Estimado · no real'],
   ['marginIncome', 'Ingreso usado en margen'], ['excludedMarginIncome', 'Ingreso excluido del margen'],
-  ['personal', 'Personal agregado'], ['afterPersonalMarginPct', 'Después de personal %'],
+  ['personal', 'Personal agregado'],
 ] as const;
-const format = (v: unknown, field = '') => typeof v !== 'number' || !Number.isFinite(v) ? 'pendiente' : /Pct$/.test(field) ? pct(v) : eur(v, 2);
-type SummaryMetric = FastSummary['selected']['total'];
+const format = (v: unknown, field = '') => summaryValue(v, field, 2);
+const compactFormat = (v: unknown, field = '') => summaryValue(v, field);
+type SummaryMetric = FastSummary['selected']['total'] & { summaryCostPart?: boolean };
 function status(row: SummaryMetric) {
   if (row.provisional) return row.cost === null ? 'ESTIMADO/provisional · coste pendiente' : 'ESTIMADO/provisional · cobertura parcial';
   if (row.status === 'OBSERVADO_NO_CONSOLIDABLE') return 'Observado · conciliación pendiente';
@@ -48,10 +51,17 @@ function MetricDetail({ row }: { row: SummaryMetric }) {
   </div>;
 }
 function summaryRow(row: SummaryMetric): CompactSummaryRow<SummaryMetric> {
+  const wholesaleParts: CompactSummaryRow<SummaryMetric>[] | undefined = row.id === 'MAYORISTA' ? ([
+    ['MAYORISTA_CONOCIDO', 'Coste documentado / manual', 'knownCost'],
+    ['MAYORISTA_ESTIMADO', 'Coste estimado (92 %)', 'estimatedCost'],
+  ] as const).map(([id, label, field]) => ({
+    id, label, metric: { ...row, summaryCostPart: true, income: null, cost: row[field], margin: null, marginPct: null, personal: null, afterPersonal: null, afterPersonalMarginPct: null },
+    detail: <p className="small">{label}: {format(row[field])}. Importe incluido en Mayorista, no adicional. No se reparte por proveedor sin evidencia; las demás columnas no aplican a una parte del coste.</p>,
+  })) : undefined;
   return {
     id: row.id, label: labels[row.id] ?? row.label ?? row.id, metric: row, total: row.id === 'TOTAL',
     detail: <><MetricDetail row={row} />{row.installationSubgroups?.length ? <p className="small muted">Instalaciones Draxton + Instalaciones resto de clientes = Instalaciones y proyectos. Los subgrupos están incluidos en el bloque; no se suman otra vez al consolidado.</p> : null}</>,
-    subgroups: row.installationSubgroups?.map(summaryRow),
+    subgroups: row.installationSubgroups?.map(summaryRow) ?? wholesaleParts,
   };
 }
 /** API preservada: una única proyección pública, tanto mes como acumulado. */
@@ -62,7 +72,7 @@ export function FastSummaryTables({ summary }: { summary: FastSummary }) {
   ] as const).map(([title, period, material]) => <section className="panel" key={title}>
     <h2>{title}</h2>
     {period.periodState?.state === 'ABIERTO' && <p role="status"><strong>Mes ABIERTO</strong> · {period.periodState.reason} Costes observados informativos; margen y resultado pendientes, no pérdida cerrada.</p>}
-    <CompactBusinessSummary label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => format(row?.[field], field)} />
+    <CompactBusinessSummary label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => row?.summaryCostPart && field !== 'cost' ? '—' : compactFormat(row?.[field], field)} classForValue={summaryMetricClass} zero={summaryZeroMetric} />
     <details className="fold"><summary>Detalles · material y conciliación</summary><div className="foldbody">
       <Material value={material} />
       <p className="small">Conciliación fiscal: no acreditada. Solapamiento: {period.reconciliation.overlap === 'VERIFIED_DISJOINT' ? 'disjunto verificado' : 'pendiente'}. Diferencia libro/analítica {format(period.reconciliation.ledgerToAnalyticalDifference)}. El ingreso con coste pendiente permanece visible y excluido del margen; null nunca significa cero.</p>
@@ -102,14 +112,15 @@ export default function FastSummaryClient({ initialSummary, costReview }: { init
       ].map(([view, label]) => <a key={view} href={`#${view}`} aria-disabled={busy || undefined} onClick={e => { e.preventDefault(); if (!busy) void open(view); }}>{label}</a>)}
       {costReview && <CostReviewLink />}
     </nav>}>
-      <Kpis items={[
-        { label: 'Facturación', value: format(total.income), sub: `${monthLabel(period)} · incluye residual` },
-        { label: 'Coste', value: format(total.cost), sub: 'Mes seleccionado' },
-        { label: 'Margen', value: format(total.margin), sub: 'Antes de personal' },
-        { label: 'Margen %', value: format(total.marginPct, 'marginPct'), sub: 'Base de ingreso incluida en margen' },
-        { label: 'Después de personal', value: format(total.afterPersonal), sub: 'Mes seleccionado' },
-        { label: 'Margen acumulado', value: format(initialSummary.ytd.total.margin), sub: `enero–${monthLabel(initialSummary.ytd.closedThrough ?? period)}` },
-      ]} />
+      <div className="summary-kpis"><Kpis items={[
+        { label: 'Facturación', value: compactFormat(total.income), sub: `${monthLabel(period)} · incluye residual` },
+        { label: 'Coste', value: compactFormat(total.cost), sub: 'Mes seleccionado' },
+        { label: 'Margen', value: compactFormat(total.margin), sub: 'Antes de personal' },
+        { label: 'Margen %', value: <span className={`summary-pct--${summaryPercentTone(total.marginPct)}`}>{compactFormat(total.marginPct, 'marginPct')}</span>, sub: 'Base de ingreso incluida en margen' },
+        { label: 'Después de personal', value: compactFormat(total.afterPersonal), sub: 'Mes seleccionado' },
+        { label: 'Después de personal %', value: <span className={`summary-pct--${summaryPercentTone(total.afterPersonalMarginPct)}`}>{compactFormat(total.afterPersonalMarginPct, 'afterPersonalMarginPct')}</span>, sub: 'Base de ingreso incluida en margen' },
+        { label: 'Margen acumulado', value: compactFormat(initialSummary.ytd.total.margin), sub: `enero–${monthLabel(initialSummary.ytd.closedThrough ?? period)}` },
+      ]} /></div>
     </TopBar>
     <main className="wrap"><section className="view" aria-label="Resumen de rentabilidad">
       {costReview && <CostReviewPanel review={costReview} />}
