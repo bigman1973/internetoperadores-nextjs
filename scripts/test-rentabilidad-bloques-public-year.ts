@@ -267,9 +267,12 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
       ]);
       rows.push({ ...reviewed(), native_id: 53494, issued_id: null, identity_conflict: false } as any);
       if (options.projects) rows.push({ native_id: 9696, isp_gestion_id: 9696, issued_id: null, number: 'DRAX26/96', series: 'DRAX', date: '2026-10-15', client_name: 'Cliente sintético proyecto Draxton', base: '42.27', total: '51.15', identity_conflict: false });
-      return rows;
+      // Match the real SELECT's ORDER BY f.id (keyset rejects out-of-order adapters).
+      return rows.sort((a, b) => a.native_id - b.native_id);
     }
-    if (sql.includes("kind='reference' AND stable_key=$1")) { assert.deepEqual(args,['installation-estimates:config:v1']); return []; }
+    if (args[0] === 'installation-estimates:config:v1') {
+      assert.match(sql,/WHERE kind='reference' AND stable_key=\$1/); assert.match(sql,/LIMIT 500 OFFSET 0$/); return [];
+    }
     if (sql.includes("kind='reference'")) {
       assert.match(sql, /^SELECT DISTINCT ON \(stable_key\)/);
       assert.match(sql, /stable_key=ANY\(\$1::text\[\]\)/);
@@ -286,6 +289,7 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
       || /FROM empresas_grupo_draxton g/.test(sql)
       || /FROM contratos_proveedor_draxton ORDER BY/.test(sql)
       || /FROM rentabilidad_lineas l/.test(sql)) return [];
+    if(sql.includes('FROM facturas_recibidas WHERE fecha >= $1::date')) return []; // New Zoom supplier census; no synthetic invoices in this fixture.
     assert.fail(`SELECT no previsto en fixture offline: ${sql}`);
   }, report);
   assert.equal(JSON.stringify(report), before, 'El lector no modifica la foto seleccionada');

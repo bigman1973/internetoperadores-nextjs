@@ -4,7 +4,7 @@ import { sourceHash } from './types';
 import { FAST_PRODUCTION_SCHEMA, FAST_PRODUCTION_SCOPE, PRODUCTION_GET_GRAPH, memoizeSnapshotQueries,
   prepareProductionFastSummary, validateFastSummary, type FastSummary } from './fast-summary';
 
-/** Production-only adapter. No Stage reader, financial engine fork, material overlay,
+/** Production-only adapter. Native reader applies the versioned meeting policy; no Stage reader, engine fork or material overlay,
  * ISP/client/session/HTTP code, global source cache, or native writer extension. */
 export const FAST_PRODUCTION_DEPENDENCIES = [
   'facturas','facturas_emitidas','facturas_recibidas','vinculaciones_facturas',
