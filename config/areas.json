@@ -129,6 +129,16 @@
       "sha256": "a33eb78fa7fba4519d253f2e086ce8ef5bb3ba3d2bf5ce63390af8293fe180f9",
       "scope": "Sólo trigger ALWAYS adicional y revisión cache-only; 19 dependencias y funciones históricas intactas. Pin18 intacto; pin derivado separado. Sin excepciones nuevas del check ni migrate deploy global.",
       "documentation": "docs/areas/20261206-instalaciones-8pct-production.md"
+    },
+    {
+      "date": "2026-12-06T15:42:40+01:00",
+      "area": "area3",
+      "authorizedBy": "Víctor",
+      "writtenDecision": "ADELANTE al alcance financiero y al precálculo/cache persistente de los doce meses de Por cliente, Por producto, Mes a mes y Draxton grupo, tras validar staging, copia nueva, PR normal/checks y rollback",
+      "migration": "20261206_160000_area3_rentabilidad_detail_cache",
+      "sha256": "16212f4817585d61eceb5a1c4d9a5447de83b2559474dc14186323b35af225ac",
+      "scope": "Única tabla derivada pública regenerable append-only y dos funciones/guardas nuevas; sin filas fuente, sin pin18 ni veinte triggers existentes, sin ledgers históricos o guardas ISP. Aplicación explícita y ensayo con reversión; no migrate deploy ni excepción nueva del check.",
+      "documentation": "docs/areas/20261206-rentabilidad-meeting.md"
     }
   ]
 }
