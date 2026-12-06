@@ -1,5 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
+import InstallationNativeBase from './InstallationNativeBase';
+import ReglasInstalaciones from './ReglasInstalaciones';
 import { eur, monthLabel } from '@/components/io-ui/kit';
 
 type Person = { employeeId:string; label:string; classification:'CLIENTES'|'ESTRUCTURA'; clientsPercentage:number; monthlyCostCents:string|null; costSource?:string; estimated?:boolean; costBasis?:'EXACT_MONTH_AREA5'|'ESTIMATED_AREA5'|'MANUAL'|'PENDING'; sourceMonth?:string|null; percentageDraxton:number|null };
@@ -43,7 +45,9 @@ export default function ReglasImputacion({month,onSaved,readOnly=false}:{month:s
     }catch(e){if(n===generation.current)setError((e as Error).message);}finally{if(n===generation.current)setBusy('');}
   }
   return <section className="view" aria-label="Reglas de imputación privadas">
-    <div className="panel"><div className="row" style={{justifyContent:'space-between',gap:12,flexWrap:'wrap'}}><div><h2>Reglas de imputación</h2><p className="help">{readOnly ? "Consulta privada de reglas y costes del mes. En producción no se simula ni guarda." : "Configura, simula y guarda una nueva versión. No modifica la contabilidad ni las asignaciones de Draxton."}</p></div><span className="pill mod">Costes individuales · sólo SUPER_ADMIN</span></div>
+    <ReglasInstalaciones month={month} onSaved={onSaved} />
+    <InstallationNativeBase month={month} onSaved={onSaved} />
+    <div className="panel"><div className="row" style={{justifyContent:'space-between',gap:12,flexWrap:'wrap'}}><div><h2>Reglas de imputación</h2><p className="help">{readOnly ? "Personal: consulta privada de reglas y costes del mes; en producción no se simula ni guarda Personal. La excepción de Instalaciones se gestiona sólo en sus paneles anteriores, por el owner activo y con Simular y Guardar explícitos." : "Configura, simula y guarda una nueva versión. No modifica la contabilidad ni las asignaciones de Draxton."}</p></div><span className="pill mod">Costes individuales · sólo SUPER_ADMIN</span></div>
       <p className="small muted">Los costes individuales sólo se consultan aquí. En Rentabilidad, exportaciones e informes se muestran únicamente bolsas e importes imputados agregados.</p>
       {error&&<p role="alert" className="small" style={{color:'var(--bad)'}}>{error}</p>}{message&&<p role="status" className="small" style={{color:'var(--good)'}}>{message}</p>}
       {!draft?<p className="muted">{busy?'Cargando configuración…':'Configuración no disponible.'}</p>:<>

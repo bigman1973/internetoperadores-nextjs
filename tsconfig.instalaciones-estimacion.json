@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "incremental": false, "noEmit": true },
+  "include": [
+    "lib/rentabilidad/instalaciones-*.ts",
+    "lib/rentabilidad/bloques.ts",
+    "lib/rentabilidad/bloques-reader.ts",
+    "app/admin/rentabilidad/ReglasInstalaciones.tsx",
+    "app/admin/rentabilidad/ReglasImputacion.tsx",
+    "app/admin/rentabilidad/InstallationNativeBase.tsx",
+    "app/api/admin/rentabilidad/imputaciones/instalaciones/route.ts",
+    "app/api/admin/rentabilidad/instalaciones-base/route.ts",
+    "scripts/test-instalaciones-estimacion*.ts*",
+    "types/**/*.d.ts", "next-env.d.ts"
+  ],
+  "exclude": ["node_modules"]
+}
