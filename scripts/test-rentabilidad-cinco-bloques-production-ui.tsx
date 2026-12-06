@@ -75,7 +75,13 @@ const renderBlocks = (data: BusinessBlocksReport, period = '2026-11') => renderT
 const renderReport = (data: any) => renderToStaticMarkup(React.createElement(ui.client.default, { initialReport: data }));
 const header = (html: string) => html.slice(0, html.indexOf('</header>'));
 const table = (html: string, label: string) => { const match = html.match(new RegExp(`<table aria-label="${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}">[\\s\\S]*?<\\/table>`)); assert.ok(match, label); return match![0]; };
-const row = (html: string, id: string) => { const match = html.match(new RegExp(`<tr[^>]*data-business-block="${id}"[^>]*>[\\s\\S]*?<\\/tr>`)); assert.ok(match, id); return match![0]; };
+const row = (html: string, id: string) => {
+  const match = html.match(new RegExp(`<tr[^>]*data-business-block="${id}"[^>]*>[\\s\\S]*?<\\/tr>`)); assert.ok(match, id);
+  const detail = html.match(new RegExp(`<tr[^>]*data-summary-detail="${id}"[^>]*>[\\s\\S]*?<\\/tr>`));
+  assert.ok(detail?.[0].includes('hidden=""'), `Detalle ${id} plegado`);
+  assert.equal((match[0].match(/<(?:td|th)\b/g) ?? []).length, 6, 'Seis columnas visibles');
+  return match[0] + detail[0];
+};
 function nodes(tree: unknown): React.ReactElement<any>[] {
   if (Array.isArray(tree)) return tree.flatMap(nodes);
   if (!React.isValidElement<{ children?: React.ReactNode; controls?: React.ReactNode; tabs?: React.ReactNode }>(tree)) return [];
