@@ -32,9 +32,9 @@ function loadUi(react: typeof React | object = React, fetch?: Function) {
         if (name === './Legacy') return { Comparison: () => null, SystemState: () => null };
         const candidate = name.startsWith('@/') ? path.resolve(root, name.slice(2)) : name.startsWith('.') ? path.resolve(path.dirname(absolute), name) : null;
         if (candidate) {
-          const resolved = [candidate, candidate + '.tsx', candidate + '.ts'].find(file => existsSync(file) && /\.tsx?$/.test(file));
-          if (!resolved) throw new Error(`Módulo TS/TSX de prueba no encontrado: ${name}`);
-          return load(resolved);
+          const extension = ['.ts', '.tsx'].find(ext => existsSync(candidate + ext));
+          if (!extension) throw new Error(`Módulo real no encontrado: ${candidate}`);
+          return load(candidate + extension);
         }
         throw new Error(`Import de runtime inesperado: ${name}`);
       },
