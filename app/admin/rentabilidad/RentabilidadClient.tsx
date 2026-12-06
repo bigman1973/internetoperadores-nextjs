@@ -14,6 +14,8 @@ import EscenarioPlantilla from './EscenarioPlantilla';
 import BloquesNegocio, { ServiceDevengoPanel, businessMetricStatus, businessMetricText, exportBusinessBlocks, selectedBusinessPeriod, type BusinessBlocksReport } from './BloquesNegocio';
 import { committeeState, committeeStateLabel, committeeBasisLabel, committeeGap, technicalBasis, technicalGaps, DRAXTON_SCOPE_TEXT, draxtonBillingNotice, type CommitteeMetric } from './committee-presentation';
 import type { PublicServiceDevengo } from '@/lib/rentabilidad/report';
+import type { CostReview } from '@/lib/rentabilidad/cost-review';
+import CostReviewPanel, { CostReviewLink } from './CostReviewPanel';
 
 const VIEWS = ['resumen', 'productos', 'clientes', 'meses', 'alertas', 'excel'] as const;
 const LABELS: Record<(typeof VIEWS)[number], string> = { resumen: 'Resumen', productos: 'Por producto', clientes: 'Por cliente', meses: 'Mes a mes', alertas: 'Alertas', excel: 'Comparar con Excel' };
@@ -51,7 +53,7 @@ export function reportEurosToCents(value: unknown): string | null {
   return Number.isSafeInteger(Number(signed)) ? signed.toString() : null;
 }
 
-export default function RentabilidadClient({ initialReport, initialView = 'resumen' }: { initialReport: Report; initialView?: View }) {
+export default function RentabilidadClient({ initialReport, initialView = 'resumen', costReview }: { initialReport: Report; initialView?: View; costReview?: CostReview | null }) {
   const [report, setReport] = useState(initialReport); const [view, setView] = useState<View>(initialView);
   const [busy, setBusy] = useState(''); const [error, setError] = useState(''); const [message, setMessage] = useState('');
   const [focusType, setFocusType] = useState<string | null>(null); const [openProd, setOpenProd] = useState<string | null>(null);
@@ -149,7 +151,7 @@ export default function RentabilidadClient({ initialReport, initialView = 'resum
         <select className="f" aria-label="Acciones" value={acc} disabled={!!busy} onChange={e => action(e.target.value)}>
           <option value="">Acciones</option><option value="imputaciones">Reglas de imputación</option><option value="recalc">Recalcular el mes</option><option value="cierre">Guardar cierre del mes</option><option value="excel">Exportar a Excel</option><option value="sync">Comprobar sincronizaciones</option><option value="reglas">Reglas y costes de proveedor</option><option value="estado">Estado de las sincronizaciones</option></select>
       </>}
-      tabs={<nav className="tabs" aria-label="Vistas">{VIEWS.map(v => <a key={v} href={`#${v}`} data-v={v} aria-current={view === v ? 'page' : undefined} onClick={e => { e.preventDefault(); go(v); }}>{businessBlocks && v === 'productos' ? 'Por producto · contraste anterior' : LABELS[v]}{v === 'alertas' && <> <span className="tag">{groups.length}</span></>}</a>)}<a href="#imputaciones" aria-current={view === 'imputaciones'?'page':undefined} onClick={e=>{e.preventDefault();go('imputaciones');}}>Reglas de imputación</a><a href="#draxton" aria-current={view === 'draxton'?'page':undefined} onClick={e=>{e.preventDefault();go('draxton');}}>Draxton (grupo)</a></nav>}>
+      tabs={<nav className="tabs" aria-label="Vistas">{VIEWS.map(v => <a key={v} href={`#${v}`} data-v={v} aria-current={view === v ? 'page' : undefined} onClick={e => { e.preventDefault(); go(v); }}>{businessBlocks && v === 'productos' ? 'Por producto · contraste anterior' : LABELS[v]}{v === 'alertas' && <> <span className="tag">{groups.length}</span></>}</a>)}<a href="#imputaciones" aria-current={view === 'imputaciones'?'page':undefined} onClick={e=>{e.preventDefault();go('imputaciones');}}>Reglas de imputación</a><a href="#draxton" aria-current={view === 'draxton'?'page':undefined} onClick={e=>{e.preventDefault();go('draxton');}}>Draxton (grupo)</a>{costReview && <CostReviewLink />}</nav>}>
       <div className="kpis">
         {(businessBlocks ? [
           ['Ingreso · cinco bloques', businessMetricText(blocksTotal, 'income'), 'total del mes seleccionado · incluye residual'],
@@ -176,6 +178,7 @@ export default function RentabilidadClient({ initialReport, initialView = 'resum
       </div>
     </TopBar>
     <main className="wrap">
+      {costReview && <CostReviewPanel review={costReview} />}
       {busy && <Note>{busy}</Note>}
       {error && <Note tone="bad"><b>No se ha podido completar.</b> {error}</Note>}
       {view === 'imputaciones' && <ReglasImputacion key={period} month={period} />}
