@@ -13,7 +13,9 @@ export const FAST_PRODUCTION_DEPENDENCIES = [
   'guardia_asignaciones','guardia_config','empresas_grupo_draxton','clientes_web',
   'rentabilidad_versiones','rentabilidad_lineas','rentabilidad_snapshots','rentabilidad_versiones_privadas',
   'rentabilidad_publicaciones_analiticas',
+  'rentabilidad_instalaciones_versiones',
 ] as const;
+export const FAST_PRODUCTION_PIN_SCHEMA = 'io-production-fast-source-pin-installations-v1' as const;
 const LOCK = 'rentabilidad:production-fast-summary:revision:v1';
 type Env = Record<string, string | undefined>;
 type Tx = { $queryRawUnsafe: (sql: string, ...args: any[]) => Promise<any[]>; $executeRawUnsafe: (sql: string, ...args: any[]) => Promise<number>; $queryRaw?: any };
@@ -21,8 +23,10 @@ const principalSchema = z.object({ actorId: z.literal(3), principalId: z.literal
 export type FastProductionPrincipal = z.infer<typeof principalSchema>;
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const headSchema = z.object({ id: z.string().uuid(), version: z.number().int().positive(), manifestHash: hash, payloadHash: hash }).strict();
-const packageSchema = z.object({ schema: z.literal('io-production-fast-summary-prepared-v1'),
-  revision: z.string().regex(/^[1-9]\d*$/), head: headSchema, sourcePin: hash, rows: z.array(z.unknown()).length(12), seal: hash }).strict();
+const packageSchema = z.object({ schema: z.literal('io-production-fast-summary-prepared-installations-v2'),
+  revision: z.string().regex(/^[1-9]\d*$/), head: headSchema,
+  historicalSourcePin: hash, installationsSourceHash: hash, sourcePin: hash,
+  rows: z.array(z.unknown()).length(12), seal: hash }).strict();
 export type PreparedProductionFastSummary = Omit<z.infer<typeof packageSchema>, 'rows'> & { rows: FastSummary[] };
 
 export function fastSummaryProductionConfigured(env: Env = process.env): boolean {
@@ -57,6 +61,7 @@ export async function productionFastSummaryInstalled(tx: Tx): Promise<boolean> {
   const available = await tx.$queryRawUnsafe(`SELECT to_regclass('public.rentabilidad_production_fast_revisions') IS NOT NULL
     AND to_regclass('public.rentabilidad_production_fast_summaries') IS NOT NULL
     AND to_regclass('public.rentabilidad_publicaciones_analiticas') IS NOT NULL
+    AND to_regclass('public.rentabilidad_instalaciones_versiones') IS NOT NULL
     AND to_regprocedure('public.rentabilidad_production_fast_bump()') IS NOT NULL AS installed LIMIT 1`);
   if (available.length !== 1 || available[0].installed !== true) return false;
   const coverage = await tx.$queryRawUnsafe(`SELECT count(t.oid)::int AS count FROM pg_trigger t
@@ -66,6 +71,30 @@ export async function productionFastSummaryInstalled(tx: Tx): Promise<boolean> {
       AND t.tgfoid=to_regprocedure('public.rentabilidad_production_fast_bump()')
       AND c.relname=ANY($1::text[]) LIMIT 1`, [...FAST_PRODUCTION_DEPENDENCIES]);
   return coverage.length === 1 && coverage[0].count === FAST_PRODUCTION_DEPENDENCIES.length;
+}
+/** Separate cache pin. NEVER extend readBlocksSourcePin's historical pin18 table
+ * list: even an empty new table would invalidate analytical manifests/rollbacks.
+ * Fingerprint the entire append-only ledger (config + BASE + audit metadata),
+ * with canonical row ordering; no source payload/private rows leave SQL. */
+export function productionFastSourcePin(historicalSourcePin: string, installationsSourceHash: string): string {
+  return sourceHash({ schema: FAST_PRODUCTION_PIN_SCHEMA, engine: BUSINESS_BLOCKS_ENGINE,
+    historicalSourcePin: hash.parse(historicalSourcePin), installationsSourceHash: hash.parse(installationsSourceHash) });
+}
+export async function readProductionFastSourcePin(tx: Tx) {
+  const { readBlocksSourcePin } = await import('./production-blocks-publication');
+  const historicalSourcePin = await readBlocksSourcePin(tx as any);
+  const rows = await tx.$queryRawUnsafe(`SELECT count(*)::text AS rows,
+    md5(coalesce(string_agg(s.row_text,'' ORDER BY s.row_text COLLATE "C"),'')) AS fingerprint
+    FROM (SELECT row_to_json(r)::text AS row_text FROM (
+      SELECT id,stable_key,version,source_hash,payload,actor_id,created_at
+      FROM public.rentabilidad_instalaciones_versiones
+    ) r) s LIMIT 1`);
+  if (rows.length !== 1 || !/^\d+$/.test(rows[0].rows) || !Number.isSafeInteger(Number(rows[0].rows))
+    || !/^[a-f0-9]{32}$/.test(rows[0].fingerprint)) throw Error('FAST_SUMMARY_INSTALLATIONS_PIN_INVALID');
+  const installationsSourceHash = sourceHash({ table: 'rentabilidad_instalaciones_versiones',
+    rows: Number(rows[0].rows), fingerprint: rows[0].fingerprint });
+  return { historicalSourcePin, installationsSourceHash,
+    sourcePin: productionFastSourcePin(historicalSourcePin, installationsSourceHash) };
 }
 export const FAST_PRODUCTION_HEAD_SQL = `SELECT r.revision::text AS revision,p.id,p.version,p.manifest_hash AS hash
   FROM rentabilidad_production_fast_revisions r CROSS JOIN LATERAL (
@@ -100,13 +129,14 @@ export async function readProductionFastSummary(period: string): Promise<FastSum
 export function validatePreparedProductionFastSummary(raw: unknown): PreparedProductionFastSummary {
   const p = packageSchema.parse(JSON.parse(JSON.stringify(raw))), rows = p.rows.map(validateFastSummary);
   const { seal, ...body } = p;
-  if (sourceHash(body) !== seal || rows.some((r,i) => r.schema !== FAST_PRODUCTION_SCHEMA || r.scope !== FAST_PRODUCTION_SCOPE
+  if (sourceHash(body) !== seal || p.sourcePin !== productionFastSourcePin(p.historicalSourcePin,p.installationsSourceHash)
+    || rows.some((r,i) => r.schema !== FAST_PRODUCTION_SCHEMA || r.scope !== FAST_PRODUCTION_SCOPE
     || r.revision !== p.revision || r.period !== `2026-${String(i+1).padStart(2,'0')}` || r.snapshot.id !== p.head.id
     || r.snapshot.version !== p.head.version || r.snapshot.sourceHash !== p.head.manifestHash)) throw Error('FAST_SUMMARY_SEAL_MISMATCH');
   return { ...p, rows };
 }
 /** RR/RO annual preparation from the exact accepted Production reader and carrier.
- * Pin18 fingerprints only: no individual costs/private graph read into this code.
+ * Separate pin18 + installations fingerprints: no private graph read into this code.
  * No rebuild, simulation token, native publication, material or source writes. */
 export async function prepareProductionFastSummaryYear(year: string, principal: FastProductionPrincipal): Promise<PreparedProductionFastSummary> {
   if (year !== '2026') throw Error('FAST_SUMMARY_YEAR_INVALID');
@@ -114,14 +144,14 @@ export async function prepareProductionFastSummaryYear(year: string, principal: 
   return db.$transaction(async tx => {
     await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY'); await identity(tx,true); await owner(tx,principal,false);
     if (!await productionFastSummaryInstalled(tx)) throw Error('FAST_SUMMARY_INSTALLATION_REQUIRED');
-    const { readBlocksPublicationHead, readBlocksSourcePin } = await import('./production-blocks-publication');
+    const { readBlocksPublicationHead } = await import('./production-blocks-publication');
     const { validateProductionBlocksPublicYear } = await import('./production-blocks-public-year');
     const { readBusinessBlocksSource, assertBusinessBlocksSelect } = await import('./bloques-reader');
     const { compactReportPresentation } = await import('./presentation');
     const { applyReportMode } = await import('./report');
     const publication = await readBlocksPublicationHead(tx);
     const carrier = validateProductionBlocksPublicYear(publication.payload.batch?.businessBlocksPublicYear);
-    const sourcePin = await readBlocksSourcePin(tx), current = await head(tx);
+    const pins = await readProductionFastSourcePin(tx), current = await head(tx);
     if (!current || current.id !== publication.head.id || current.version !== publication.head.version || current.hash !== publication.head.manifestHash) throw Error('FAST_SUMMARY_SOURCE_CHANGED');
     const query = memoizeSnapshotQueries(async (sql, args=[]) => { assertBusinessBlocksSelect(sql); return tx.$queryRawUnsafe(sql,...args); });
     const now = new Date().toISOString(), rows: FastSummary[] = [];
@@ -137,13 +167,15 @@ export async function prepareProductionFastSummaryYear(year: string, principal: 
       const blocks = await readBusinessBlocksSource(query,report,{ environment:'PRODUCTION',publicYear:carrier,publishedSnapshots:publication.payload.snapshots });
       rows.push(prepareProductionFastSummary(blocks,{id:publication.head.id,version:publication.head.version,sourceHash:publication.head.manifestHash},current.revision,now));
     }
-    const body = { schema:'io-production-fast-summary-prepared-v1' as const, revision:current.revision,head:publication.head,sourcePin,rows };
+    const body = { schema:'io-production-fast-summary-prepared-installations-v2' as const,
+      revision:current.revision,head:publication.head,...pins,rows };
     return validatePreparedProductionFastSummary({ ...body,seal:sourceHash(body) });
   }, { isolationLevel:'RepeatableRead',timeout:300_000,maxWait:15_000 });
 }
 /** Cache-only publisher, independent of every native Production writer. Short
- * ReadCommitted publication owns the same advisory fence as ALL 19 source BEFORE
- * triggers. CAS pin18 + publication + revision precedes the first cache INSERT.
+ * ReadCommitted publication owns the same advisory fence as ALL 20 source BEFORE
+ * triggers. CAS derived(pin18 + installations + engine) + publication + revision
+ * precedes the first cache INSERT. Historical manifests are never re-published.
  * No retry, upsert/update/delete, table lock, ISP bypass or guard modification. */
 export async function publishProductionFastSummaryYear(raw: PreparedProductionFastSummary, principal: FastProductionPrincipal) {
   const p = validatePreparedProductionFastSummary(raw); assertFastSummaryProduction(true);
@@ -154,8 +186,11 @@ export async function publishProductionFastSummaryYear(raw: PreparedProductionFa
     if (!await productionFastSummaryInstalled(tx)) throw Error('FAST_SUMMARY_INSTALLATION_REQUIRED');
     const h = await head(tx);
     if (!h || h.revision !== p.revision || h.id !== p.head.id || h.version !== p.head.version || h.hash !== p.head.manifestHash) throw Error('FAST_SUMMARY_SOURCE_CHANGED');
-    const { readBlocksPublicationHead,readBlocksSourcePin } = await import('./production-blocks-publication');
-    if (sourceHash((await readBlocksPublicationHead(tx)).head) !== sourceHash(p.head) || await readBlocksSourcePin(tx) !== p.sourcePin) throw Error('FAST_SUMMARY_SOURCE_CHANGED');
+    const { readBlocksPublicationHead } = await import('./production-blocks-publication');
+    const pins = await readProductionFastSourcePin(tx);
+    if (sourceHash((await readBlocksPublicationHead(tx)).head) !== sourceHash(p.head)
+      || pins.historicalSourcePin !== p.historicalSourcePin || pins.installationsSourceHash !== p.installationsSourceHash
+      || pins.sourcePin !== p.sourcePin) throw Error('FAST_SUMMARY_SOURCE_CHANGED');
     await owner(tx,principal,true);
     for (const r of p.rows) {
       await tx.$executeRawUnsafe(`INSERT INTO rentabilidad_production_fast_summaries

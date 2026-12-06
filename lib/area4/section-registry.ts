@@ -29,7 +29,7 @@ export type Area4MenuAppearance = Readonly<{ presentation: Area4MenuPresentation
 export type Area4SurfaceMenu = Readonly<{ id: string; label: string; icon: string; sectionKey?: string; query?: string; parameters?: Readonly<Record<string, string>>; appearances: readonly Area4MenuAppearance[]; collapsible?: boolean; preserveContainer?: boolean }>
 export type Area4Surface = Readonly<{
   path: string; kind: Area4SurfaceKind; actions?: readonly Area4ActionLetter[];
-  request?: Readonly<{ commandBodyLimit?: number; multipartBodyLimit?: number;
+  request?: Readonly<{ confirmCommands?: readonly string[]; commandBodyLimit?: number; multipartBodyLimit?: number;
     readOnlyReview?: 'conciliar-closed-review-preview' | 'isp-closed-simulation';
     stagingImport?: 'isp-multipart-v1' | 'hubspot-confirm-v1' | 'isp-manda-v1';
     requiredActions?: Readonly<Partial<Record<'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'OPTIONS', readonly Area4ActionLetter[]>>> }>;
@@ -2169,6 +2169,16 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersCodeOrder: 0,
     usersRow: {"key":"rentabilidad","label":"Rentabilidad","order":14},
     surfaces: [
+      {
+        path: "/api/admin/rentabilidad/imputaciones/instalaciones",
+        kind: "api", actions: ["V","E","C"],
+        request: { commandBodyLimit: 65536, confirmCommands: ["GUARDAR"], requiredActions: { GET: ["V"], POST: ["V","E"] } },
+      },
+      {
+        path: "/api/admin/rentabilidad/instalaciones-base",
+        kind: "api", actions: ["V","E","C"],
+        request: { commandBodyLimit: 65536, confirmCommands: ["GUARDAR"], requiredActions: { GET: ["V"], POST: ["V","E"] } },
+      },
       {
         path: "/api/admin/rentabilidad/imputaciones",
         kind: "api",

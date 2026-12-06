@@ -1,4 +1,7 @@
 import { buildBusinessBlocks, type BusinessBlocks, type BusinessBlocksInput, type NativeSale, type NativePurchase, type NativeLink } from './bloques';
+import { readInstallationRules } from './instalaciones-estimacion-read';
+import { effectiveInstallationRule, type InstallationRuleVersion } from './instalaciones-estimacion';
+import { readNativeInstallationBase, nativeInstallationManual, type NativeBaseDecision, type NativeInstallationSource } from './instalaciones-native-base';
 import { projectEstimatedPublicPersonal, reviewedDraxtonOneOff } from './bloques-public-year';
 export type { BusinessBlocks } from './bloques';
 export type { BusinessInstallationSubgroup, BusinessInstallationSubgroupId } from './bloques';
@@ -23,6 +26,8 @@ export function businessBlocksProductionConfigured(env: Record<string, string | 
 }
 export type BusinessBlocksSourceOptions = {
   environment?: 'STAGING' | 'PRODUCTION'; publicYear?: unknown;
+  installationRules?: InstallationRuleVersion[]; expectedReadOnly?: 'on'|'off';
+  nativeBaseDecisions?: NativeBaseDecision[]; captureNative?: (source:NativeInstallationSource)=>void;
   publishedSnapshots?: readonly { id: string; month: string; version: number; payload: Record<string, any> }[];
 };
 export type BusinessBlocksReadQuery = (sql: string, args?: unknown[]) => Promise<any[]>;
@@ -68,7 +73,7 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const identity = await query(identitySql);
   const production = options.environment === 'PRODUCTION';
   const database = production ? 'railway' : 'io_staging_finanzas', user = production ? 'postgres' : 'io_staging_finanzas';
-  if (identity.length !== 1 || identity[0].db !== database || identity[0].usuario !== user || identity[0].readonly !== 'on')
+  if (identity.length !== 1 || identity[0].db !== database || identity[0].usuario !== user || identity[0].readonly !== (options.expectedReadOnly ?? 'on'))
     throw Error(production ? 'BUSINESS_BLOCKS_PRODUCTION_REQUIRED' : 'BUSINESS_BLOCKS_STAGING_REQUIRED');
   // Validate only after SQL identity proof, before reading any operational source.
   const publicYear = production ? (await import('./production-blocks-public-year')).validateProductionBlocksPublicYear(options.publicYear) : null;
@@ -201,10 +206,10 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     return native && rawValue(p, 'income') === native.income && rawValue(p, 'cost') === native.cost ? { ...p, sources: native.sources ?? [] } : { ...p, pending: true };
   }) })) };
   const neededPurchases = [...new Set([...links.map(l => l.purchaseId), ...sourceIds(enrichedReport)])];
-  const purchaseRows = neededPurchases.length ? await pages(query, `SELECT id,proveedor AS provider,num_factura AS number,base::text AS base,estado::text AS state,calidad::text AS quality,naturaleza_documento::text AS nature,
+  const purchaseRows = neededPurchases.length ? await pages(query, `SELECT id,proveedor AS provider,num_factura AS number,fecha::date::text AS date,base::text AS base,estado::text AS state,calidad::text AS quality,naturaleza_documento::text AS nature,
     copia_de_id AS copy_of_id,conflicto_identidad AS identity_conflict,duplicado_externo AS external_duplicate
     FROM facturas_recibidas WHERE id=ANY($1::text[]) ORDER BY id`, [neededPurchases]) : [];
-  const purchases: NativePurchase[] = purchaseRows.map(p => ({ id: p.id, provider: p.provider, number: p.number, base: p.base, state: p.state, quality: p.quality, nature: p.nature, copyOfId: p.copy_of_id, identityConflict: p.identity_conflict, externalDuplicate: p.external_duplicate }));
+  const purchases: NativePurchase[] = purchaseRows.map(p => ({ id: p.id, provider: p.provider, number: p.number, date: p.date, base: p.base, state: p.state, quality: p.quality, nature: p.nature, copyOfId: p.copy_of_id, identityConflict: p.identity_conflict, externalDuplicate: p.external_duplicate }));
   const contractsByMonth: Record<string, any[]> = Object.fromEntries(snapshots.map(s => [s.month, s.contracts ?? []]));
   const current = selectedContracts(report);
   if (!year && current.length) contractsByMonth[period] = current.filter((c: any) => c.product === 'Servicios IT').map((c: any) => ({ product: c.product, contractCode: c.contractCode, ggccId: c.ggccId, income: c.income,
@@ -276,7 +281,12 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const overrides = await readMayoristaOverrides({ $queryRawUnsafe: async (sql: string, ...args: unknown[]) => {
     assertBusinessBlocksSelect(sql); return query(sql, args);
   } }, sales.map(s => s.id));
-  const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
+  const installationEnvironment=production ? 'PRODUCTION' : 'STAGING';
+  const installationRules=options.installationRules ?? await readInstallationRules(query,installationEnvironment);
+  const installationRulesByMonth=Object.fromEntries(Array.from({length:12},(_,i)=>{const m=`${period.slice(0,4)}-${String(i+1).padStart(2,'0')}`;return [m,effectiveInstallationRule(installationRules,m)];}));
+  const nativeSource={sales,purchases,links}; options.captureNative?.(nativeSource);
+  const installationManualBySale=installationRules.length ? nativeInstallationManual(nativeSource,options.nativeBaseDecisions ?? await readNativeInstallationBase(query,installationEnvironment)) : {};
+  const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, installationRulesByMonth, installationManualBySale, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
     incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', draxtonMonthlyCostsByMonth, draxtonCompanies,
     comparisonProductsByMonth, comparisonPersonalByMonth, publicPersonalByMonth, draxtonSupplierCostsByMonth: production ? {} : draxtonSupplierCostsByMonth, analyticalSalesByMonth,
     source: { environment: production ? 'PRODUCTION' : 'STAGING', database, readOnly: true, bookCount: invoices.length,

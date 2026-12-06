@@ -43,7 +43,9 @@ export function area4RequestCapabilities(input: Readonly<{
   const methodActions = area4RegisteredSurface(path, 'api')?.surface.request?.requiredActions
   const declaredActions = methodActions?.[method as keyof NonNullable<typeof methodActions>] || []
   for (const action of AREA4_ACTIONS) if (declaredActions.includes(action.letter)) caps.add(action.capability)
-  if (actions.some(action => (contract.confirmActions as readonly string[]).includes(action))
+  const installationConfirmation = ['/api/admin/rentabilidad/imputaciones/instalaciones','/api/admin/rentabilidad/instalaciones-base'].includes(path)
+    && actions.some(action => area4RegisteredSurface(path, 'api')?.surface.request?.confirmCommands?.includes(action));
+  if (installationConfirmation || actions.some(action => (contract.confirmActions as readonly string[]).includes(action))
     || segments.some(segment => (contract.confirmPathSegments as readonly string[]).includes(segment))) {
     caps.add(AREA4_ACTIONS[2].capability)
   }

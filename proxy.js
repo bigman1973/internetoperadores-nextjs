@@ -639,6 +639,14 @@ async function area4RegisteredAdminApiBoundary(request) {
       }
       return null;
     }
+    // Exact approved installation exception. Never opens Personal/general rules or invoice writers.
+    if (['/api/admin/rentabilidad/imputaciones/instalaciones', '/api/admin/rentabilidad/instalaciones-base'].includes(pathname)) {
+      const installation = await import('@/lib/rentabilidad/instalaciones-runtime');
+      try { installation.assertInstallationRuntime(); if (request.method === 'POST') installation.assertInstallationWrite(); }
+      catch { return privateBoundary({ error: 'No disponible.' }, 403); }
+      if (isImpersonating || !policy.isArea4Owner(principal)) return privateBoundary({ error: 'Solo el propietario real, sin actuación.' }, 403);
+      if (request.method === 'POST' && (new URL(request.url).protocol !== 'https:' || request.headers.get('origin') !== new URL(request.url).origin)) return privateBoundary({ error: 'Requiere HTTPS y esta misma página.' }, 403);
+    }
     if (policy.isArea4OwnerOnlyArea(codigoArea)) {
       return ownAcl || (!isImpersonating && policy.isArea4Owner(principal)) ? null : privateBoundary({ error: 'Solo Víctor puede acceder a esta sección' }, 403);
     }
@@ -778,7 +786,7 @@ export async function proxy(request) {
       || (['/api/admin/finanzas/modo-facil/terceros', '/api/admin/finanzas/modo-facil/automaticas', '/api/admin/finanzas/reparto-clientes'].includes(path) && request.method === 'POST')
       || (['/api/admin/finanzas/modo-facil/terceros/bloque', '/api/admin/finanzas/modo-facil/cobros'].includes(path) && request.method === 'POST')
       || (path === '/api/admin/finanzas/conciliar' && request.method === 'POST')
-      || (['/api/admin/rentabilidad/recalculate', '/api/admin/rentabilidad/rules', '/api/admin/rentabilidad/exceptions', '/api/admin/rentabilidad/external-costs', '/api/admin/rentabilidad/sync'].includes(path) && request.method === 'POST')
+      || (['/api/admin/rentabilidad/imputaciones/instalaciones', '/api/admin/rentabilidad/instalaciones-base', '/api/admin/rentabilidad/recalculate', '/api/admin/rentabilidad/rules', '/api/admin/rentabilidad/exceptions', '/api/admin/rentabilidad/external-costs', '/api/admin/rentabilidad/sync'].includes(path) && request.method === 'POST')
       || (path === '/api/cron/rentabilidad-daily' && request.method === 'GET')
       || (path === '/api/admin/finanzas/impuestos/presentados' && ['POST', 'DELETE'].includes(request.method))
       || (/^\/api\/admin\/finanzas\/presupuesto\/versiones(\/[^/]{1,100}(\/(lineas|aprobar))?)?$/.test(path) && ['POST', 'PATCH', 'DELETE'].includes(request.method))

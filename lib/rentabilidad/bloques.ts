@@ -1,9 +1,10 @@
 import { isWholesalerClient } from '../finanzas/monthly-invoicing-core';
 import { mayoristaBaseCents, mayoristaInvoiceFingerprint, type MayoristaOverride } from './mayorista';
 import { sourceHash } from './types';
+import { installationEstimateCost, type InstallationRuleVersion, type SaleCostCoverage } from './instalaciones-estimacion';
 
 /** Read-only analytical view. This engine never replaces or persists the legacy report. */
-export const BUSINESS_BLOCKS_ENGINE = '2026-12-05.business-blocks-v7-installation-subgroups';
+export const BUSINESS_BLOCKS_ENGINE = '2026-12-06.business-blocks-v8-installation-estimates';
 export const BUSINESS_BLOCK_LABELS = {
   IO_TELECOM: 'IO telecom',
   DRAXTON_RECURRENTE: 'Draxton recurrente',
@@ -98,6 +99,7 @@ export type NativeSale = {
   documentaryCostComplete?: boolean;
 };
 export type NativePurchase = {
+  date?: string;
   id: string; provider: string; number?: string | null; base: string | number | null;
   state: string; quality: string; nature: string; copyOfId?: string | null;
   identityConflict?: boolean; externalDuplicate?: boolean;
@@ -110,6 +112,8 @@ export type BusinessAnalyticalLine = {
 };
 export type BusinessBlocksInput = {
   report: any; sales: NativeSale[]; purchases: NativePurchase[]; links: NativeLink[];
+  installationRulesByMonth?: Record<string, InstallationRuleVersion | null>;
+  installationManualBySale?: Record<string, { valid: boolean; costCents: number; count: number; coverage?: SaleCostCoverage; nativeLinksCovered?: boolean; hash: string; version: number }>;
   /** Explicit publicable mode: emitted book is the sole income universe.
    * 299/devengo is a comparison/reference, NEVER an additional income source. */
   incomeBasis?: 'INVOICE_LEDGER_PROVISIONAL';
@@ -365,14 +369,16 @@ function consolidatePublicMargin(period: BusinessPeriod, wholesaleKnown: number)
   const excluded = rows.filter(r => !included.includes(r));
   for (const row of rows) {
     const participates = included.includes(row);
+    if (row.id === 'INSTALACIONES_PROYECTOS' && row.notes.includes('INSTALLATION_ESTIMATE_ACTIVE')) continue;
     row.marginIncome = participates ? row.income : row.income === null ? null : 0;
     row.excludedMarginIncome = participates ? 0 : row.income;
     if (!participates) row.notes.push('Excluido del margen consolidado: coste completo o ingreso pendiente. El ingreso conserva su peso; los costes conocidos/parciales permanecen sólo en esta fila.');
   }
-  total.excludedMarginBlocks = excluded.map(r => ({ id: r.id as Classification, label: r.label, income: r.income }));
+  const hasInstallationEstimate=rows.some(r=>r.notes.includes('INSTALLATION_ESTIMATE_ACTIVE'));
+  total.excludedMarginBlocks = hasInstallationEstimate ? rows.filter(r => (r.excludedMarginIncome ?? 0) !== 0 || excluded.includes(r)).map(r => ({ id: r.id as Classification, label: r.label, income: r.excludedMarginIncome })) : excluded.map(r => ({ id: r.id as Classification, label: r.label, income: r.income }));
   const hasUniverse = total.income !== null;
-  total.marginIncome = hasUniverse ? ledgerSum(included.map(r => r.income)) : null;
-  total.excludedMarginIncome = hasUniverse ? ledgerSum(excluded.map(r => r.income ?? 0)) : null;
+  total.marginIncome = hasUniverse ? ledgerSum(included.map(r => hasInstallationEstimate ? r.marginIncome : r.income)) : null;
+  total.excludedMarginIncome = hasUniverse ? (hasInstallationEstimate ? ledgerSum(rows.map(r => r.excludedMarginIncome ?? 0)) : ledgerSum(excluded.map(r => r.income ?? 0))) : null;
   total.cost = hasUniverse ? ledgerSum(included.map(r => r.cost)) : null;
   total.knownCost = hasUniverse ? ledgerSum(included.map(r => r.id === 'MAYORISTA' ? wholesaleKnown : r.knownCost)) : null;
   total.estimatedCost = total.cost === null || total.knownCost === null ? null : money(total.cost - total.knownCost);
@@ -434,6 +440,22 @@ function attachInstallationSubgroups(period: BusinessPeriod, documents: Business
   const docs = documents.filter(d => d.block === block.id && d.date.slice(0, 7) === period.month);
   block.installationSubgroups = (Object.keys(BUSINESS_INSTALLATION_SUBGROUP_LABELS) as BusinessInstallationSubgroupId[]).map(id => {
     const rows = docs.filter(d => d.installationSubgroupId === id);
+    if (block.notes.includes('INSTALLATION_ESTIMATE_ACTIVE')) {
+      const eligible=rows.filter(d=>d.income!==null && d.cost!==null), pending=rows.filter(d=>!eligible.includes(d));
+      const income=block.income===null ? null : rows.length ? ledgerSum(rows.map(d=>d.income)) : 0;
+      const cost=eligible.length ? ledgerSum(eligible.map(d=>d.cost)) : rows.length ? null : income===null ? null : 0;
+      const known=eligible.length ? ledgerSum(eligible.map(d=>d.knownCost)) : 0;
+      const margin=eligible.length ? ledgerSum(eligible.map(d=>d.margin)) : rows.length ? null : cost===null ? null : 0;
+      const marginIncome=income===null ? null : ledgerSum(eligible.map(d=>d.income)) ?? 0;
+      const status:BlockStatus=cost===null ? 'PENDIENTE' : eligible.some(d=>d.costStatus==='ESTIMADO') ? 'ESTIMADO' : 'REAL';
+      return {id,label:BUSINESS_INSTALLATION_SUBGROUP_LABELS[id],income,cost,knownCost:known,estimatedCost:cost===null ? null : money(cost-known),margin,
+        marginPct:margin===null || !marginIncome ? null : money(100*margin/marginIncome),personal:0,afterPersonal:margin,
+        weightPct:!period.total.income || income===null ? null : money(100*income/period.total.income),weightInBlockPct:!block.income || income===null ? null : money(100*income/block.income),
+        marginIncome,excludedMarginIncome:income===null ? null : ledgerSum(pending.map(d=>d.income)) ?? 0,status,
+        costStatus:cost===null ? 'PENDIENTE' as const : eligible.some(d=>d.costStatus==='ESTIMADO') ? 'ESTIMADO' as const : 'MANUAL' as const,
+        costLabel:([...new Set(eligible.map(d=>d.costLabel))].join(' · ') || 'PENDIENTE · sin estimación elegible')+(pending.length ? ' · subtotal; ventas pendientes excluidas' : ''),
+        documents:rows.map(d=>d.id),notes:['Estimación sólo sobre BASE de venta no cubierta acreditada. Coste manual reemplaza, no se añade a la estimación de su parte.',...(pending.length ? ['Hay ventas excluidas: cobertura de venta/coste pendiente; no acredita 100 %.'] : [])]};
+    }
     // A null monthly parent is omitted by its existing YTD SQL-SUM. Do not add
     // one child's amount from that month back into the accumulated partition.
     const income = block.income === null ? null : rows.length ? ledgerSum(rows.map(d => d.income)) : 0;
@@ -478,9 +500,11 @@ function mergeInstallationSubgroups(period: BusinessPeriod, months: BusinessPeri
       marginPct: amounts.margin === null || !amounts.marginIncome ? null : money(100 * amounts.margin / amounts.marginIncome),
       weightPct: !period.total.income || amounts.income === null ? null : money(100 * amounts.income / period.total.income),
       weightInBlockPct: !block.income || amounts.income === null ? null : money(100 * amounts.income / block.income),
-      status: pending ? 'PENDIENTE' : block.status,
-      costStatus: pending ? 'PENDIENTE' : block.costStatus,
-      costLabel: pending ? 'PENDIENTE · suma mensual parcial; no coste completo acumulado' : block.costLabel,
+      status: pending ? 'PENDIENTE' : rows.some(r=>r.status==='ESTIMADO') ? 'ESTIMADO' : block.status,
+      costStatus: pending ? 'PENDIENTE' : rows.some(r=>r.costStatus==='ESTIMADO') ? 'ESTIMADO' : rows.some(r=>r.costStatus==='MANUAL') ? 'MANUAL' : block.costStatus,
+      costLabel: rows.some(r=>r.notes.some(n=>n.startsWith('Estimación sólo sobre BASE')))
+        ? ([...new Set(rows.filter(r=>r.documents.length).map(r=>r.costLabel).filter(Boolean))].join(' · ').slice(0,900) || block.costLabel)+(pending ? ' · suma mensual parcial; pendientes excluidos' : ' · suma mensual por vigencia')
+        : pending ? 'PENDIENTE · suma mensual parcial; no coste completo acumulado' : block.costLabel,
       documents: rows.flatMap(r => r.documents),
       notes: [...new Set(rows.flatMap(r => r.notes)),
         'Acumulado = suma de meses firmados con semántica SQL-SUM del bloque: ignora null, todo no observado permanece null. Un subtotal numérico/0 con meses pendientes no es coste completo ni margen cerrado; marginIncome/excludedMarginIncome conservan la base mensual.'],
@@ -570,8 +594,17 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     if (sale.projectId && !declaredAtxondo) notes.push('Documento con vínculo nativo a proyecto: sólo ledger observado, sin consolidar ni inferir nuevos hitos o duplicar el ingreso del proyecto almacenado. DRAX26/70, si aparece, no se añade al segundo50 declarado de DRAX26/96.');
     const fragments = ledgerSum(links.filter(l => isValidatedBusinessPurchase(purchases.get(l.purchaseId)!)).map(l => graph.costs.get(l.id) ?? null));
     const chosen = block === 'MAYORISTA' ? wholesaleCost(sale, override, links, invalidSales.has(sale.issuedId ?? ''), purchases, graph.costs) : null;
-    const income = euros(cents(sale.base)), cost = chosen?.cost ?? null;
-    const knownCost = chosen?.costStatus === 'MANUAL' || chosen?.costStatus === 'DOCUMENTAL' ? cost! : fragments ?? 0;
+    const subgroupId = block === 'INSTALACIONES_PROYECTOS' ? installationSubgroup(sale,input.draxtonCompanies,declaredAtxondo) : null;
+    const rule = input.installationRulesByMonth?.[sale.date.slice(0,7)];
+    const manual = input.installationManualBySale?.[sale.id];
+    const saleCents=mayoristaBaseCents(String(sale.base));
+    const estimate = input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' && subgroupId && rule
+      ? installationEstimateCost({baseCents:saleCents===null ? null : Number(saleCents),marginPct:rule.installationMargins[subgroupId],
+        manualCostCents:manual?.costCents,manualAllocationCount:manual?.count,coverage:manual?.coverage,
+        blocked:!!manual && !manual.valid || links.length>0 && !manual?.nativeLinksCovered || invalidSales.has(sale.issuedId ?? '') }) : null;
+    const income = euros(cents(sale.base)), cost = estimate ? estimate.costCents===null ? null : euros(BigInt(estimate.costCents)) : chosen?.cost ?? null;
+    const knownCost = estimate ? cost === null ? manual?.valid && !links.length ? manual.costCents/100 : fragments ?? 0 : estimate.manualCostCents/100 : chosen?.costStatus === 'MANUAL' || chosen?.costStatus === 'DOCUMENTAL' ? cost! : fragments ?? 0;
+    if (estimate) notes.push(estimate.label,'La BASE cubierta de venta sustituye estimación; el coste de compra no determina cobertura. Material completo no equivale a coste completo del trabajo.');
     if (chosen) notes.push('Ingreso y margen sobre base imponible sin IVA; total con IVA sólo diagnóstico. Coste único: manual confirmado > documental completo validado > estimación 92 % de base (margen 8 %), redondeo HALF_UP firmado por factura. Los fragmentos no se suman a la estimación. Margen antes de personal; conciliación global pendiente.');
     else notes.push('Coste completo y periodo de servicio/hito pendientes; margen definitivo desconocido.');
     documents.push({ id: sale.id, number: sale.number, date: sale.date, clientName: sale.clientName, block,
@@ -579,8 +612,9 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
       ...(input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' && block === 'INSTALACIONES_PROYECTOS'
         ? { installationSubgroupId: installationSubgroup(sale, input.draxtonCompanies, declaredAtxondo) } : {}),
       idCliente: sale.idCliente, total: euros(cents(sale.total)), income, cost, knownCost,
-      ...observedMargin(income, cost), status: input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' ? cost === null ? 'PENDIENTE' : 'ESTIMADO' : 'OBSERVADO_NO_CONSOLIDABLE',
+      ...observedMargin(income, cost), status: input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' ? cost === null ? 'PENDIENTE' : estimate?.costStatus==='MANUAL' ? 'REAL' : 'ESTIMADO' : 'OBSERVADO_NO_CONSOLIDABLE',
       ...(chosen ? { costStatus: chosen.costStatus, costLabel: costLabels[chosen.costStatus] } : {}),
+      ...(estimate ? { costStatus: estimate.costStatus, costLabel: estimate.label } : {}),
       overrideMode: mode, overrideVersion: override?.version ?? null, overrideHash: override?.hash ?? null,
       sourceHref: sale.nativeId !== null ? `/admin/finanzas/analitica-costes?facturaIspId=${sale.nativeId}` : `/admin/finanzas/analitica-costes?ventaId=${encodeURIComponent(sale.issuedId ?? sale.id)}`,
       notes,
@@ -846,6 +880,23 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
         }
         if (id === 'MAYORISTA' && ds.length) applyWholesaleMetricCost(block, ds);
         provisionalMetric(block, bookComplete, block.cost !== null && (id === 'MAYORISTA' || !ds.length && bookComplete));
+        if (id === 'INSTALACIONES_PROYECTOS' && ds.length && input.installationRulesByMonth?.[monthly.month]) {
+          const eligible=ds.filter(d=>d.income!==null && d.cost!==null);
+          const pending=ds.filter(d=>!eligible.includes(d));
+          block.cost=eligible.length ? ledgerSum(eligible.map(d=>d.cost)) : null;
+          block.knownCost=eligible.length ? ledgerSum(eligible.map(d=>d.knownCost)) : 0;
+          block.estimatedCost=block.cost===null ? null : money(block.cost-block.knownCost);
+          block.margin=eligible.length ? ledgerSum(eligible.map(d=>d.margin)) : null;
+          block.marginIncome=eligible.length ? ledgerSum(eligible.map(d=>d.income)) : 0;
+          block.excludedMarginIncome=ledgerSum(pending.map(d=>d.income));
+          block.marginPct=block.margin===null || !block.marginIncome ? null : money(100*block.margin/block.marginIncome);
+          block.status=block.margin===null ? 'PENDIENTE' : eligible.some(d=>d.costStatus==='ESTIMADO') ? 'ESTIMADO' : 'REAL';
+          block.costStatus=block.cost===null ? 'PENDIENTE' : eligible.some(d=>d.costStatus==='ESTIMADO') ? 'ESTIMADO' : 'MANUAL';
+          block.costLabel=[...new Set(eligible.map(d=>d.costLabel))].join(' · ') || 'PENDIENTE · evidencia de cobertura de venta requerida';
+          if(pending.length) block.costLabel+=' · subtotal elegible; ventas pendientes excluidas';
+          block.costCoverageComplete=pending.length===0;
+          block.notes.push('INSTALLATION_ESTIMATE_ACTIVE','Sólo ventas con estimación vigente o sustitución manual acreditada entran en margen; parciales sin BASE cubierta quedan pendientes.');
+        }
       }
       unclassified.income = pendingDocs.length ? ledgerSum(pendingDocs.map(d => d.income)) : 0;
       unclassified.analyticalIncome = null;
@@ -945,6 +996,10 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
       metric.costStatus = metric.cost === null ? 'PENDIENTE' : rows.some(r => r.costStatus === 'ESTIMADO') ? 'ESTIMADO'
         : rows.some(r => r.costStatus === 'MANUAL') ? 'MANUAL' : 'DOCUMENTAL';
       metric.costLabel = metric.cost === null ? 'PENDIENTE · subtotal mensual no observado' : 'Suma de costes mensuales · conocido/estimado';
+      if (metric.id === 'INSTALACIONES_PROYECTOS' && rows.some(r=>r.notes.includes('INSTALLATION_ESTIMATE_ACTIVE'))) {
+        metric.costLabel=[...new Set(rows.filter(r=>r.documents?.length).map(r=>r.costLabel).filter(Boolean))].join(' · ').slice(0,950) || metric.costLabel;
+        metric.costLabel+=' · suma mensual por vigencia';
+      }
       if (rows.some(r => r.excludedMarginBlocks)) {
         const exclusions = rows.flatMap(r => r.excludedMarginBlocks ?? []);
         metric.excludedMarginBlocks = [...new Set(exclusions.map(r => r.id))].map(id => {
@@ -1009,6 +1064,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
   if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') mergeInstallationSubgroups(ytd, ytdMonths);
   const overrideVersions = [...overrides.values()].filter(o => identities.has(o.saleId)).map(o => ({ saleId: o.saleId, version: o.version, hash: o.hash })).sort((a, b) => a.saleId.localeCompare(b.saleId));
   const classificationHash = sourceHash({ engine: BUSINESS_BLOCKS_ENGINE, policy: 'MAYORISTA_FACTURACION_20261204',
+    ...(Object.values(input.installationRulesByMonth ?? {}).some(Boolean) ? {installationRules:input.installationRulesByMonth,installationManual:input.installationManualBySale??null} : {}),
     partition: months.map(m => ({ month: m.month, blocks: m.blocks.map(b => ({ id: b.id, income: b.income, cost: b.cost, knownCost: b.knownCost,
       estimatedCost: b.estimatedCost, personal: b.personal, incomeComplete: b.incomeCoverageComplete, costComplete: b.costCoverageComplete })), reconciliation: m.reconciliation })),
     ledger: input.sales.map(s => ({ id: s.id, issuedId: s.issuedId, number: s.number, series: s.series, date: s.date,

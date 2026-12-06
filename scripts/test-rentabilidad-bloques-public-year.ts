@@ -269,6 +269,7 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
       if (options.projects) rows.push({ native_id: 9696, isp_gestion_id: 9696, issued_id: null, number: 'DRAX26/96', series: 'DRAX', date: '2026-10-15', client_name: 'Cliente sintético proyecto Draxton', base: '42.27', total: '51.15', identity_conflict: false });
       return rows;
     }
+    if (sql.includes("kind='reference' AND stable_key=$1")) { assert.deepEqual(args,['installation-estimates:config:v1']); return []; }
     if (sql.includes("kind='reference'")) {
       assert.match(sql, /^SELECT DISTINCT ON \(stable_key\)/);
       assert.match(sql, /stable_key=ANY\(\$1::text\[\]\)/);
