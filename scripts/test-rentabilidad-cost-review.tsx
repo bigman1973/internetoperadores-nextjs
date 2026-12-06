@@ -7,6 +7,7 @@ import * as jsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import CostReviewPanel, { CostReviewLink, costReviewCsv } from '../app/admin/rentabilidad/CostReviewPanel';
 import { costReviewStageConfigured, getStagingCostReview, validateCostReview, type CostReview } from '../lib/rentabilidad/cost-review';
+import * as CompactSummary from '../app/admin/rentabilidad/CompactBusinessSummary';
 
 // SYNTH ONLY: deliberately fictitious business references. No DB, HTTP, users,
 // sessions, real invoices, OCR, financial engine or accepted source/cache reads.
@@ -178,6 +179,7 @@ async function main() {
     const kit = {
       IoShell: pass, Note: pass,
       TopBar: ({ controls, tabs, children }: any) => <header>{controls}{tabs}{children}</header>,
+      Kpis: ({ items }: any) => <div>{items.map((item: any) => <span key={item.label}>{item.label}: {item.value}</span>)}</div>,
       eur: (n: number) => `${n} SYNTH EUR`, pct: (n: number) => `${n} SYNTH %`, monthLabel: (m: string) => m,
     };
     const moduleObject: { exports: any } = { exports: {} };
@@ -192,6 +194,7 @@ async function main() {
         if (name === 'next/dynamic') return () => (props: unknown) => { legacyProps = props; return <span>SYNTH legacy</span>; };
         if (name === '@/components/io-ui/kit') return kit;
         if (name === './CostReviewPanel') return { __esModule: true, default: CostReviewPanel, CostReviewLink };
+        if (name === './CompactBusinessSummary') return CompactSummary;
         throw Error(`SYNTH_UNEXPECTED_IMPORT: ${name}`);
       },
       fetch: globalThis.fetch,
@@ -205,11 +208,13 @@ async function main() {
     const acceptedBefore = JSON.stringify(acceptedReport);
     const Fast = moduleObject.exports.default;
     const tablesBefore = renderToStaticMarkup(<moduleObject.exports.FastSummaryTables summary={acceptedReport} />);
+    // React useId binds disclosures to their render-tree position, not finance.
+    const withoutTreeIds = (html: string) => html.replace(/(?:id|aria-controls)="[^"]*"/g, 'data-tree-id="stable"');
     const without = renderToStaticMarkup(<Fast initialSummary={acceptedReport} />);
     hook = 0;
     const withReview = renderToStaticMarkup(<Fast initialSummary={acceptedReport} costReview={review} />);
-    assert.ok(withReview.includes(tablesBefore));
-    assert.ok(without.includes(tablesBefore));
+    assert.ok(withoutTreeIds(withReview).includes(withoutTreeIds(tablesBefore)));
+    assert.ok(withoutTreeIds(without).includes(withoutTreeIds(tablesBefore)));
     assert.doesNotMatch(without, /id="revision-costes"|href="#revision-costes"/);
     assert.match(withReview, /id="revision-costes"/);
     assert.match(withReview, /href="#revision-costes"/);
