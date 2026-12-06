@@ -27,7 +27,7 @@ export function amount(row: Row, field: 'income' | 'cost' | 'costTotal' | 'margi
     if (field === 'margin' || field === 'marginPct') return numeric(row[field]);
     return numeric(row[field]);
   }
-  if (mode === 'real' && row.periodBasis === 'INVOICE_MONTH_ZOOM_VICTOR_20261206' && (field === 'margin' || field === 'marginPct')) return numeric(row[field]);
+  if (mode === 'real' && ['INVOICE_MONTH_ZOOM_VICTOR_20261206', 'ZOOM_CUSTOMER_SALE_MONTH_VICTOR_20261206'].includes(row.periodBasis) && (field === 'margin' || field === 'marginPct')) return numeric(row[field]);
   if (field === 'income') return income;
   if (mode === 'contratado') {
     if (isPending(row) || isEstimated(row)) return null;

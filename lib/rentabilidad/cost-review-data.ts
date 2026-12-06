@@ -1,3 +1,6 @@
+/** ARCHIVO PR17 anterior a la decisión de Víctor 06/12/2026 18:00.
+ * No es configuración ni fuente financiera PR18. Los estados de casado y los
+ * escenarios Telefónica quedaron superados; se preserva como evidencia histórica. */
 import type { CostReview } from './cost-review';
 
 // Evidencia empresarial mínima. Propuesta de solo lectura exclusiva de staging.

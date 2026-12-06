@@ -50,19 +50,21 @@ test('Zoom anual: factura única mayo 404.73 sin /12 ni agosto/diciembre; otros 
 });
 const dir=resolve(process.cwd(),'../privado');
 const available=existsSync(resolve(dir,'20261206-meeting-production-input-ro.json'))&&existsSync(resolve(dir,'20261206-meeting-policy-sources-ro.json'));
-test('entrada Production real aceptada: paridad 11 meses, 4 ventas una vez, /24 residual, noviembre estable, dic pendiente, YTD suma11, DTO/export', {skip:!available},()=>{
+test('captura PR17 sin prueba nueva de /24: falla cerrado; PR18 excluye IT5125 sin doble suma y conserva compatibilidad Zoom legacy', {skip:!available},()=>{
   const captured=JSON.parse(readFileSync(resolve(dir,'20261206-meeting-production-input-ro.json'),'utf8'));
   const sources=JSON.parse(readFileSync(resolve(dir,'20261206-meeting-policy-sources-ro.json'),'utf8'));
   const oracle=JSON.parse(readFileSync(resolve(dir,'20261206-meeting-financial-oracle.json'),'utf8'));
   const input=meetingExpectedInput(captured,sources);input.report.period='2026-12';const before=JSON.stringify(input);const b=buildBusinessBlocks(input);
   assert.equal(JSON.stringify(input),before);
-  for(let i=0;i<11;i++){assert.equal(b.months[i].total.afterPersonal,oracle.rows[i].afterPersonal,b.months[i].month);assert.equal(b.months[i].blocks.find(r=>r.id==='DRAXTON_RECURRENTE')!.margin,oracle.rows[i].draxtonMargin);}
-  assert.equal(b.ytd.total.margin,309292.84);assert.equal(b.ytd.total.afterPersonal,214829.24);assert.equal(b.ytd.total.personal,94463.6);assert.equal(b.ytd.closedThrough,'2026-11');assert.deepEqual(b.ytd.excludedOpenMonths,['2026-12']);
+  const cents=(n:number)=>Math.round(n*100)/100;
+  for(let i=0;i<11;i++){assert.equal(b.months[i].total.afterPersonal,cents(oracle.rows[i].afterPersonal+(i<2?5166.67:0)),b.months[i].month);assert.equal(b.months[i].blocks.find(r=>r.id==='DRAXTON_RECURRENTE')!.margin,oracle.rows[i].draxtonMargin);}
+  const expectedYtdMargin=cents(309292.84+2*5166.67),expectedYtdAfter=cents(214829.24+2*5166.67);
+  assert.equal(b.ytd.total.margin,expectedYtdMargin);assert.equal(b.ytd.total.afterPersonal,expectedYtdAfter);assert.equal(b.ytd.total.personal,94463.6);assert.equal(b.ytd.closedThrough,'2026-11');assert.deepEqual(b.ytd.excludedOpenMonths,['2026-12']);
   assert.equal(b.selected.periodState?.state,'ABIERTO');assert.equal(b.selected.total.margin,null);assert.equal(b.selected.total.afterPersonal,null);assert.equal(b.selected.blocks.find(r=>r.id==='DRAXTON_RECURRENTE')!.margin,null);assert.ok(b.selected.blocks.find(r=>r.id==='DRAXTON_RECURRENTE')!.cost!>0);
   assert.equal(b.documents.filter(d=>['DRAX26/11','DRAX26/18','DRAX26/44','DRAX26/70'].includes(d.number)).length,4);
   assert.ok(b.documents.filter(d=>d.number==='DRAX26/24').every(d=>d.block==='SIN_CLASIFICAR'));
   for(const p of b.months)assert.equal(p.total.income,oracle.rows.find((r:any)=>r.month===p.month).totalIncome,'no duplicate sale income');
-  const projected=projectMeetingReport(input.report,b,input);assert.equal(projected.summary.month.margin,null);assert.equal(projected.summary.draxtonGroup.margin,null);assert.equal(projected.summary.ytd.afterPersonal,214829.24);
+  const projected=projectMeetingReport(input.report,b,input);assert.equal(projected.summary.month.margin,null);assert.equal(projected.summary.draxtonGroup.margin,null);assert.equal(projected.summary.ytd.afterPersonal,expectedYtdAfter);
   const nov=projected.monthly.find((m:any)=>m.month==='2026-11').products.find((p:any)=>p.product==='Zoom');assert.equal(nov.observedInvoiceCost,5444.58);assert.equal(nov.rawCost,0);assert.equal(nov.rawEstimatedCost,5444.58);
   assert.equal(input.zoomInvoiceCostsByMonth!['2026-06'].cost,11239.24);
   const safe=captureBusinessBlocksInput({...input,report:{...input.report,privatePayroll:{employeeId:'DO-NOT-CAPTURE'},monthly:input.report.monthly.map((m:any)=>({...m,imputaciones:{...m.imputaciones,people:[{employeeId:'DO-NOT-CAPTURE'}]}}))}});

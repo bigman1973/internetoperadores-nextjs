@@ -20,7 +20,7 @@ export function costReviewCsv(review: CostReview): string {
     return `"${safe.replace(/"/g, '""')}"`;
   };
   const rows: Array<Array<string | number | null>> = [
-    ['Revisión de costes', 'PROPUESTA_NO_APLICADA'], ['Versión', review.version], ['Fuente', review.sourceLabel], ['Corte', review.asOf],
+    ['Archivo de revisión previa PR17', 'SUPERADO_POR_DECISION_VICTOR_PR18_20261206_1800'], ['Estado histórico', 'PROPUESTA_NO_APLICADA'], ['Versión', review.version], ['Fuente', review.sourceLabel], ['Corte', review.asOf],
     ['Comparativa contra PR17 publicado; propuesta no guardada; diciembre abierto y costes pendientes preservados'],
     ...review.summary.map(line => ['Resumen', line]), [],
     ['Mes', ...monthColumns.map(([, label]) => label), 'Nota'],
@@ -62,21 +62,21 @@ export default function CostReviewPanel({ review }: { review: CostReview }) {
     const url = URL.createObjectURL(new Blob([costReviewCsv(review)], { type: 'text/csv;charset=utf-8' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = 'revision-costes-propuesta-no-aplicada.csv';
+    link.download = 'archivo-revision-pr17-superada-por-pr18.csv';
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <details id="revision-costes" className="panel" ref={panel}>
-    <summary><strong>Revisión de costes · propuesta no aplicada</strong></summary>
-    <p role="note"><strong>PROPUESTA_NO_APLICADA · NO APLICADA.</strong> Comparativa contra PR17 publicado; propuesta no guardada; diciembre abierto y costes pendientes preservados.</p>
+    <summary><strong>Archivo de revisión PR17 · superado por PR18</strong></summary>
+    <p role="note"><strong>ARCHIVO HISTÓRICO · NO VIGENTE.</strong> La decisión de Víctor del 06/12 a las 18:00 sustituye esta propuesta. PR18 casa Zoom por cliente final sin exigir cuenta, licencia ni período; los abonos de Telefónica se quedan en IO y se descartan los escenarios A y B. Abril e IT 5125 se corrigen en el informe PR18.</p>
     <p className="small">Fuente: {review.sourceLabel} · corte: {review.asOf} · versión: {review.version}.</p>
-    <p>Esta revisión es informativa y no modifica el resumen vigente, el detalle, las imputaciones ni sus cifras aceptadas. No guarda, aplica ni recalcula cambios. Los importes ausentes siguen pendientes, nunca cero.</p>
+    <p>Se conserva únicamente la evidencia y la hipótesis de la revisión anterior a esa decisión. Sus estados pendientes y sus simulaciones no describen PR18. No guarda, aplica ni recalcula cambios. Consulta el resumen vigente y Por producto · Zoom para las cifras actuales.</p>
     <ul>{review.summary.map((line, index) => <li key={index}>{line}</li>)}</ul>
-    <p className="small">Zoom / Westelco: casar el coste con su venta, sin mensualizar. Telefónica: propuesta de reimputación por sede / línea empresarial. Residual de abril e IT de enero–febrero: revisar clasificación según evidencia, sin reclasificar el informe vigente.</p>
-    <h2>Comparativa mensual · PR17 frente a hipótesis condicionada Zoom</h2>
-    <p><strong>Hipótesis, no resultado acreditado.</strong> Solo si se confirman los seis candidatos de cliente y la misma cuenta/licencia/período. Efecto acreditado actual: 0,00 €. Personal y estimaciones congelados; Telefónica e IT no se mezclan en esta tabla. El cero en «fuentes colocadas» solo describe estas compras, no certifica coste total ni margen Zoom.</p>
+    <p className="small">Archivo anterior: Zoom / Westelco proponía casar el coste con su venta, sin mensualizar. Residual de abril e IT de enero–febrero estaban pendientes. Estas limitaciones y la propuesta Telefónica quedaron superadas por la decisión indicada.</p>
+    <h2>Comparativa histórica · hipótesis anterior a la aprobación PR18</h2>
+    <p><strong>Hipótesis histórica, no resultado PR18.</strong> Esta tabla no incluye el mapa completo confirmado después por Víctor ni las correcciones de clasificación. Personal y estimaciones estaban congelados. El cero en «fuentes colocadas» no certificaba coste total ni margen Zoom; no debe utilizarse como comparativa vigente.</p>
     <div className="tablewrap"><table aria-label="Comparativa mensual de propuesta no aplicada">
       <thead><tr><th scope="col">Mes</th>{monthColumns.map(([key, label]) => <th scope="col" className="n" key={key}>{label}</th>)}<th scope="col">Nota / pendientes</th></tr></thead>
       <tbody>{review.months.map(row => <tr key={row.month}><th scope="row">{row.month}</th>{monthColumns.map(([key]) => <td className="n" key={key}>{money(row[key])}</td>)}<td style={{ whiteSpace: 'normal', minWidth: 220 }}>{row.note}</td></tr>)}</tbody>
@@ -97,7 +97,7 @@ export default function CostReviewPanel({ review }: { review: CostReview }) {
       <button type="button" disabled={page === 0} onClick={() => setPage(current => current - 1)}>Anterior</button>
       <button type="button" disabled={(page + 1) * PAGE_SIZE >= invoices.length} onClick={() => setPage(current => current + 1)}>Siguiente</button>
     </div>
-    <h2>Pendientes preservados</h2>
+    <h2>Pendientes registrados en la revisión anterior</h2>
     <ul>{review.pending.map((line, index) => <li key={index}>{line}</li>)}</ul>
     <button type="button" onClick={download}>Exportar CSV · propuesta no aplicada</button>
     <p className="small">Descarga local de la comparativa, todas las facturas y pendientes, sin filtrar; no envía datos ni guarda cambios.</p>

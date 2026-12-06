@@ -126,9 +126,9 @@ async function main() {
     assert.throws(() => validateCostReview(getter), /COST_REVIEW_MANIFEST_INVALID/);
 
     const html = renderToStaticMarkup(<CostReviewPanel review={review!} />);
-    assert.match(html, /Revisión de costes · propuesta no aplicada/);
-    assert.match(html, /PROPUESTA_NO_APLICADA · NO APLICADA/);
-    assert.match(html, /Comparativa contra PR17 publicado; propuesta no guardada; diciembre abierto y costes pendientes preservados/);
+    assert.match(html, /Archivo de revisión PR17 · superado por PR18/);
+    assert.match(html, /ARCHIVO HISTÓRICO · NO VIGENTE/);
+    assert.match(html, /sin exigir cuenta, licencia ni período/);
     assert.match(html, /Fuente: SYNTH/);
     assert.match(html, /corte: 2026-12-06/);
     assert.match(html, /<details id="revision-costes" class="panel">/);

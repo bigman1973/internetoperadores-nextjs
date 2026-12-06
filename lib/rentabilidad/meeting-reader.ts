@@ -1,6 +1,7 @@
 import { recoverNativeMirrorProjects, type MirrorRow } from './meeting-policy';
-import type { BusinessBlocksInput, NativePurchase } from './bloques';
+import type { BusinessBlocksInput, NativePurchase, NativeSale } from './bloques';
 import { isValidatedBusinessPurchase } from './bloques';
+import { allocateZoomInvoiceMonthCosts, type ZoomPurchaseRow, type ZoomInvoiceCostsByMonth } from './pr18-zoom';
 export type MeetingQuery = (sql: string, args?: unknown[]) => Promise<any[]>;
 export async function recoverMeetingMirrors(query: MeetingQuery, invoices: any[]): Promise<any[]> {
   const ids = [...new Set(invoices.filter(s => !s.issued_id && ['52371','53140'].includes(String(s.isp_gestion_id))).map(s => String(s.isp_gestion_id)).filter(id => /^[1-9]\d*$/.test(id)))];
@@ -15,8 +16,14 @@ export async function recoverMeetingMirrors(query: MeetingQuery, invoices: any[]
   }
   throw Error('MEETING_MIRROR_CENSUS_INCOMPLETE');
 }
-export function zoomInvoiceMonthCosts(rows: readonly any[], year: string): NonNullable<BusinessBlocksInput['zoomInvoiceCostsByMonth']> {
-  const result: NonNullable<BusinessBlocksInput['zoomInvoiceCostsByMonth']> = {};
+type LegacyZoomInvoiceCosts = NonNullable<BusinessBlocksInput['zoomInvoiceCostsByMonth']>;
+export function zoomInvoiceMonthCosts(rows: readonly any[], year: string): LegacyZoomInvoiceCosts;
+export function zoomInvoiceMonthCosts(rows: readonly ZoomPurchaseRow[], year: string, sales: readonly NativeSale[]): ZoomInvoiceCostsByMonth;
+export function zoomInvoiceMonthCosts(rows: readonly any[], year: string, sales?: readonly NativeSale[]) {
+  if (sales !== undefined) return allocateZoomInvoiceMonthCosts(rows, year, sales);
+  // Compatibility path deliberately unchanged. PR18 must be activated only by
+  // the STAGING caller passing sales; no implicit change to other loaders.
+  const result: LegacyZoomInvoiceCosts = {};
   const ids = new Set<string>();
   for (const row of rows) {
     if (!row.id || ids.has(String(row.id))) throw Error('ZOOM_DUPLICATE_NATIVE_INVOICE');
@@ -35,17 +42,30 @@ export function zoomInvoiceMonthCosts(rows: readonly any[], year: string): NonNu
   }
   return result;
 }
-export async function readZoomInvoiceMonthCosts(query: MeetingQuery, year: string) {
+/** Sales are opt-in for the STAGING integration. Unchanged callers retain purchase-month
+ * placement. Query projects only filename/customer identity, never returns raw OCR. */
+export function readZoomInvoiceMonthCosts(query: MeetingQuery, year: string): Promise<LegacyZoomInvoiceCosts>;
+export function readZoomInvoiceMonthCosts(query: MeetingQuery, year: string, sales: readonly NativeSale[]): Promise<ZoomInvoiceCostsByMonth>;
+export async function readZoomInvoiceMonthCosts(query: MeetingQuery, year: string, sales?: readonly NativeSale[]) {
   if (!/^20\d{2}$/.test(year)) throw Error('ZOOM_YEAR_INVALID');
-  const rows: any[] = [];
+  const rows: ZoomPurchaseRow[] = [];
+  const identityProjection = sales === undefined ? '' : `,
+      regexp_replace(replace(coalesce(nullif(archivo_onedrive,''),onedrive_ruta_actual,''),chr(92),'/'),'^.*/','') AS original_filename,
+      ARRAY(SELECT DISTINCT field.value #>> '{}' FROM jsonb_array_elements(
+        (CASE WHEN lineas_detalle IS JSON ARRAY THEN lineas_detalle::jsonb ELSE '[]'::jsonb END)
+        || (CASE WHEN datos_ocr_raw IS JSON OBJECT THEN CASE WHEN jsonb_typeof(datos_ocr_raw::jsonb->'lineas')='array'
+          THEN datos_ocr_raw::jsonb->'lineas' ELSE '[]'::jsonb END ELSE '[]'::jsonb END)
+      ) AS line(value) CROSS JOIN LATERAL jsonb_each(CASE WHEN jsonb_typeof(line.value)='object' THEN line.value ELSE '{}'::jsonb END) AS field(key,value)
+      WHERE lower(regexp_replace(field.key,'[ _-]+','','g')) IN ('cliente','client','customer','clientefinal','referencia','reference')
+        AND jsonb_typeof(field.value)='string' AND btrim(field.value #>> '{}')<>'' LIMIT 100) AS customer_hints`;
   for (let offset = 0; offset < 100000; offset += 500) {
     const page = await query(`SELECT id,proveedor AS provider,num_factura AS number,fecha::date::text AS date,base::text AS base,estado::text AS state,
-      calidad::text AS quality,naturaleza_documento::text AS nature,copia_de_id AS copy_of_id,conflicto_identidad AS identity_conflict,duplicado_externo AS external_duplicate
+      calidad::text AS quality,naturaleza_documento::text AS nature,copia_de_id AS copy_of_id,conflicto_identidad AS identity_conflict,duplicado_externo AS external_duplicate${identityProjection}
       FROM facturas_recibidas WHERE fecha >= $1::date AND fecha < $2::date
       AND btrim(regexp_replace(lower(proveedor),'[^a-z0-9]+',' ','g')) IN ('west telco','westelco','west telco europe','west telco europa s l')
       ORDER BY id LIMIT 500 OFFSET ${offset}`, [`${year}-01-01`, `${Number(year) + 1}-01-01`]);
     rows.push(...page);
-    if (page.length < 500) return zoomInvoiceMonthCosts(rows, year);
+    if (page.length < 500) return sales === undefined ? zoomInvoiceMonthCosts(rows, year) : zoomInvoiceMonthCosts(rows, year, sales);
   }
   throw Error('ZOOM_INVOICE_CENSUS_INCOMPLETE');
 }

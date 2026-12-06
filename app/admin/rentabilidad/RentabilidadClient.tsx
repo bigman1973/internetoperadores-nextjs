@@ -1,11 +1,12 @@
 'use client';
 import { useEffect, useMemo, useRef, useState, Fragment } from 'react';
+import dynamic from 'next/dynamic';
 import { FilterTable, IoShell, Note, Toast, TopBar, eur, monthLabel, MESES, MESES_LARGO } from '@/components/io-ui/kit';
 import { AlertAction, ExternalCostsEditor, RulesEditor, type Mutate } from './Editors';
 import { Comparison, SystemState } from './Legacy';
 import Desglose, { type DesgloseSel } from './Desglose';
 import { Chip, Heat, Rank, Spark, Trend, mg, type HeatRow, type MV, type RankRow } from './charts';
-import { TIPO_NOMBRE, clientTipo, compareRows, groupAlerts, monthProducts, monthsOf, productMonthMargin, rowTotals, totalsOf, type AlertGroup } from './io-model';
+import { TIPO_NOMBRE, clientTipo, compareRows, groupAlerts, monthProducts, monthsOf, pr18DetailsEnabled, pr18DraxtonTelecomSubgroups, productMonthMargin, rowTotals, totalsOf, zoomCustomerInvoicesForMonth, type AlertGroup } from './io-model';
 import { array, financialColumns, numeric, type Mode, type Report, type Row } from './view-model';
 import PersonalLibro from './PersonalLibro';
 import ReglasImputacion from './ReglasImputacion';
@@ -16,6 +17,10 @@ import { committeeState, committeeStateLabel, committeeBasisLabel, committeeGap,
 import type { PublicServiceDevengo } from '@/lib/rentabilidad/report';
 import type { CostReview } from '@/lib/rentabilidad/cost-review';
 import CostReviewPanel, { CostReviewLink } from './CostReviewPanel';
+
+// The public static telecom evidence is split away from the initial client shell
+// and loaded only for the explicitly selected STAGING product detail view.
+const Pr18Details = dynamic(() => import('./Pr18Details'), { loading: () => <p className="small" role="status">Cargando detalle por factura PR18…</p> });
 
 const VIEWS = ['resumen', 'productos', 'clientes', 'meses', 'alertas', 'excel'] as const;
 const LABELS: Record<(typeof VIEWS)[number], string> = { resumen: 'Resumen', productos: 'Por producto', clientes: 'Por cliente', meses: 'Mes a mes', alertas: 'Alertas', excel: 'Comparar con Excel' };
@@ -277,7 +282,9 @@ function Resumen({ report, mode, groups, months, mi, showAlerts, showClients, go
 /* ───────────── Por producto ───────────── */
 function Productos({ report, mode, months, mi, openProd, setOpenProd, showClients, abrir }: { report: Report; mode: Mode; months: string[]; mi: number; openProd: string | null; setOpenProd: (p: string | null) => void; showClients: (p: { prod?: string }) => void; abrir: Abrir }) {
   const period = report.period; const prevM = shiftMonth(period, -1);
-  const rows = array(report.products).map(p => ({ p, name: String(p.product), t: rowTotals(p, mode) })).filter(r => (r.t.income ?? 0) !== 0 || (r.t.cost ?? 0) !== 0).sort((a, b) => (b.t.margin ?? -1e12) - (a.t.margin ?? -1e12));
+  const pr18 = pr18DetailsEnabled(report, mode);
+  const zoomRows = pr18 ? zoomCustomerInvoicesForMonth(report, period) : [];
+  const rows = array(report.products).map(p => ({ p, name: String(p.product), t: rowTotals(p, mode) })).filter(r => (r.t.income ?? 0) !== 0 || (r.t.cost ?? 0) !== 0 || (pr18 && r.name === 'Zoom' && zoomRows.length > 0)).sort((a, b) => (b.t.margin ?? -1e12) - (a.t.margin ?? -1e12));
   const legacyTot = totalsOf(rows.map(r => r.p), mode);
   const native = mode==='real' && report.meetingProjection ? report.summary?.month : null;
   const tot = native ? {...legacyTot,income:numeric(native.income),cost:numeric(native.cost),margin:numeric(native.margin),marginPct:numeric(native.marginPct)} : legacyTot;
@@ -286,15 +293,19 @@ function Productos({ report, mode, months, mi, openProd, setOpenProd, showClient
     <div className="tablewrap"><table><thead><tr><th>Producto</th><th className="n">Ingreso</th><th className="n">Coste</th><th className="n">Contratos</th><th className="n">Margen</th><th className="n">Margen %</th><th className="n hide-sm">vs mes anterior</th><th className="hide-sm">12 meses</th></tr></thead><tbody>
       {rows.map(r => { const mpv = f100(r.t.marginPct); const prevItem = monthProducts(report, prevM).find(x => x.product === r.name); const ppv = prevItem ? f100(rowTotals(prevItem, mode).marginPct) : null; const open = openProd === r.name;
         const spark = months.map(m => f100(productMonthMargin(report, r.name, m, mode).value));
-        const cl = open ? clientsOf(r.name) : [];
+        const invoiceZoom = pr18 && r.name === 'Zoom';
+        const cl = open && !invoiceZoom ? clientsOf(r.name) : [];
         return <Fragment key={r.name}>
-          <tr className="rowclick" onClick={() => setOpenProd(open ? null : r.name)}><td>{open ? '▾' : '▸'} {r.name}</td><td className="n">{mode === 'real' ? <Lnk title="Ver las líneas de factura que suman este ingreso" onClick={() => abrir({ tipo: 'producto', clave: r.name, nombre: r.name, vista: 'facturado', cifraTabla: r.t.income })}>{eur(r.t.income)}</Lnk> : eur(r.t.income)}</td><td className="n">{mode === 'real' ? <Lnk title="Ver de qué facturas de proveedor sale este coste" onClick={() => abrir({ tipo: 'producto', clave: r.name, nombre: r.name, vista: 'coste', cifraTabla: r.t.cost })}>{eur(r.t.cost)}</Lnk> : eur(r.t.cost)}{r.t.estimated && mode === 'real' && <Dot />}</td><td className="n">{numeric(r.p.contracts) !== null ? <Lnk title="Ver la lista de contratos" onClick={() => abrir({ tipo: 'producto', clave: r.name, nombre: r.name, vista: 'contratos', cifraTabla: numeric(r.p.contracts) })}>{Number(r.p.contracts).toLocaleString('es-ES')}</Lnk> : <span className="muted">sin dato</span>}</td><td className="n">{eur(r.t.margin)}</td><td className="n"><Chip m={mpv} /></td>
+          <tr className="rowclick" onClick={() => setOpenProd(open ? null : r.name)}><td>{open ? '▾' : '▸'} {r.name}</td><td className="n">{mode === 'real' ? <Lnk title="Ver las líneas de factura que suman este ingreso" onClick={() => abrir({ tipo: 'producto', clave: r.name, nombre: r.name, vista: 'facturado', cifraTabla: r.t.income })}>{eur(r.t.income)}</Lnk> : eur(r.t.income)}</td><td className="n">{mode === 'real' ? <Lnk title="Ver de qué facturas de proveedor sale este coste" onClick={() => abrir({ tipo: 'producto', clave: r.name, nombre: r.name, vista: 'coste', cifraTabla: r.t.cost })}>{eur(r.t.cost)}</Lnk> : eur(r.t.cost)}{r.t.estimated && mode === 'real' && <Dot />}</td><td className="n">{invoiceZoom ? <span className="small muted">— por factura/cliente</span> : numeric(r.p.contracts) !== null ? <Lnk title="Ver la lista de contratos" onClick={() => abrir({ tipo: 'producto', clave: r.name, nombre: r.name, vista: 'contratos', cifraTabla: numeric(r.p.contracts) })}>{Number(r.p.contracts).toLocaleString('es-ES')}</Lnk> : <span className="muted">sin dato</span>}</td><td className="n">{eur(r.t.margin)}</td><td className="n"><Chip m={mpv} /></td>
             <td className="n hide-sm">{mpv == null || ppv == null ? '—' : <span className={mpv >= ppv ? 'up' : 'down'}>{mpv >= ppv ? '▲' : '▼'} {Math.abs((mpv - ppv) * 100).toLocaleString('es-ES', { maximumFractionDigits: 1 })} pts</span>}</td><td className="hide-sm"><Spark vals={spark} cur={mi} /></td></tr>
-          {open && !cl.length && <tr className="sub"><td colSpan={8} className="muted">Sin contratos asociados en el listado (ingreso por serie o comisión).</td></tr>}
+          {open && invoiceZoom && <tr className="sub"><td colSpan={8} className="muted">Zoom se consulta por factura/cliente, no por contratos. <a href="#pr18-zoom-title">Ver Zoom por cliente y sus facturas</a>; coste y margen sin compra acreditada permanecen pendientes.</td></tr>}
+          {open && !invoiceZoom && !cl.length && <tr className="sub"><td colSpan={8} className="muted">Sin contratos asociados en el listado (ingreso por serie o comisión).</td></tr>}
           {open && cl.slice(0, 15).map(c => <tr className="sub" key={c.name}><td>{c.name} <span className="muted">· {c.n} contr.</span></td><td className="n">{eur(c.i, 2)}</td><td className="n">{eur(c.c, 2)}{c.est && mode === 'real' && <Dot />}</td><td /><td className="n">{eur(c.i - c.c, 2)}</td><td className="n"><Chip m={mg(c.i, c.c)} /></td><td colSpan={2} className="small muted hide-sm">{mode === 'real' ? 'facturado en el mes' : 'cuota contratada'}</td></tr>)}
           {open && cl.length > 15 && <tr className="sub"><td colSpan={8} className="muted">y {cl.length - 15} clientes más · <a href="#clientes" onClick={e => { e.preventDefault(); showClients({ prod: r.name }); }}>ver todos</a></td></tr>}
         </Fragment>; })}
-      <tr className="tot"><td>Total</td><td className="n">{eur(tot.income)}</td><td className="n">{eur(tot.cost)}</td><td /><td className="n">{eur(tot.margin)}</td><td className="n"><Chip m={f100(tot.marginPct)} /></td><td className="hide-sm" /><td className="hide-sm" /></tr></tbody></table></div></div></section>;
+      <tr className="tot"><td>Total</td><td className="n">{eur(tot.income)}</td><td className="n">{eur(tot.cost)}</td><td /><td className="n">{eur(tot.margin)}</td><td className="n"><Chip m={f100(tot.marginPct)} /></td><td className="hide-sm" /><td className="hide-sm" /></tr></tbody></table></div></div>
+    {pr18 && <Pr18Details period={period} zoomRows={zoomRows} subgroups={pr18DraxtonTelecomSubgroups(report, period)} />}
+  </section>;
 }
 
 /* ───────────── Por cliente ───────────── */

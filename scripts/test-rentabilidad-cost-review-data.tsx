@@ -65,10 +65,10 @@ async function main() {
     assert.deepEqual(await getStagingCostReview(stage), review);
     assert.equal(await getStagingCostReview({ ...stage, VERCEL_ENV: 'production' }), null);
     const html = renderToStaticMarkup(<CostReviewPanel review={review} />);
-    assert.match(html, /hipótesis condicionada Zoom/);
-    assert.match(html, /Hipótesis, no resultado acreditado/);
-    assert.match(html, /no coste total/);
-    assert.match(html, /efecto|Efecto acreditado actual/);
+    assert.match(html, /hipótesis anterior a la aprobación PR18/);
+    assert.match(html, /Hipótesis histórica, no resultado PR18/);
+    assert.match(html, /no certificaba coste total/);
+    assert.match(html, /se descartan los escenarios A y B/);
     const csv = costReviewCsv(review);
     assert.match(csv, /DRAX26\/24 · ISP 52321/);
     assert.match(csv, /DRAX26\/24 · ISP 52325/);
@@ -90,7 +90,7 @@ async function main() {
     }
     assert.equal(networkCalls, 0);
     console.log(JSON.stringify({ suite: 'cost-review-real-manifest', passed: true, invoices: 102,
-      signedAmountsReconciled: true, nullCoveragePreserved: true, noApprovedZoomMatches: true,
+      signedAmountsReconciled: true, nullCoveragePreserved: true, archivedSnapshotBeforeApproval: true,
       candidatesConservedWithinYear: true, goldenMonths, networkCalls, databaseCalls: 0 }, null, 2));
   } finally { globalThis.fetch = originalFetch; }
 }
