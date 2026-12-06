@@ -145,6 +145,10 @@ export function allocateZoomInvoiceMonthCosts(rows: readonly ZoomPurchaseRow[], 
   for (const s of nativeSales) if (norm(s.clientName)) {
     const key = customerKey(s.clientName); byCustomer.set(key, [...(byCustomer.get(key) ?? []), s]);
   }
+  // Reserve approved renewal identities independently of purchase presence/order.
+  // A missing/invalid /324 must never release ZOOM26/4 to the PSC Rooms expansion.
+  const reservedSales = new Set(year === '2026' ? PR18_ZOOM_2026_MATCHES.flatMap(match =>
+    (byCustomer.get(match.customer) ?? []).filter(s => s.number === match.saleNumber && monthOf(s.date) === match.saleMonth).map(s => s.id)) : []);
   const placed: Placed[] = rows.map(p => {
     const originalMonth = monthOf(p.date)!;
     const safe = safePurchase(p), amount = safe ? cents(p.base) : null;
@@ -153,10 +157,17 @@ export function allocateZoomInvoiceMonthCosts(rows: readonly ZoomPurchaseRow[], 
     if (!safe) { base.alerts.push('ZOOM_INVALID_PURCHASE'); return base; }
     if (!validated(p)) base.alerts.push('ZOOM_PURCHASE_ACCOUNTING_REVIEW_PENDING');
     if (sales === undefined) { base.alerts.push('ZOOM_SALES_NOT_PROVIDED'); return base; }
-    // Explicit approved exceptions cannot be consumed by a generic same-customer match.
+    // Historical no-sale cases remain pending unless there is exactly one NEW
+    // exact-customer sale, excluding renewals reserved by the approved PR18 map.
     const exception = exceptions.find(e => e.id === p.id || e.number === p.number);
     if (year === '2026' && exception) {
-      base.customer = displayCustomer(exception.customer); base.alerts.push(exception.alert); return base;
+      base.customer = displayCustomer(exception.customer);
+      const candidates = (byCustomer.get(exception.customer) ?? []).filter(s => !reservedSales.has(s.id));
+      if (candidates.length === 1) return { ...base, sale:candidates[0], customer:candidates[0].clientName,
+        month:monthOf(candidates[0].date)!, matchStatus:'MATCHED_EXACT_CUSTOMER' };
+      base.alerts.push(exception.alert);
+      if (candidates.length > 1) base.alerts.push('ZOOM_AMBIGUOUS_RENEWAL_SALES');
+      return base;
     }
     const approved = year === '2026' && PR18_ZOOM_2026_MATCHES.find(m => m.purchaseId === p.id && m.purchaseNumber === p.number);
     if (approved) {
