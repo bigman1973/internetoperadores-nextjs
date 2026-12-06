@@ -86,6 +86,7 @@ export function Pr18DraxtonTelecomDetails({ period, subgroups = [] }: { period: 
   // with this panel by RentabilidadClient, not imported into the initial shell.
   const month = getPr18DraxtonTelecomMonth(period);
   return <section className="panel" aria-labelledby="pr18-telecom-title"><h2 id="pr18-telecom-title">Draxton telecomunicaciones · {period}</h2>
+    <p className="small muted">Verificación documental PR18 al 06/12/2026. Foto de lectura para contraste; no sustituye los datos vivos del módulo ni acredita cambios posteriores.</p>
     {month ? <TelecomMonth month={month} subgroups={subgroups} /> : <p className="muted">Sin evidencia telecom para este mes; — pendiente, nunca coste o venta cero.</p>}
     <p className="small" role="note"><strong>NO ADITIVO.</strong> No añade costes, ingresos, margen ni otro bloque. AC006 / AC021 (AC-E6TG-100006 y AC-E6TG-100021) son correctos y permanecen en IO; ya están incluidos en el neto de su mes. Escenarios A/B descartados, sin trasladarlos a Draxton.</p>
     <p className="small">Barcelona / Sant Vicenç: el cambio observado hasta 2.083,06 € (primer mes completo en agosto; julio parcial) no acredita el día técnico de activación. No se deduce de esa cifra ni de la fecha de factura.</p>

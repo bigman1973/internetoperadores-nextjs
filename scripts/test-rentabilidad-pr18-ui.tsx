@@ -162,6 +162,8 @@ test('telecom month matches selector exactly, GGCC contract is not billed, cost 
   const html = renderToStaticMarkup(<Pr18DraxtonTelecomDetails period="2026-04" subgroups={subgroups} />);
   const mainTable = table(html, 'Draxton telecomunicaciones 2026-04');
   assert.ok(mainTable.includes(money(data.quotaGGCC, 2)));
+  assert.match(html, /Verificación documental PR18 al 06\/12\/2026/);
+  assert.match(html, /no sustituye los datos vivos del módulo ni acredita cambios posteriores/);
   assert.equal(data.salesCoverage, 'EXPLICIT_GGCC_LINK');
   assert.ok(mainTable.includes(money(data.cuotaFacturadaDrax, 2)), 'preserve explicitly linked billed amount, not contract quota');
   for (const field of ['telefonicaModuleCost', 'telefonicaModuleObservedCost', 'telefonicaModuleEstimatedCost', 'telefonicaInvoicedIo'] as const) assert.ok(mainTable.includes(money(data[field], 2)), field);
