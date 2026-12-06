@@ -1,5 +1,6 @@
 import { amount, array, costQuality, estimatedOf, hasEstimate, isPending, numeric, type Mode, type Report, type Row } from './view-model';
 import { tipoPorDocumento, tipoPorNombre, type TipoCliente } from '@/lib/subida-precios/calc';
+import type { ZoomCustomerAllocation } from '@/lib/rentabilidad/pr18-zoom';
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
@@ -20,6 +21,45 @@ export function totalsOf(products: Row[], mode: Mode): Totals {
 }
 export const monthsOf = (period: string) => Array.from({ length: 12 }, (_, i) => `${period.slice(0, 4)}-${String(i + 1).padStart(2, '0')}`);
 export const monthProducts = (report: Report, month: string) => array(array(report.monthly).find(m => m.month === month)?.products);
+
+/** Versioned server metadata is the gate. Production PR17 stays unchanged;
+ * the candidate will expose the same view only after its separately approved deploy. */
+export function pr18DetailsEnabled(report: Report, mode: Mode = report.mode): boolean {
+  return mode === 'real' && ['STAGING', 'PRODUCTION'].includes(report.businessBlocks?.source?.environment)
+    && String(report.businessBlocks?.engine ?? '').includes('.business-blocks-v9-pr18-');
+}
+
+/** Invoice/customer DTO only. An explicit empty current array is authoritative;
+ * otherwise the same selected month's monthly row is a safe fallback. No contracts,
+ * other-month backfill, matching, allocation or financial arithmetic in the UI. */
+export function zoomCustomerInvoicesForMonth(report: Report, period = report.period): ZoomCustomerAllocation[] {
+  const current = period === report.period ? array(report.products).find(row => row.product === 'Zoom') : undefined;
+  const monthly = monthProducts(report, period).find(row => row.product === 'Zoom');
+  const value = Array.isArray(current?.customerInvoices) ? current.customerInvoices : monthly?.customerInvoices;
+  return Array.isArray(value) ? value.filter((row): row is ZoomCustomerAllocation =>
+    row !== null && typeof row === 'object' && row.destinationMonth === period) : [];
+}
+
+export type Pr18DraxtonTelecomSubgroup = {
+  id: 'DRAXTON_TELECOM_RECURRENTE' | 'DRAXTON_TELECOM_PUNTUAL';
+  label: string; income: number | null; recurring: boolean; contractCode: string;
+};
+/** Read only the selected native Draxton block's approved non-additive subgroups. */
+export function pr18DraxtonTelecomSubgroups(report: Report, period = report.period): Pr18DraxtonTelecomSubgroup[] {
+  const business = report.businessBlocks;
+  const selected = business?.selected;
+  const month = selected && (selected.month === period || (!selected.month && period === report.period))
+    ? selected : array(business?.months).find(row => row.month === period);
+  const block = Array.isArray(month?.blocks)
+    ? month.blocks.find((row: Row) => row?.id === 'DRAXTON_RECURRENTE')
+    : month?.blocks?.DRAXTON_RECURRENTE;
+  return array(block?.draxtonTelecomSubgroups)
+    .filter(row => row.id === 'DRAXTON_TELECOM_RECURRENTE' || row.id === 'DRAXTON_TELECOM_PUNTUAL')
+    .map(row => ({ id: row.id, label: typeof row.label === 'string' ? row.label : 'Draxton telecom',
+      income: typeof row.income === 'number' && Number.isFinite(row.income) ? row.income : null,
+      recurring: row.recurring === true, contractCode: typeof row.contractCode === 'string' ? row.contractCode : '—' }));
+}
+
 /** Margen % de un producto en un mes (nulo para meses posteriores al seleccionado, que son previsión). */
 export function productMonthMargin(report: Report, product: string, month: string, mode: Mode): { value: number | null; estimated: boolean } {
   if (month > report.period) return { value: null, estimated: false };
@@ -50,6 +90,19 @@ export const ALERT_INFO: Record<string, AlertInfo> = {
   DETALLE_NO_CUADRA: { title: 'El detalle no cuadra con el total', todo: 'Revisa las líneas de la factura.', level: 'warn', order: 18 },
   FALTA_DETALLE: { title: 'Facturas sin detalle', todo: 'Faltan las líneas de la factura para repartir el coste.', level: 'info', order: 19 },
   AUTOfACTURA_SEGUNDA_FUENTE_EXCLUIDA: { title: 'Autofacturas duplicadas excluidas', todo: 'Solo informativo: se ha usado una única fuente.', level: 'info', order: 20 },
+  ZOOM_COSTE_VENTA_PENDIENTE: { title: 'Zoom: venta sin coste acreditado', todo: 'Revisar la factura West Telco del cliente final. Hasta tenerla, coste y margen del cliente siguen pendientes y el ingreso queda fuera del margen consolidado.', level: 'warn', order: 21 },
+  ZOOM_INGRESO_VENTA_PENDIENTE: { title: 'Zoom: importe de venta pendiente', todo: 'Revisar el documento de venta del cliente; no se inventan ingresos ni márgenes.', level: 'warn', order: 22 },
+  ZOOM_COBERTURA_COSTE_DESCONOCIDA: { title: 'Zoom: sin compras observadas en este mes', todo: 'La ausencia de documento no acredita coste cero. Las compras casadas se muestran en el mes de la venta.', level: 'info', order: 23 },
+  ZOOM_REVISION_CONTABLE_PENDIENTE: { title: 'Zoom: factura pendiente de revisión contable', todo: 'El casado por cliente no cambia el estado contable; el importe permanece rotulado como estimado.', level: 'warn', order: 24 },
+  ZOOM_COMPRA_SIN_VENTA: { title: 'Zoom: compra sin venta casada', todo: 'Permanece en el mes de compra y visible en el detalle; revisar el cliente final sin repartir por importes o contratos.', level: 'warn', order: 25 },
+  ZOOM_AMPLIACION_SIN_VENTA: { title: 'Zoom: ampliación Rooms sin venta', todo: 'La compra PSC Rooms permanece en septiembre; no se consume por otra renovación del mismo cliente.', level: 'warn', order: 26 },
+  ZOOM_CLIENTE_AMBIGUO: { title: 'Zoom: cliente final ambiguo', todo: 'Revisar el cliente exacto del documento; no se imputa por similitud.', level: 'warn', order: 27 },
+  ZOOM_CLIENTE_NO_IDENTIFICADO: { title: 'Zoom: falta identificar el cliente final', todo: 'Revisar Cliente/Referencia o el nombre de archivo completo; sin fuzzy ni pesos.', level: 'warn', order: 28 },
+  ZOOM_RENOVACION_AMBIGUA: { title: 'Zoom: varias ventas del mismo cliente', todo: 'Falta distinguir la renovación; la compra permanece en su mes, sin reparto automático.', level: 'warn', order: 29 },
+  ZOOM_VENTA_AUTORIZADA_NO_CONCILIADA: { title: 'Zoom: cambió una venta del mapa aprobado', todo: 'Revisar la identidad y el mes de la venta antes de aplicar el casado.', level: 'warn', order: 30 },
+  ZOOM_COMPRA_NO_VALIDA: { title: 'Zoom: compra no válida para el cálculo', todo: 'Revisar identidad, duplicidad, naturaleza y calidad; no se crea coste cero.', level: 'warn', order: 31 },
+  ZOOM_CENSO_VENTAS_PENDIENTE: { title: 'Zoom: falta el censo de ventas', todo: 'Se mantiene la compatibilidad histórica sin certificar el casado por cliente.', level: 'warn', order: 32 },
+  ZOOM_REVISION_PENDIENTE: { title: 'Zoom: revisión pendiente', todo: 'Consultar el detalle por cliente y factura; ninguna alerta confirma datos automáticamente.', level: 'info', order: 33 },
 };
 export const alertInfo = (type: string): AlertInfo => ALERT_INFO[type] ?? { title: type.toLowerCase().replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()), todo: 'Revisa el detalle y resuélvelo desde la lista.', level: 'info', order: 99 };
 export type AlertGroup = AlertInfo & { type: string; items: Row[]; count: number; summary: string };

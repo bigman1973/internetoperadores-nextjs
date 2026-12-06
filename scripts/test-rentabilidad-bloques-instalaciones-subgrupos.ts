@@ -3,6 +3,7 @@ import test from 'node:test';
 import { buildBusinessBlocks, BUSINESS_INSTALLATION_SUBGROUP_LABELS, type BusinessBlocksInput, type BusinessInstallationSubgroup, type BusinessPeriod, type NativeSale } from '../lib/rentabilidad/bloques';
 import { assertBusinessBlocksSelect, readBusinessBlocksSource } from '../lib/rentabilidad/bloques-reader';
 import { reviewedDraxtonOneOff } from '../lib/rentabilidad/bloques-public-year';
+import { assertRentabilidadSqlPrivacy } from './rentabilidad-sql-privacy-test-helper';
 
 // Entirely offline/synthetic. No DB/API/env, connection, material overlay or private people data.
 const sale = (id: number, patch: Partial<NativeSale> = {}): NativeSale => ({
@@ -240,7 +241,7 @@ test('lector pagina sociedades mínimas, convierte ID web a ISP y sólo acepta a
   const queries: string[] = [], societyOffsets: number[] = [];
   const result = await readBusinessBlocksSource(async (sql, args = []) => {
     queries.push(sql); assertBusinessBlocksSelect(sql);
-    assert.doesNotMatch(sql, /password|usuarios_admin|nominas|empleados|datos_ocr_raw|SELECT\s+\*/i);
+    assertRentabilidadSqlPrivacy(sql);
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
     if (sql.startsWith('SELECT f.id AS native_id')) return [
       { native_id: 1, number: 'INST26/1', series: 'INST', date: '2026-11-05', client_name: 'Nombre diferente', id_cliente: 900, base: '100', total: '121' },
@@ -257,6 +258,7 @@ test('lector pagina sociedades mínimas, convierte ID web a ISP y sólo acepta a
     }
     return [];
   }, fixture().report);
+  assert.doesNotMatch(JSON.stringify(result), /datos_ocr_raw|original_filename|customer_hints/i);
   assert.deepEqual(societyOffsets, [0, 500]);
   for (const id of [1, 2]) assert.equal(result.documents.find(d => d.id === `factura:${id}`)!.installationSubgroupId, 'INSTALACIONES_DRAXTON');
   for (const id of [3, 4]) assert.equal(result.documents.find(d => d.id === `factura:${id}`)!.installationSubgroupId, 'INSTALACIONES_RESTO');

@@ -25,6 +25,10 @@ function metric(row: BusinessMetric) {
     analyticalIncome: row.analyticalIncome, observedIncome: row.observedIncome,
     costStatus: row.costStatus, costLabel: row.costLabel,
     installationSubgroups: row.installationSubgroups?.map(subgroup),
+    draxtonTelecomSubgroups: row.draxtonTelecomSubgroups?.map(group => ({
+      id: group.id, label: group.label, income: group.income,
+      recurring: group.recurring, contractCode: group.contractCode,
+    })),
     provisional: row.provisional, incomeCoverageComplete: row.incomeCoverageComplete,
     costCoverageComplete: row.costCoverageComplete,
   };
@@ -52,6 +56,18 @@ function period(row: BusinessPeriod) {
         lineCount: r.analyticalCoverage.lineCount, identifiedLineCount: r.analyticalCoverage.identifiedLineCount,
         seriesLineCount: r.analyticalCoverage.seriesLineCount, verified: r.analyticalCoverage.verified,
       } : undefined,
+      invoicePolicy: r.invoicePolicy ? {
+        policy: r.invoicePolicy.policy, policyHash: r.invoicePolicy.policyHash,
+        sourceHeaderCount: r.invoicePolicy.sourceHeaderCount, includedHeaderCount: r.invoicePolicy.includedHeaderCount,
+        excludedHeaderCount: r.invoicePolicy.excludedHeaderCount, excludedIncome: r.invoicePolicy.excludedIncome,
+        reason: r.invoicePolicy.reason,
+      } : undefined,
+      it5125Repartition: r.it5125Repartition ? {
+        excludedExternalIncome: r.it5125Repartition.excludedExternalIncome,
+        ioResidualIncrease: r.it5125Repartition.ioResidualIncrease,
+        draxtonLedgerAddedIncome: r.it5125Repartition.draxtonLedgerAddedIncome,
+        totalIncomeChange: r.it5125Repartition.totalIncomeChange,
+      } : undefined,
       fiscalReconciled: r.fiscalReconciled, overlap: r.overlap,
     },
   };
@@ -72,6 +88,10 @@ export function toBusinessBlocksPublicDTO(value: BusinessBlocks) {
       snapshots: source.snapshots?.map(snapshot => ({ month: snapshot.month, id: snapshot.id, version: snapshot.version })),
       policy: source.policy, classificationHash: source.classificationHash,
       fiscalReconciled: source.fiscalReconciled, overlap299: source.overlap299,
+      pr18: source.pr18 ? {
+        policy: source.pr18.policy, policyHash: source.pr18.policyHash,
+        excludedHeaderCount: source.pr18.excludedHeaderCount, excludedIncome: source.pr18.excludedIncome,
+      } : undefined,
       individualEmployeeCostsIncluded: source.individualEmployeeCostsIncluded,
     },
   };

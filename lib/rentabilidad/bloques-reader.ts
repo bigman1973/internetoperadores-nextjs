@@ -1,6 +1,7 @@
 import { readNativeSalesCursorPages } from './native-sales-cursor';
 import { recoverMeetingMirrors, readZoomInvoiceMonthCosts, captureBusinessBlocksInput } from './meeting-reader';
 import { buildBusinessBlocks, type BusinessBlocks, type BusinessBlocksInput, type NativeSale, type NativePurchase, type NativeLink } from './bloques';
+import { pr18ReviewedCrossMirrorSql } from './pr18-invoice-policy';
 import { readInstallationRules } from './instalaciones-estimacion-read';
 import { effectiveInstallationRule, type InstallationRuleVersion } from './instalaciones-estimacion';
 import { readNativeInstallationBase, nativeInstallationManual, type NativeBaseDecision, type NativeInstallationSource } from './instalaciones-native-base';
@@ -81,11 +82,11 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const publicYear = production ? (await import('./production-blocks-public-year')).validateProductionBlocksPublicYear(options.publicYear) : null;
   if (publicYear && String(publicYear.year) !== period.slice(0, 4)) throw Error('BUSINESS_BLOCKS_PUBLIC_YEAR_MISMATCH');
   const start = `${period.slice(0, 4)}-01-01`, end = `${Number(period.slice(0, 4)) + 1}-01-01`;
-  let invoices = await readNativeSalesCursorPages(query, `SELECT f.id AS native_id,f.isp_gestion_id,f.numero_documento AS number,f.serie_factura AS series,f.fecha::text AS date,f.nombre_completo AS client_name,f.nif_cif AS nif,f.id_cliente AS id_cliente,f.base::text AS base,f.total::text AS total,
+  let invoices = await readNativeSalesCursorPages(query, `SELECT f.id AS native_id,f.isp_gestion_id,f.numero_documento AS number,f.serie_factura AS series,f.fecha::text AS date,f.nombre_completo AS client_name,f.nif_cif AS nif,f.id_cliente AS id_cliente,f.codigo_cliente AS client_code,f.base::text AS base,f.total::text AS total,
     e.id AS issued_id,e.estado::text AS state,e.proyecto_singular_id AS project_id,
     ((e.id IS NOT NULL AND ${nativeMirrorConflict('e')})
       OR EXISTS (SELECT 1 FROM facturas_emitidas m WHERE m.factura_isp_id IS NULL
-        AND ${nativeMirrorIdentity('m')} AND ${nativeMirrorConflict('m')})) AS identity_conflict
+        AND ${nativeMirrorIdentity('m')} AND ${nativeMirrorConflict('m')} AND NOT ${pr18ReviewedCrossMirrorSql('f', 'm')})) AS identity_conflict
     FROM facturas f LEFT JOIN facturas_emitidas e ON e.factura_isp_id=f.id
     WHERE f.fecha >= $1::date AND f.fecha < $2::date ORDER BY f.id`, [start, end], assertBusinessBlocksSelect);
   invoices = await recoverMeetingMirrors(query, invoices);
@@ -275,7 +276,7 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     const cs = components.filter(c => c.issued_id === s.issued_id), project = cs.filter(c => c.type === 'PROYECTO');
     const entireProject = project.length > 0 && cs.every(c => c.type === 'PROYECTO') && Math.round(project.reduce((sum, c) => sum + Number(c.base), 0) * 100) === Math.round(Number(s.base) * 100);
     return { id: s.native_id !== undefined ? `factura:${s.native_id}` : `emitida:${s.issued_id}`, ispId: s.isp_gestion_id == null ? null : Number(s.isp_gestion_id), nativeId: s.native_id ?? null, issuedId: s.issued_id ?? null, number: s.number, series: s.series ?? '', date: s.date, clientName: s.client_name,
-      idCliente: s.id_cliente ?? null, total: s.total ?? null, base: s.base, state: s.state, projectId: s.project_id, projectEvidence: entireProject, projectMixed: project.length > 0 && !entireProject,
+      idCliente: s.id_cliente ?? null, clientCode: s.client_code ?? null, total: s.total ?? null, base: s.base, state: s.state, projectId: s.project_id, projectEvidence: entireProject, projectMixed: project.length > 0 && !entireProject,
       oneOffEvidence: reviewedDraxtonOneOff(s),
       hasSupplierReference: references.some(r => r.issued_id === s.issued_id), identityConflict: s.identity_conflict };
   });
@@ -289,7 +290,7 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const installationRulesByMonth=Object.fromEntries(Array.from({length:12},(_,i)=>{const m=`${period.slice(0,4)}-${String(i+1).padStart(2,'0')}`;return [m,effectiveInstallationRule(installationRules,m)];}));
   const nativeSource={sales,purchases,links}; options.captureNative?.(nativeSource);
   const installationManualBySale=installationRules.length ? nativeInstallationManual(nativeSource,options.nativeBaseDecisions ?? await readNativeInstallationBase(query,installationEnvironment)) : {};
-  const zoomInvoiceCostsByMonth = await readZoomInvoiceMonthCosts(query, period.slice(0, 4));
+  const zoomInvoiceCostsByMonth = await readZoomInvoiceMonthCosts(query, period.slice(0, 4), sales);
   const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, installationRulesByMonth, installationManualBySale, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
     incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', zoomInvoiceCostsByMonth, draxtonMonthlyCostsByMonth, draxtonCompanies,
     comparisonProductsByMonth, comparisonPersonalByMonth, publicPersonalByMonth, draxtonSupplierCostsByMonth: production ? {} : draxtonSupplierCostsByMonth, analyticalSalesByMonth,

@@ -28,6 +28,8 @@ function loadUi(react: typeof React | object = React, options: { fetch?: (...arg
         if (name === 'react') return react;
         if (name === 'react/jsx-runtime') return jsxRuntime;
         if (name === 'xlsx') return nativeRequire(name);
+        // Keep the PR18 panel lazy; its real rendering has its own pure SSR suite.
+        if (name === 'next/dynamic') return { __esModule: true, default: () => empty.default };
         if (/MayoristaEditor|InstallationMaterialPanel|ServiceDevengo|PersonalLibro/.test(name)) throw new Error(`Import prohibido: ${name}`);
         if (name.endsWith('.css')) return {};
         if (name === './fonts') return { ioFontClasses: 'SYNTHETIC_FIXTURE_FONT' };
