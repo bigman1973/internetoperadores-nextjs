@@ -7,7 +7,7 @@ import * as jsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import CostReviewPanel, { CostReviewLink, costReviewCsv } from '../app/admin/rentabilidad/CostReviewPanel';
 import { costReviewStageConfigured, getStagingCostReview, validateCostReview, type CostReview } from '../lib/rentabilidad/cost-review';
-import * as CompactSummary from '../app/admin/rentabilidad/CompactBusinessSummary';
+import * as SummaryFormat from '../app/admin/rentabilidad/summary-format';
 
 // SYNTH ONLY: deliberately fictitious business references. No DB, HTTP, users,
 // sessions, real invoices, OCR, financial engine or accepted source/cache reads.
@@ -57,6 +57,21 @@ function transpile(body: string, filename: string) {
   assert.equal(result.diagnostics?.filter(diagnostic => diagnostic.category === ts.DiagnosticCategory.Error).length, 0, filename);
   return result.outputText;
 }
+// PR20: mismo componente real, con un mapa de imports cerrado. El CSS no es JS;
+// no se omite lógica del componente ni se permite cargar motor, datos o sesiones.
+const CompactSummary = (() => {
+  const moduleObject: { exports: any } = { exports: {} };
+  vm.runInNewContext(transpile(source('app/admin/rentabilidad/CompactBusinessSummary.tsx'), 'CompactBusinessSummary.tsx'), {
+    module: moduleObject, exports: moduleObject.exports,
+    require(name: string) {
+      if (name === 'react') return React;
+      if (name === 'react/jsx-runtime') return jsxRuntime;
+      if (name === './compact-summary.css') return {};
+      throw Error(`SYNTH_UNEXPECTED_COMPACT_IMPORT: ${name}`);
+    },
+  });
+  return moduleObject.exports;
+})();
 function nodes(tree: unknown): React.ReactElement<any>[] {
   if (Array.isArray(tree)) return tree.flatMap(nodes);
   if (!React.isValidElement<{ children?: React.ReactNode }>(tree)) return [];
@@ -195,6 +210,7 @@ async function main() {
         if (name === '@/components/io-ui/kit') return kit;
         if (name === './CostReviewPanel') return { __esModule: true, default: CostReviewPanel, CostReviewLink };
         if (name === './CompactBusinessSummary') return CompactSummary;
+        if (name === './summary-format') return SummaryFormat;
         throw Error(`SYNTH_UNEXPECTED_IMPORT: ${name}`);
       },
       fetch: globalThis.fetch,
