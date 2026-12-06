@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { businessBlocksStageConfigured, readProductionBusinessBlocksFromTransaction, readBusinessBlocksSource, assertBusinessBlocksSelect } from '../lib/rentabilidad/bloques-reader';
 import { mayoristaInvoiceFingerprint } from '../lib/rentabilidad/mayorista';
+import { readZoomInvoiceMonthCosts } from '../lib/rentabilidad/meeting-reader';
+import { assertRentabilidadSqlPrivacy } from './rentabilidad-sql-privacy-test-helper';
 
 const env = { FINANCE_STAGING_SANDBOX: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', DATABASE_URL: 'postgresql://io_staging_finanzas:NOT-A-CREDENTIAL@yamanote.proxy.rlwy.net:34880/io_staging_finanzas' };
 const report = () => ({ period: '2026-11', mode: 'real', monthly: [{ month: '2026-11', products: [{ product: 'Servicios IT', income: 425.48, cost: 0, estimatedCost: 0, pending: true }], imputaciones: { totals: { poolCents: '0' }, blockPools: { ioTelecomCents: '0', draxtonGroupCents: '0' } } }], clients: [] });
@@ -90,7 +92,7 @@ test('lector pagina SELECT de columnas mínimas y usa contratos del mismo mes', 
   const queries: string[] = [];
   const q = async (sql: string, args: unknown[] = []) => {
     queries.push(sql); assertBusinessBlocksSelect(sql);
-    assert.ok(!/empleados|nominas|usuarios_admin|datos_ocr_raw|payload\s*,|SELECT\s+\*/i.test(sql));
+    assertRentabilidadSqlPrivacy(sql); assert.doesNotMatch(sql, /payload\s*,/i);
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
     if (sql.startsWith('SELECT f.id AS native_id')) {
       assert.deepEqual(args.slice(0, 2), ['2026-01-01', '2027-01-01']);
@@ -103,6 +105,7 @@ test('lector pagina SELECT de columnas mínimas y usa contratos del mismo mes', 
     return [];
   };
   const result = await readBusinessBlocksSource(q, report());
+  assert.doesNotMatch(JSON.stringify(result), /datos_ocr_raw|original_filename|customer_hints/i);
   assert.equal(result.source.bookCount, 501); assert.equal(result.documents.length, 501);
   assert.equal(result.selected.blocks.find(b => b.id === 'IT_EXTERNO')!.income, 425.48);
   assert.equal(result.selected.reconciliation.analyticalDifference, 0);
@@ -119,6 +122,43 @@ test('SQL no admite mutaciones, select estrella ni LIMIT omitido', () => {
   assertBusinessBlocksSelect('SELECT id FROM facturas ORDER BY id LIMIT 500 OFFSET 0');
 });
 
+
+test('privacidad SQL: sólo identidad Zoom acotada; rechaza OCR directo, añadido o con alias', async () => {
+  let zoom = '';
+  const output = await readZoomInvoiceMonthCosts(async sql => { zoom = sql; assertRentabilidadSqlPrivacy(sql); return []; }, '2026', []);
+  assert.ok(zoom.includes('AS customer_hints'));
+  assertRentabilidadSqlPrivacy(zoom.replace(/OFFSET 0$/, 'OFFSET 500'));
+  assertRentabilidadSqlPrivacy(zoom.replace(/\n\s*/g, ' '));
+  assertRentabilidadSqlPrivacy('SELECT id FROM facturas_recibidas LIMIT 500 OFFSET 0');
+  assert.doesNotMatch(JSON.stringify(output), /datos_ocr_raw|original_filename|customer_hints/i);
+  const direct = [
+    'SELECT datos_ocr_raw FROM facturas_recibidas LIMIT 100',
+    'SELECT id,datos_ocr_raw FROM facturas_recibidas LIMIT 100',
+    'SELECT id,datos_ocr_raw AS identity FROM facturas_recibidas LIMIT 100',
+    'SELECT id,f.datos_ocr_raw AS identity FROM facturas_recibidas f LIMIT 100',
+    'SELECT id,"f"."datos_ocr_raw" identity FROM facturas_recibidas f LIMIT 100',
+  ];
+  const mutations: [string, string][] = [
+    ['SELECT id,', 'SELECT datos_ocr_raw AS leaked,id,'],
+    ['SELECT id,', 'SELECT id,datos_ocr_raw AS leaked,'],
+    [' AS customer_hints', ' AS customer_hints,datos_ocr_raw AS leaked'],
+    ["field.value #>> '{}' FROM", 'datos_ocr_raw AS leaked FROM'],
+    ['FROM facturas_recibidas WHERE', 'FROM otra_tabla WHERE'],
+    ['AS customer_hints', 'AS hints'],
+    ["'referencia','reference'", "'referencia','reference','descripcion'"],
+    ["'cliente','client'", "'client'"],
+    ["jsonb_typeof(field.value)='string'", 'true'],
+    ["jsonb_each(CASE", "jsonb_each_text(CASE"],
+    ['LIMIT 100)', 'LIMIT 101)'],
+    [' LIMIT 100)', ')'],
+    ["datos_ocr_raw::jsonb->'lineas'", 'datos_ocr_raw::jsonb'],
+    ["'^.*/',''", "'^$',''"],
+  ];
+  for (const [from, to] of mutations) { const unsafe = zoom.replace(from, to); assert.notEqual(unsafe, zoom, from); direct.push(unsafe); }
+  for (const column of ['empleados', 'nominas', 'usuarios', 'usuarios_admin', 'password', 'secrets']) direct.push(`SELECT ${column} FROM facturas_recibidas LIMIT 100`);
+  direct.push('SELECT * FROM facturas_recibidas LIMIT 100', 'SELECT f.* FROM facturas_recibidas f LIMIT 100');
+  for (const sql of direct) assert.throws(() => assertRentabilidadSqlPrivacy(sql), assert.AssertionError, sql);
+});
 
 test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una transacción adaptada', async () => {
   const nativeCursors: (number | null)[] = [], sidecarKeys: string[] = [];

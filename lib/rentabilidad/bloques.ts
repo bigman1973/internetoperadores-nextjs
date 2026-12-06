@@ -3,9 +3,12 @@ import { isWholesalerClient } from '../finanzas/monthly-invoicing-core';
 import { mayoristaBaseCents, mayoristaInvoiceFingerprint, type MayoristaOverride } from './mayorista';
 import { sourceHash } from './types';
 import { installationEstimateCost, type InstallationRuleVersion, type SaleCostCoverage } from './instalaciones-estimacion';
+import type { ZoomInvoiceCostsByMonth } from './pr18-zoom';
+import { PR18_INVOICE_POLICY, PR18_INVOICE_POLICY_HASH, pr18InvoiceDecisions, isPr18DraxtonITContract, type Pr18InvoiceDecision } from './pr18-invoice-policy';
+import { pr18ZoomPendingSaleIncome } from './pr18-zoom-margin';
 
 /** Read-only analytical view. This engine never replaces or persists the legacy report. */
-export const BUSINESS_BLOCKS_ENGINE = '2026-12-06.business-blocks-v8-meeting-invoice-month';
+export const BUSINESS_BLOCKS_ENGINE = '2026-12-06.business-blocks-v9-pr18-invoice-classification';
 export const BUSINESS_BLOCK_LABELS = {
   IO_TELECOM: 'IO telecom',
   DRAXTON_RECURRENTE: 'Draxton recurrente',
@@ -45,6 +48,8 @@ export type BusinessMetric = {
   analyticalIncome?: number | null; observedIncome?: number | null;
   costStatus?: BusinessCostStatus; costLabel?: string;
   installationSubgroups?: BusinessInstallationSubgroup[];
+  /** Non-additive breakdown of the exact PR18 invoice, inside the existing Draxton block. */
+  draxtonTelecomSubgroups?: { id: 'DRAXTON_TELECOM_RECURRENTE' | 'DRAXTON_TELECOM_PUNTUAL'; label: string; income: number; recurring: boolean; contractCode: '5757'; documents: string[] }[];
   provisional?: boolean; incomeCoverageComplete?: boolean; costCoverageComplete?: boolean;
   afterPersonalMarginPct?: number | null;
 };
@@ -57,6 +62,8 @@ export type BusinessDocument = {
   costStatus?: BusinessCostStatus; costLabel?: string;
   overrideMode?: MayoristaOverride['mode']; overrideVersion?: number | null; overrideHash?: string | null;
   installationSubgroupId?: BusinessInstallationSubgroupId;
+  invoicePolicy?: Pr18InvoiceDecision;
+  incomeComponents?: { subgroup: string; income: number; recurring: boolean; contractCode: '5757' }[];
 };
 export type BusinessPeriod = {
   month?: string; periodState?: BusinessPeriodState; closedThrough?: string; excludedOpenMonths?: string[]; blocks: BusinessMetric[]; unclassified: BusinessMetric; total: BusinessMetric;
@@ -75,6 +82,8 @@ export type BusinessPeriod = {
     ledgerBasisIncome?: number | null; analyticalReferenceIncome?: number | null; ledgerToAnalyticalDifference?: number | null;
     bridgeIncome?: number; additiveIncomeDifference?: number;
     additionalLedgerIncome?: number; unresolvedDocumentCount?: number;
+    invoicePolicy?: { policy: string; policyHash: string; sourceHeaderCount: number; includedHeaderCount: number; excludedHeaderCount: number; excludedIncome: number; excludedDocuments: string[]; reason: string };
+    it5125Repartition?: { excludedExternalIncome: number; ioResidualIncrease: number; draxtonLedgerAddedIncome: 0; totalIncomeChange: 0 };
     analyticalCoverage?: { lineCount: number; identifiedLineCount: number; seriesLineCount: number; verified: boolean };
     fiscalReconciled: false; overlap: 'UNKNOWN' | 'VERIFIED_DISJOINT' };
 };
@@ -86,12 +95,13 @@ export type BusinessBlocks = {
     invalidRelationshipCount: number; sourceHash?: string; snapshots?: { month: string; id: string; version: number }[];
     policy?: 'MAYORISTA_FACTURACION_20261204'; classificationHash?: string;
     overrideVersions?: { saleId: string; version: number; hash: string }[];
+    pr18?: { policy: string; policyHash: string; excludedHeaderCount: number; excludedIncome: number; decisions: { saleId: string; decision: Pr18InvoiceDecision }[] };
     fiscalReconciled: false; overlap299: 'UNKNOWN'; individualEmployeeCostsIncluded: false };
 };
 export type NativeSale = {
   id: string; ispId?: number | null; nativeId: number | null; issuedId: string | null; number: string; series: string;
   date: string; clientName: string; base: string | number | null; state?: string | null;
-  idCliente: number | null; total: string | number | null;
+  idCliente: number | null; clientCode?: string | null; total: string | number | null;
   projectId?: string | null; projectEvidence?: boolean; projectMixed?: boolean;
   /** Reader-supplied provisional non-recurring classification, not proof of a native project or service period. */
   oneOffEvidence?: { subgroup: string; note: string };
@@ -112,7 +122,7 @@ export type BusinessAnalyticalLine = {
   product: string; income: number; oneOff: boolean; contractCode?: string;
 };
 export type BusinessBlocksInput = {
-  zoomInvoiceCostsByMonth?: Record<string, { cost: number | null; knownCost: number; sources: { sourceId: string; amount: number; status: 'REAL' | 'ESTIMADO' }[]; complete: boolean }>;
+  zoomInvoiceCostsByMonth?: Record<string, Pick<ZoomInvoiceCostsByMonth[string], 'cost' | 'knownCost' | 'sources' | 'complete'> & Partial<Pick<ZoomInvoiceCostsByMonth[string], 'customerAllocations' | 'policy' | 'alerts'>>>;
   report: any; sales: NativeSale[]; purchases: NativePurchase[]; links: NativeLink[];
   installationRulesByMonth?: Record<string, InstallationRuleVersion | null>;
   installationManualBySale?: Record<string, { valid: boolean; costCents: number; count: number; coverage?: SaleCostCoverage; nativeLinksCovered?: boolean; hash: string; version: number }>;
@@ -371,18 +381,19 @@ function provisionalMetric(metric: BusinessMetric, incomeComplete: boolean, cost
 /** Public income and weights keep the full ledger. Margin is a separate signed
  * subtotal of blocks with a numeric full/estimated cost, never known fragments
  * from excluded rows. Invoke only after the monthly public partition is final. */
-function consolidatePublicMargin(period: BusinessPeriod, wholesaleKnown: number) {
+function consolidatePublicMargin(period: BusinessPeriod, wholesaleKnown: number, preserveMarginIds: readonly string[] = []) {
   const rows = [...period.blocks, period.unclassified], total = period.total;
   const included = rows.filter(r => r.income !== null && r.cost !== null && r.margin !== null);
   const excluded = rows.filter(r => !included.includes(r));
   for (const row of rows) {
     const participates = included.includes(row);
     if (row.id === 'INSTALACIONES_PROYECTOS' && row.notes.includes('INSTALLATION_ESTIMATE_ACTIVE')) continue;
+    if (participates && preserveMarginIds.includes(row.id)) continue;
     row.marginIncome = participates ? row.income : row.income === null ? null : 0;
     row.excludedMarginIncome = participates ? 0 : row.income;
     if (!participates) row.notes.push('Excluido del margen consolidado: coste completo o ingreso pendiente. El ingreso conserva su peso; los costes conocidos/parciales permanecen sólo en esta fila.');
   }
-  const hasInstallationEstimate=rows.some(r=>r.notes.includes('INSTALLATION_ESTIMATE_ACTIVE'));
+  const hasInstallationEstimate=rows.some(r=>r.notes.includes('INSTALLATION_ESTIMATE_ACTIVE')) || preserveMarginIds.length > 0;
   total.excludedMarginBlocks = hasInstallationEstimate ? rows.filter(r => (r.excludedMarginIncome ?? 0) !== 0 || excluded.includes(r)).map(r => ({ id: r.id as Classification, label: r.label, income: r.excludedMarginIncome })) : excluded.map(r => ({ id: r.id as Classification, label: r.label, income: r.income }));
   const hasUniverse = total.income !== null;
   total.marginIncome = hasUniverse ? ledgerSum(included.map(r => hasInstallationEstimate ? r.marginIncome : r.income)) : null;
@@ -569,8 +580,29 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
       || native.total !== null && mirror.total !== null && cents(native.total) !== cents(mirror.total);
     canonical.set(key, { ...native, identityConflict: native.identityConflict || mirror.identityConflict || conflict });
   }
+  const pr18 = input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL' ? pr18InvoiceDecisions([...canonical.values()]) : new Map<string, Pr18InvoiceDecision>();
   for (const sale of canonical.values()) {
     if (['ANULADA', 'BORRADOR'].includes(sale.state ?? '')) continue;
+    const invoicePolicy = pr18.get(sale.id);
+    if (invoicePolicy) {
+      const excluded = invoicePolicy.role === 'EXCLUDED_NOT_IN_ISP';
+      documents.push({ id: sale.id, number: sale.number, date: sale.date, clientName: sale.clientName, block: 'DRAXTON_RECURRENTE',
+        subgroup: excluded ? 'Excluido de ingreso · no existe en ISP' : 'Draxton telecom · recurrente + puntual',
+        income: invoicePolicy.includedIncome, cost: null, knownCost: 0, margin: null, status: 'PENDIENTE',
+        idCliente: sale.idCliente, total: euros(cents(sale.total)), invoicePolicy,
+        incomeComponents: excluded ? [] : [
+          { subgroup: 'Draxton telecom recurrente', income: invoicePolicy.recurringIncome, recurring: true, contractCode: '5757' },
+          { subgroup: 'Draxton telecom puntual', income: invoicePolicy.oneOffIncome, recurring: false, contractCode: '5757' },
+        ],
+        sourceHref: `/admin/finanzas/analitica-costes?facturaIspId=${sale.nativeId}`,
+        notes: [`${PR18_INVOICE_POLICY}: ${invoicePolicy.reason}`, excluded
+          ? `Ingreso excluido ${invoicePolicy.excludedIncome.toFixed(2)} €; BASE y total de fuente conservados en invoicePolicy/source. No se borra la cabecera ni se suma su espejo.`
+          : 'Una cabecera ISP 52325: 3027.07 € telecom recurrente contrato 5757 + 137.00 € telecom puntual. No Instalaciones, no segundo ingreso ni cuota recurrente de 3164.07 €. Coste completo desconocido; no se inventa coste del alta.',
+          ...(sale.identityConflict ? ['Conflicto de identidad fuente conservado; excluir ingreso inexistente no levanta su cuarentena.'] : [])],
+        purchaseDocuments: [], costStatus: 'PENDIENTE', costLabel: 'PENDIENTE · política de ingreso no acredita coste',
+      });
+      continue;
+    }
     const links = graph.valid.filter(l => l.issuedId === sale.issuedId);
     const override = overrides.get(sale.id), mode = override?.mode ?? 'AUTO';
     const selectedWholesale = mode === 'ON' || mode !== 'OFF' && isWholesalerClient(sale.idCliente);
@@ -698,9 +730,9 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     }
     const itProducts = products.filter((p: any) => p.product === 'Servicios IT');
     const rows = (input.contractsByMonth[monthly.month] ?? []).filter(c => c.product === 'Servicios IT');
-    const draxtonRows = rows.filter(c => c.ggccId && input.draxtonIds.includes(String(c.ggccId)));
+    const draxtonRows = rows.filter(c => isPr18DraxtonITContract(c) || c.ggccId && input.draxtonIds.includes(String(c.ggccId)));
     // Identity comes from the same-month contract census, not fuzzy customer-name matching.
-    const outside = rows.filter(c => !draxtonRows.includes(c) && (String(c.contractCode) === '2585' || c.businessIdentity === 'IT_EXTERNO'));
+    const outside = rows.filter(c => !isPr18DraxtonITContract(c) && !draxtonRows.includes(c) && (String(c.contractCode) === '2585' || c.businessIdentity === 'IT_EXTERNO'));
     const dIncome = sum(draxtonRows.map(c => raw(c, 'income'))), oIncome = sum(outside.map(c => raw(c, 'income')));
     const allIT = partial(itProducts.map((p: any) => raw(p, 'income')));
     const claimed = dIncome === null || oIncome === null ? null : money(dIncome + oIncome);
@@ -864,17 +896,41 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') {
       // Alternative universe, not a claim that two sources are disjoint. Every
       // canonical header contributes ONCE; contract references only split this total.
-      const ledgerIncome = ledgerSum(monthSales.map(s => euros(cents(s.base))));
-      const ledgerKnown = partial(monthSales.map(s => euros(cents(s.base))));
-      const ledgerPending = monthSales.filter(s => cents(s.base) === null).length;
+      const excludedSales = monthSales.filter(s => pr18.get(s.id)?.role === 'EXCLUDED_NOT_IN_ISP');
+      const includedSales = monthSales.filter(s => !excludedSales.includes(s));
+      const policyDocs = docs.filter(d => d.invoicePolicy);
+      const includedPolicyDocs = policyDocs.filter(d => d.invoicePolicy?.role === 'INCLUDED_SPLIT');
+      const excludedIncome = partial(excludedSales.map(s => euros(cents(s.base))));
+      const sourceLedgerKnown = partial(monthSales.map(s => euros(cents(s.base))));
+      const ledgerIncome = ledgerSum(includedSales.map(s => euros(cents(s.base))));
+      const ledgerKnown = partial(includedSales.map(s => euros(cents(s.base))));
+      const ledgerPending = includedSales.filter(s => cents(s.base) === null).length;
       const draxtonSales = monthSales.filter(s => !docs.some(d => d.id === s.id) && !s.identityConflict && seriesFamily(s.series) === 'DRAX');
-      const draxtonLedger = draxtonSales.length ? ledgerSum(draxtonSales.map(s => euros(cents(s.base)))) : null;
+      const draxtonLedger = draxtonSales.length || includedPolicyDocs.length ? ledgerSum([
+        ...draxtonSales.map(s => euros(cents(s.base))), ...includedPolicyDocs.map(d => d.income),
+      ]) : null;
       draxton.income = draxtonLedger ?? money(internet + (validPartition ? dIncome ?? 0 : 0));
       draxton.notes.push(draxtonLedger !== null ? 'Ingreso del universo único de emisiones: serie DRAX nativa, excluidos proyectos y MAYORISTA ya clasificados.'
         : 'Ingreso ESTIMADO contractual del mismo mes, asignado DENTRO del total del libro, no añadido; falta identidad de la emisión.');
       if (draxtonLedger === null) draxton.notes.push('Mes abierto sin emisiones DRAX recurrentes observadas: el coste es la estimación del MES COMPLETO del módulo de Contratos. La diferencia provisional con lo emitido hasta el corte no es pérdida cerrada ni coste incurrido acreditado a esa fecha. No se inventa una factura para compensarla.');
       it.income = validPartition && outside.length ? oIncome : null;
       it.notes.push('Cuota IT externa ESTIMADA del mismo mes DENTRO del universo de emisiones, no ingreso adicional a 299/libro ni coste porcentual nuevo.');
+      const identified5125 = rows.filter(isPr18DraxtonITContract);
+      if (identified5125.length) {
+        const repartition = validPartition ? partial(identified5125.filter(c => !(c.ggccId && input.draxtonIds.includes(String(c.ggccId))) && c.businessIdentity === 'IT_EXTERNO').map(c => raw(c, 'income'))) : 0;
+        it.notes.push(`${PR18_INVOICE_POLICY}: contrato 5125 · recurso IT Barcelona · PCB24-04755 pertenece a Draxton aunque falte GGCC; nunca IT externo. 2585/3061 conservan sólo su componente IT y coste pendiente.`);
+        draxton.notes.push('PR18 · DRAX26/4 ISP 50775 (enero) y DRAX26/9 ISP 51171 (febrero), BASE 5166.67 € cada una, ya están UNA VEZ en el libro DRAX. Retirar 5125 de IT externo NO vuelve a sumarlo a Draxton.');
+        io.notes.push(`PR18 · partición residual: retirar 5125 de IT externo devuelve ${repartition.toFixed(2)} € a IO por la fórmula existente. No es una emisión nueva, no aumenta Draxton y no altera el ingreso total.`);
+        result.reconciliation.it5125Repartition = { excludedExternalIncome: repartition, ioResidualIncrease: repartition, draxtonLedgerAddedIncome: 0, totalIncomeChange: 0 };
+      }
+      if (policyDocs.length) {
+        draxton.documents = policyDocs.map(d => d.id);
+        draxton.draxtonTelecomSubgroups = [
+          { id: 'DRAXTON_TELECOM_RECURRENTE', label: 'Draxton telecom recurrente · contrato 5757', income: partial(includedPolicyDocs.map(d => d.invoicePolicy!.recurringIncome)), recurring: true, contractCode: '5757', documents: includedPolicyDocs.map(d => d.id) },
+          { id: 'DRAXTON_TELECOM_PUNTUAL', label: 'Draxton telecom puntual · Cuota de Alta', income: partial(includedPolicyDocs.map(d => d.invoicePolicy!.oneOffIncome)), recurring: false, contractCode: '5757', documents: includedPolicyDocs.map(d => d.id) },
+        ];
+        draxton.notes.push(`${PR18_INVOICE_POLICY}: DRAX26/24 ISP 52325 se incluye una vez: 3027.07 € telecom recurrente + 137.00 € telecom puntual dentro de Draxton; desglose no aditivo, no Instalaciones, no 3164.07 € recurrentes. PK 6247 / ISP 52321 excluida sin borrar fuentes. El alta no añade coste inferido ni segunda bolsa.`);
+      }
       for (const id of ['INSTALACIONES_PROYECTOS', 'MAYORISTA'] as BusinessBlockId[]) {
         const block = by(id), ds = docs.filter(d => d.block === id);
         block.income = block.observedIncome ?? null;
@@ -929,6 +985,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
       total.costCoverageComplete = all.every(b => b.costCoverageComplete === true);
       total.notes = ['ESTIMADO/provisional · ingreso del libro canónico UNA VEZ; 299/devengo sólo referencia, no segunda fuente aditiva. Cinco bloques + residual suman el subtotal conocido. MAYORISTA al 92 % base o sustituto manual/documental UNA VEZ, no neutralizado por puente. Sin material o referencia razonable para Ubunet/Microsoft/Binefar no se inventan costes ni ceros. Margen prudente parcial, no beneficio definitivo ni margen cerrado.',
         bookComplete ? 'Censo mensual de emisiones confirmado por el lector; no conciliación fiscal ni cierre de costes.' : 'Censo no confirmado completo: subtotal observado/provisional. Documentos excluidos o pendientes de revisión no se rellenan ni estiman por porcentaje.'];
+      if (excludedSales.length) total.notes.push(`${PR18_INVOICE_POLICY}: ingreso fuente observado ${sourceLedgerKnown.toFixed(2)} € menos exclusión auditable ${excludedIncome.toFixed(2)} € de PK6247/ISP52321 inexistente en ISP. No se modifica el censo fuente ni se suma el espejo; subtotal incluido ${ledgerKnown.toFixed(2)} €.`);
       if (draxtonLedger === null) total.notes.push('Mes abierto: se comparan emisiones disponibles al corte con costes estimados del mes completo, incluida la mensualidad Draxton aún sin emisión observada. Un saldo negativo no constituye una pérdida mensual cerrada.');
       bridge.income = 0; bridge.cost = 0; bridge.knownCost = 0; bridge.estimatedCost = 0;
       bridge.margin = 0; bridge.afterPersonal = 0; bridge.personal = 0; bridge.status = 'ESTIMADO'; bridge.provisional = true;
@@ -940,7 +997,10 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
         displayedBlocksIncome: partial(all.map(b => b.income)), provisionalPartitionIncome: total.income,
         bridgeIncome: 0, additiveIncomeDifference: money(total.income - partial(all.map(b => b.income))),
         unresolvedSubsetIncome: 0, unresolvedSubsetCost: 0, unrepresentedOneOffIncome: 0,
-        excludedLedgerIncome: 0, observedLedgerIncome: ledgerKnown };
+        excludedLedgerIncome: excludedIncome, observedLedgerIncome: sourceLedgerKnown,
+        ...(policyDocs.length ? { invoicePolicy: { policy: PR18_INVOICE_POLICY, policyHash: PR18_INVOICE_POLICY_HASH,
+          sourceHeaderCount: monthSales.length, includedHeaderCount: includedSales.length, excludedHeaderCount: excludedSales.length,
+          excludedIncome, excludedDocuments: excludedSales.map(s => s.id), reason: policyDocs[0].invoicePolicy!.reason } } : {}) };
       if (!monthSales.length && !bookComplete) {
         // No universe exists to split. Same-month contractual references are not
         // fictitious emitted invoices and cannot turn an unobserved month into zero.
@@ -954,7 +1014,18 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
         result.reconciliation.ledgerToAnalyticalDifference = null;
         result.reconciliation.provisionalPartitionIncome = null;
       }
-      consolidatePublicMargin(result, wholesaleKnown);
+      const pendingZoomIncome = pr18ZoomPendingSaleIncome(input.zoomInvoiceCostsByMonth, monthly.month, monthSales);
+      const preserveMarginIds: string[] = [];
+      if (pendingZoomIncome !== null && pendingZoomIncome !== 0 && io.income !== null && io.cost !== null) {
+        io.marginIncome = money(io.income - pendingZoomIncome);
+        io.excludedMarginIncome = pendingZoomIncome;
+        io.margin = money(io.marginIncome - io.cost);
+        io.marginPct = io.marginIncome ? money(100 * io.margin / io.marginIncome) : null;
+        io.costCoverageComplete = false;
+        io.notes.push(`Zoom: ${pendingZoomIncome.toFixed(2)} € de ventas sin compra acreditada conservan su ingreso y peso, pero quedan fuera del margen. Coste pendiente, no cero ni beneficio; al vincularse la compra se retira esta exclusión sin crear otra venta.`);
+        preserveMarginIds.push('IO_TELECOM');
+      }
+      consolidatePublicMargin(result, wholesaleKnown, preserveMarginIds);
     }
     const referencePersonal = input.comparisonPersonalByMonth?.[monthly.month];
     const pool = centsValue(monthly.imputaciones?.totals?.poolCents);
@@ -1012,6 +1083,11 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
         metric.costLabel=[...new Set(rows.filter(r=>r.documents?.length).map(r=>r.costLabel).filter(Boolean))].join(' · ').slice(0,950) || metric.costLabel;
         metric.costLabel+=' · suma mensual por vigencia';
       }
+      const telecomRows = rows.flatMap(r => r.draxtonTelecomSubgroups ?? []);
+      if (telecomRows.length) metric.draxtonTelecomSubgroups = [...new Set(telecomRows.map(r => r.id))].map(id => {
+        const group = telecomRows.filter(r => r.id === id);
+        return { ...group[0], income: partial(group.map(r => r.income)), documents: group.flatMap(r => r.documents) };
+      });
       if (rows.some(r => r.excludedMarginBlocks)) {
         const exclusions = rows.flatMap(r => r.excludedMarginBlocks ?? []);
         metric.excludedMarginBlocks = [...new Set(exclusions.map(r => r.id))].map(id => {
@@ -1062,6 +1138,16 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
     provisionalPartitionIncome: partial(ytdMonths.map(m => m.reconciliation.provisionalPartitionIncome ?? null)),
     observedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.observedLedgerIncome)), excludedLedgerIncome: partial(ytdMonths.map(m => m.reconciliation.excludedLedgerIncome)), fiscalReconciled: false, overlap: 'UNKNOWN',
   } };
+  const policyMonths = ytdMonths.flatMap(m => m.reconciliation.invoicePolicy ? [m.reconciliation.invoicePolicy] : []);
+  if (policyMonths.length) ytd.reconciliation.invoicePolicy = { ...policyMonths[0],
+    sourceHeaderCount: policyMonths.reduce((n, p) => n + p.sourceHeaderCount, 0),
+    includedHeaderCount: policyMonths.reduce((n, p) => n + p.includedHeaderCount, 0),
+    excludedHeaderCount: policyMonths.reduce((n, p) => n + p.excludedHeaderCount, 0),
+    excludedIncome: partial(policyMonths.map(p => p.excludedIncome)), excludedDocuments: policyMonths.flatMap(p => p.excludedDocuments) };
+  const it5125Months = ytdMonths.flatMap(m => m.reconciliation.it5125Repartition ? [m.reconciliation.it5125Repartition] : []);
+  if (it5125Months.length) ytd.reconciliation.it5125Repartition = {
+    excludedExternalIncome: partial(it5125Months.map(p => p.excludedExternalIncome)),
+    ioResidualIncrease: partial(it5125Months.map(p => p.ioResidualIncrease)), draxtonLedgerAddedIncome: 0, totalIncomeChange: 0 };
   ytd.closedThrough = ytdMonths.at(-1)?.month;
   ytd.excludedOpenMonths = months.filter(m => m.month! <= period && m.periodState?.state === 'ABIERTO').map(m => m.month!);
   if (ytd.excludedOpenMonths.length) ytd.periodState = { state: 'ACUMULADO_CERRADO', asOf: '2026-12-06', reasonCode: 'OPEN_PERIODS_EXCLUDED', reason: 'Acumulado hasta noviembre; diciembre abierto excluido de todos los importes, costes y personal. No certifica cierre fiscal de los meses incluidos.', evidence: MEETING_POLICY };
@@ -1078,12 +1164,17 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
   ytd.total.weightPct = ytd.total.income ? 100 : null;
   if (input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL') mergeInstallationSubgroups(ytd, ytdMonths);
   const overrideVersions = [...overrides.values()].filter(o => identities.has(o.saleId)).map(o => ({ saleId: o.saleId, version: o.version, hash: o.hash })).sort((a, b) => a.saleId.localeCompare(b.saleId));
-  const classificationHash = sourceHash({ engine: BUSINESS_BLOCKS_ENGINE, policy: 'MAYORISTA_FACTURACION_20261204', meetingPolicy:MEETING_POLICY, openPeriods:OPEN_PERIODS, zoomInvoiceCostsByMonth:input.zoomInvoiceCostsByMonth??null,
+  const pr18Metadata = { policy: PR18_INVOICE_POLICY, policyHash: PR18_INVOICE_POLICY_HASH,
+    excludedHeaderCount: [...pr18.values()].filter(p => p.role === 'EXCLUDED_NOT_IN_ISP').length,
+    excludedIncome: partial([...pr18.values()].map(p => p.excludedIncome)),
+    decisions: [...pr18].map(([saleId, decision]) => ({ saleId, decision })).sort((a, b) => a.saleId.localeCompare(b.saleId)) };
+  const classificationHash = sourceHash({ engine: BUSINESS_BLOCKS_ENGINE, policy: 'MAYORISTA_FACTURACION_20261204', pr18: pr18Metadata, meetingPolicy:MEETING_POLICY, openPeriods:OPEN_PERIODS, zoomInvoiceCostsByMonth:input.zoomInvoiceCostsByMonth??null,
     ...(Object.values(input.installationRulesByMonth ?? {}).some(Boolean) ? {installationRules:input.installationRulesByMonth,installationManual:input.installationManualBySale??null} : {}),
     partition: months.map(m => ({ month: m.month, blocks: m.blocks.map(b => ({ id: b.id, income: b.income, cost: b.cost, knownCost: b.knownCost,
       estimatedCost: b.estimatedCost, personal: b.personal, incomeComplete: b.incomeCoverageComplete, costComplete: b.costCoverageComplete })), reconciliation: m.reconciliation })),
     ledger: input.sales.map(s => ({ id: s.id, issuedId: s.issuedId, number: s.number, series: s.series, date: s.date,
-      idCliente: s.idCliente ?? null, base: s.base === null ? null : String(s.base), total: s.total == null ? null : String(s.total),
+      nativeId: s.nativeId, ispId: s.ispId ?? null, idCliente: s.idCliente ?? null, clientCode: s.clientCode ?? null, clientName: s.clientName,
+      base: s.base === null ? null : String(s.base), total: s.total == null ? null : String(s.total),
       state: s.state ?? null, identityConflict: !!s.identityConflict, documentaryCostComplete: !!s.documentaryCostComplete })).sort((a, b) => a.id.localeCompare(b.id)),
     documents: documents.map(d => ({ id: d.id, block: d.block, income: d.income, cost: d.cost, costStatus: d.costStatus ?? null,
       ...(d.installationSubgroupId ? { installationSubgroupId: d.installationSubgroupId } : {}),
@@ -1101,7 +1192,7 @@ export function buildBusinessBlocks(input: BusinessBlocksInput): BusinessBlocks 
       input.incomeBasis === 'INVOICE_LEDGER_PROVISIONAL'
         ? 'ESTIMADO/provisional: pesos y puente cero no acreditan cobertura cerrada. Margen sólo de bloques con coste numérico; porcentaje sobre marginIncome, no ingreso total. Acumulados suman meses firmados, no se recalculan con ingreso-coste global. Bolsa pública agregada del lector si existe; en otro caso bolsa fuente, una sola vez y sin costes individuales.'
         : 'ESTIMADO/provisional: pesos y suma cero del puente no acreditan cobertura cerrada. La bolsa agregada vigente se conserva al céntimo una sola vez, sin costes individuales ni recomputar el reparto vigente 50/50 de sus ejes. Sin material/referencia razonable no hay coste real cero.'],
-    source: { ...input.source, policy: 'MAYORISTA_FACTURACION_20261204', classificationHash, overrideVersions,
+    source: { ...input.source, policy: 'MAYORISTA_FACTURACION_20261204', classificationHash, overrideVersions, pr18: pr18Metadata,
       invalidRelationshipCount: graph.invalid.length, fiscalReconciled: false, overlap299: 'UNKNOWN', individualEmployeeCostsIncluded: false },
   };
 }
