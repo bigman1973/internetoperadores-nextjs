@@ -37,3 +37,9 @@ Staging previo: commit `582d92e8b24e2080b19fda6d67d352ae6ff8e51f`, despliegue `d
 Para una futura publicación Production: nuevo «adelante», copia NUEVA verificada/restaurada justo antes, PR normal con checks verdes, cachés nativas y rollback al despliegue PR17 identificado. NO fusionar ni publicar en esta tarea sin esa orden.
 
 Sin ISP escritura, CRM ISP-manda ejecutado por scripts, Brevo, correos, Azure, bancos, cobros, variables Vercel, nuevos cron/diarios/reintentos ni acceso a `scheduler.env`. La revisión nocturna ya programada se mantiene independiente y solo lectura. PDF histórico, alarma e informe de horas siguen aparcados.
+
+## Comprobaciones adicionales durante preparación
+
+La primera preparación nativa de los doce resúmenes staging coincide a céntimos con la simulación offline en ingreso, coste conocido/estimado, margen, bolsa y base/exclusión de margen de IO, Draxton, IT y consolidado. IO después de personal: junio 7.499,00 €, noviembre 6.055,23 €. Esto valida la foto, no afirma aún publicación/HIT del nuevo motor.
+
+SQL local explícito: clasificación 7/7 y Zoom 14/14 correctos, sin omisiones. La extracción del basename usa `chr(92)` y no literales escapados incompatibles con el léxico raw existente; no se modifican guardas. Las pruebas históricas de privacidad aceptan únicamente el SELECT Zoom exacto que proyecta basename y claves Cliente/Referencia filtradas de líneas; siguen rechazando OCR entero, columnas privadas, SELECT estrella, ampliación de claves y omisión de límites. Regresión de 27 variantes negativas y 51/51 tests de lectores/subgrupos correctos. El corpus de transporte antiguo PR17/v8 no se reetiqueta: para la validación final se genera un corpus PR18/v9 desde la salida del ensayo nativo local y se contrasta con los doce resúmenes independientes de staging.

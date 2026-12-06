@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { projectEstimatedPublicPersonal, reviewedDraxtonOneOff, PUBLIC_YEAR_PERSONAL_POLICY, type PublicYearPersonal } from '../lib/rentabilidad/bloques-public-year';
 import { assertBusinessBlocksSelect, readBusinessBlocksSource } from '../lib/rentabilidad/bloques-reader';
+import { assertRentabilidadSqlPrivacy } from './rentabilidad-sql-privacy-test-helper';
 
 // STAGING / OFFLINE ONLY. No environment, DB, network, Prisma client, writes or build.
 // The real reader and engine run against a closed, rejecting SELECT mock.
@@ -221,7 +222,8 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
     assert.match(sql.trim(), /^SELECT\b/i);
     assert.match(sql, /\bLIMIT \d+/i);
     assert.doesNotMatch(sql, /SELECT\s+(?:\w+\.)?\*|\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE|COPY|CALL)\b|;/i);
-    assert.doesNotMatch(sql, /empleados|nominas|usuarios_admin|datos_ocr_raw|password|secret|imputacionesConfigPrivado|privatePayroll|employeeId/i);
+    assertRentabilidadSqlPrivacy(sql);
+    assert.doesNotMatch(sql, /imputacionesConfigPrivado|privatePayroll|employeeId/i);
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
     // Annual and standard reads MUST NOT share a generic rentabilidad_snapshots route.
     if (/\bAS annual_monthly\b/.test(sql)) {
@@ -293,7 +295,7 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
     assert.fail(`SELECT no previsto en fixture offline: ${sql}`);
   }, report);
   assert.equal(JSON.stringify(report), before, 'El lector no modifica la foto seleccionada');
-  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC-PRIVATE-READER|employeeId|privatePayroll/);
+  assert.doesNotMatch(JSON.stringify(result), /SYNTHETIC-PRIVATE-READER|employeeId|privatePayroll|datos_ocr_raw|original_filename|customer_hints/i);
   return { result, calls, censusOffsets };
 }
 const block = (period: Awaited<ReturnType<typeof readBusinessBlocksSource>>['selected'], id: string) => {
