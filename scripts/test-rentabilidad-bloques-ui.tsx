@@ -28,6 +28,7 @@ function loadUi(react: typeof React | object = React) {
         if (name === 'react') return react;
         if (name === 'react/jsx-runtime') return jsxRuntime;
         if (name === 'xlsx') return nativeRequire(name);
+        if (name === 'next/dynamic') return { __esModule: true, default: () => () => null };
         if (name.endsWith('.css')) return {};
         if (name === './fonts') return { ioFontClasses: 'SYNTHETIC_FIXTURE_FONT' };
         if (['./Desglose', './PersonalLibro', './ReglasImputacion', './EscenarioPlantilla', './DraxtonGrupo'].includes(name)) return empty;
@@ -64,7 +65,8 @@ const renderBlocks = (data: BusinessBlocksReport, period = '2026-11') => renderT
 const renderReport = (data: any) => renderToStaticMarkup(React.createElement(ui.client.default, { initialReport: data }));
 const header = (html: string) => html.slice(0, html.indexOf('</header>'));
 const table = (html: string, label: string) => { const match = html.match(new RegExp(`<table aria-label="${label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}">[\\s\\S]*?<\\/table>`)); assert.ok(match, label); return match![0]; };
-const row = (html: string, id: string) => { const match = html.match(new RegExp(`<tr[^>]*data-business-block="${id}"[^>]*>[\\s\\S]*?<\\/tr>`)); assert.ok(match, id); return match![0]; };
+// PR19: misma evidencia y cifras; los campos técnicos pasan a una fila oculta de detalle.
+const row = (html: string, id: string) => { const match = html.match(new RegExp(`<tr[^>]*data-business-block="${id}"[^>]*>[\\s\\S]*?<\\/tr>`)); assert.ok(match, id); const detail = html.match(new RegExp(`<tr[^>]*data-summary-detail="${id}"[^>]*>[\\s\\S]*?<\\/tr>`)); return match![0] + (detail?.[0] ?? ''); };
 function nodes(tree: unknown): React.ReactElement<any>[] {
   if (Array.isArray(tree)) return tree.flatMap(nodes);
   if (!React.isValidElement<{ children?: React.ReactNode }>(tree)) return [];
@@ -89,7 +91,7 @@ test('SYNTHETIC: exactamente cinco negocios y residual separado; kit y métricas
   assert.doesNotMatch(selected, /Sin clasificar/);
   assert.match(table(html, 'Cinco bloques · mes 2026-11 · residual y total'), /Sin clasificar/);
   assert.match(html, /residual separado, no un sexto negocio/);
-  for (const field of ['Peso %', 'Coste conocido', 'Estimado · no real', 'Margen antes de personal', 'Margen %', 'Personal agregado', 'Después de personal']) assert.ok(selected.includes(field), field);
+  for (const field of ['Peso %', 'Coste conocido', 'Estimado · no real', 'Margen', 'Margen %', 'Personal agregado', 'Después de personal']) assert.ok(selected.includes(field), field);
   assert.match(html, /Incluye Internet Draxton/); assert.match(html, /Proyectos Draxton Atxondo/);
   assert.match(html, /IPS Norte, Arrow y V-Valley/); assert.match(html, /cobertura de ventas pendiente de acreditar/);
   assert.match(row(selected, 'mayorista'), /Un cero observado no acredita ausencia de negocio/);
