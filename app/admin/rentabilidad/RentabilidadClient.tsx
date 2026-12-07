@@ -18,6 +18,7 @@ import { committeeState, committeeStateLabel, committeeBasisLabel, committeeGap,
 import ProductCostAttribution, { DraxtonGroupCostNote } from './ProductCostAttribution';
 import { clientCostInDraxtonGroup, contractCostInDraxtonGroup, hasProportionalCost, productCostAttribution, PROPORTIONAL_COST_LABEL } from './product-cost-attribution';
 import { summaryPercentTone } from './summary-format';
+import PeriodModeSelector from './PeriodModeSelector';
 
 // The public static telecom evidence is split away from the initial client shell
 // and loaded only for the version-gated PR18 product detail view.
@@ -157,6 +158,7 @@ export default function RentabilidadClient({ initialReport, initialView = 'resum
     <TopBar eyebrow={businessBlocks ? 'Rentabilidad · cinco bloques de negocio' : committee ? billingPending ? 'Rentabilidad · consolidado · mes abierto' : 'Rentabilidad · consolidado antes de personal' : 'Rentabilidad · margen de contribución'}
       controls={<>
         <div className="mnav" aria-label="Mes"><button type="button" aria-label="Mes anterior" disabled={!!busy || period <= '2026-01'} onClick={() => void load(shiftMonth(period, -1), mode)}>◂</button><strong>{mlong(period)}</strong><button type="button" aria-label="Mes siguiente" disabled={!!busy || period >= '2026-12'} onClick={() => void load(shiftMonth(period, 1), mode)}>▸</button></div>
+        <PeriodModeSelector month={period} />
         <div className="seg" role="group" aria-label="Vista">
           <button type="button" aria-pressed={mode === 'real'} disabled={!!busy} onClick={() => mode !== 'real' && void load(period, 'real')} title="Lo que realmente se ha facturado y pagado">Facturado</button>
           <button type="button" aria-pressed={mode === 'contratado'} disabled={!!busy} onClick={() => mode !== 'contratado' && void load(period, 'contratado')} title="Lo que dicen los contratos firmados">Contratado</button></div>

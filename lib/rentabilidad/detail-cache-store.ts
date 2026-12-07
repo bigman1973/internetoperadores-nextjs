@@ -2,7 +2,8 @@ import { BUSINESS_BLOCKS_ENGINE } from './bloques';
 import { businessBlocksStageConfigured, assertBusinessBlocksSelect } from './bloques-reader';
 import { GET_DEPENDENCIES, FAST_HEAD_SQL } from './detail-cache-stage';
 import { GET_GRAPH, PRODUCTION_GET_GRAPH, memoizeSnapshotQueries } from './fast-summary';
-import { sourceHash } from './types';
+import { RentabilidadError, sourceHash } from './types';
+import type { Report } from '../../app/admin/rentabilidad/view-model';
 import { DETAIL_CACHE_SCHEMA, DETAIL_CACHE_CONVERSION, DETAIL_CACHE_PACKAGE, detailCacheScope, detailPrincipalSchema,
   detailHeadSchema, sealDetailReport, validateDetailCacheRow, validatePreparedDetailCacheYear, assertDetailCacheContext,
   type DetailEnvironment, type DetailHead, type DetailMode, type DetailPrincipal, type PreparedDetailCacheYear } from './detail-cache';
@@ -108,6 +109,76 @@ export async function readDetailCache(period:string,mode:DetailMode='real') {
     if(row.reportHash!==rows[0].hash||row.sourcePin!==rows[0].pin)throw Error('DETAIL_CACHE_STORED_HASH_MISMATCH');
     return {report:row.report,reportHash:row.reportHash,parityHash:row.parityHash,revision:h.revision,period,mode,hit:true as const};
   },{isolationLevel:'RepeatableRead',timeout:15_000,maxWait:10_000});
+}
+/** Cache-only annual transport. Caller authenticates live, including every HIT.
+ * All heads and sealed REAL rows belong to ONE RR/RO snapshot and the exact
+ * FastSummary revision. A MISS aborts the whole read; never rebuilds a report. */
+export async function readPublishedDetailReports(periods:string[],expectedRevision:string):Promise<Report[]> {
+  if(!Array.isArray(periods)||periods.length<1||periods.length>12
+    ||Array.from(periods).some((p,i)=>typeof p!=='string'||p.length!==7||!/^20\d{2}-(0[1-9]|1[0-2])$/.test(p)
+      ||p.slice(0,4)!==periods[0].slice(0,4)||i>0&&Number(p.slice(5))!==Number(periods[i-1].slice(5))+1)
+    ||typeof expectedRevision!=='string'||!/^[1-9]\d*$/.test(expectedRevision)||expectedRevision.trim()!==expectedRevision) {
+    throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_INPUT_INVALID');
+  }
+  // Snapshot caller-owned arguments before the first asynchronous boundary.
+  const requested=[...periods],environment=detailCacheEnvironment();
+  if(!environment||environment==='PRODUCTION'&&!requested[0].startsWith('2026-')) {
+    throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
+  }
+  try {
+    const db=await database();
+    return await db.$transaction(async tx=>{
+      await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');await identity(tx,environment,true);
+      if(!await detailCacheInstalled(tx,environment))throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
+      let headRows:any[];
+      if(environment==='STAGING') {
+        headRows=await tx.$queryRawUnsafe<any[]>(`SELECT requested.period,r.revision::text AS revision,s.id,s.version,s.source_hash AS hash
+          FROM unnest($1::text[]) AS requested(period) CROSS JOIN LATERAL (
+            SELECT revision FROM rentabilidad_get_revisions WHERE graph=$2 ORDER BY revision DESC LIMIT 1
+          ) r CROSS JOIN LATERAL (
+            SELECT id,version,source_hash FROM rentabilidad_snapshots WHERE month=requested.period
+            ORDER BY CASE WHEN kind='PROYECCION' THEN 0 ELSE 1 END,kind ASC,version DESC LIMIT 1
+          ) s ORDER BY requested.period LIMIT 12`,requested,GET_GRAPH);
+      } else {
+        // Production publishes one global head; the accepted helper has no period SQL argument.
+        const h=await head(tx,environment,requested[0]);
+        headRows=h?requested.map(period=>({period,...h})):[];
+      }
+      if(headRows.length!==requested.length)throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
+      const heads=new Map<string,DetailHead>();
+      for(const {period,...rawHead} of headRows) {
+        if(!requested.includes(period)||heads.has(period))throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
+        const h=detailHeadSchema.parse(rawHead);
+        if(h.revision!==expectedRevision)throw new RentabilidadError('PUBLISHED_PERIOD_REVISION_MISMATCH',503);
+        heads.set(period,h);
+      }
+      const boundHeads=JSON.stringify(requested.map(period=>{
+        const h=heads.get(period)!;return {period,id:h.id,version:h.version,hash:h.hash};
+      }));
+      const rows=await tx.$queryRawUnsafe<any[]>(`SELECT d.period,d.payload::text AS payload_text,d.report_hash AS hash,d.source_pin AS pin
+        FROM ${TABLE} d JOIN jsonb_to_recordset($4::jsonb) AS h(period text,id uuid,version int,hash text)
+          ON d.period=h.period AND d.head_id=h.id AND d.head_version=h.version AND d.head_hash=h.hash
+        WHERE d.environment=$1 AND d.scope_hash=$2 AND d.revision=$3::bigint AND d.mode='real'
+          AND d.engine=$5 AND d.schema_version=$6 AND d.conversion_version=$7 ORDER BY d.period LIMIT 12`,
+        environment,detailCacheScope(environment),expectedRevision,boundHeads,BUSINESS_BLOCKS_ENGINE,DETAIL_CACHE_SCHEMA,DETAIL_CACHE_CONVERSION);
+      if(rows.length!==requested.length)throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
+      const reports=new Map<string,Report>();let sourcePin:string|undefined;
+      for(const stored of rows) {
+        const period=stored.period,h=heads.get(period);
+        if(!h||reports.has(period)||typeof stored.payload_text!=='string')throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
+        const row=validateDetailCacheRow(JSON.parse(stored.payload_text));assertDetailCacheContext(row,{environment,period,mode:'real',head:h});
+        if(row.reportHash!==stored.hash||row.sourcePin!==stored.pin
+          ||sourcePin!==undefined&&sourcePin!==row.sourcePin)throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
+        sourcePin=row.sourcePin;
+        reports.set(period,row.report as Report);
+      }
+      return requested.map(period=>reports.get(period)!);
+    },{isolationLevel:'RepeatableRead',timeout:30_000,maxWait:10_000});
+  } catch(error) {
+    if(error instanceof RentabilidadError)throw error;
+    // Do not expose database errors or invalid/private payload contents.
+    throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
+  }
 }
 /** Exported for controlled read-only rehearsals. Same snapshot, exact mode and
  * compact presentation as legacy GET. Only annual SELECT results are memoized,
