@@ -7,6 +7,7 @@ import type { CostReview } from '@/lib/rentabilidad/cost-review';
 import CostReviewPanel, { CostReviewLink } from './CostReviewPanel';
 import CompactBusinessSummary, { COMPACT_SUMMARY_COLUMNS, type CompactSummaryRow } from './CompactBusinessSummary';
 import { summaryValue, summaryMetricClass, summaryPercentTone, summaryZeroMetric } from './summary-format';
+import PeriodModeSelector from './PeriodModeSelector';
 
 const LegacyClient = dynamic(() => import('./RentabilidadClient'), { loading: () => <p>Cargando vistas de detalle…</p> });
 const labels: Record<string, string> = {
@@ -65,11 +66,11 @@ function summaryRow(row: SummaryMetric): CompactSummaryRow<SummaryMetric> {
   };
 }
 /** API preservada: una única proyección pública, tanto mes como acumulado. */
-export function FastSummaryTables({ summary }: { summary: FastSummary }) {
+export function FastSummaryTables({ summary, annualOnly = false }: { summary: FastSummary; annualOnly?: boolean }) {
   return <>{([
     ['Mes seleccionado', summary.selected, summary.selectedMaterial],
     [`Acumulado enero–${summary.ytd.closedThrough ?? summary.period}`, summary.ytd, summary.ytdMaterial],
-  ] as const).map(([title, period, material]) => <section className="panel" key={title}>
+  ] as const).filter((_, index) => !annualOnly || index === 1).map(([title, period, material]) => <section className="panel" key={title}>
     <h2>{title}</h2>
     {period.periodState?.state === 'ABIERTO' && <p role="status"><strong>Mes ABIERTO</strong> · {period.periodState.reason} Costes observados informativos; margen y resultado pendientes, no pérdida cerrada.</p>}
     <CompactBusinessSummary label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => row?.summaryCostPart && field !== 'cost' ? '—' : compactFormat(row?.[field], field)} classForValue={summaryMetricClass} zero={summaryZeroMetric} />
@@ -101,6 +102,7 @@ export default function FastSummaryClient({ initialSummary, costReview }: { init
   return <IoShell>
     <TopBar eyebrow="Rentabilidad · cinco bloques de negocio" controls={<>
       <label>Mes <input type="month" aria-label="Mes del resumen" defaultValue={period} min={`${period.slice(0, 4)}-01`} max={`${period.slice(0, 4)}-12`} onChange={e => { if (/^20\d{2}-(0[1-9]|1[0-2])$/.test(e.target.value)) window.location.assign(`/admin/rentabilidad?${new URLSearchParams({ month: e.target.value, mode: 'real' })}`); }} /></label>
+      <PeriodModeSelector month={period} />
       <a className="btn" href={`/admin/rentabilidad?month=${period}&mode=contratado`}>Contratado</a>
       <button type="button" className="btn" disabled={busy} onClick={() => void open('resumen')}>Acciones / Excel / Recalcular</button>
     </>} tabs={<nav className="tabs" aria-label="Vistas">

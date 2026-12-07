@@ -25,6 +25,14 @@ export async function GET(req: NextRequest) {
   try {
     const { requireRentabilidadAdmin } = await import('@/lib/rentabilidad/auth');
     const auth = await requireRentabilidadAdmin(); if ('error' in auth) return auth.error;
+    if (req.nextUrl.searchParams.has('period') || req.nextUrl.searchParams.get('view') === 'published-period') {
+      const { parsePublishedPeriodQuery } = await import('@/app/admin/rentabilidad/published-period-query');
+      let year: string;
+      try { year = parsePublishedPeriodQuery(req.nextUrl.searchParams, 'api'); }
+      catch { throw new RentabilidadError('PUBLISHED_PERIOD_QUERY_INVALID', 400); }
+      const { readPublishedPeriod } = await import('@/lib/rentabilidad/published-period-read');
+      return reply(await readPublishedPeriod(year));
+    }
     if (req.nextUrl.searchParams.get('view') === 'instalaciones-material-isp') {
       assertMayoristaSession(auth);
       if (auth.userId !== 3) throw new RentabilidadError('MAYORISTA_OWNER_REQUIRED', 403);

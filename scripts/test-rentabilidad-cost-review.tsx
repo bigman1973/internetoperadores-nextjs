@@ -211,6 +211,26 @@ async function main() {
         if (name === './CostReviewPanel') return { __esModule: true, default: CostReviewPanel, CostReviewLink };
         if (name === './CompactBusinessSummary') return CompactSummary;
         if (name === './summary-format') return SummaryFormat;
+        if (name === './PeriodModeSelector') {
+          const selector = { exports: {} as any };
+          vm.runInNewContext(transpile(source('app/admin/rentabilidad/PeriodModeSelector.tsx'), 'PeriodModeSelector.tsx'), {
+            module: selector, exports: selector.exports, URLSearchParams,
+            window: { location: { hash: '#revision-costes' } },
+            require(selectorImport: string) {
+              if (selectorImport === 'react/jsx-runtime') return jsxRuntime;
+              if (selectorImport === './published-period-query') {
+                const query = { exports: {} as any };
+                vm.runInNewContext(transpile(source('app/admin/rentabilidad/published-period-query.ts'), 'published-period-query.ts'), {
+                  module: query, exports: query.exports, URLSearchParams,
+                  require(queryImport: string) { throw Error(`SYNTH_UNEXPECTED_IMPORT: ${queryImport}`); },
+                });
+                return query.exports;
+              }
+              throw Error(`SYNTH_UNEXPECTED_IMPORT: ${selectorImport}`);
+            },
+          });
+          return selector.exports;
+        }
         throw Error(`SYNTH_UNEXPECTED_IMPORT: ${name}`);
       },
       fetch: globalThis.fetch,
