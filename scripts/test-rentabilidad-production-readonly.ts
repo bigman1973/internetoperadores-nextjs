@@ -23,6 +23,8 @@ import * as ioModel from '../app/admin/rentabilidad/io-model'
 import * as productAttribution from '../app/admin/rentabilidad/product-cost-attribution'
 import * as summaryFormat from '../app/admin/rentabilidad/summary-format'
 import * as matchingAlerts from '../app/admin/rentabilidad/matching-alerts'
+import PeriodModeSelector from '../app/admin/rentabilidad/PeriodModeSelector'
+import * as publishedPeriodQuery from '../app/admin/rentabilidad/published-period-query'
 import { rentabilidadAutomationStatus } from '../lib/rentabilidad/status'
 import { createIspReadTransport, readConfiguredLineExport } from '../lib/rentabilidad/isp'
 
@@ -155,7 +157,7 @@ test('informe conserva readOnly servidor en meses/modos y ausencia de foto sin r
 test('desglose y GET autenticados consultan fotos guardadas sin escribir ni recalcular', async () => {
   const h = harness()
   assert.equal((await h.detail.fotoCompleta('2026-10')).period, '2026-10')
-  const get = execute('app/api/admin/rentabilidad/route.ts', { '@/lib/rentabilidad/auth': h.auth, './_shared': { parseQuery: (req: NextRequest) => Object.fromEntries(req.nextUrl.searchParams), reply: (data: any) => NextResponse.json(data), viewReport: h.report.getRentabilidadReport, failure: (e: any) => { throw e } }, '@/lib/rentabilidad/desglose-datos': h.detail }, production)
+  const get = execute('app/api/admin/rentabilidad/route.ts', { '@/lib/rentabilidad/auth': h.auth, '@/lib/rentabilidad/types': types, './_shared': { parseQuery: (req: NextRequest) => Object.fromEntries(req.nextUrl.searchParams), reply: (data: any) => NextResponse.json(data), viewReport: h.report.getRentabilidadReport, failure: (e: any) => { throw e } }, '@/lib/rentabilidad/desglose-datos': h.detail }, production)
   const response = await get.GET(new NextRequest('https://synthetic.invalid/api/admin/rentabilidad?month=2026-10&mode=real'))
   assert.equal(response.status, 200); assert.equal((await response.json()).readOnly, true)
   const detail = await get.GET(new NextRequest('https://synthetic.invalid/api/admin/rentabilidad?month=2026-10&detalle=cliente&clave=SYNTH&vista=coste'))
@@ -164,6 +166,9 @@ test('desglose y GET autenticados consultan fotos guardadas sin escribir ni reca
   h.setSession({ user: { id: '903', userType: 'admin' }, impersonation: {} })
   h.calls.length = 0
   assert.equal((await get.GET(new NextRequest('https://synthetic.invalid/api/admin/rentabilidad?month=2026-10'))).status, 403)
+  assert.deepEqual(h.calls, ['session'])
+  h.calls.length = 0
+  assert.equal((await get.GET(new NextRequest('https://synthetic.invalid/api/admin/rentabilidad?period=2026&view=published-period'))).status, 403)
   assert.deepEqual(h.calls, ['session'])
 })
 test('todos los POST deniegan antes de cuerpo, proveedores, lectura del informe o logs, incluido sync bloqueado', async () => {
@@ -210,7 +215,7 @@ function clientHarness(initialReport: any) {
   const passthrough = (props: any) => React.createElement('div', null, props.children)
   const matchingComponent = execute('app/admin/rentabilidad/UnmatchedSalesCosts.tsx', { 'react/jsx-runtime': jsx, './matching-alerts': matchingAlerts }, production)
   const attributionComponents = execute('app/admin/rentabilidad/ProductCostAttribution.tsx', { 'react/jsx-runtime': jsx, '@/components/io-ui/kit': { eur: (v: any) => String(v ?? '—') }, './product-cost-attribution': productAttribution }, production)
-  const mod = execute('app/admin/rentabilidad/RentabilidadClient.tsx', { react: hooks, 'react/jsx-runtime': jsx, 'next/dynamic': { __esModule: true, default: () => () => null }, './UnmatchedSalesCosts': matchingComponent, '@/components/io-ui/kit': { FilterTable: passthrough, IoShell: passthrough, Note: passthrough, Toast: passthrough, TopBar: passthrough, eur: (v: any) => String(v ?? '—'), monthLabel: (v: any) => v, MESES: Array(12).fill('mes'), MESES_LARGO: Array(12).fill('mes') }, './Editors': { AlertAction: forbidden, ExternalCostsEditor: forbidden, RulesEditor: forbidden }, './Legacy': { Comparison: passthrough, SystemState: forbidden }, './Desglose': { __esModule: true, default: passthrough }, './ReglasImputacion': {__esModule:true,default:passthrough}, './DraxtonGrupo': {__esModule:true,default:passthrough}, './EscenarioPlantilla': {__esModule:true,default:passthrough}, './BloquesNegocio': {__esModule:true,default:passthrough,selectedBusinessPeriod:()=>null,businessMetricStatus:()=>'',businessMetricText:()=>'',businessSummaryMetricText:()=>'',exportBusinessBlocks:async()=>{throw new Error('UNEXPECTED_BLOCK_EXPORT_WITHOUT_BLOCKS')}}, './ProductCostAttribution': attributionComponents, './product-cost-attribution': productAttribution, './summary-format': summaryFormat, './committee-presentation': committee, './charts': {}, './io-model': ioModel, './view-model': viewModel, './export-table': { exportTable: async (...args: any[]) => { exports.push(args) } } }, production, {
+  const mod = execute('app/admin/rentabilidad/RentabilidadClient.tsx', { react: hooks, 'react/jsx-runtime': jsx, './PeriodModeSelector': { __esModule: true, default: PeriodModeSelector }, 'next/dynamic': { __esModule: true, default: () => () => null }, './UnmatchedSalesCosts': matchingComponent, '@/components/io-ui/kit': { FilterTable: passthrough, IoShell: passthrough, Note: passthrough, Toast: passthrough, TopBar: passthrough, eur: (v: any) => String(v ?? '—'), monthLabel: (v: any) => v, MESES: Array(12).fill('mes'), MESES_LARGO: Array(12).fill('mes') }, './Editors': { AlertAction: forbidden, ExternalCostsEditor: forbidden, RulesEditor: forbidden }, './Legacy': { Comparison: passthrough, SystemState: forbidden }, './Desglose': { __esModule: true, default: passthrough }, './ReglasImputacion': {__esModule:true,default:passthrough}, './DraxtonGrupo': {__esModule:true,default:passthrough}, './EscenarioPlantilla': {__esModule:true,default:passthrough}, './BloquesNegocio': {__esModule:true,default:passthrough,selectedBusinessPeriod:()=>null,businessMetricStatus:()=>'',businessMetricText:()=>'',businessSummaryMetricText:()=>'',exportBusinessBlocks:async()=>{throw new Error('UNEXPECTED_BLOCK_EXPORT_WITHOUT_BLOCKS')}}, './ProductCostAttribution': attributionComponents, './product-cost-attribution': productAttribution, './summary-format': summaryFormat, './committee-presentation': committee, './charts': {}, './io-model': ioModel, './view-model': viewModel, './export-table': { exportTable: async (...args: any[]) => { exports.push(args) } } }, production, {
     window: { history: { replaceState() {} }, location: { hash: '' }, confirm: forbidden },
     fetch: async (url: string, options: any) => { requests.push({ url, options }); assert.equal(options.method, 'GET'); return { ok: true, json: async () => ({ ...initialReport, period: '2026-09', readOnly: false }) } },
   })
@@ -247,7 +252,7 @@ test('UI staging mantiene acciones de escritura y SSR transmite readOnly desde s
   const options = h.nodes(h.render()).filter(n => n.type === 'option').map(n => n.props.value)
   for (const option of ['recalc', 'cierre', 'sync', 'excel']) assert.ok(options.includes(option))
   const server = harness()
-  const page = execute('app/admin/rentabilidad/page.tsx', { 'react/jsx-runtime': jsx, '@/lib/rentabilidad/auth': server.auth, '@/lib/rentabilidad/report': { ...server.report, checkedMonth: () => '2026-10' }, '@/lib/rentabilidad/fast-summary-production': { readProductionFastSummary: async () => null }, './FastSummaryClient': { __esModule: true, default: () => { throw new Error('UNEXPECTED_FAST_HIT') } }, '@/lib/rentabilidad/types': types, '@/lib/rentabilidad/status': { rentabilidadAutomationStatus: () => { throw new Error('UNEXPECTED_FALLBACK') } }, './RentabilidadClient': { __esModule: true, default: () => null } }, production)
+  const page = execute('app/admin/rentabilidad/page.tsx', { 'react/jsx-runtime': jsx, 'next/navigation': { notFound: () => { throw new Error('UNEXPECTED_MONTHLY_NOT_FOUND') } }, './published-period-query': publishedPeriodQuery, './PublishedPeriodClient': { __esModule: true, default: () => { throw new Error('UNEXPECTED_ANNUAL_HIT_IN_MONTHLY_TEST') } }, '@/lib/rentabilidad/auth': server.auth, '@/lib/rentabilidad/report': { ...server.report, checkedMonth: () => '2026-10' }, '@/lib/rentabilidad/fast-summary-production': { readProductionFastSummary: async () => null }, './FastSummaryClient': { __esModule: true, default: () => { throw new Error('UNEXPECTED_FAST_HIT') } }, '@/lib/rentabilidad/types': types, '@/lib/rentabilidad/status': { rentabilidadAutomationStatus: () => { throw new Error('UNEXPECTED_FALLBACK') } }, './RentabilidadClient': { __esModule: true, default: () => null } }, production)
   const result = await page.default({ searchParams: Promise.resolve({ month: '2026-10' }) })
   assert.equal(result.props.initialReport.readOnly, true)
 })
