@@ -38,9 +38,9 @@
 .io-ui .summary-pct--good, .summary-pct--good { color: var(--good, #2f7d4f); }
 .io-ui .summary-pct--neutral, .summary-pct--neutral { color: inherit; }
 .io-ui .compact-summary .compact-summary-zero > th,
-.io-ui .compact-summary .compact-summary-zero > td,
+.io-ui .compact-summary .compact-summary-zero > td:not(.summary-pct--bad):not(.summary-pct--low):not(.summary-pct--good),
 .compact-summary .compact-summary-zero > th,
-.compact-summary .compact-summary-zero > td { color: var(--muted, #6f6a63); }
+.compact-summary .compact-summary-zero > td:not(.summary-pct--bad):not(.summary-pct--low):not(.summary-pct--good) { color: var(--muted, #6f6a63); }
 /* Los dos adaptadores mantienen sus componentes KPI y comparten siete posiciones. */
 .io-ui .summary-kpis .kpis,
 .io-ui .kpis.summary-kpis { grid-template-columns: repeat(7, minmax(0, 1fr)); }

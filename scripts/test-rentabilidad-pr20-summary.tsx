@@ -199,6 +199,11 @@ test('SYNTHETIC CSS acotado: columnas fijas, zebra, TOTAL, colores compartidos y
   assert.match(css, /compact-summary-total[\s\S]*border-top:\s*2px[\s\S]*font-weight:\s*700/);
   assert.match(css, /tbody th[^}]*position:\s*static/);
   for (const tone of ['bad', 'low', 'good', 'neutral']) assert.ok(css.includes(`.summary-pct--${tone}`));
+  const zeroRules = css.match(/[^{}]*compact-summary-zero[^{}]*\{[^}]*\}/g) ?? [];
+  assert.equal(zeroRules.length, 1);
+  for (const selector of zeroRules[0].split('{')[0].split(',').filter(value => value.includes('> td'))) {
+    for (const tone of ['bad', 'low', 'good']) assert.ok(selector.includes(`:not(.summary-pct--${tone})`), selector);
+  }
   const helpers = fs.readFileSync(path.join(root, 'app/admin/rentabilidad/summary-format.ts'), 'utf8');
   assert.doesNotMatch(source + helpers + css, /\bfetch\s*\(|from ['"]@\/lib\/|localStorage|document\.cookie|sessionStorage|@font-face|url\(/);
 });
