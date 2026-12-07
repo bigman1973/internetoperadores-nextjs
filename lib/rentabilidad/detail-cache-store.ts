@@ -173,7 +173,7 @@ export async function readPublishedDetailReports(periods:string[],expectedRevisi
         reports.set(period,row.report as Report);
       }
       return requested.map(period=>reports.get(period)!);
-    },{isolationLevel:'RepeatableRead',timeout:15_000,maxWait:10_000});
+    },{isolationLevel:'RepeatableRead',timeout:30_000,maxWait:10_000});
   } catch(error) {
     if(error instanceof RentabilidadError)throw error;
     // Do not expose database errors or invalid/private payload contents.
