@@ -121,7 +121,7 @@ function storeHarness(environment: 'STAGING' | 'PRODUCTION' = 'STAGING') {
   const mocks = { ...commonMocks(), './detail-cache-production': { FAST_PRODUCTION_HEAD_SQL: PRODUCTION_HEAD_SQL,
     async productionFastSummaryInstalled(received: any) { assert.equal(received, tx); productionInstalled++; return installed; } },
     '../prisma': { prisma: { async $transaction(fn: any, options: any) {
-    transactions++; assert.equal(options.isolationLevel, 'RepeatableRead'); assert.equal(options.timeout, 15_000);
+    transactions++; assert.equal(options.isolationLevel, 'RepeatableRead'); assert.equal(options.timeout, 30_000);
     assert.equal(options.maxWait, 10_000);
     mutateInput?.(); return fn(tx);
   } } } };

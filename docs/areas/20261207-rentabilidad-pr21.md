@@ -12,7 +12,7 @@ Fuente exclusiva: resúmenes y detalles mensuales ya publicados, sellados y vinc
 
 Acumulado aceptado enero–noviembre: IO después de personal **69.239,28 €**, consolidado antes **319.702,57 €**, después **225.238,97 €**. Junio IO después **7.499,00 €**, también en el desglose mensual del modo año. Diciembre ABIERTO, abril sin clasificar cero. Sumas a céntimos; porcentajes desde sus bases sumadas, nunca promedios. Pendientes y signos se conservan: ausencia no equivale a cero. La comparativa mensual no aparece en modo año; no se inventan datos 2025.
 
-Lectura bajo autenticación y permisos vigentes en SSR y cada API. El lector anual usa una sola transacción RepeatableRead/READ ONLY para detalles, cabezas y revisión coherentes. Cualquier mes cerrado ausente, huella inválida o revisión incompatible impide el detalle anual: nunca se cae al motor ni se mezclan fotos. Sólo proyección pública explícita, sin datos individuales de personal, fuentes privadas, credenciales ni sesiones.
+Lectura bajo autenticación y permisos vigentes en SSR y cada API. El lector anual usa una sola transacción RepeatableRead/READ ONLY para detalles, cabezas y revisión coherentes. El transporte anual de once payloads sellados tiene un límite de 30 s; el lector mensual conserva sus 15 s. El resumen rápido no espera al detalle. Cualquier mes cerrado ausente, huella inválida o revisión incompatible impide el detalle anual: nunca se cae al motor ni se mezclan fotos. Sólo proyección pública explícita, sin datos individuales de personal, fuentes privadas, credenciales ni sesiones.
 
 ## Verificación y publicación
 
