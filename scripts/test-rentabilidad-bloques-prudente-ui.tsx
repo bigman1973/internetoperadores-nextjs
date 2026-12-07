@@ -110,7 +110,7 @@ function row(html: string, id: string): string {
   assert.ok(match, `Fila ${id}`);
   const detail = html.match(new RegExp(`<tr[^>]*data-summary-detail="${id}"[^>]*>[\\s\\S]*?<\\/tr>`));
   assert.ok(detail?.[0].includes('hidden=""'), `Detalle ${id} plegado`);
-  assert.equal((match[0].match(/<(?:td|th)\b/g) ?? []).length, 6, 'Seis columnas visibles');
+  assert.equal((match[0].match(/<(?:td|th)\b/g) ?? []).length, 7, 'Siete columnas visibles PR20');
   return match[0] + detail[0];
 }
 function summary(html: string, scope: 'mes' | 'acumulado', period = '2026-11'): string {

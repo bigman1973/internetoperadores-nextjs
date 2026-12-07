@@ -38,3 +38,11 @@ Fuera: Production, ISP escritura, Brevo, correos, Azure, bancos, cobros, schedul
 - Primer build limpio: `pnpm build` PASS. La batería completa detectó que el arnés anterior de revisión de costes importaba CSS como JavaScript. Corregido únicamente el mapa cerrado de imports de esa prueba (CSS y helper puro); comprobación aislada PASS, 15 negativos de la guarda, privacidad, inmutabilidad, ausencia de HTTP/DB y tablas idénticas conservados. Se exige otro build limpio y batería completa sobre el commit final antes del push; el fallo previo no se oculta.
 
 El resultado efectivo del build final, batería completa, READY/SHA, humo anónimo e historial se registra en el recibo externo `PR20_staging_2026-12-07.md`, junto a las capturas. Este runbook no anticipa READY ni autoriza Production.
+
+## Ampliación de autorización · 07/12/2026 05:50:54 CET
+
+Víctor da «adelante» a PR20 y autoriza publicar sin otra confirmación únicamente tras build y pruebas verdes, paridad exacta aceptada, copia nueva restaurada/verificada y rollback PR19 preparado. Si falta alguna condición, Production permanece en PR19. La candidata se construye selectivamente desde main PR19, no desde toda staging; conserva lectores, DTO, cachés, permisos y guardas Production, sin pilotos ni migraciones.
+
+La revisión selectiva corrige la cascada CSS: el atenuado de filas cero no anula el ámbar de un porcentaje numérico cero. Regresión explícita añadida. Las pruebas Production conservan sus negativos, lectura sticky, privacidad y Excel de tres hojas; se adaptan exclusivamente a las siete columnas, al formato visual aprobado y a los imports reales nuevos/deferidos del arnés cerrado. Los detalles conservan céntimos.
+
+Copia nueva identificada como `20261207pr20pre`: 257 tablas, 322.236 filas, restauración local con cero diferencias. El primer cotejo local se interrumpió por falta de espacio temporal, no por diferencias de datos; se conservaron el dump, la restauración y los hashes de origen, se limpiaron sólo builds temporales inactivos y se completó el cotejo local con memoria de ordenación acotada, sin reconectar ni escribir en Production. Evidencia final en el recibo externo de publicación; este texto no anticipa READY.
