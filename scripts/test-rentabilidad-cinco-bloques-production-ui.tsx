@@ -79,7 +79,7 @@ const row = (html: string, id: string) => {
   const match = html.match(new RegExp(`<tr[^>]*data-business-block="${id}"[^>]*>[\\s\\S]*?<\\/tr>`)); assert.ok(match, id);
   const detail = html.match(new RegExp(`<tr[^>]*data-summary-detail="${id}"[^>]*>[\\s\\S]*?<\\/tr>`));
   assert.ok(detail?.[0].includes('hidden=""'), `Detalle ${id} plegado`);
-  assert.equal((match[0].match(/<(?:td|th)\b/g) ?? []).length, 6, 'Seis columnas visibles');
+  assert.equal((match[0].match(/<(?:td|th)\b/g) ?? []).length, 7, 'Siete columnas visibles PR20');
   return match[0] + detail[0];
 };
 function nodes(tree: unknown): React.ReactElement<any>[] {
@@ -146,13 +146,13 @@ test('PRODUCTION UI: doce meses 2026, mes exacto y futuro/ausencias en blanco', 
 
 test('PRODUCTION UI: cabecera y resumen sólo usan el total cinco bloques; legado no duplica titular', () => {
   const data = report(), before = JSON.stringify(data), html = renderReport(data), top = header(html);
-  for (const expected of ['Rentabilidad · cinco bloques de negocio', '5013,00 €', '3009,00 €', '2409,00 €', '4321,00 €']) assert.ok(top.includes(expected), expected);
+  for (const expected of ['Rentabilidad · cinco bloques de negocio', '5.013 €', '3.009 €', '2.409 €', '4.321 €']) assert.ok(top.includes(expected), expected);
   assert.doesNotMatch(top, /88\.000|88000|48\.000|48000|59,2|54,5|Ingreso consolidado|Margen % consolidado/);
   assert.match(html, /Resumen de cinco bloques de negocio/);
   assert.doesNotMatch(html, /Resumen consolidado para comité|Últimos 12 meses|SYNTHETIC_PRODUCT_CONTRAST/);
   assert.equal(JSON.stringify(data), before);
   data.businessBlocks.selected.total.cost = null; data.businessBlocks.selected.total.marginPct = 100;
-  assert.doesNotMatch(header(renderReport(data)), /100,0 %|3009,00 €/);
+  assert.doesNotMatch(header(renderReport(data)), /100,0 %|3\.009 €/);
 });
 
 test('PRODUCTION UI: sin bloques mantiene comité/main; Contratado ignora bloques de emisión', () => {

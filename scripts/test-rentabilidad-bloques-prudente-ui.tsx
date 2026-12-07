@@ -10,6 +10,7 @@ import * as jsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import * as XLSX from 'xlsx';
 import type { BusinessBlockMetric, BusinessBlockPeriod, BusinessBlocksReport } from '../app/admin/rentabilidad/BloquesNegocio';
+import { summaryMoney } from '../app/admin/rentabilidad/summary-format';
 
 // SYNTHETIC_FIXTURE_ONLY: SSR real y XLSX en memoria; sin HTTP, DB, datos reales,
 // empleados, credenciales, usuarios, navegador, capturas, escritura de libros ni build.
@@ -109,7 +110,7 @@ function row(html: string, id: string): string {
   assert.ok(match, `Fila ${id}`);
   const detail = html.match(new RegExp(`<tr[^>]*data-summary-detail="${id}"[^>]*>[\\s\\S]*?<\\/tr>`));
   assert.ok(detail?.[0].includes('hidden=""'), `Detalle ${id} plegado`);
-  assert.equal((match[0].match(/<(?:td|th)\b/g) ?? []).length, 6, 'Seis columnas visibles');
+  assert.equal((match[0].match(/<(?:td|th)\b/g) ?? []).length, 7, 'Siete columnas visibles PR20');
   return match[0] + detail[0];
 }
 function summary(html: string, scope: 'mes' | 'acumulado', period = '2026-11'): string {
@@ -118,7 +119,11 @@ function summary(html: string, scope: 'mes' | 'acumulado', period = '2026-11'): 
   return html.slice(start, html.indexOf('<div class="tablewrap">', start));
 }
 function totalRow(html: string, scope: 'mes' | 'acumulado'): string {
-  return table(html, `Cinco bloques · ${scope} 2026-11 · residual y total`).match(/<tr class="tot">[\s\S]*?<\/tr>/)![0];
+  const content = table(html, `Cinco bloques · ${scope} 2026-11 · residual y total`);
+  const total = content.match(/<tr[^>]*class="[^"]*\bcompact-summary-total\b[^"]*"[^>]*>[\s\S]*?<\/tr>/);
+  const detail = content.match(/<tr[^>]*data-summary-detail="TOTAL"[^>]*>[\s\S]*?<\/tr>/);
+  assert.ok(total, 'Fila TOTAL'); assert.ok(detail?.[0].includes('hidden=""'), 'Detalle TOTAL plegado');
+  return total[0] + detail[0];
 }
 function sheetRow(sheet: { rows: (string | number)[][] }, month: string, label: string): (string | number)[] {
   const result = sheet.rows.find(value => value[0] === month && value[1] === label);
@@ -140,11 +145,11 @@ test('PRUDENTE UI: mes y YTD explican importe total excluido y por bloque, ingre
     assert.ok(text.includes(EXCLUDED));
     assert.ok(text.includes(ESTIMATE_NOTE));
     const totalHtml = totalRow(html, scope);
-    assert.ok(totalHtml.includes(money(total.margin!)));
-    assert.ok(totalHtml.includes(money(total.afterPersonal!)));
+    assert.ok(totalHtml.includes(summaryMoney(total.margin!, 2)));
+    assert.ok(totalHtml.includes(summaryMoney(total.afterPersonal!, 2)));
     assert.ok(totalHtml.includes(ui.kit.pct(total.marginPct!)));
     assert.ok(!totalHtml.includes(ui.kit.pct(total.margin! / total.income! * 100)), 'No usar todo el ingreso como denominador');
-    assert.ok(!totalHtml.includes(money(total.income! - total.cost!)), 'No contar ingreso excluido como beneficio');
+    assert.ok(!totalHtml.includes(summaryMoney(total.income! - total.cost!, 2)), 'No contar ingreso excluido como beneficio');
   }
   assert.equal(JSON.stringify(data), before, 'Render no muta el DTO');
 });
@@ -175,7 +180,7 @@ test('PRUDENTE UI: Instalaciones/IT conservan ingreso y peso; coste null protege
 test('PRUDENTE UI: agosto ya muestra después de personal y bolsa agregada estimada, sin pendientes inventados', () => {
   const data = fixture(), html = render(data, '2026-08');
   const august = table(html, 'Cinco bloques · mes 2026-08 · residual y total');
-  assert.ok(august.includes(money(data.selected!.total!.afterPersonal!)));
+  assert.ok(august.includes(summaryMoney(data.selected!.total!.afterPersonal!, 2)));
   assert.match(august, /Personal agregado ESTIMADO/);
   assert.ok(summary(html, 'mes', '2026-08').includes(ESTIMATE_NOTE));
   assert.match(html, /Consolidado provisional de libro único/);
@@ -333,8 +338,8 @@ test('INSTALACIONES UI: mes y acumulado muestran exactamente dos subgrupos con i
       assert.doesNotMatch(subgroupHtml, /987\.654|876\.543/);
     }
     const totalHtml = totalRow(html, scope);
-    assert.ok(totalHtml.includes(money(period.total!.income!)));
-    assert.ok(totalHtml.includes(money(period.total!.margin!)));
+    assert.ok(totalHtml.includes(summaryMoney(period.total!.income!, 2)));
+    assert.ok(totalHtml.includes(summaryMoney(period.total!.margin!, 2)));
   }
   assert.match(html, /no se suman otra vez al consolidado/);
   assert.equal(JSON.stringify(data), before);
