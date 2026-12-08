@@ -22,7 +22,7 @@ const PROJECTED_NOTICES = [
 const staticMocks = new Set([
   '@prisma/client', '@/lib/prisma', '@/lib/finanzas/invoice-economic-filter', './store', './engine', './defaults',
   './devengo-servicios', './presentation', './status', './imputaciones', './types', './consolidado-personal',
-  './draxton-facturacion-suplemento', './bloques-public-costs',
+  './draxton-facturacion-suplemento', './bloques-public-costs', './red-componentes',
 ]);
 const plain = (value: any) => JSON.parse(JSON.stringify(value));
 function freeze<T>(value: T): T {

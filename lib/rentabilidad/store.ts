@@ -85,6 +85,11 @@ export async function readInputs(): Promise<RentabilidadInputs> {
     }
     const byKind = (...kinds: string[]) => versions.filter(row => kinds.includes(row.kind)).map(row => ({ ...row.payload, key: row.key, version: row.version, sourceHash: row.sourceHash }))
     const references = canonicalReferences(versions.filter(row => row.kind === 'reference').map(row => ({ ...row.payload, key: row.key, version: row.version, sourceHash: row.sourceHash, __referenceSeenAt: (row as SavedVersion & { observedAt: Date }).observedAt })))
+    // Unlike a current tariff head, a dated matrix needs the complete append-only
+    // history: a new December version must not replace January's effective rule.
+    const { readRedComponentesVersions, networkReferences } = await import('./red-componentes-store')
+    const networkVersions = await readRedComponentesVersions((sql, args = []) => tx.$queryRawUnsafe(sql, ...args))
+    references.push(...networkReferences(networkVersions).map(row => ({ ...row, key: `${row.key}:version:${row.version}` })))
     return { contracts: byKind('contract'), lines: await pageRead(tx, 'lines'), costs: byKind('cost', 'externalCost'), rules: byKind('tariffRule', 'costRule'), products: byKind('product'), runs: await pageRead(tx, 'runs'), decisions: byKind('decision', 'exception'), references }
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60_000 })
 }

@@ -60,6 +60,10 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   assertBusinessBlocksSelect(identitySql);
   const identity = await query(identitySql);
   if (identity.length !== 1 || identity[0].db !== 'io_staging_finanzas' || identity[0].usuario !== 'io_staging_finanzas' || identity[0].readonly !== expectedReadOnly) throw Error('BUSINESS_BLOCKS_STAGING_REQUIRED');
+  // PR22 is a staging-only attribution over the accepted monthly sales/cost pools.
+  // The same RR snapshot and version history feed live reads and cache preparation.
+  const { readRedComponentesProjection } = await import('./red-componentes-store');
+  report = await readRedComponentesProjection(query, report);
   const start = `${period.slice(0, 4)}-01-01`, end = `${Number(period.slice(0, 4)) + 1}-01-01`;
   // Only this native PK-ordered census uses keyset. Preserve every selected column,
   // mirror identity/conflict predicate and the caller's existing RO transaction.

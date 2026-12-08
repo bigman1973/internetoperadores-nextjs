@@ -275,6 +275,10 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
     if (args[0] === 'installation-estimates:config:v1') {
       assert.match(sql,/WHERE kind='reference' AND stable_key=\$1/); assert.match(sql,/LIMIT 500 OFFSET 0$/); return [];
     }
+    if (args[0] === 'network-components:config:v1') {
+      assert.equal(sql, `SELECT id,version,source_hash AS hash,payload,actor_id AS "actorId",created_at AS "createdAt" FROM rentabilidad_versiones WHERE kind='reference' AND stable_key=$1 ORDER BY version DESC LIMIT 100 OFFSET 0`);
+      assert.equal(args.length, 1); return []; // No synthetic PR22 policy; defaults only.
+    }
     if (sql.includes("kind='reference'")) {
       assert.match(sql, /^SELECT DISTINCT ON \(stable_key\)/);
       assert.match(sql, /stable_key=ANY\(\$1::text\[\]\)/);

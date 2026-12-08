@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { allocateServiceCents, devengarOperacionServicio, devengarOperacionesServicios, serviceMoneyToCents, servicePeriodCandidate } from './devengo-servicios';
 import type { AccruedServiceOperation, ApprovedServicePolicy, ServicePeriodEvidence, ServiceProduct } from './devengo-servicios';
 import { resolveZoomServicePeriod } from './zoom-devengo';
+import { redOperatorLineIdentity, redComponent } from './red-componentes';
 
 export function normalize(value: unknown): string {
   return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
@@ -203,6 +204,8 @@ export function parseLines(value: unknown): any[] {
 }
 
 export interface ServiceImputationOptions {
+  /** Explicit staging caller only; disabled callers retain the exact historical documentary path. */
+  redComponentesEnabled?: boolean;
   approvedPolicy?: ApprovedServicePolicy;
   /** Periodos revisados por factura:<id>:linea:<index>; el OCR sólo genera candidato. */
   approvedPeriods?: Readonly<Record<string, ServicePeriodEvidence>>;
@@ -317,7 +320,7 @@ export function imputeInvoices(invoices: any[], rules: any[], options: ServiceIm
     const period=({MES:'MONTH',BIMESTRAL_VENCIDO:'BIMONTH',ANUAL:'YEAR'} as any)[rule.period]||rule.period||rule.periodType||'MONTH'; const allocation=({DIRECTA:'DIRECT',INGRESO:'REVENUE',MB:'MB'} as any)[rule.method]||rule.allocation || 'REVENUE';
     const direct=allocation==='DIRECT';
     const ruleProduct=canonicalProduct(rule.product||rule.productoId||provider);
-    const detail=(direct&&!noDetailFallbackOf(direct,lines,ruleProduct))||period==='BIMONTH'||period==='YEAR'||ruleProduct==='Acens'||lines.some(l=>/1 year|12 month/.test(normalize(l.descripcion||l.description)));
+    const detail=(options.redComponentesEnabled===true&&ruleProduct==='Red propia'&&redComponent({provider})!==null&&lines.length>0)||(direct&&!noDetailFallbackOf(direct,lines,ruleProduct))||period==='BIMONTH'||period==='YEAR'||ruleProduct==='Acens'||lines.some(l=>/1 year|12 month/.test(normalize(l.descripcion||l.description)));
     let pieces:any[]=detail&&lines.length?lines:[{descripcion:invoice.concepto || invoice.concept || '',importeNeto:base}];
     // Sin líneas, la factura de un proveedor «directo» no se puede repartir por cliente, pero SÍ es coste real del producto:
     // se imputa el total al producto (reparto por ingreso) y la falta de detalle queda como excepción para el superadmin.
@@ -347,7 +350,8 @@ export function imputeInvoices(invoices: any[], rules: any[], options: ServiceIm
       const directContract=line.directContract||line.contractId||line.codigoContrato||line.contratoCodigo||rule.directContract||null;
       const directSite=line.directSite||line.sede||line.site||line.ubicacion||null;
       const clientIdentity=line.clientIdentity||line.clientId||line.codigoCliente||line.clienteCodigo||line.cifCliente||line.clienteCif||null;
-      const lineId=line.lineId||line.lineIdentifier||line.identificadorLinea||line.numeroLinea||line.telefono||line.serviceId||null;
+      const networkLineIdentity=options.redComponentesEnabled===true?redOperatorLineIdentity(line):null;
+      const lineId=networkLineIdentity?networkLineIdentity.value:line.lineId||line.lineIdentifier||line.identificadorLinea||line.numeroLinea||line.telefono||line.serviceId||null;
       let product=canonicalProduct(rule.product || rule.productoId || provider);
       if(product==='Wildix'&&normalize(client).includes('borges'))product='Wildix Borges';
       const oneOff=/penalizacion/.test(normalize(`${text} ${invoice.concepto||invoice.concept||''}`))||product==='Starlink'&&/entregas? intracomunitarias? de bienes|\bhardware\b|\bkit\b/.test(normalize(`${text} ${invoice.concepto||invoice.concept||''}`));
@@ -355,7 +359,7 @@ export function imputeInvoices(invoices: any[], rules: any[], options: ServiceIm
       const revenueFallback=noDetailFallback||direct&&oneOff&&!commonCost&&!client&&!directContract&&!directSite&&!clientIdentity&&!lineId;
       if(direct&&!revenueFallback&&!commonCost&&!client&&!directContract&&!directSite&&!clientIdentity&&!lineId){alerts.push({key:`cliente:${invoice.id}:${i}`,type:'CLIENTE_PENDIENTE',title:`Factura ${number}: una línea no identifica cliente, sede, contrato o línea`,provider,amount});return;}
       if(coverage.status==='ESTIMADO')alerts.push({key:`periodo-anual:${invoice.id}:${i}`,type:'PERIODO_ANUAL_PENDIENTE',title:`Factura ${number}: reparto anual estimado, falta confirmar la cobertura o el anclaje de la regla`,provider,sourceId:invoice.id,amount});
-      for(const portion of splitPeriod(amount,months))costs.push({month:portion.month,amount:portion.amount,provider,product,status:coverage.status,periodBasis:coverage.periodBasis,allocation:revenueFallback?'REVENUE':allocation,oneOff:oneOff||undefined,nonRecurrent:oneOff||undefined,directClient:commonCost?null:client||null,directContract:commonCost?null:directContract,directSite:commonCost?null:directSite,clientIdentity:commonCost?null:clientIdentity,lineId,commonCost,description:text,source:`factura:${invoice.id}:linea:${i}`,sourceId:invoice.id,ruleId:rule.ruleKey||rule.id,sourceDate:date,payer:'IO'});
+      for(const portion of splitPeriod(amount,months))costs.push({month:portion.month,amount:portion.amount,provider,product,status:coverage.status,periodBasis:coverage.periodBasis,allocation:revenueFallback?'REVENUE':allocation,oneOff:oneOff||undefined,nonRecurrent:oneOff||undefined,directClient:commonCost?null:client||null,directContract:commonCost?null:directContract,directSite:commonCost?null:directSite,clientIdentity:commonCost?null:clientIdentity,lineId,...(networkLineIdentity?{operatorLineIdConflict:networkLineIdentity.conflict}:{}),commonCost,description:text,source:`factura:${invoice.id}:linea:${i}`,sourceId:invoice.id,ruleId:rule.ruleKey||rule.id,sourceDate:date,payer:'IO'});
     });
   }
   if (options.approvedPolicy) devengarOperacionesServicios(serviceOperations.map(operation => operation.original), options.approvedPolicy);
