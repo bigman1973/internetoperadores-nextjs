@@ -2769,6 +2769,21 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersCodeOrder: 2,
     surfaces: [
       {
+        path: "/admin/finanzas/analitica-costes/red-propia",
+        kind: "page",
+        actions: ["V"],
+        menu: [{ id: "finanzas.analitica_costes:red-propia", label: "Red propia · componentes", icon: "signal", appearances: [
+          { presentation: "agrupado", order: 1, parent: "finanzas.analitica_costes:0:0" },
+          { presentation: "historico", order: 1, parent: "finanzas.analitica_costes:0:0" },
+        ] }],
+      },
+      {
+        path: "/api/admin/rentabilidad/red-componentes",
+        kind: "api",
+        actions: ["V", "E", "C"],
+        request: { commandBodyLimit: 65536, confirmCommands: ["GUARDAR"] },
+      },
+      {
         path: "/admin/finanzas/analitica-costes",
         kind: "page",
         actions: ["V"],

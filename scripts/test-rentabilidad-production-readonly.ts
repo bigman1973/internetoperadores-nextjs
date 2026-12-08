@@ -22,6 +22,8 @@ import * as viewModel from '../app/admin/rentabilidad/view-model'
 import * as ioModel from '../app/admin/rentabilidad/io-model'
 import * as productAttribution from '../app/admin/rentabilidad/product-cost-attribution'
 import * as summaryFormat from '../app/admin/rentabilidad/summary-format'
+import * as contractSelection from '../app/admin/rentabilidad/contract-selection'
+import { projectPublicDetailReport } from '../lib/rentabilidad/detail-cache'
 import * as matchingAlerts from '../app/admin/rentabilidad/matching-alerts'
 import PeriodModeSelector from '../app/admin/rentabilidad/PeriodModeSelector'
 import * as publishedPeriodQuery from '../app/admin/rentabilidad/published-period-query'
@@ -45,6 +47,8 @@ function harness(env: Record<string, string | undefined> = production, identity?
   let session: any = { user: { id: '903', userType: 'admin', role: 'SUPER_ADMIN' } }
   let principal: any = { rol: 'SUPER_ADMIN', roles: [], activo: true }
   let snapshots = true
+  let cacheHit = true, cacheError: Error | undefined
+  const cacheReads: { period: string; mode: string }[] = []
   const payload: any = { period: '2026-10', mode: 'real', readOnly: false, summary: null, products: [], monthly: [], clients: [], contracts: [], comparison: [], alerts: [], rules: [], externalCosts: [], controls: {}, references: [], notices: [] }
   const database = {
     $queryRaw: async (sql: any) => {
@@ -71,10 +75,23 @@ function harness(env: Record<string, string | undefined> = production, identity?
   const realmTypes = { ...types, safePayload: (raw: any, max?: number) => types.safePayload(JSON.parse(JSON.stringify(raw)), max), sourceHash: (raw: any) => types.sourceHash(JSON.parse(JSON.stringify(raw))) }
   const store = execute('lib/rentabilidad/store.ts', { '@prisma/client': { Prisma }, 'node:crypto': { randomUUID: () => { throw new Error('UNEXPECTED_UUID_WRITE') } }, zod: { z }, './types': realmTypes, './production-publication-read': {readProductionAnalyticalEnvelope: async (tx:any)=>{ const rows=await tx.$queryRaw(Prisma.sql`SELECT to_regclass('public.rentabilidad_publicaciones_analiticas') IS NOT NULL AS available LIMIT 1`);assert.equal(rows[0].available,false);return null }}, '../prisma': { get prisma() { calls.push('load-db'); return database } } }, env)
   const auth = execute('lib/rentabilidad/auth.ts', { 'next-auth': { getServerSession: async () => { calls.push('session'); return session } }, 'next/server': { NextResponse }, 'next/navigation': { redirect: (path: string) => { throw new Error(`REDIRECT:${path}`) } }, '@/lib/auth': { authOptions: {} }, '@/lib/prisma': prismaModule, './store': store }, env)
-  const report = execute('lib/rentabilidad/report.ts', { '@prisma/client': { Prisma }, '@/lib/prisma': prismaModule, '@/lib/finanzas/invoice-economic-filter': { facturaEconomicaSQL: () => { throw new Error('UNEXPECTED_REBUILD') } }, './store': store, './engine': engine, './defaults': defaults, './presentation': presentation, './imputaciones': imputaciones, './types': types, './consolidado-personal': consolidated, './draxton-facturacion-suplemento': supplement, './status': { rentabilidadAutomationStatus: (runs: any[]) => rentabilidadAutomationStatus(runs, env) } }, env)
+  const status = { rentabilidadAutomationStatus: (runs: any[]) => rentabilidadAutomationStatus(runs, env) }
+  const live = execute('lib/rentabilidad/detail-cache-live.ts', { './store': store, './status': status, './detail-cache': { projectPublicDetailReport } }, env)
+  const cache = {
+    // Synthetic branch selector only: configuration and SQL identity still use the REAL store/auth guards.
+    detailCacheEnvironment: () => store.assertRentabilidadReadConfiguration() === 'production-read-only' ? 'PRODUCTION' : 'STAGING',
+    readDetailCache: async (period: string, mode: string) => {
+      assert.equal(env.VERCEL_ENV, 'production'); assert.equal(calls.at(-1), 'live-admin')
+      calls.push('detail-cache'); cacheReads.push({ period, mode })
+      if (cacheError) throw cacheError
+      return cacheHit ? { report: { ...payload, period, mode }, hit: true } : null
+    },
+  }
+  const noEngine = Object.fromEntries(Object.entries(engine).map(([key, value]) => [key, typeof value === 'function' && key !== 'shiftMonth' ? () => { throw new Error(`UNEXPECTED_ENGINE:${key}`) } : value]))
+  const report = execute('lib/rentabilidad/report.ts', { '@prisma/client': { Prisma }, '@/lib/prisma': prismaModule, '@/lib/finanzas/invoice-economic-filter': { facturaEconomicaSQL: () => { throw new Error('UNEXPECTED_REBUILD') } }, './store': store, './auth': auth, './detail-cache-store': cache, './detail-cache-live': live, './engine': noEngine, './defaults': defaults, './presentation': presentation, './imputaciones': imputaciones, './types': types, './consolidado-personal': consolidated, './draxton-facturacion-suplemento': supplement, './status': status }, env)
   const detail = execute('lib/rentabilidad/desglose-datos.ts', { '@prisma/client': { Prisma }, zod: { z }, './types': types, './engine': engine, './store': store, './desglose': drilldown, './desglose-foto': foto, './production-publication-read': {readProductionAnalyticalEnvelope:async()=>null}, '../prisma': prismaModule }, env)
   const automation = execute('lib/rentabilidad/automation.ts', { './store': store, './isp': {}, './report': report, './engine': engine, './types': types }, env)
-  return { env, calls, queries, database, store, auth, report, detail, automation, setSession: (s: any) => { session = s }, setPrincipal: (p: any) => { principal = p }, setSnapshots: (value: boolean) => { snapshots = value } }
+  return { env, calls, queries, cacheReads, database, store, auth, report, detail, automation, setSession: (s: any) => { session = s }, setPrincipal: (p: any) => { principal = p }, setSnapshots: (value: boolean) => { snapshots = value }, setCacheHit: (value: boolean) => { cacheHit = value }, setCacheError: (error: Error) => { cacheError = error } }
 }
 
 test('producción admite únicamente lectura explícita railway/postgres, ambos protocolos y sandbox ausente/no1', () => {
@@ -141,18 +158,54 @@ test('SA vivo mantiene acceso, JWT o roles secundarios no elevan y acting perman
   assert.equal((await disabled.auth.requireRentabilidadAdmin()).error.status, 404)
   assert.equal(disabled.calls.length, 0)
 })
-test('informe conserva readOnly servidor en meses/modos y ausencia de foto sin recálculo', async () => {
+test('informe Production cache-only conserva readOnly en HIT y MISS/error falla cerrado sin fotos ni motor', async () => {
   const h = harness()
   for (const month of ['2026-10', '2026-11']) for (const mode of ['real', 'contratado']) {
     const report = await h.report.getRentabilidadReport(month, mode)
     assert.equal(report.readOnly, true); assert.equal(report.period, month); assert.equal(report.mode, mode)
     assert.equal(report.syncStatus.scheduler.registered, false)
   }
+  assert.deepEqual(h.cacheReads, ['2026-10', '2026-11'].flatMap(period => ['real', 'contratado'].map(mode => ({ period, mode }))))
+  assert.equal(h.calls.filter(call => call === 'session').length, 4)
+  assert.equal(h.calls.filter(call => call === 'live-admin').length, 4)
+  assert.ok(h.queries.every(q => /current_database\(\)|rentabilidad_ejecuciones|rentabilidad_versiones/.test(q.sql)))
+  h.setCacheHit(false)
+  // Existing saved snapshots MUST NOT become a fallback on cache MISS.
+  h.calls.length = 0; h.queries.length = 0
+  await assert.rejects(() => h.report.getRentabilidadReport('2026-09'), { code: 'RED_COMPONENTES_PRODUCTION_PENDING', status: 503 })
+  assert.deepEqual(h.calls, ['session', 'sql', 'live-admin', 'detail-cache'])
+  assert.ok(h.queries.every(q => q.sql.includes('current_database()')))
   h.setSnapshots(false)
-  const empty = await h.report.getRentabilidadReport('2026-09')
-  assert.equal(empty.readOnly, true); assert.equal(empty.summary, null)
-  assert.match(empty.notices[0], /no se recalcula/)
-  assert.ok(h.queries.every(q => !/facturas|rentabilidad_lineas/.test(q.sql)))
+  await assert.rejects(() => h.report.getRentabilidadReport('2026-09'), { code: 'RED_COMPONENTES_PRODUCTION_PENDING', status: 503 })
+  const invalidCache = new Error('SYNTHETIC_INVALID_CACHE')
+  h.setCacheError(invalidCache)
+  await assert.rejects(() => h.report.getRentabilidadReport('2026-10'), error => error === invalidCache)
+  assert.ok(h.queries.every(q => q.sql.includes('current_database()')))
+  const stage = harness(staging)
+  stage.setSnapshots(false)
+  const empty = await stage.report.getRentabilidadReport('2026-09')
+  assert.equal(empty.readOnly, false); assert.equal(empty.summary, null)
+  assert.match(empty.notices[0], /Aún no hay una proyección/)
+  assert.equal(stage.cacheReads.length, 0)
+})
+test('cada HIT revalida auth viva y modo antes de caché; ausente/revocado/acting/identidad inválida no leen', async () => {
+  const h = harness()
+  await h.report.getRentabilidadReport('2026-10')
+  h.setPrincipal({ rol: 'SUPER_ADMIN', activo: false })
+  h.calls.length = 0
+  await assert.rejects(() => h.report.getRentabilidadReport('2026-10'), { code: 'RENTABILIDAD_ACCESS_REQUIRED', status: 403 })
+  assert.deepEqual(h.calls, ['session', 'sql', 'live-admin']); assert.equal(h.cacheReads.length, 1)
+  for (const [session, status] of [[null, 401], [{ user: { id: '903', userType: 'admin', role: 'SUPER_ADMIN' }, impersonation: {} }, 403]] as const) {
+    h.setSession(session); h.calls.length = 0
+    await assert.rejects(() => h.report.getRentabilidadReport('2026-10'), { code: 'RENTABILIDAD_ACCESS_REQUIRED', status })
+    assert.deepEqual(h.calls, ['session']); assert.equal(h.cacheReads.length, 1)
+  }
+  const invalidIdentity = harness(production, [{ db: 'other', usuario: 'postgres' }])
+  await assert.rejects(() => invalidIdentity.report.getRentabilidadReport('2026-10'), { code: 'RENTABILIDAD_ACCESS_REQUIRED', status: 404 })
+  assert.equal(invalidIdentity.cacheReads.length, 0); assert.ok(!invalidIdentity.calls.includes('live-admin'))
+  const invalidMode = harness()
+  await assert.rejects(() => invalidMode.report.getRentabilidadReport('2026-10', 'other'), { code: 'INVALID_MODE', status: 400 })
+  assert.deepEqual(invalidMode.calls, ['session', 'sql', 'live-admin']); assert.equal(invalidMode.cacheReads.length, 0)
 })
 test('desglose y GET autenticados consultan fotos guardadas sin escribir ni recalcular', async () => {
   const h = harness()
@@ -215,7 +268,7 @@ function clientHarness(initialReport: any) {
   const passthrough = (props: any) => React.createElement('div', null, props.children)
   const matchingComponent = execute('app/admin/rentabilidad/UnmatchedSalesCosts.tsx', { 'react/jsx-runtime': jsx, './matching-alerts': matchingAlerts }, production)
   const attributionComponents = execute('app/admin/rentabilidad/ProductCostAttribution.tsx', { 'react/jsx-runtime': jsx, '@/components/io-ui/kit': { eur: (v: any) => String(v ?? '—') }, './product-cost-attribution': productAttribution }, production)
-  const mod = execute('app/admin/rentabilidad/RentabilidadClient.tsx', { react: hooks, 'react/jsx-runtime': jsx, './PeriodModeSelector': { __esModule: true, default: PeriodModeSelector }, 'next/dynamic': { __esModule: true, default: () => () => null }, './UnmatchedSalesCosts': matchingComponent, '@/components/io-ui/kit': { FilterTable: passthrough, IoShell: passthrough, Note: passthrough, Toast: passthrough, TopBar: passthrough, eur: (v: any) => String(v ?? '—'), monthLabel: (v: any) => v, MESES: Array(12).fill('mes'), MESES_LARGO: Array(12).fill('mes') }, './Editors': { AlertAction: forbidden, ExternalCostsEditor: forbidden, RulesEditor: forbidden }, './Legacy': { Comparison: passthrough, SystemState: forbidden }, './Desglose': { __esModule: true, default: passthrough }, './ReglasImputacion': {__esModule:true,default:passthrough}, './DraxtonGrupo': {__esModule:true,default:passthrough}, './EscenarioPlantilla': {__esModule:true,default:passthrough}, './BloquesNegocio': {__esModule:true,default:passthrough,selectedBusinessPeriod:()=>null,businessMetricStatus:()=>'',businessMetricText:()=>'',businessSummaryMetricText:()=>'',exportBusinessBlocks:async()=>{throw new Error('UNEXPECTED_BLOCK_EXPORT_WITHOUT_BLOCKS')}}, './ProductCostAttribution': attributionComponents, './product-cost-attribution': productAttribution, './summary-format': summaryFormat, './committee-presentation': committee, './charts': {}, './io-model': ioModel, './view-model': viewModel, './export-table': { exportTable: async (...args: any[]) => { exports.push(args) } } }, production, {
+  const mod = execute('app/admin/rentabilidad/RentabilidadClient.tsx', { react: hooks, 'react/jsx-runtime': jsx, './PeriodModeSelector': { __esModule: true, default: PeriodModeSelector }, 'next/dynamic': { __esModule: true, default: () => () => null }, './UnmatchedSalesCosts': matchingComponent, '@/components/io-ui/kit': { FilterTable: passthrough, IoShell: passthrough, Note: passthrough, Toast: passthrough, TopBar: passthrough, eur: (v: any) => String(v ?? '—'), monthLabel: (v: any) => v, MESES: Array(12).fill('mes'), MESES_LARGO: Array(12).fill('mes') }, './Editors': { AlertAction: forbidden, ExternalCostsEditor: forbidden, RulesEditor: forbidden }, './Legacy': { Comparison: passthrough, SystemState: forbidden }, './Desglose': { __esModule: true, default: passthrough }, './ReglasImputacion': {__esModule:true,default:passthrough}, './DraxtonGrupo': {__esModule:true,default:passthrough}, './EscenarioPlantilla': {__esModule:true,default:passthrough}, './BloquesNegocio': {__esModule:true,default:passthrough,selectedBusinessPeriod:()=>null,businessMetricStatus:()=>'',businessMetricText:()=>'',businessSummaryMetricText:()=>'',exportBusinessBlocks:async()=>{throw new Error('UNEXPECTED_BLOCK_EXPORT_WITHOUT_BLOCKS')}}, './ProductCostAttribution': attributionComponents, './product-cost-attribution': productAttribution, './summary-format': summaryFormat, './contract-selection': contractSelection, './committee-presentation': committee, './charts': {}, './io-model': ioModel, './view-model': viewModel, './export-table': { exportTable: async (...args: any[]) => { exports.push(args) } } }, production, {
     window: { history: { replaceState() {} }, location: { hash: '' }, confirm: forbidden },
     fetch: async (url: string, options: any) => { requests.push({ url, options }); assert.equal(options.method, 'GET'); return { ok: true, json: async () => ({ ...initialReport, period: '2026-09', readOnly: false }) } },
   })

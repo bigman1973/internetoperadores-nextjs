@@ -507,6 +507,31 @@ async function area4RegisteredAdminApiBoundary(request) {
     const surfaceMatch = registry.area4RegisteredSurface(pathname, isApi ? 'api' : 'page');
     if (!surfaceMatch) return privateBoundary({ error: 'Superficie administrativa no registrada' }, 403);
     const isImpersonating = token.impersonation !== undefined && token.impersonation !== null;
+    // PR22 only: configuration ledger exception, never a general financial writer.
+    // These exact surfaces still require live native owner + explicit V/E/C.
+    if (process.env.VERCEL_ENV === 'production' && (
+      pathname === '/admin/finanzas/analitica-costes/red-propia' || pathname === '/api/admin/rentabilidad/red-componentes'
+    )) {
+      const red = await import('@/lib/rentabilidad/red-componentes-production');
+      if (!red.redComponentesProductionConfigured(process.env)) return privateBoundary({ error: 'No disponible.' }, 404);
+      if (isImpersonating || principal.id !== 3 || principal.rol !== 'SUPER_ADMIN' || !policy.isArea4Owner(principal)
+        || ['x-io-acting-session','x-io-impersonation-context','x-io-actor-id','x-io-target-id','x-io-admin-id','x-io-effective-role','x-io-user-id','next-action'].some(key => request.headers.has(key))) {
+        return privateBoundary({ error: 'Solo el propietario real, sin actuación.' }, 403);
+      }
+      if (!['GET','HEAD', ...(isApi ? ['POST'] : [])].includes(request.method)) return privateBoundary({ error: 'Método no autorizado.' }, 405);
+      if (request.nextUrl.protocol !== 'https:' || request.method === 'POST' && (
+        request.headers.get('origin') !== request.nextUrl.origin || request.headers.get('sec-fetch-site') !== 'same-origin'
+        || process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || process.env.IO_PRODUCTION_READ_ONLY === '1'
+      )) return privateBoundary({ error: 'La matriz requiere HTTPS, origen propio y escritura nativa habilitada.' }, 403);
+      const command = request.method === 'POST' ? await area4JsonCommand(request, 65536) : { action: null };
+      if (command.errorStatus) return privateBoundary({ error: 'No se pudo verificar el comando JSON.' }, command.errorStatus);
+      if (request.method === 'POST' && !['SIMULAR','GUARDAR'].includes(command.action)) return privateBoundary({ error: 'Comando no autorizado.' }, 400);
+      const capabilities = request.method === 'POST' ? ['lectura','escritura', ...(command.action === 'GUARDAR' ? ['confirmar'] : [])] : ['lectura'];
+      for (const capability of capabilities) {
+        if (!policy.evaluateArea4Capability({ principal, grants: [], codigoArea, capability, isImpersonating })) return privateBoundary({ error: `Sin permiso de ${capability}` }, 403);
+      }
+      return null; // Handler repeats session/SQL owner, HMAC, financial/overlay CAS.
+    }
     // Víctor 01/12: sólo ISP manda, con puerta independiente y dueño vivo.
     // Los interruptores de cargas y bloque previo NO habilitan esta regla.
     if (pathname === '/api/admin/crm/isp/regla-isp-manda') {

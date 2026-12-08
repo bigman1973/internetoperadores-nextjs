@@ -5,6 +5,10 @@ import {
   COSTE_FIJO, SIN_PRECIO, propuestaPorDefecto, r2, tipoPorDocumento, tipoPorNombre,
 } from './calc';
 import { OPERADORES, costeUltimosMeses, tendencia, type Tendencia } from './coste';
+import { businessBlocksStageConfigured } from '../rentabilidad/bloques-reader';
+import { asignarRedPropiaPeriodo, type SubidaNetworkCandidate, type SubidaNetworkMonth, type SubidaNetworkResult } from './network-allocation';
+import { canonicalRedTariff, effectiveRedComponentesConfig, redComponentesTariff } from '../rentabilidad/red-componentes';
+import { RentabilidadError, sourceHash } from '../rentabilidad/types';
 
 export const PERIODO_DEFECTO = { desde: '2026-01', hasta: '2026-10' };
 const MES = /^20\d{2}-(0[1-9]|1[0-2])$/;
@@ -54,6 +58,85 @@ export function validarPeriodo(desde?: string | null, hasta?: string | null) {
 interface FilaContrato { code: string; client: string; cif: string | null; ccode: string | null; tariff: string | null; product: string; active: boolean; inc: number | null; speed: number | null; cost: number | null; est: number | null }
 interface FilaMes { month: string; product: string; inc: number; cost: number; est: number }
 
+type NetworkEvidence = { month: SubidaNetworkMonth; contracts: Map<string, Record<string, any>> };
+const productionNetworkPending = () => new RentabilidadError('SUBIDA_RED_PRODUCTION_PENDING', 503);
+/** Only sealed current monthly REAL bases, one caller-owned RR/RO snapshot. No latest
+ * annual Draxton, mutable matrix, engine, financial pin scan, writes or scenario save. */
+export async function readProductionSubidaNetworkFromTransaction(
+  tx: { $queryRawUnsafe: (sql: string, ...args: any[]) => Promise<any[]> }, periods: string[],
+) {
+  if (!periods.length || periods.length > 11 || new Set(periods).size !== periods.length
+    || periods.some(p => !/^2026-(0[1-9]|1[01])$/.test(p))) throw productionNetworkPending();
+  const { readProductionRedComponentesVersions, readProductionRedComponentesBasis } = await import('../rentabilidad/red-componentes-production');
+  const { productionRedConfig, productionRedReferences } = await import('../rentabilidad/red-componentes-production-projection');
+  const q = (sql: string, args: any[] = []) => tx.$queryRawUnsafe(sql, ...args);
+  const versions = await readProductionRedComponentesVersions(q), evidence: NetworkEvidence[] = [];
+  let headHash: string | undefined, sourcePin: string | undefined;
+  for (const period of periods) {
+    productionRedConfig(versions, period); // Missing policy is pending, never a default matrix.
+    const basis = await readProductionRedComponentesBasis(q, period), base = basis.report;
+    if (base?.period !== period || base.mode !== 'real' || sourceHash(base) !== basis.reportHash
+      || headHash !== undefined && headHash !== sourceHash(basis.head)
+      || sourcePin !== undefined && sourcePin !== basis.sourcePin) throw productionNetworkPending();
+    headHash = sourceHash(basis.head); sourcePin = basis.sourcePin;
+    const monthly = (base.monthly ?? []).filter((m: any) => m.month === period);
+    const selected = (base.products ?? []).filter((p: any) => p.product === 'Red propia');
+    const totals = monthly.length === 1 ? (monthly[0].products ?? []).filter((p: any) => p.product === 'Red propia') : [];
+    if (selected.length !== 1 || totals.length !== 1) throw productionNetworkPending();
+    const product = selected[0], total = totals[0];
+    if (!Number.isFinite(total.costRecurring) || !Number.isFinite(total.estimatedCost)
+      || product.costRecurring !== total.costRecurring || product.estimatedCost !== total.estimatedCost
+      || !Array.isArray(product.sources)) throw productionNetworkPending();
+    const metadata = new Map<string, Record<string, any>>();
+    for (const client of base.clients ?? []) for (const contract of client.contracts ?? []) {
+      const code = String(contract.contractCode ?? contract.codigoContratoIsp ?? '');
+      if (!code || metadata.has(code)) throw productionNetworkPending();
+      metadata.set(code, { ...contract, clientCode: contract.clientCode ?? client.clientCode,
+        clientName: contract.clientName ?? client.clientName, clientCif: contract.clientCif ?? client.clientCif });
+    }
+    evidence.push({ month: { month: period, real: total.costRecurring, est: total.estimatedCost, sources: product.sources }, contracts: metadata });
+  }
+  return { evidence, references: productionRedReferences(versions) };
+}
+
+/** One allocator call per month keeps documentary line/site/provider identities tied
+ * to that month's sealed base. A final call only averages integer-cent allocations
+ * using the existing divisor; no last-month metadata or new monetary rounding rule. */
+export function allocateProductionSubidaNetwork(
+  evidence: NetworkEvidence[], candidates: SubidaNetworkCandidate[], references: any[], divisor: number,
+): SubidaNetworkResult {
+  const monthly = evidence.map(e => asignarRedPropiaPeriodo([e.month], candidates.map(c => {
+    const metadata = e.contracts.get(c.contractCode);
+    // The current census and classification stay authoritative. Documentary identities
+    // come only from this base; a missing identity cannot match a direct provider source.
+    return { ...(metadata ?? {}), ...c, costSources: metadata?.costSources ?? [],
+      clientCode: metadata?.clientCode ?? null, clientName: metadata?.clientName ?? null, clientCif: metadata?.clientCif ?? null,
+      ...Object.fromEntries(['description','directSite','site','directLineId','operatorLineId','identificadorLineaOperador',
+        'lineId','operatorIdentifier','identificadorLinea','lineIdentifier','numeroLinea','telefono','serviceId','operatorLineIdConflict']
+        .map(key => [key, metadata?.[key] ?? null])),
+    };
+  }), references, 1));
+  if (!Number.isInteger(divisor) || divisor < 1) throw productionNetworkPending();
+  const keys = candidates.map(c => c.key).sort();
+  const sums = [...keys, null].map(key => monthly.reduce((sum, month) => {
+    const value = key === null ? month.unallocated : month.allocations.get(key)!;
+    return { real: sum.real + value.real, est: sum.est + value.est };
+  }, { real: 0, est: 0 }));
+  // Same signed largest-remainder convention as asignarRedPropiaPeriodo. Average
+  // total and estimate independently so allocated + residual equals the source pool.
+  const average = (estimated: boolean) => {
+    const exact = sums.map(v => (estimated ? v.est : v.real + v.est) * 100 / divisor);
+    const rounded = exact.map(Math.floor), target = Math.round(exact.reduce((s, v) => s + v, 0) + Number.EPSILON);
+    const ranked = exact.map((v, i) => ({ i, remainder: v - rounded[i] })).sort((a, b) => b.remainder - a.remainder || a.i - b.i);
+    const left = target - rounded.reduce((s, v) => s + v, 0);
+    for (let i = 0; i < left; i++) rounded[ranked[i % ranked.length].i]++;
+    return rounded;
+  };
+  const totals = average(false), estimates = average(true);
+  const amounts = sums.map((_, i) => ({ real: (totals[i] - estimates[i]) / 100, est: estimates[i] / 100 }));
+  return { allocations: new Map(keys.map((key, i) => [key, amounts[i]])), unallocated: amounts[amounts.length - 1], notices: monthly.flatMap(m => m.notices) };
+}
+
 /** Lee el estado de Rentabilidad (solo lectura) y construye el conjunto de datos que alimenta el simulador. */
 export async function construirDataset(desdeIn?: string | null, hastaIn?: string | null): Promise<DatasetResp> {
   const { desde, hasta } = validarPeriodo(desdeIn, hastaIn);
@@ -67,17 +150,19 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
       'tariff', c->>'tariff', 'product', c->>'product', 'active', COALESCE((c->>'active')::boolean, false),
       'inc', NULLIF(c->>'contractedIncome','')::numeric, 'speed', NULLIF(c->>'speedMbps','')::numeric,
       'cost', NULLIF(c->>'cost','')::numeric, 'est', NULLIF(c->>'estimatedCost','')::numeric)) AS c
-    FROM rentabilidad_snapshots s, jsonb_array_elements(s.payload->'contracts') c WHERE s.id = ${s.id}`);
+    FROM rentabilidad_snapshots s, jsonb_array_elements(s.payload->'contracts') c WHERE s.id = ${s.id} LIMIT 1`);
   const contratos = contratosRaw[0]?.c ?? [];
   const mesesRaw = await prisma.$queryRaw<{ m: FilaMes[] | null }[]>(Prisma.sql`
     SELECT jsonb_agg(jsonb_build_object('month', m->>'month', 'product', p->>'product',
       'inc', COALESCE(NULLIF(p->>'incomeRecurring','')::numeric, 0), 'cost', COALESCE(NULLIF(p->>'costRecurring','')::numeric, 0),
       'est', COALESCE(NULLIF(p->>'estimatedCost','')::numeric, 0))) AS m
-    FROM rentabilidad_snapshots s, jsonb_array_elements(s.payload->'monthly') m, jsonb_array_elements(m->'products') p WHERE s.id = ${s.id}`);
+    FROM rentabilidad_snapshots s, jsonb_array_elements(s.payload->'monthly') m, jsonb_array_elements(m->'products') p WHERE s.id = ${s.id} LIMIT 1`);
   const meses = (mesesRaw[0]?.m ?? []).map(x => ({ ...x, inc: num(x.inc), cost: num(x.cost), est: num(x.est) }));
-  const periodos = await prisma.$queryRaw<{ code: string | null; per: string | null }[]>(Prisma.sql`
-    SELECT DISTINCT ON (stable_key) payload->>'contractCode' AS code, payload->>'periodicity' AS per
-    FROM rentabilidad_versiones WHERE kind = 'contract' ORDER BY stable_key, version DESC`);
+  const periodosRaw = await prisma.$queryRaw<{ rows: { code: string | null; per: string | null }[] | null }[]>(Prisma.sql`
+    SELECT jsonb_agg(jsonb_build_object('code', v.code, 'per', v.per)) AS rows FROM (
+      SELECT DISTINCT ON (stable_key) payload->>'contractCode' AS code, payload->>'periodicity' AS per
+      FROM rentabilidad_versiones WHERE kind = 'contract' ORDER BY stable_key, version DESC) v LIMIT 1`);
+  const periodos = periodosRaw[0]?.rows ?? [];
   const perMap = new Map(periodos.filter(p => p.code).map(p => [String(p.code), perCode(p.per)]));
 
   const rango = new Set(mesesEntre(desde, hasta));
@@ -136,7 +221,87 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
   }
   const utiles = activos.filter(c => !EXCLUIDOS.has(c.product));
 
-  const nombresGrupo = Array.from(new Set([...utiles.map(c => c.product), ...PARTIDAS_SIN_CONTRATO.filter(p => (ingMedio.get(p) ?? 0) > 0)])).sort((a, b) => a.localeCompare(b, 'es'));
+  // PR22 changes only the own-network source/assignment. The active census,
+  // requested interval/divisor and every other product retain their legacy rules.
+  let network: SubidaNetworkResult | null = null;
+  const { redComponentesProductionConfigured } = await import('../rentabilidad/red-componentes-production');
+  if (process.env.VERCEL_ENV === 'production' && process.env.RENTABILIDAD_ENABLED === '1'
+    && !redComponentesProductionConfigured()) throw productionNetworkPending();
+  if (redComponentesProductionConfigured()) {
+    try {
+      const sealed = await prisma.$transaction(async tx => {
+        await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+        const identity = await tx.$queryRawUnsafe<any[]>(`SELECT current_database() AS db,current_user AS usr,
+          current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation,
+          current_setting('session_replication_role') AS replication LIMIT 1`);
+        if(identity.length!==1||identity[0].db!=='railway'||identity[0].usr!=='postgres'||identity[0].ro!=='on'
+          ||identity[0].isolation!=='repeatable read'||identity[0].replication!=='origin')throw productionNetworkPending();
+        return readProductionSubidaNetworkFromTransaction(tx,Array.from(rango));
+      },{isolationLevel:'RepeatableRead',timeout:30_000,maxWait:10_000});
+      const config = effectiveRedComponentesConfig(sealed.references, hasta);
+      const movedDect = utiles.filter(c => c.product === 'Red propia' && canonicalRedTariff(c.tariff) === 'TERMINALIPDECT'
+        && redComponentesTariff(config, c.tariff)?.inOwnNetwork === false);
+      for (const contract of movedDect) contract.product = 'Comunicaciones unificadas';
+      if (movedDect.length) avisos.push(`DECT: ${movedDect.length} contratos reclasificados de Red propia a Comunicaciones unificadas por decisión de Víctor; ingreso total del escenario idéntico.`);
+      const candidates: SubidaNetworkCandidate[] = utiles.map(c => ({ key:c.code,contractCode:c.code,clientCode:c.ccode,
+        clientName:c.client,clientCif:c.cif,product:c.product,tariff:c.tariff,active:c.active }));
+      network = allocateProductionSubidaNetwork(sealed.evidence,candidates,sealed.references,div);
+      // Only network quality/cost totals now use the fixed monthly pool. No other
+      // product, historic operator index, active contract or scenario income changes.
+      costeProd.set('Red propia',sealed.evidence.reduce((sum,e)=>({real:sum.real+e.month.real,est:sum.est+e.month.est}),{real:0,est:0}));
+      costeMes.set('Red propia',new Map(sealed.evidence.map(e=>[e.month.month,{real:e.month.real,est:e.month.est}])));
+      avisos.push(...network.notices);
+      reglasCoste.push({producto:'Red propia',regla:`Media del periodo sobre ${div} meses con datos: fuentes REAL selladas de cada mes y matriz Production vigente, en una única lectura coherente; sin recalcular Draxton ni Dominios.`});
+    } catch { throw productionNetworkPending(); }
+  } else if (businessBlocksStageConfigured() && process.env.RENTABILIDAD_ENABLED === '1') {
+    const { readRedComponentesVersions, networkReferences } = await import('../rentabilidad/red-componentes-store');
+    const references = networkReferences(await readRedComponentesVersions((sql, args = []) => prisma.$queryRawUnsafe(sql, ...args)));
+    const config = effectiveRedComponentesConfig(references, hasta);
+    const movedDect = utiles.filter(c => c.product === 'Red propia' && canonicalRedTariff(c.tariff) === 'TERMINALIPDECT'
+      && redComponentesTariff(config, c.tariff)?.inOwnNetwork === false);
+    for (const contract of movedDect) contract.product = 'Comunicaciones unificadas';
+    if (movedDect.length) avisos.push(`DECT: ${movedDect.length} contratos reclasificados de Red propia a Comunicaciones unificadas por decisión de Víctor; ingreso total del escenario idéntico.`);
+    const scoped = await prisma.$queryRaw<{
+      months: { month: string; sources: Record<string, unknown>[] | null }[] | null;
+      contracts: Record<string, unknown>[] | null;
+    }[]>(Prisma.sql`
+      SELECT (SELECT jsonb_agg(jsonb_build_object('month', m->>'month', 'sources',
+        (SELECT jsonb_agg(jsonb_build_object(
+          'source', f->'source', 'sourceId', f->'sourceId', 'amount', f->'amount', 'status', f->'status', 'payer', f->'payer',
+          'provider', f->'provider', 'proveedor', f->'proveedor', 'component', f->'component', 'componentId', f->'componentId', 'componente', f->'componente',
+          'allocation', f->'allocation', 'commonCost', f->'commonCost', 'oneOff', f->'oneOff', 'nonRecurrent', f->'nonRecurrent',
+          'directContract', f->'directContract', 'directClient', f->'directClient', 'clientIdentity', f->'clientIdentity', 'directSite', f->'directSite', 'site', f->'site',
+          'directLineId', f->'directLineId', 'operatorLineId', f->'operatorLineId', 'identificadorLineaOperador', f->'identificadorLineaOperador',
+          'lineId', f->'lineId', 'operatorIdentifier', f->'operatorIdentifier', 'identificadorLinea', f->'identificadorLinea',
+          'lineIdentifier', f->'lineIdentifier', 'numeroLinea', f->'numeroLinea', 'telefono', f->'telefono', 'serviceId', f->'serviceId', 'operatorLineIdConflict', f->'operatorLineIdConflict'))
+          FROM jsonb_array_elements(coalesce(p->'sources', '[]'::jsonb)) f)))
+        FROM jsonb_array_elements(coalesce(s.payload->'monthly', '[]'::jsonb)) m,
+          jsonb_array_elements(coalesce(m->'products', '[]'::jsonb)) p
+        WHERE p->>'product' = 'Red propia' AND m->>'month' >= ${desde} AND m->>'month' <= ${hasta}) AS months,
+        (SELECT jsonb_agg(jsonb_build_object('contractCode', c->'contractCode', 'clientCode', c->'clientCode', 'clientName', c->'clientName',
+          'clientCif', c->'clientCif', 'description', c->'description', 'directSite', c->'directSite', 'site', c->'site',
+          'directLineId', c->'directLineId', 'operatorLineId', c->'operatorLineId', 'identificadorLineaOperador', c->'identificadorLineaOperador',
+          'lineId', c->'lineId', 'operatorIdentifier', c->'operatorIdentifier', 'identificadorLinea', c->'identificadorLinea',
+          'lineIdentifier', c->'lineIdentifier', 'numeroLinea', c->'numeroLinea', 'telefono', c->'telefono', 'serviceId', c->'serviceId', 'operatorLineIdConflict', c->'operatorLineIdConflict',
+          'costSources', (SELECT jsonb_agg(jsonb_build_object('source', f->'source', 'sourceId', f->'sourceId', 'status', f->'status', 'payer', f->'payer', 'method', f->'method',
+            'provider', f->'provider', 'proveedor', f->'proveedor', 'component', f->'component', 'componentId', f->'componentId', 'componente', f->'componente'))
+            FROM jsonb_array_elements(coalesce(c->'costSources', '[]'::jsonb)) f)))
+          FROM jsonb_array_elements(coalesce(s.payload->'contracts', '[]'::jsonb)) c WHERE coalesce((c->>'active')::boolean, false)) AS contracts
+      FROM rentabilidad_snapshots s WHERE s.id = ${s.id} LIMIT 1`);
+    const metadata = new Map((scoped[0]?.contracts ?? []).map(c => [String(c.contractCode), c]));
+    const candidates: SubidaNetworkCandidate[] = utiles.map(c => ({ ...metadata.get(c.code),
+      key: c.code, contractCode: c.code, clientCode: c.ccode, clientName: c.client, clientCif: c.cif,
+      product: c.product, tariff: c.tariff, active: c.active,
+    }));
+    const sources = new Map((scoped[0]?.months ?? []).map(m => [m.month, m.sources]));
+    const monthly = Array.from(costeMes.get('Red propia') ?? []).map(([month, cost]) => ({ month, ...cost, sources: sources.get(month) }));
+    network = asignarRedPropiaPeriodo(monthly, candidates, references, div);
+    avisos.push(...network.notices);
+    reglasCoste.push({ producto: 'Red propia', regla: `Media del periodo sobre ${div} meses con datos: reparto mensual por componentes TEMPLUS/XOC/COGENT/RIPE y matriz vigente en cada mes, sobre los contratos activos de la foto seleccionada; saldo no acreditado sin repartir, sin inferir por Mb ni ingresos.` });
+  }
+
+  const nombresGrupo = Array.from(new Set([...utiles.map(c => c.product), ...PARTIDAS_SIN_CONTRATO.filter(p => (ingMedio.get(p) ?? 0) > 0),
+    ...(network && costeMes.has('Red propia') ? ['Red propia'] : [])])).sort((a, b) => a.localeCompare(b, 'es'));
   const grupos: Grupo[] = nombresGrupo.map(nombre => ({ nombre, fijoCoste: COSTE_FIJO(nombre), sinPrecio: SIN_PRECIO(nombre), propuesta: propuestaPorDefecto(nombre) }));
   const gIdx = new Map(grupos.map((g, i) => [g.nombre, i]));
 
@@ -184,12 +349,27 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
     const pesos = lista.map(c => peso(c, prod, lista)); const suma = pesos.reduce((a, b) => a + b, 0);
     lista.forEach((c, i) => {
       const w = suma > 0 ? pesos[i] / suma : 1 / lista.length;
+      const red = network?.allocations.get(c.code);
+      const coste = network && prod === 'Red propia' ? r2((red?.real ?? 0) + (red?.est ?? 0))
+        : r2(costeTotal * w) + r2((red?.real ?? 0) + (red?.est ?? 0));
+      const estimado = network && prod === 'Red propia' ? red?.est ?? 0
+        : (costeTotal ? r2(costeTotal * w * (estM / (realM + estM || 1))) : 0) + (red?.est ?? 0);
       const ingreso = num(c.inc ?? 0);
       contratosOut.push({
         clave: c.code, cliente: clienteDe(c.ccode, c.client, c.cif), grupo: gIdx.get(prod)!, codigo: c.code, tarifa: c.tariff ?? '',
-        periodicidad: perMap.get(c.code) ?? 'M', ingreso: r2(ingreso), coste: r2(costeTotal * w), costeEstimado: costeTotal ? r2(costeTotal * w * (estM / (realM + estM || 1))) : 0,
+        periodicidad: perMap.get(c.code) ?? 'M', ingreso: r2(ingreso), coste: r2(coste), costeEstimado: r2(estimado),
       });
     });
+  }
+  if (network && costeMes.has('Red propia')) {
+    const cb = costeBase('Red propia'); calidad['Red propia'] = { real: r2(cb.real), estimado: r2(cb.est) };
+    const saldo = network.unallocated;
+    if (saldo.real || saldo.est) {
+      const nombre = 'Saldo proveedor Red propia sin repartir';
+      contratosOut.push({ clave: 'sc:red-propia:sin-repartir', cliente: clienteDe('sc:red-propia:sin-repartir', nombre, null),
+        grupo: gIdx.get('Red propia')!, codigo: '—', tarifa: nombre, periodicidad: 'M', ingreso: 0,
+        coste: r2(saldo.real + saldo.est), costeEstimado: saldo.est, sinContrato: true });
+    }
   }
   // Partidas sin contrato: una línea por producto, con el coste del producto entero.
   for (const prod of PARTIDAS_SIN_CONTRATO) {
@@ -219,7 +399,7 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
 
 export async function datasetDisponible(): Promise<boolean> {
   try {
-    const r = await prisma.$queryRaw<{ t: string | null; e: string | null }[]>(Prisma.sql`SELECT to_regclass('public.rentabilidad_snapshots')::text AS t, to_regclass('public.area2_subida_escenarios')::text AS e`);
+    const r = await prisma.$queryRaw<{ t: string | null; e: string | null }[]>(Prisma.sql`SELECT to_regclass('public.rentabilidad_snapshots')::text AS t, to_regclass('public.area2_subida_escenarios')::text AS e LIMIT 1`);
     return Boolean(r[0]?.t && r[0]?.e);
   } catch { return false; }
 }
