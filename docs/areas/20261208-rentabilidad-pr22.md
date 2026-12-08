@@ -1,6 +1,6 @@
 # Rentabilidad · PR22 · Red propia por componentes · 08/12/2026
 
-Estado actual: aplicación de base de datos Production completada una sola vez y verificada; el despliegue web continúa READY en PR21 mientras GitHub mantiene pendiente el merge del PR22. La autorización condicional de Víctor del 08/12 a las 19:27:47 CET y su reanudación a las 20:49:36 CET siguen vigentes. El resultado efectivo más reciente está al final; las secciones anteriores conservan los estados históricos de cada entrega.
+Estado actual: PR22 publicado en Production, SHA `b1112a329c5f93a8dab53045a2698c63efd98aa1`, con READY en ambos dominios, humo anónimo correcto y verificación financiera posterior de solo lectura. La aplicación de base de datos se realizó una sola vez; no se repitió al resolver el merge. El cierre efectivo más reciente está al final; las secciones anteriores conservan los estados históricos de cada entrega.
 
 ## Alcance autorizado
 
@@ -219,3 +219,23 @@ A las 21:08 UTC el PR sigue abierto, CLEAN, y main permanece `b865fa80ba0bb83f93
 La verificación final `verify-read-only` terminó correctamente a las 21:14:19 UTC: misma configuración/historial v1 con procedencia Stage v3, 24 detalles coherentes, once cierres con saldo cero, anual a céntimos y las 255 huellas conservadas. No hubo DDL, publicación de cachés, simulación ni guardado en esta lectura.
 
 La segunda observación finita de GitHub agotó su plazo a las 21:19 UTC, sin más solicitudes de merge. El PR #22 continúa OPEN/CLEAN y los checks permanecen verdes; main y los alias Production continúan en PR21, confirmado por Vercel a las 21:19:26 UTC. Se cierra la ejecución como aplicación de datos completada y publicación web pendiente de GitHub. No se revierte automáticamente la base ni se reaplica nada. La petición que GitHub describe como «en curso» podría finalizar posteriormente; entonces habrá que identificar el SHA, comprobar el árbol del candidato, READY, humo y lectura posterior. La tabla por tarifa y el margen anual no se presentan como una pantalla PR22 publicada.
+
+## Publicación Production completada · 08/12, 23:31 CET
+
+Víctor comprobó que PR21 leía correctamente las nuevas cachés y autorizó a las 23:19:30 CET consultar el PR22 y enviar una única petición de merge normal si las lecturas actuales no informaban de merge en curso. GitHub devolvió OPEN, MERGEABLE/CLEAN, con checks verdes y main PR21. La vista pública no mostraba el control de fusión por no tener sesión; las lecturas API tampoco exponen el bloqueo interno. No se interpretó CLEAN como prueba de que una petición anterior nunca hubiera empezado.
+
+La única petición REST normal squash de esta reanudación respondió `merged:true` a las 22:21:23 UTC. SHA efectivo: `b1112a329c5f93a8dab53045a2698c63efd98aa1`. Se verificó el padre PR21 `b865fa80ba0bb83f9326cfb49d93c6fd03035d91` y el árbol exacto del candidato probado `8c6d644f2993f5e371770704a748be72f87572db`. No hubo bypass, push directo a main ni reintentos en bucle. El candidato sellado permanece limpio e intacto.
+
+Los checks de áreas y Vercel del SHA fusionado pasaron. Vercel publicó por su integración Git nativa `dpl_AobEtrHxEphVKC1PdYEVTkr84sxf`. Las lecturas independientes de `www.internetoperadores.com` e `internetoperadores.com` confirmaron READY y ese mismo SHA a las 22:23:39 UTC. Manus no solicitó otro deployment ni cambió variables.
+
+El humo anónimo pasó once sondeos: web y login 200; páginas administrativas redirigen al login; APIs protegidas 401; cero 5xx. Incluye la nueva ruta Red propia, Rentabilidad mensual/anual y Subida. No se crearon usuarios ni sesiones, ni se atribuyó una comprobación autenticada: la revisión con la sesión existente corresponde a Víctor/Claude.
+
+El ejecutor sellado se invocó solo en `verify-read-only` después del READY. Terminó con PASS a las 22:30:21 UTC: misma matriz Production v1 con procedencia Stage v3, 33 tarifas, configuración e historial exactos; 24 detalles con huellas derivadas válidas; once cierres con saldo cero en los cuatro componentes; doce resúmenes y anual de 2.950.780 bytes. Draxton, Dominios y cinco bloques permanecen idénticos a PR21. Las 255 huellas originales no caché se conservaron. Los DTO de noviembre y anual coinciden byte a byte con los de la aplicación única.
+
+La paridad sigue siendo ingreso 1.095.847,75 €, margen antes de personal 319.702,57 € y después 225.238,97 €; IO después 69.239,28 €, junio 7.499,00 €, diciembre abierto excluido. Noviembre Red propia: ingreso 7.659,89 €, coste 2.987,53 €, margen asignado provisional antes de personal 4.672,36 € (61,00 %). La tabla de 29 tarifas y 195 contratos conserva el puente de coste 91,06 € (Templus 90,57 € y RIPE 0,49 €) y ajuste de ingreso −0,08 €. DECT traslada 49,86 € a Comunicaciones unificadas; su coste no acreditado continúa pendiente.
+
+Anual enero–noviembre Red propia publicado: ingreso mostrado 90.650,94 €, coste 32.862,83 €, margen por suma mensual 57.788,10 €, 63,75 %. La base usada en margen es 90.650,93 € por un céntimo de abril; no se fuerza el resultado 57.788,11 € de restar los agregados mostrados. Templus, RIPE y XOC de noviembre mantienen ESTIMADO; no se certifican nuevas facturas XOC históricas. Cogent conserva 845 €/mes acreditados y las tarifas REVISAR su advertencia.
+
+El registro Production de desarrollo 710 se insertó después de la verificación de huellas. El comprobador local de enlace del recibo intentó inicialmente un campo `readOnly` inexistente; se corrigió para comprobar `readOnly=true` e aislamiento RepeatableRead en todas las transacciones del recibo real, sin repetir la verificación ni conectar a la base en ese diagnóstico. El primer lanzador del registro no llegó a conectar por faltar ese archivo; la inserción efectiva ocurrió una sola vez.
+
+No se repitieron cachés, DDL, SIMULAR, GUARDAR ni replay; no hubo rollback remoto, fuentes, usuarios/sesiones, ISP escritura, envíos, variables o scheduler. La copia y rollback ensayados de la aplicación siguen identificados. Los incrementos pendientes de Draxton de octubre (+42,85 €) y noviembre (+321,42 €), Dominios y los otros encargos aparcados siguen fuera del alcance. Este cierre documental se publica solo en staging tras build obligatorio; no modifica el árbol Production.
