@@ -3,9 +3,10 @@ import type { PublicBlocksSummary } from '@/lib/rentabilidad/fast-summary-projec
 import type { ZoomCustomerAllocation } from '@/lib/rentabilidad/pr18-zoom';
 import { amount, array, isPending, type Report, type Row } from './view-model';
 import { contractCostInDraxtonGroup, productCostAttribution, PROPORTIONAL_COST_LABEL, type ProductAttribution } from './product-cost-attribution';
+import { productCategory } from './contract-selection';
 
 /** Presentation aggregation version, NOT a new engine/report DTO version. */
-export const PUBLISHED_PERIOD_VERSION = 'published-period-20261207-v1' as const;
+export const PUBLISHED_PERIOD_VERSION = 'published-period-20261207-v2' as const;
 export type PublishedMetrics = {
   income: number | null; costReal: number | null; costEstimated: number | null;
   cost: number | null; margin: number | null; marginIncome: number | null;
@@ -15,8 +16,28 @@ export type PublishedMetrics = {
 export type PublishedMonthAmounts = [month: string, income: number | null, costReal: number | null,
   costEstimated: number | null, cost: number | null, margin: number | null,
   marginIncome: number | null, pending: boolean];
+/** Public supplier evidence only. No raw source graph, employee or free-text description. */
+export type PublishedCostComponent = {
+  component: string | null; provider: string | null; amount: number | null;
+  status: string; sourceId: string | null;
+};
+export type PublishedContractDetail = {
+  month: string; tariff: string | null; provider: string | null; speedMbps: number | null;
+  contractedIncome: number | null; components: PublishedCostComponent[];
+};
+/** Wire references are zero-based, checked by the public resolvers below. Amounts
+ * stay on EVERY assignment; neither the catalog nor a component total allocates cost. */
+export type PublishedCostAssignment = [source: number, amount: number | null];
+export type PublishedDetailTuple = [terms: number, components: PublishedCostAssignment[]];
+export type PublishedProductSourceTuple = [month: number, source: number, amount: number | null];
+export type PublishedEvidenceCatalog = {
+  sources: Omit<PublishedCostComponent, 'amount'>[];
+  terms: Omit<PublishedContractDetail, 'month' | 'components'>[];
+};
 export type PublishedContract = PublishedMetrics & {
   contractCode: string; product: string; monthly: PublishedMonthAmounts[];
+  /** Same order and census as monthly; month is not duplicated on the wire. */
+  details: PublishedDetailTuple[];
   accountMonths: number | null; licenseMonths: number | null;
   proportionalCost: boolean; costInDraxtonGroup: boolean;
 };
@@ -33,20 +54,56 @@ export type PublishedAttribution = Omit<ProductAttribution, 'direct'> & {
 export type PublishedProduct = PublishedMetrics & {
   product: string; contractCount: number; clientCount: number;
   monthly: PublishedMonthAmounts[]; clients: PublishedProductClient[];
+  category: string; componentSources: PublishedProductSourceTuple[];
   attribution: PublishedAttribution | null;
 };
 type PublicPeriod = FastSummary['ytd'];
 type PublicMetric = PublicPeriod['total'];
 export type PublishedPeriodModel = {
   version: typeof PUBLISHED_PERIOD_VERSION; year: string; from: string; through: string;
+  evidence: PublishedEvidenceCatalog;
   months: string[]; excludedOpenMonths: string[]; summary: PublicPeriod;
   monthly: { month: string; blocks: PublicMetric[]; total: PublicMetric; unclassified: PublicMetric }[];
   products: PublishedProduct[]; clients: PublishedClient[]; zoom: ZoomCustomerAllocation[];
+  productAdjustments?: { month: string; tariff: string; fromProduct: string; toProduct: string; income: number | null; rawIncome: number | null }[];
   draxton: { recurring: PublicMetric; projects: PublicMetric | null;
     monthly: { month: string; recurring: PublicMetric; projects: PublicMetric | null }[] };
 };
 
 const fail = (reason: string): never => { throw Error(`PUBLISHED_PERIOD_${reason}`); };
+/** All decoding is local and works after a JSON round trip (no getters/toJSON).
+ * Invalid, fractional, negative and non-finite references fail closed, not as zero. */
+function catalogEntry<T>(catalog: readonly T[], index: number): T {
+  if (!Array.isArray(catalog) || !Number.isSafeInteger(index) || index < 0 || index >= catalog.length
+    || catalog[index] === undefined) return fail('EVIDENCE_INDEX_INVALID');
+  return catalog[index];
+}
+function assignmentAmount(value: number | null): number | null {
+  return value === null || typeof value === 'number' && Number.isFinite(value) ? value : fail('EVIDENCE_AMOUNT_INVALID');
+}
+export function resolvePublishedCost(model: PublishedPeriodModel, assignment: PublishedCostAssignment): PublishedCostComponent {
+  if (!Array.isArray(assignment) || assignment.length !== 2) return fail('EVIDENCE_TUPLE_INVALID');
+  const source = catalogEntry(model.evidence.sources, assignment[0]);
+  return { component: source.component, provider: source.provider, status: source.status,
+    sourceId: source.sourceId, amount: assignmentAmount(assignment[1]) };
+}
+export function resolvePublishedContractDetails(model: PublishedPeriodModel, contract: PublishedContract): PublishedContractDetail[] {
+  if (!Array.isArray(contract.details) || contract.details.length !== contract.monthly.length) return fail('EVIDENCE_MONTH_CENSUS_INVALID');
+  return contract.details.map((detail, i) => {
+    if (!Array.isArray(detail) || detail.length !== 2 || !Array.isArray(detail[1])) return fail('EVIDENCE_TUPLE_INVALID');
+    const terms = catalogEntry(model.evidence.terms, detail[0]);
+    return { month: contract.monthly[i][0], tariff: terms.tariff, provider: terms.provider,
+      speedMbps: terms.speedMbps, contractedIncome: terms.contractedIncome,
+      components: detail[1].map(assignment => resolvePublishedCost(model, assignment)) };
+  });
+}
+export function resolvePublishedProductSources(model: PublishedPeriodModel, product: PublishedProduct): (PublishedCostComponent & { month: string })[] {
+  return product.componentSources.map(source => {
+    if (!Array.isArray(source) || source.length !== 3) return fail('EVIDENCE_TUPLE_INVALID');
+    return { month: catalogEntry(model.months, source[0]), ...resolvePublishedCost(model, [source[1], source[2]]) };
+  });
+}
+
 const money = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value)
   ? Math.sign(value) * Math.round((Math.abs(value) + Number.EPSILON) * 100) : null;
 const euros = (cents: number | null): number | null => cents === null ? null : cents / 100;
@@ -62,6 +119,45 @@ const block = (p: PublicPeriod, id: string): PublicMetric => p.blocks.find(b => 
 const projects = (p: PublicPeriod): PublicMetric | null => block(p, 'INSTALACIONES_PROYECTOS').installationSubgroups?.find(b => b.id === 'INSTALACIONES_DRAXTON') ?? null;
 const quantity = (value: unknown): number | null => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null;
 const addQuantity = (a: number | null, b: number | null): number | null => a === null || b === null ? null : a + b;
+
+const publicText = (value: unknown): string | null => typeof value === 'string' && value.trim() ? value : null;
+const publicLocator = (value: unknown): string | null => publicText(value)
+  && /^(factura:|estimacion:|COSTES_XLSX_INITIAL(?:$|:)|AUTO_LAST_KNOWN_EXTERNAL(?:$|:))/.test(value as string) ? value as string : null;
+function publicSourceId(source: Row): string | null {
+  // Some native Zoom purchase pieces carry only the invoice UUID. Arbitrary
+  // fallback identities (GGCC/config/personnel) are not public locators.
+  return publicLocator(source.source) ?? publicLocator(source.sourceId)
+    ?? (typeof source.sourceId === 'string' && /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(source.sourceId) ? source.sourceId : null);
+}
+function publicComponents(value: unknown): PublishedCostComponent[] {
+  return array(value).filter(source => !/^GGCC:/i.test(String(source.source ?? ''))
+    && !/personal|n[oó]mina/i.test(String(source.method ?? ''))).map(source => ({
+      component: ['TEMPLUS', 'XOC', 'COGENT', 'RIPE'].includes(source.component) ? source.component : null,
+      provider: publicText(source.provider), amount: euros(money(source.amount)),
+      status: ['REAL', 'ESTIMADO', 'PENDIENTE', 'REFERENCIA'].includes(source.status) ? source.status : 'PENDIENTE',
+      // Prefer the line-level public locator, not the shared invoice id. Never emit GGCC/config identities.
+      sourceId: publicSourceId(source),
+    }));
+}
+/** Catalog inputs are constructed only from these public allowlists, never spread
+ * from a raw report. Identity includes provider/component/status, not only invoice. */
+function evidenceEncoder() {
+  const evidence: PublishedEvidenceCatalog = { sources: [], terms: [] };
+  const sourceIndices = new Map<string, number>(), termIndices = new Map<string, number>();
+  const intern = <T,>(catalog: T[], indices: Map<string, number>, value: T): number => {
+    const key = JSON.stringify(value), previous = indices.get(key);
+    if (previous !== undefined) return previous;
+    const index = catalog.length; indices.set(key, index); catalog.push(value); return index;
+  };
+  const assignment = (source: PublishedCostComponent): PublishedCostAssignment => [intern(evidence.sources, sourceIndices,
+    { component: source.component, provider: source.provider, status: source.status, sourceId: source.sourceId }), source.amount];
+  return { evidence, assignment, detail(contract: Row): PublishedDetailTuple {
+    const terms = { tariff: publicText(contract.tariff), provider: publicText(contract.provider),
+      speedMbps: typeof contract.speedMbps === 'number' && Number.isFinite(contract.speedMbps) ? contract.speedMbps : null,
+      contractedIncome: contract.contractedIncomePending === true ? null : euros(money(contract.rawContractedIncome ?? contract.contractedIncome)) };
+    return [intern(evidence.terms, termIndices, terms), publicComponents(contract.costSources).map(assignment)];
+  } };
+}
 
 // Explicit public allowlists: no personnel detail, config identities or arbitrary source graphs.
 const metricMoney = ['income','cost','knownCost','estimatedCost','margin','personal','afterPersonal','marginIncome','excludedMarginIncome','analyticalIncome','observedIncome'] as const;
@@ -200,6 +296,8 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
   type ClientAcc = { clientName: string; rows: PublishedMonthAmounts[]; contracts: Map<string, PublishedContract> };
   const clients = new Map<string, ClientAcc>(), productRows = new Map<string, PublishedMonthAmounts[]>();
   const contractOwners = new Map<string, string>();
+  const productSources = new Map<string, PublishedProduct['componentSources']>();
+  const encoder = evidenceEncoder();
   for (const report of ordered) {
     const seenClients = new Set<string>(), seenContracts = new Set<string>(), seenProducts = new Set<string>();
     const census = new Map<string, number>();
@@ -227,7 +325,8 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
         const costInDraxtonGroup = previous?.costInDraxtonGroup === true || contractCostInDraxtonGroup(report, contract, 'real');
         const accountMonths = previous ? addQuantity(previous.accountMonths, quantity(contract.accounts)) : quantity(contract.accounts);
         const licenseMonths = previous ? addQuantity(previous.licenseMonths, quantity(contract.licenses)) : quantity(contract.licenses);
-        acc.contracts.set(contractCode, { contractCode, product, ...metrics(monthly), monthly, accountMonths, licenseMonths, proportionalCost, costInDraxtonGroup });
+        const details = [...(previous?.details ?? []), encoder.detail(contract)];
+        acc.contracts.set(contractCode, { contractCode, product, ...metrics(monthly), monthly, details, accountMonths, licenseMonths, proportionalCost, costInDraxtonGroup });
       }
     }
     for (const product of report.products) {
@@ -235,6 +334,8 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
       if (seenProducts.has(name) || product.contracts !== (census.get(name) ?? 0)) fail('PRODUCT_CENSUS_INVALID');
       seenProducts.add(name);
       productRows.set(name, [...(productRows.get(name) ?? []), monthlyAmounts(product, report.period)]);
+      productSources.set(name, [...(productSources.get(name) ?? []),
+        ...publicComponents(product.sources).map(source => [months.indexOf(report.period), ...encoder.assignment(source)] as PublishedProductSourceTuple)]);
     }
     if ([...census.keys()].some(p => !seenProducts.has(p))) fail('PRODUCT_CENSUS_INCOMPLETE');
   }
@@ -248,12 +349,16 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
     });
     return { product, ...metrics(monthly), monthly, clients: productClients,
       contractCount: productClients.reduce((n, c) => n + c.contractCodes.length, 0), clientCount: productClients.length,
+      category: productCategory(product), componentSources: productSources.get(product) ?? [],
       attribution: attribution(ordered, product) };
   });
   const annual = publicPeriod(summary.ytd);
-  return { version: PUBLISHED_PERIOD_VERSION, year, from: months[0], through, months, excludedOpenMonths: [...excluded],
+  return { version: PUBLISHED_PERIOD_VERSION, evidence: encoder.evidence, year, from: months[0], through, months, excludedOpenMonths: [...excluded],
     monthly: publicMonths.map(p => ({ month: p.month!, blocks: p.blocks, total: p.total, unclassified: p.unclassified })),
     summary: annual, products: productsList, clients: clientList, zoom: zoomRows(ordered),
+    productAdjustments: ordered.flatMap(report => array(report.controls?.productAdjustments).map(a => ({ month: report.period,
+      tariff: identity(a.tariff), fromProduct: identity(a.fromProduct), toProduct: identity(a.toProduct),
+      income: euros(money(a.income)), rawIncome: typeof a.rawIncome === 'number' && Number.isFinite(a.rawIncome) ? a.rawIncome : null }))),
     draxton: { recurring: block(annual, 'DRAXTON_RECURRENTE'), projects: projects(annual),
       monthly: publicMonths.map(p => ({ month: p.month!, recurring: block(p, 'DRAXTON_RECURRENTE'), projects: projects(p) })) } };
 }

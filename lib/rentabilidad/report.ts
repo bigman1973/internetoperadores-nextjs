@@ -7,7 +7,7 @@ import { INITIAL_COST_RULES } from './defaults';
 import { compactReportPresentation } from './presentation';
 import { rentabilidadAutomationStatus } from './status';
 import { calculateImputaciones, imputacionesLinesFromReport, attachImputacionesAggregates, imputacionesSimulationForReport } from './imputaciones';
-import { moneyToCents } from './types';
+import { moneyToCents, RentabilidadError } from './types';
 import { buildConsolidatedPersonal, CONSOLIDADO_PERSONAL_ENGINE, hasConsolidatedPersonalContext, isDraxtonMonthlyContract } from './consolidado-personal';
 import { withDraxtonBillingSupplement, draxtonProjectsForMonth, supplementFromReferences } from './draxton-facturacion-suplemento';
 
@@ -448,6 +448,17 @@ export async function attachRentabilidadBusinessBlocks(report:any):Promise<any> 
 export async function getRentabilidadReport(month?:string,mode='real'):Promise<any> {
   const readOnly=assertRentabilidadReadConfiguration()==='production-read-only';
   const period=checkedMonth(month);
+  const {detailCacheEnvironment,readDetailCache}=await import('./detail-cache-store');
+  if(detailCacheEnvironment()==='PRODUCTION') {
+    const {requireRentabilidadAdmin}=await import('./auth');
+    const auth=await requireRentabilidadAdmin();
+    if('error' in auth)throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED',auth.error.status);
+    if(mode!=='real'&&mode!=='contratado')throw new RentabilidadError('INVALID_MODE');
+    const cached=await readDetailCache(period,mode);
+    if(!cached)throw new RentabilidadError('RED_COMPONENTES_PRODUCTION_PENDING',503);
+    const {readDetailLivePresentation,publicDetailLivePresentation}=await import('./detail-cache-live');
+    return {...cached.report,...publicDetailLivePresentation(await readDetailLivePresentation())};
+  }
   const [snapshots,runs,ruleHistory,externalCostHistory,resolved]=await Promise.all([listSnapshots(period),listRecentRuns(50),getRuleHistory(undefined,100),getExternalCostHistory(undefined,100),listResolvedExceptions(100)]);
   const latest=snapshots.find((s:any)=>s.kind==='PROYECCION')||snapshots[0];
   const flatten=(rows:any[])=>rows.map(r=>({...r.payload,key:r.key,version:r.version,kind:r.kind,actorId:r.actorId,createdAt:r.createdAt,sourceHash:r.sourceHash}));
