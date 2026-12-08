@@ -43,7 +43,17 @@ test('simulación no llama sin repartir al coste asignado a otra clasificación 
   const result=redComponentesSimulation(report,config),templus=result.components.find(c=>c.component==='TEMPLUS')!;
   assert.equal(templus.costCents,'200');assert.equal(templus.allocatedCents,'200');assert.equal(templus.unallocatedCents,'0');
   assert.equal(result.totals.allocatedCents,'200');assert.equal(result.totals.unallocatedCents,'0');
-  assert.equal(result.tariffs.find(t=>t.tariff==='PERDIU1')?.costCents,'100');
+  assert.equal(result.tariffs.find(t=>t.tariff==='PERDIU1')?.costCents,'33');
   assert.equal(result.tariffs.find(t=>t.tariff==='SERVIDORVIRTUAL')?.contracts,0);
   assert.equal(report.contracts[1].product,'Cloud 101');assert.match(result.notes.join(' '),/otra clasificación/);
+});
+test('ejecución asistida inválida rechazada antes de abrir una transacción',async()=>{
+  for(const execution of [{method:'ASSISTED_USER_INSTRUCTION',executor:'Otro',requestedAt:'2026-12-08T18:05:51+01:00'},{method:'ASSISTED_USER_INSTRUCTION',executor:'Manus',requestedAt:'no-date'}])
+    await assert.rejects(()=>saveRedComponentes('2026-11',config,'a'.repeat(64),'GUARDAR_RED_COMPONENTES',3,execution as any),(e:any)=>e.code==='RED_COMPONENTES_EXECUTION_INVALID');
+});
+test('simulación une alias RDS y APP BBDD con sus filas validadas sin duplicar tarifas',()=>{
+  const report={period:'2026-11',products:[{product:'Red propia',income:20,sources:[]}],contracts:['RDS','APP BBDD'].map((tariff,i)=>({contractCode:String(i),product:'Red propia',tariff,active:true,income:10,rawIncome:10,cost:0,rawCost:0,estimatedCost:0,rawEstimatedCost:0,costSources:[]}))};
+  const result=redComponentesSimulation(report,config);
+  for(const tariff of ['SERVIDORRDS','SERVIDORAPPBBDD'])assert.equal(result.tariffs.find(r=>r.tariff===tariff)?.contracts,1);
+  assert(!result.tariffs.some(r=>r.tariff==='RDS'||r.tariff==='APPBBDD'));
 });

@@ -99,7 +99,7 @@ function fixture() {
 
 test('PR22 anual: DTO allowlist mensual, Mb/cuota variables, entrada congelada y sin datos auxiliares', () => {
   const input = fixture(), before = JSON.stringify(input); freeze(input);
-  const model = buildPublishedPeriodModel(input), contract = model.clients[0].contracts[0];
+const model = buildPublishedPeriodModel(input), contract = model.clients[0].contracts[0];
   const details = resolvePublishedContractDetails(model, contract);
   assert.equal(JSON.stringify(input), before);
   assert.deepEqual(details.map(d => [d.month, d.tariff, d.speedMbps, d.contractedIncome]), [
@@ -112,6 +112,16 @@ test('PR22 anual: DTO allowlist mensual, Mb/cuota variables, entrada congelada y
   assert.deepEqual(Object.keys(details[0].components[0]).sort(), ['amount', 'component', 'provider', 'sourceId', 'status']);
   assert.equal(details[0].components[0].sourceId, 'factura:public-0:linea:1');
   assert.throws(() => buildPublishedPeriodModel({ ...input, reports: [...input.reports, { ...input.reports[0], period: '2026-12' }] }), /CLOSED_MONTH_CENSUS/);
+});
+test('PR22 v1 anual: ajuste DECT mensual visible, agregado publicado intacto y campos privados fuera',()=>{
+  const input=fixture();
+  for(const report of input.reports)(report as any).controls={productAdjustments:[{tariff:'TERMINAL IP DECT.',fromProduct:'Red propia',toProduct:'Comunicaciones unificadas',income:1.12,rawIncome:1.115,secret:'PRIVATE_SECRET'}]};
+  const model=buildPublishedPeriodModel(input),plain=buildPublishedPeriodModel(fixture());
+  assert.deepEqual(model.summary,plain.summary);assert.equal(model.productAdjustments?.length,2);
+  assert.doesNotMatch(JSON.stringify(model),/PRIVATE_SECRET/);
+  const h=harness(),html=renderToStaticMarkup(React.createElement(h.ui.default,{model,view:'productos'}));
+  assert.match(html,/Ajustes entre productos · DECT a Comunicaciones unificadas/);
+  assert.match(html,/facturación global y cinco bloques idénticos/);assert.match(html,/1,12 €/);
 });
 
 test('PR22 producto → cliente → contratos: sólo producto+código cliente+censo contrato, nunca homónimos', () => {

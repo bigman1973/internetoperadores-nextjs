@@ -19,6 +19,8 @@ test('config strict, canonical aliases and 30 documented tariffs', () => {
   for (const t of ['AP HOTSPOT', 'SERVICIO HOTSPOT', 'PBX', 'SERVICIOS VPN / MACROLAN', 'TERMINAL IP DECT.', 'SERVIDOR VIRTUAL', 'MANTENIMIENTO SERVIDOR/DATA', 'INTERCONEXIÓN DE OPERADOR XOC', 'POOL IP /24', 'SERVICIOS VARIOS', 'PLATAFORMA TV ONLINE', 'FIREWALL VIRTUALIZADO', 'SERVIDOR APP BBDD', 'SERVIDOR RDS', 'ROUTER CONEXIONADO CON VPS CLOUD', 'IP FIJA', 'TRENCALOS 12', 'PERDIU 6', 'VOLA HOTSPOT BÁSICO', 'SERVICIOS IO BACKUP', 'TRENCALOS 80', 'TRENCALOS 30', 'TRENCALOS 24', 'WIFI4EU', 'PERDIU 1', 'EXTENSIÓN IP', 'VOLIBRI 10', 'PINGÜÍ DEDICADA 4', 'PERDIU 2', 'VOLIBRI COMUNITATS']) assert.ok(redComponentesTariff(c, t), t);
   assert.equal(redComponentesTariff(c, 'RDS')?.tariff, 'SERVIDORRDS');
   assert.equal(redComponentesTariff(c, 'APP BBDD')?.templusWeight, 5);
+  assert.equal(redComponentesTariff(c, 'SERVIDOR VIRTUAL')?.templusWeight, 5);
+  assert.equal(redComponentesTariff(c, 'SERVIDOR RDS')?.templusWeight, 5);
   assert.equal(redComponentesTariff(c, 'VOLIBRI 100'), null);
   assert.equal(redComponentesTariff(c, 'TERMINAL IP DECT.')?.inOwnNetwork, false);
   assert.equal(redComponentesTariff(c, 'SERVIDOR RDS')?.category, 'HOSTING');
@@ -143,9 +145,18 @@ test('authorised LOCAL capture: 200 real contracts, exact provider identity and 
     let c=grouped.get(row.clientCode);if(!c){c={clientCode:row.clientCode,contracts:[],income:0,cost:0,estimatedCost:0};grouped.set(row.clientCode,c);}
     c.contracts.push(row);c.income+=row.income;c.cost+=row.cost;c.estimatedCost+=row.estimatedCost;
   }
-  const report=freeze({period:capture.period,mode:'real',products:[capture.red],contracts:capture.contracts,clients:[...grouped.values()],summary:{month:{income:capture.red.income,cost:capture.red.cost,estimatedCost:capture.red.estimatedCost}}});
+  const report=freeze({period:capture.period,mode:'real',products:[capture.red],contracts:capture.contracts,clients:[...grouped.values()],summary:{month:{income:capture.red.income,cost:capture.red.cost,estimatedCost:capture.red.estimatedCost}},businessBlocks:{blocks:Array.from({length:5},(_,i)=>({id:`synthetic-${i}`,income:100+i}))}});
   const projected=applyRedComponentesToReport(report,config());
-  assert.deepEqual(projected.summary,report.summary);assert.equal(projected.products[0].income,report.products[0].income);assert.equal(projected.products[0].cost,report.products[0].cost);assert.equal(projected.products[0].estimatedCost,report.products[0].estimatedCost);
+  assert.strictEqual(projected.summary,report.summary);assert.strictEqual(projected.businessBlocks,report.businessBlocks);
+  assert.equal(projected.products[0].income,7659.89);assert.equal(projected.products[0].cost,report.products[0].cost);assert.equal(projected.products[0].estimatedCost,report.products[0].estimatedCost);
+  const target=projected.products.find((row:any)=>row.product==='Comunicaciones unificadas');assert.ok(target);assert.equal(target.income,49.86);
+  assert.equal(projected.products.reduce((total:number,row:any)=>total+row.income,0),report.products[0].income);
+  assert.ok(Math.abs(projected.products.reduce((total:number,row:any)=>total+row.rawIncome,0)-report.products[0].rawIncome)<1e-8);
+  const adjustment=(projected as any).controls.productAdjustments;assert.equal(adjustment.length,1);assert.equal(adjustment[0].tariff,'TERMINALIPDECT');
+  assert.equal(adjustment[0].fromProduct,'Red propia');assert.equal(adjustment[0].toProduct,'Comunicaciones unificadas');assert.equal(adjustment[0].income,49.86);assert.ok(Math.abs(adjustment[0].rawIncome-49.8617)<1e-8);
+  const productTrace=projected.products[0].productAdjustments[0];assert.equal(productTrace.contracts,5);assert.deepEqual(productTrace.incomeDeltas.map((d:any)=>d.amount),[-49.86,49.86]);
+  assert.deepEqual(projected.products[0].sources,report.products[0].sources);
+  for(let i=0;i<report.clients.length;i++){assert.equal(projected.clients[i].income,report.clients[i].income);assert.equal(projected.clients[i].contracts.length,report.clients[i].contracts.length);}
   const p=projection(projected);assert.equal(p.sourceParts.length,4);assert.equal(p.config,undefined);assert.equal(p.rows,undefined);
   for(const part of p.sourceParts) assert.equal(Math.round(part.amount*100),Math.round(part.allocated*100)+Math.round(part.unallocated*100));
   const categories=new Set(['INTERNET','TELEFONÍA MÓVIL','TELEFONÍA FIJA','HOSTING','BACKUP Y CLOUD','COMUNICACIONES UNIFICADAS','EQUIPOS Y HARDWARE']);

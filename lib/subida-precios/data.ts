@@ -7,6 +7,7 @@ import {
 import { OPERADORES, costeUltimosMeses, tendencia, type Tendencia } from './coste';
 import { businessBlocksStageConfigured } from '../rentabilidad/bloques-reader';
 import { asignarRedPropiaPeriodo, type SubidaNetworkCandidate, type SubidaNetworkResult } from './network-allocation';
+import { canonicalRedTariff, effectiveRedComponentesConfig, redComponentesTariff } from '../rentabilidad/red-componentes';
 
 export const PERIODO_DEFECTO = { desde: '2026-01', hasta: '2026-10' };
 const MES = /^20\d{2}-(0[1-9]|1[0-2])$/;
@@ -146,6 +147,11 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
   if (businessBlocksStageConfigured() && process.env.RENTABILIDAD_ENABLED === '1') {
     const { readRedComponentesVersions, networkReferences } = await import('../rentabilidad/red-componentes-store');
     const references = networkReferences(await readRedComponentesVersions((sql, args = []) => prisma.$queryRawUnsafe(sql, ...args)));
+    const config = effectiveRedComponentesConfig(references, hasta);
+    const movedDect = utiles.filter(c => c.product === 'Red propia' && canonicalRedTariff(c.tariff) === 'TERMINALIPDECT'
+      && redComponentesTariff(config, c.tariff)?.inOwnNetwork === false);
+    for (const contract of movedDect) contract.product = 'Comunicaciones unificadas';
+    if (movedDect.length) avisos.push(`DECT: ${movedDect.length} contratos reclasificados de Red propia a Comunicaciones unificadas por decisión de Víctor; ingreso total del escenario idéntico.`);
     const scoped = await prisma.$queryRaw<{
       months: { month: string; sources: Record<string, unknown>[] | null }[] | null;
       contracts: Record<string, unknown>[] | null;

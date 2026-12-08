@@ -1,5 +1,7 @@
 # Rentabilidad · PR22 · Red propia por componentes · 08/12/2026
 
+Estado actual: la entrega inicial descrita abajo corresponde a PR22/v0. La ampliación autorizada a las 18:05 CET sustituye la decisión pendiente de DECT y permite el guardado asistido de v1; su alcance y resultados están al final. No es una autorización de Production.
+
 ## Alcance autorizado
 
 Solo staging. Matriz privada en Analítica → Red propia · costes por componente, reparto por componente, contratos limitados al producto desplegado, filtro de proveedor de coste y filtros de categoría/producto en Rentabilidad y Subida. Production no está autorizada en este encargo. La publicación anterior de PR21 está terminada y su autorización consumida.
@@ -67,3 +69,31 @@ Queda comprobar tras el push exclusivamente a staging: READY del SHA exacto, che
 Se revisaron siete capturas locales de componentes reales con rótulo «No es una sesión autenticada»: matriz, simulación, producto/contratos, proveedor XOC, filtro por cliente y dos móviles. La simulación usa la foto pública previa para conservar el coste anterior por tarifa; la vista mensual usa la proyección nativa de revisión 30. Conciliación, filtros e interacciones pasaron, sin peticiones HTTP ni errores de página; matriz y vista mensual sin desbordamiento del cuerpo a 400 px. Claude/Víctor hará el humo autenticado con su sesión existente después de READY.
 
 Rollback de staging: volver al commit anterior `301d30fa4482d419a111160d635751c85da8299d` y preparar las cachés nativas compatibles con su revisión. No borrar el historial ni restaurar automáticamente la base. Una futura publicación Production requerirá nuevo «adelante», copia nueva verificada y rollback específico; no está incluida aquí.
+
+## Ampliación aprobada tras la revisión · 08/12, 18:05 CET
+
+Víctor eligió la opción B: reclasificar el ingreso de la tarifa exacta TERMINAL IP DECT. de Red propia a Comunicaciones unificadas. Es un ajuste analítico entre productos; no modifica las facturas ni la facturación global, los cinco bloques, sus márgenes o el personal. La traza pública muestra origen, destino e importe. El ajuste es idempotente, conserva el ingreso facturado separado de la cuota contratada y no deduce ventas de cuotas. El anual suma los ajustes publicados de cada mes cerrado; no incluye diciembre abierto.
+
+El importe agregado de noviembre de DECT es 49,8617 €, redondeado a 49,86 €. Los 49,87 € citados en la primera entrega eran la suma de las cinco filas de contrato ya redondeadas. Se conserva la precisión fuente y el ingreso global: el traslado de producto usa 49,86 €, no fuerza el céntimo de redondeo por contrato. Red propia pasa de 7.709,75 € a 7.659,89 € de ingreso mostrado. El producto destino conserva pendiente el coste no acreditado: no se inventa un coste cero ni un margen cerrado.
+
+La nueva instrucción pide registrar v1 desde enero de 2026 a nombre del titular y aclara peso Templus 5 para SERVIDOR VIRTUAL, RDS y APP BBDD, los tres. Los demás parámetros siguen la lista validada. El guardado asistido usa SIMULAR/GUARDAR nativos, HMAC, transacción Serializable, ACL de SUPER_ADMIN activo y bloqueo/CAS existentes. El historial identifica al titular y registra expresamente ejecución asistida por Manus por la instrucción de las 18:05:51 CET; no implica una sesión creada ni un clic de Víctor.
+
+La inspección nativa anterior al guardado confirmó los valores de acceso ya presentes en v0 y el reparto de XOC y Cogent. El exceso de «Pendiente» visual procedía de columnas de componentes no usados. La UI distingue ahora «No aplica» (componente desactivado) de «Pendiente» (componente activo y consumo desconocido), sin rellenar null con cero. RIPE sigue teniendo 150,15 € de saldo en noviembre por las IP no especificadas de Interconexión XOC. Las tres tarifas históricas no configuradas siguen pendientes.
+
+Cogent tiene facturas de 845 € en enero–noviembre; diciembre conserva su estimación por mes abierto. Templus, XOC y RIPE permanecen ESTIMADOS. Se regenerarán mediante los preparadores/publicadores nativos los doce resúmenes y veinticuatro detalles de staging, con paridad exacta de bloques y acumulados frente a la revisión 30 y seis huellas fuente invariantes. Los resultados efectivos, la v1 registrada, el SHA y el READY quedarán en el recibo de esta ampliación.
+
+Production continúa fuera de alcance. No hay migraciones, cambio de variables, usuarios, sesiones, ISP escritura, envíos ni nueva automatización. El bloqueo previo de convención de migraciones y los diagnósticos TypeScript históricos siguen documentados, sin relajarlos.
+
+### Resultados acreditados de la ampliación
+
+V1 guardada una sola vez el 08/12 a las 17:15 UTC, efectiva desde enero de 2026, actor 3 Victor Giró Marqués, SUPER_ADMIN activo. El historial conserva la procedencia asistida por Manus y la fecha de la instrucción; no se creó sesión ni usuario. Las seis huellas de fuentes permanecen idénticas. La configuración eleva la revisión derivada a 31; no reescribe ventas ni costes de proveedor.
+
+Preparación nativa completada a las 17:22 UTC: doce resúmenes y veinticuatro detalles. Paridad exacta de resumen, cinco bloques y acumulados frente a la revisión 30 en los doce meses. Los pools conservan todos sus céntimos. El detalle preparado de noviembre coincide con la simulación v1: ingreso Red propia 7.659,89 €, coste 2.987,53 €, margen provisional 4.672,36 € (61,0 %), antes de personal. De 2.837,38 € repartidos, 90,57 € Templus corresponden a contratos de otra clasificación canónica y 2.746,81 € a las tarifas de Red propia; RIPE sin repartir 150,15 €. Los 0,08 € entre suma de ingresos redondeados por contrato y agregado de producto se concilian expresamente, no se corrigen en las fuentes.
+
+Regresión de la ampliación: 105/105 pruebas, cero fallos y cero omitidas. Regresión financiera estable y anual PR21 correctas; las 23 históricas de Subida también pasan. Build obligatorio correcto el 08/12 a las 17:16 UTC, mismas dependencias y configuración. TypeScript mantiene exactamente los 175 diagnósticos previos al normalizar línea/columna: ningún diagnóstico nuevo ni eliminado y ninguno en los archivos de esta ampliación. No se afirma que el chequeo global esté verde.
+
+Verificación visual local con los componentes reales y el historial real de v1: matriz, simulación, ajuste DECT, contrato de producto, filtro XOC y filtro cliente/categoría. Sin HTTP ni errores de página, sin desbordamiento del cuerpo a 400 px. La fila Comunicaciones unificadas mantiene coste y margen desconocidos como «—», no cero. Son renders locales explícitamente rotulados; Claude/Víctor conserva la revisión autenticada con su sesión existente tras READY.
+
+Publicación nativa terminada el 08/12 a las 17:28 UTC en revisión 31: doce resúmenes HIT, veinticuatro detalles HIT y once meses cerrados en anual, 2.871.146 bytes (límite 4.000.000). Diciembre abierto queda fuera. Las seis huellas fuente se conservan. El único cambio de configuración es la versión append-only v1 ya registrada; no se repite el guardado. Las cachés se publicaron una sola vez tras la preparación verificada.
+
+Rollback de esta ampliación, solo si fuera necesario: código anterior `0dc64146cc66b24452c4a29076139ff27c1cf2e6` y regeneración nativa de cachés compatible. La configuración v1 y su historial no se borran; cualquier corrección funcional requiere una nueva versión explícita, no una actualización destructiva. El recibo externo de ampliación incluirá el SHA, READY, humo anónimo e identificadores reales de desarrollo una vez comprobados.

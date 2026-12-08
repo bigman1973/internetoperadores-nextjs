@@ -1,7 +1,7 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { actorSchema, monthSchema, sourceHash, RentabilidadError, moneyToCents } from './types';
 import { businessBlocksStageConfigured } from './bloques-reader';
-import { canonicalRedTariff, canonicalRedComponentesConfig, defaultRedComponentesConfig, effectiveRedComponentesConfig, applyRedComponentesToReport, redComponent } from './red-componentes';
+import { canonicalRedTariff, canonicalRedComponentesConfig, defaultRedComponentesConfig, effectiveRedComponentesConfig, applyRedComponentesToReport, redComponent, redComponentesTariff } from './red-componentes';
 
 type Query = (sql:string,args?:unknown[])=>Promise<any[]>;
 export const RED_COMPONENTES_KEY='network-components:config:v1';
@@ -53,6 +53,7 @@ export function redComponentesSimulation(report:any,config:any) {
   const product=projected.products?.find((p:any)=>p.product==='Red propia');
   const keys=['TEMPLUS','XOC','COGENT','RIPE'];
   const sources=(product?.sources??[]).filter((s:any)=>redComponent(s));
+  const tariffKey=(value:unknown)=>redComponentesTariff(config,value)?.tariff??canonicalRedTariff(value??'Sin tarifa');
   const componentRows=keys.map(component=>{
     const relevant=sources.filter((s:any)=>redComponent(s)===component);
     const assigned=(product?.redComponentes?.sourceParts??[]).filter((s:any)=>s.component===component);
@@ -60,9 +61,9 @@ export function redComponentesSimulation(report:any,config:any) {
     const allocatedCents=add(assigned.map((s:any)=>cents(s.allocated)))??'0';
     return {component,costCents,allocatedCents,unallocatedCents:(BigInt(costCents)-BigInt(allocatedCents)).toString(),realCents:add(relevant.filter((s:any)=>s.status==='REAL').map((s:any)=>cents(s.amount)))??'0',estimatedCents:add(relevant.filter((s:any)=>s.status!=='REAL').map((s:any)=>cents(s.amount)))??'0',observed:relevant.length>0};
   });
-  const tariffs=[...new Set<string>([...config.rows.map((r:any)=>canonicalRedTariff(r.tariff)),...contracts.map((c:any)=>canonicalRedTariff(c.tariff??'Sin tarifa'))])].map(tariff=>{
-    const rows=contracts.filter((c:any)=>canonicalRedTariff(c.tariff??'Sin tarifa')===tariff);
-    const old=original.filter((c:any)=>canonicalRedTariff(c.tariff??'Sin tarifa')===tariff);
+  const tariffs=[...new Set<string>([...config.rows.map((r:any)=>tariffKey(r.tariff)),...contracts.map((c:any)=>tariffKey(c.tariff))])].map(tariff=>{
+    const rows=contracts.filter((c:any)=>tariffKey(c.tariff)===tariff);
+    const old=original.filter((c:any)=>tariffKey(c.tariff)===tariff);
     const incomeCents=add(rows.map((r:any)=>cents(r.rawIncome??r.income)))??'0';
     const costCents=add(rows.map((r:any)=>{const a=cents(r.rawCost??r.cost),b=cents(r.rawEstimatedCost??r.estimatedCost);return a===null||b===null?null:(BigInt(a)+BigInt(b)).toString();}));
     const beforeCostCents=add(old.map((r:any)=>{const a=cents(r.rawCost??r.cost),b=cents(r.rawEstimatedCost??r.estimatedCost);return a===null||b===null?null:(BigInt(a)+BigInt(b)).toString();}));
@@ -71,7 +72,7 @@ export function redComponentesSimulation(report:any,config:any) {
   });
   const costCents=add(componentRows.map(r=>r.costCents))!,allocatedCents=add(componentRows.map(r=>r.allocatedCents))!,unallocatedCents=(BigInt(costCents)-BigInt(allocatedCents)).toString();
   const incomeCents=cents(product?.rawIncome??product?.income);
-  return {tariffs,components:componentRows,totals:{incomeCents,costCents,allocatedCents,unallocatedCents,marginCents:incomeCents===null?null:(BigInt(incomeCents)-BigInt(costCents)).toString()},notes:['Simulación sobre la foto mensual guardada; ventas y costes de proveedor se conservan.','Repartido incluye todos los contratos con tarifa de la matriz, también los de otra clasificación de producto. La tabla por tarifa solo muestra el ingreso y coste de Red propia; no cambia la clasificación histórica.','REAL y ESTIMADO se mantienen separados. Sin factura acreditada, la referencia no se convierte en coste real.','Consumo desconocido o circuito ambiguo queda sin repartir. REVISAR no traslada servicios a Cloud 101.'],sourceHash:sourceHash({period:report.period,products:report.products,contracts:original,config})};
+  return {tariffs,components:componentRows,totals:{incomeCents,costCents,allocatedCents,unallocatedCents,marginCents:incomeCents===null?null:(BigInt(incomeCents)-BigInt(costCents)).toString()},notes:['Simulación sobre la foto mensual guardada; ventas y costes de proveedor se conservan.','Repartido incluye todos los contratos con tarifa de la matriz, también los de otra clasificación de producto. La tabla por tarifa solo muestra el ingreso y coste de Red propia. DECT se traslada a Comunicaciones unificadas por decisión de Víctor, con ajuste entre productos y total global intacto.','REAL y ESTIMADO se mantienen separados. Sin factura acreditada, la referencia no se convierte en coste real.','Consumo desconocido o circuito ambiguo queda sin repartir. REVISAR no traslada servicios a Cloud 101.'],sourceHash:sourceHash({period:report.period,products:report.products,contracts:original,config})};
 }
 async function sourceBasis(q:Query,month:string) {
   const photos=await q("SELECT id,version,source_hash AS hash,jsonb_build_object('period',month,'mode','real','products',payload->'products','contracts',payload->'contracts','clients',payload->'clients') AS report FROM rentabilidad_snapshots WHERE month=$1 AND kind IN ('PROYECCION','CIERRE') ORDER BY (kind='PROYECCION') DESC,version DESC,id DESC LIMIT 1",[month]);
@@ -101,15 +102,17 @@ export async function getRedComponentesConfig(month:string,actorId:number) {
   return transaction(actorId,false,async q=>{
     const versions=await readRedComponentesVersions(q),currentConfig=effectiveRedComponentesConfig(networkReferences(versions),month)??defaultRedComponentesConfig('2026-01');
     const {photo}=await sourceBasis(q,month);
-    return {month,currentConfig,headVersion:Math.max(0,...versions.map(v=>v.version)),readOnly:process.env.FINANCE_DEPLOYMENT_READ_ONLY==='1',history:versions.slice(0,100).map(v=>({version:v.version,effectiveFrom:v.payload.config.effectiveFrom,actorId:v.actorId,createdAt:new Date(v.createdAt).toISOString(),changes:v.payload.changes})),simulation:redComponentesSimulation(photo.report,currentConfig)};
+    return {month,currentConfig,headVersion:Math.max(0,...versions.map(v=>v.version)),readOnly:process.env.FINANCE_DEPLOYMENT_READ_ONLY==='1',history:versions.slice(0,100).map(v=>({version:v.version,effectiveFrom:v.payload.config.effectiveFrom,actorId:v.actorId,actorName:v.payload.actorName??null,execution:v.payload.execution??null,createdAt:new Date(v.createdAt).toISOString(),changes:v.payload.changes})),simulation:redComponentesSimulation(photo.report,currentConfig)};
   });
 }
 export async function simulateRedComponentes(month:string,raw:unknown,actorId:number) {
   monthSchema.parse(month);const config=canonicalRedComponentesConfig(raw);
   return transaction(actorId,false,async q=>prepare(q,month,config,actorId,await readRedComponentesVersions(q)));
 }
-export async function saveRedComponentes(month:string,raw:unknown,simulationToken:string,confirmation:string,actorId:number) {
+export type RedComponentesAssistedExecution={method:'ASSISTED_USER_INSTRUCTION';executor:'Manus';requestedAt:string};
+export async function saveRedComponentes(month:string,raw:unknown,simulationToken:string,confirmation:string,actorId:number,execution?:RedComponentesAssistedExecution) {
   monthSchema.parse(month);const config=canonicalRedComponentesConfig(raw);
+  if(execution&&(execution.method!=='ASSISTED_USER_INSTRUCTION'||execution.executor!=='Manus'||!/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(execution.requestedAt)))throw new RentabilidadError('RED_COMPONENTES_EXECUTION_INVALID',400);
   if(confirmation!=='GUARDAR_RED_COMPONENTES'||!/^[a-f0-9]{64}$/.test(simulationToken))throw new RentabilidadError('RED_COMPONENTES_CONFIRMATION_REQUIRED',400);
   try{return await transaction(actorId,true,async(q,tx)=>{
     const versions=await readRedComponentesVersions(q),requestHash=redComponentesRequestHash(month,config,actorId),replay=findRedComponentesReplay(versions,simulationToken,requestHash);
@@ -118,7 +121,8 @@ export async function saveRedComponentes(month:string,raw:unknown,simulationToke
     if(!timingSafeEqual(Buffer.from(simulationToken,'hex'),Buffer.from(prepared.simulationToken,'hex')))throw new RentabilidadError('RED_COMPONENTES_TOKEN_CONFLICT',409);
     const version=Math.max(0,...versions.map(v=>v.version))+1,previous=versions[0]?.payload.config;
     const changes=['effectiveFrom',...config.rows.filter((r:any)=>JSON.stringify(previous?.rows.find((p:any)=>p.tariff===r.tariff))!==JSON.stringify(r)).map((r:any)=>`tariff:${r.tariff}`),...(previous?.rows??[]).filter((r:any)=>!config.rows.some((n:any)=>n.tariff===r.tariff)).map((r:any)=>`removed:${r.tariff}`)];
-    const payload={policy:POLICY,kind:'network_components_config',config,actorId,requestHash,simulationToken,simulation:prepared.simulation,changes};
+    const [actor]=await q('SELECT nombre FROM usuarios_admin WHERE id=$1 LIMIT 1',[actorId]);
+    const payload={policy:POLICY,kind:'network_components_config',config,actorId,actorName:actor?.nombre??null,execution:execution??{method:'PANEL_SESSION'},requestHash,simulationToken,simulation:prepared.simulation,changes};
     await tx.$executeRawUnsafe("INSERT INTO rentabilidad_versiones (id,kind,stable_key,version,source_hash,payload,actor_id) VALUES ($1,'reference',$2,$3,$4,$5::jsonb,$6)",randomUUID(),RED_COMPONENTES_KEY,version,sourceHash(payload),JSON.stringify(payload),actorId);
     return {saved:true,version,simulation:prepared.simulation,pendingRecalculation:true};
   });}catch(error){

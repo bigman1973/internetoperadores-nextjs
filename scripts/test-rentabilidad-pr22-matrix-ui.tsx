@@ -7,6 +7,7 @@ import ts from 'typescript';
 import * as React from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { defaultRedComponentesConfig } from '../lib/rentabilidad/red-componentes';
 
 // SYNTHETIC_FIXTURE_ONLY: these arbitrary amounts are test fixtures, not financial results.
 // Real TSX and real io-ui -> closed VM -> ReactDOMServer. No browser, HTTP, DB,
@@ -411,4 +412,19 @@ test('PR22: añadir tarifa es explícito, sin componentes ni consumos inventados
   assert.equal(labelled(h.render(), 'Añadir tarifa').props.disabled, true);
   const readonly = harness(fixture({readOnly:true})); edit(readonly, 'Nombre de nueva tarifa', 'NEW');
   assert.equal(labelled(readonly.render(), 'Añadir tarifa').props.disabled, true);
+});
+test('PR22 v1: valores validados se renderizan como números y los componentes no usados no son pendientes',()=>{
+  const html=ssr(fixture({headVersion:1,currentConfig:defaultRedComponentesConfig('2026-01')}));
+  for(const [tariff,mb] of [['PERDIU1',1],['PERDIU2',2],['PERDIU6',6],['VOLIBRI10',10],['VOLIBRICOMUNITATS',10],['TRENCALOS12',12],['TRENCALOS24',24],['TRENCALOS30',30],['TRENCALOS80',80],['PINGUIDEDICADA4',4]])
+    assert.match(html,new RegExp(`aria-label="Mb de ${tariff}"[^>]*value="${mb}"`));
+  for(const tariff of ['SERVIDORVIRTUAL','SERVIDORRDS','SERVIDORAPPBBDD'])assert.match(html,new RegExp(`aria-label="Peso Templus de ${tariff}"[^>]*value="5"`));
+  assert.match(html,/aria-label="IPs de POOLIP24"[^>]*value="256"/);
+  assert.match(html,/aria-label="Peso Templus de IPFIJA"[^>]*value="0.2"/);
+  assert.match(html,/No aplica: la tarifa no usa ese componente/);
+  assert.match(html,/placeholder="No aplica" aria-label="Mb de PBX"[^>]*disabled/);
+  assert.match(html,/placeholder="Pendiente" aria-label="IPs de INTERCONEXIONDEOPERADORXOC"/);
+});
+test('PR22 v1: historial identifica al titular y diferencia ejecución asistida de sesión autenticada',()=>{
+  const html=ssr(fixture({history:[{version:1,effectiveFrom:'2026-01',actorId:3,actorName:'Víctor de prueba',execution:{method:'ASSISTED_USER_INSTRUCTION'},createdAt:'2026-12-08T17:05:51Z',changes:['effectiveFrom']}]}));
+  assert.match(html,/Víctor de prueba/);assert.match(html,/Ejecución asistida por Manus por instrucción del titular/);assert.match(html,/sin sesión creada/);
 });

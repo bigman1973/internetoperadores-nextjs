@@ -6,6 +6,7 @@ import type { Dataset, Resultado } from '@/lib/subida-precios/calc';
 export const PRODUCT_CATEGORIES: Readonly<Record<string, string>> = Object.freeze({
   'Red propia': 'INTERNET', 'Starlink': 'INTERNET', 'Adamo': 'INTERNET', 'Hotspot': 'INTERNET', 'Hotspot (Xfera)': 'INTERNET',
   'Wildix': 'COMUNICACIONES UNIFICADAS', 'Wildix Borges': 'COMUNICACIONES UNIFICADAS',
+  'Comunicaciones unificadas': 'COMUNICACIONES UNIFICADAS',
   'Zoom': 'COMUNICACIONES UNIFICADAS', 'Zoom (West Telco)': 'COMUNICACIONES UNIFICADAS',
   'Google Workspace': 'BACKUP Y CLOUD', 'Cloud 101': 'BACKUP Y CLOUD', 'Sheetgo': 'BACKUP Y CLOUD',
   'Acens': 'HOSTING', 'Dacast': 'HOSTING', 'Dominios': 'HOSTING', 'Dominios (Nominalia)': 'HOSTING',

@@ -65,6 +65,7 @@ export type PublishedPeriodModel = {
   months: string[]; excludedOpenMonths: string[]; summary: PublicPeriod;
   monthly: { month: string; blocks: PublicMetric[]; total: PublicMetric; unclassified: PublicMetric }[];
   products: PublishedProduct[]; clients: PublishedClient[]; zoom: ZoomCustomerAllocation[];
+  productAdjustments?: { month: string; tariff: string; fromProduct: string; toProduct: string; income: number | null; rawIncome: number | null }[];
   draxton: { recurring: PublicMetric; projects: PublicMetric | null;
     monthly: { month: string; recurring: PublicMetric; projects: PublicMetric | null }[] };
 };
@@ -355,6 +356,9 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
   return { version: PUBLISHED_PERIOD_VERSION, evidence: encoder.evidence, year, from: months[0], through, months, excludedOpenMonths: [...excluded],
     monthly: publicMonths.map(p => ({ month: p.month!, blocks: p.blocks, total: p.total, unclassified: p.unclassified })),
     summary: annual, products: productsList, clients: clientList, zoom: zoomRows(ordered),
+    productAdjustments: ordered.flatMap(report => array(report.controls?.productAdjustments).map(a => ({ month: report.period,
+      tariff: identity(a.tariff), fromProduct: identity(a.fromProduct), toProduct: identity(a.toProduct),
+      income: euros(money(a.income)), rawIncome: typeof a.rawIncome === 'number' && Number.isFinite(a.rawIncome) ? a.rawIncome : null }))),
     draxton: { recurring: block(annual, 'DRAXTON_RECURRENTE'), projects: projects(annual),
       monthly: publicMonths.map(p => ({ month: p.month!, recurring: block(p, 'DRAXTON_RECURRENTE'), projects: projects(p) })) } };
 }

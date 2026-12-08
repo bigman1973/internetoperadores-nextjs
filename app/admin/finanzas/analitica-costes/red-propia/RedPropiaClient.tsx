@@ -20,7 +20,7 @@ type Simulation = {
   totals: { incomeCents: Cents; costCents: Cents; allocatedCents: Cents; unallocatedCents: Cents; marginCents: Cents };
   notes: string[]; sourceHash: string;
 };
-type History = { version: number; effectiveFrom: string; actorId: number | string; createdAt: string; changes: string[] };
+type History = { version: number; effectiveFrom: string; actorId: number | string; actorName?: string | null; assisted?: boolean; createdAt: string; changes: string[] };
 type Data = { month: string; currentConfig: Config | null; headVersion: number; history: History[]; simulation?: Simulation; readOnly: boolean };
 type Fresh = { token: string; fingerprint: string; revision: number };
 const endpoint = '/api/admin/rentabilidad/red-componentes';
@@ -39,6 +39,7 @@ const monthValid = (value: unknown): value is string => typeof value === 'string
 const record = (value: any) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const nullableNumber = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
 const nullableFlag = (value: unknown): boolean | null => typeof value === 'boolean' ? value : null;
+const applicable = (row: Row, field: NumericKey) => row[field === 'mb' ? 'cogent' : field === 'ips' ? 'ripe' : field === 'templusWeight' ? 'templus' : 'xoc'] !== false;
 
 const tariffNames: Record<string, string> = Object.fromEntries([
   'PERDIU 1','PERDIU 2','PERDIU 6','VOLIBRI 10','VOLIBRI COMUNITATS',
@@ -77,7 +78,10 @@ function readData(value: any): Data {
     headVersion: Number.isSafeInteger(value?.headVersion) ? value.headVersion : 0,
     history: Array.isArray(value?.history) ? value.history.filter((item: any) => record(item) && Number.isSafeInteger(item.version)
       && typeof item.effectiveFrom === 'string' && (typeof item.actorId === 'string' || typeof item.actorId === 'number')
-      && typeof item.createdAt === 'string' && Array.isArray(item.changes) && item.changes.every((field: unknown) => typeof field === 'string')) : [],
+      && typeof item.createdAt === 'string' && Array.isArray(item.changes) && item.changes.every((field: unknown) => typeof field === 'string'))
+      .map((item: any) => ({ version: item.version, effectiveFrom: item.effectiveFrom, actorId: item.actorId,
+        actorName: typeof item.actorName === 'string' ? item.actorName : null,
+        assisted: item.execution?.method === 'ASSISTED_USER_INSTRUCTION', createdAt: item.createdAt, changes: item.changes })) : [],
     simulation: simulationValid(value?.simulation) ? value.simulation : undefined, readOnly: value?.readOnly !== false };
 }
 function cents(value: unknown): bigint | null {
@@ -237,7 +241,7 @@ export default function RedPropiaClient({ initialData }: { initialData: any }) {
       </div>
       {!draft ? <p className="muted">{busy ? 'Cargando configuración mensual…' : 'Configuración no disponible. Recarga un mes válido.'}</p> : <>
         <label className="small">Vigente desde el mes<br /><input type="month" aria-label="Vigente desde el mes" style={fieldStyle} value={draft.effectiveFrom} disabled={locked} onChange={event => change(config => ({ ...config, effectiveFrom: event.target.value }))} /></label>
-        <p className="small muted">Vacío en Mb, IPs, peso o circuitos: pendiente de validar, no cero. XOC usa circuitos analíticos por contrato, no circuitos físicos observados. Cambiar cualquier campo o mes invalida la simulación.</p>
+        <p className="small muted">No aplica: la tarifa no usa ese componente. Pendiente: sí lo usa, pero falta validar el consumo; no es cero. Los valores numéricos son los parámetros validados. XOC usa circuitos analíticos por contrato, no circuitos físicos observados. Cambiar cualquier campo o mes invalida la simulación.</p>
         <div className="row" style={{ marginBottom: 12 }}><input aria-label="Nombre de nueva tarifa" placeholder="Añadir tarifa histórica o nueva" maxLength={160} style={fieldStyle} disabled={locked} value={newTariff} onChange={event => setNewTariff(event.target.value)} />
           <button type="button" className="btn" aria-label="Añadir tarifa" disabled={!canAdd} onClick={addTariff}>Añadir tarifa</button></div>
         <p className="small muted">Las tarifas añadidas empiezan en REVISAR, sin componentes ni consumos validados. Configura sólo datos acreditados antes de simular.</p>
@@ -252,8 +256,8 @@ export default function RedPropiaClient({ initialData }: { initialData: any }) {
               <td><input aria-label={`Categoría de ${row.tariff}`} style={{ ...fieldStyle, width: 145 }} value={row.category} disabled={locked} onChange={event => rowChange(index, 'category', event.target.value)} /></td>
               <td>{flag(row, index, 'inOwnNetwork', 'Red propia')}</td>
               {providers.map(provider => <td key={provider.key}>{flag(row, index, provider.field, provider.name)}</td>)}
-              {numeric.map(field => <td key={field.key}><input type="number" inputMode="decimal" min="0" step={field.integer ? '1' : 'any'} placeholder="Pendiente" aria-label={`${field.label} de ${row.tariff}`} style={{ ...fieldStyle, width: 110 }} value={row[field.key] ?? ''} disabled={locked}
-                onChange={event => rowChange(index, field.key, event.target.value === '' ? null : Number(event.target.value))} />{row[field.key] === null && <div className="small muted">Pendiente</div>}</td>)}
+              {numeric.map(field => <td key={field.key}><input type="number" inputMode="decimal" min="0" step={field.integer ? '1' : 'any'} placeholder={applicable(row, field.key) ? 'Pendiente' : 'No aplica'} aria-label={`${field.label} de ${row.tariff}`} style={{ ...fieldStyle, width: 110 }} value={row[field.key] ?? ''} disabled={locked || !applicable(row, field.key)}
+                onChange={event => rowChange(index, field.key, event.target.value === '' ? null : Number(event.target.value))} />{!applicable(row, field.key) ? <div className="small muted">No aplica</div> : row[field.key] === null && <div className="small muted">Pendiente</div>}</td>)}
               <td>{flag(row, index, 'review', 'REVISAR')}</td>
             </tr>)}{!draft.rows.length && <tr><td colSpan={13} className="empty">Sin tarifas configuradas para este mes.</td></tr>}</tbody>
           </table>
@@ -304,9 +308,9 @@ export default function RedPropiaClient({ initialData }: { initialData: any }) {
     <Panel title="Historial de versiones" help="Autor, fecha de registro y campos modificados. Las versiones anteriores se conservan.">
       <div className="tablewrap" role="region" aria-label="Historial con desplazamiento horizontal" tabIndex={0}><table aria-label="Historial de versiones de red propia" style={{ minWidth: 680 }}>
         <thead><tr><th>Versión</th><th>Vigencia mensual</th><th>Autor</th><th>Fecha · Madrid</th><th>Campos modificados</th></tr></thead>
-        <tbody>{data.history.map((item, index) => <tr key={`${item.version}:${index}`}><td>v{item.version}</td><td>{item.effectiveFrom}</td><td>Usuario {item.actorId}</td><td><time dateTime={item.createdAt}>{timestamp(item.createdAt)}</time></td><td style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{item.changes.join(' · ') || 'Sin campos detallados'}</td></tr>)}
-          {!data.history.length && <tr><td colSpan={5} className="empty">Sin versiones guardadas en el historial de esta lectura.</td></tr>}</tbody>
-      </table></div>
-    </Panel>
+        <tbody>{data.history.map((item, index) => <tr key={`${item.version}:${index}`}><td>v{item.version}</td><td>{item.effectiveFrom}</td><td>{item.actorName || `Usuario ${item.actorId}`}{item.assisted && <div className="small muted">Ejecución asistida por Manus por instrucción del titular; sin sesión creada.</div>}</td><td><time dateTime={item.createdAt}>{timestamp(item.createdAt)}</time></td><td style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{item.changes.join(' · ') || 'Sin campos detallados'}</td></tr>)}
+          {!data.history.length && <tr><td colSpan={5} className="empty">Sin versiones guardadas en el historial de esta lectura.</td></tr>}
+        </tbody></table></div>
+      </Panel>
   </section></Wrap></IoShell>;
 }

@@ -55,7 +55,7 @@ export function defaultRedComponentesConfig(effectiveFrom = '2026-01'): RedCompo
   add('IPFIJA', { group: 'Servicios IP', templus: true, ripe: true, ips: 1, templusWeight: 0.2 });
   add('POOLIP/24', { group: 'Servicios IP', templus: true, ripe: true, ips: 256, templusWeight: 0.2 });
   for (const tariff of ['SERVIDORVIRTUAL', 'SERVIDORRDS', 'SERVIDORAPPBBDD', 'FIREWALLVIRTUALIZADO', 'ROUTERCONEXIONADOCONVPSCLOUD', 'SERVICIOSIOBACKUP', 'SERVICIOSVPN/MACROLAN'])
-    add(tariff, { group: 'Servidores y hosting', category: tariff === 'SERVICIOSIOBACKUP' ? 'BACKUP Y CLOUD' : 'HOSTING', review: true, templus: true, templusWeight: tariff === 'SERVIDORAPPBBDD' ? 5 : 1 });
+    add(tariff, { group: 'Servidores y hosting', category: tariff === 'SERVICIOSIOBACKUP' ? 'BACKUP Y CLOUD' : 'HOSTING', review: true, templus: true, templusWeight: ['SERVIDORVIRTUAL', 'SERVIDORRDS', 'SERVIDORAPPBBDD'].includes(tariff) ? 5 : 1 });
   for (const tariff of ['MANTENIMIENTOSERVIDORDATA']) add(tariff, { group: 'Servidores y hosting', category: 'HOSTING', review: true });
   add('PLATAFORMATVONLINE', { group: 'TV online', category: 'INTERNET', review: true, templus: true, templusWeight: 1 });
   for (const tariff of ['PBX', 'EXTENSIONIP', 'SERVICIOHOTSPOT', 'VOLAHOTSPOTBASICO'])
@@ -148,6 +148,121 @@ export function allocateRedComponent(cost: RedComponentCost, candidates: readonl
 
 const literal = (value: unknown) => String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 const roundMoney = (value: number) => { const scaled = Math.abs(value) * 100; const result = Math.round(scaled + Number.EPSILON * Math.max(1, scaled)) / 100; return result === 0 ? 0 : (value < 0 ? -result : result); };
+export const RED_PRODUCT_ADJUSTMENT_SCHEMA = 'RED_PRODUCT_ADJUSTMENT_DECT_V1' as const;
+const DECT_TARIFF = 'TERMINALIPDECT';
+const DECT_FROM = 'Red propia', DECT_TO = 'Comunicaciones unificadas';
+/** Shared with the price-rise adapter: presentation normalisation only, never contains/fuzzy. */
+export function redProductForTariff(product: string, tariff: unknown): string {
+  return product === DECT_FROM && canonicalRedTariff(tariff) === DECT_TARIFF ? DECT_TO : product;
+}
+export interface RedProductAdjustment {
+  schema: typeof RED_PRODUCT_ADJUSTMENT_SCHEMA; tariff: typeof DECT_TARIFF;
+  fromProduct: typeof DECT_FROM; toProduct: typeof DECT_TO; contracts: number;
+  /** Billed product transfer, not the signed quota. Null means the transfer is unknown. */
+  billedIncome: number | null; rawBilledIncome: number | null;
+  contractedIncome: number | null; rawContractedIncome: number | null;
+  forecastIncome: number | null; rawForecastIncome: number | null;
+  incomeDeltas: Array<{ product: string; amount: number | null; rawAmount: number | null }>;
+  status: 'APLICADO' | 'PENDIENTE';
+}
+const numericAmount = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
+/** Explicit null in a raw field must not fall back to the rounded display value. */
+function productAmount(row: Record<string, any>, field: string): number | null {
+  const raw = `raw${field[0].toUpperCase()}${field.slice(1)}`;
+  return numericAmount(Object.prototype.hasOwnProperty.call(row, raw) ? row[raw] : row[field]);
+}
+function adjustedDectContract(row: Record<string, any>): boolean {
+  return row.product === DECT_TO && canonicalRedTariff(row.tariff ?? row.tarifa) === DECT_TARIFF &&
+    row.productAdjustment?.schema === RED_PRODUCT_ADJUSTMENT_SCHEMA && row.productAdjustment.fromProduct === DECT_FROM;
+}
+/**
+ * Staging-only caller opt-in. Reclassifies observed contract income once; never bills quotas.
+ * The trace is an aggregate without identities or source documents. Invoices, sources,
+ * global summaries and the five business blocks remain the original objects.
+ */
+export function applyRedProductAdjustmentsToReport<T extends Record<string, any>>(report: T, rawConfig: RedComponentesConfig = defaultRedComponentesConfig()): T {
+  // A signed-mode DTO no longer carries raw billed contract income. Its adapter must run
+  // this on the real snapshot before converting modes, not reinterpret quotas as bills.
+  if (report.mode === 'contratado' || report.contractedBasis) return report;
+  const config = canonicalRedComponentesConfig(rawConfig), month = String(report.period ?? report.month ?? '');
+  if (!MONTH.test(month)) throw new Error('Mes inválido');
+  if (config.effectiveFrom > month || redComponentesTariff(config, DECT_TARIFF)?.inOwnNetwork !== false) return report;
+  const byCode = new Map<string, Record<string, any>>();
+  for (const row of [...(report.contracts ?? []), ...(report.clients ?? []).flatMap((c: any) => c.contracts ?? [])]) {
+    const key = String(row.contractCode ?? row.codigoContratoIsp ?? '');
+    if (!key) {
+      if (redProductForTariff(row.product, row.tariff ?? row.tarifa) !== row.product) throw new Error('Identidad de contrato DECT ausente');
+      continue;
+    }
+    const previous = byCode.get(key);
+    if (previous && (previous.product !== row.product || canonicalRedTariff(previous.tariff ?? previous.tarifa) !== canonicalRedTariff(row.tariff ?? row.tarifa) || String(previous.clientCode ?? '') !== String(row.clientCode ?? '') || ['income', 'contractedIncome', 'forecastIncome'].some(field => productAmount(previous, field) !== productAmount(row, field)))) throw new Error('Contrato contradictorio entre listas');
+    if (!previous) byCode.set(key, row);
+  }
+  const moved = [...byCode.values()].filter(row => redProductForTariff(row.product, row.tariff ?? row.tarifa) !== row.product);
+  if (!moved.length) return report;
+  if (!(report.products ?? []).some((p: any) => p.product === DECT_FROM)) throw new Error('Producto origen DECT ausente');
+  const sum = (field: string): number | null => {
+    const values = moved.map(row => field === 'contractedIncome' && row.contractedIncomePending || field === 'income' && row.incomePending ? null : productAmount(row, field));
+    return values.some(value => value === null) ? null : values.reduce<number>((total, value) => total + value!, 0);
+  };
+  const income = sum('income'), contractedIncome = sum('contractedIncome'), forecastIncome = sum('forecastIncome');
+  const adjustment: RedProductAdjustment = {
+    schema: RED_PRODUCT_ADJUSTMENT_SCHEMA, tariff: DECT_TARIFF, fromProduct: DECT_FROM, toProduct: DECT_TO, contracts: moved.length,
+    billedIncome: income === null ? null : roundMoney(income), rawBilledIncome: income,
+    contractedIncome: contractedIncome === null ? null : roundMoney(contractedIncome), rawContractedIncome: contractedIncome,
+    forecastIncome: forecastIncome === null ? null : roundMoney(forecastIncome), rawForecastIncome: forecastIncome,
+    incomeDeltas: [DECT_FROM, DECT_TO].map((product, index) => ({ product, amount: income === null ? null : roundMoney((index ? 1 : -1) * income), rawAmount: income === null ? null : (index ? 1 : -1) * income })),
+    status: income === null ? 'PENDIENTE' : 'APLICADO',
+  };
+  const movedCodes = new Set(moved.map(row => String(row.contractCode ?? row.codigoContratoIsp)));
+  const updated = new Map([...byCode].map(([key, row]) => [key, movedCodes.has(key) ? { ...row, product: DECT_TO, productAdjustment: { schema: RED_PRODUCT_ADJUSTMENT_SCHEMA, tariff: DECT_TARIFF, fromProduct: DECT_FROM, toProduct: DECT_TO } } : row]));
+  const productsFor = (original: readonly Record<string, any>[]): Record<string, any>[] => {
+    if (original.filter(p => p.product === DECT_FROM).length !== 1 || original.filter(p => p.product === DECT_TO).length > 1) throw new Error('Producto de ajuste DECT ausente o duplicado');
+    const target = original.find(p => p.product === DECT_TO);
+    // A new income-only product has no documentary cost coverage, not a fabricated zero cost.
+    const empty: Record<string, any> = { product: DECT_TO, contracts: 0, income: 0, rawIncome: 0, incomeIT: 0, incomeOneOff: 0, incomeRecurring: 0, contractedIncome: 0, rawContractedIncome: 0, contractedIncomePending: false, forecastIncome: 0, rawForecastIncome: 0, cost: null, rawCost: null, estimatedCost: 0, rawEstimatedCost: 0, contractedCost: null, contractedCostPending: true, pending: true, pendingCost: true, costPending: true, margin: null, marginPct: null, forecastMargin: null, marginRecurring: null, sources: [], status: 'PENDIENTE' };
+    return [...original, ...(target ? [] : [empty])].map(p => {
+      if (p.product !== DECT_FROM && p.product !== DECT_TO) return p;
+      const sign = p.product === DECT_FROM ? -1 : 1;
+      const next: Record<string, any> = { ...p };
+      // Use one rounded aggregate delta for displayed product income: summing rounded
+      // contract rows would move 49.87 instead of a raw 49.8617 -> 49.86 transfer.
+      for (const [field, delta] of [['income', income], ['contractedIncome', contractedIncome], ['forecastIncome', forecastIncome]] as const) {
+        const raw = `raw${field[0].toUpperCase()}${field.slice(1)}`, before = productAmount(p, field);
+        next[raw] = before === null || delta === null ? null : before + sign * delta;
+        next[field] = numericAmount(p[field]) === null || delta === null ? null : roundMoney(p[field] + sign * roundMoney(delta));
+      }
+      for (const field of ['incomeIT', 'incomeOneOff', 'incomeRecurring']) {
+        if (!(field in p)) continue;
+        const it = sum('incomeIT'), oneOff = sum('incomeOneOff');
+        const delta = field === 'incomeRecurring' ? income === null || it === null || oneOff === null ? null : income - it - oneOff : sum(field);
+        next[field] = numericAmount(p[field]) === null || delta === null ? null : roundMoney(p[field] + sign * roundMoney(delta));
+      }
+      if (numericAmount(p.contracts) !== null) next.contracts = p.contracts + sign * moved.length;
+      if (next.income === null || next.rawIncome === null) { next.incomePending = true; next.pending = true; next.status = 'PENDIENTE'; }
+      if (contractedIncome === null) next.contractedIncomePending = true;
+      // Existing unknown margins stay unknown; pending states are never cleared.
+      for (const [field, delta] of [['margin', income], ['marginRecurring', income], ['forecastMargin', forecastIncome]] as const) {
+        if (field in p) next[field] = numericAmount(p[field]) === null || delta === null ? null : roundMoney(p[field] + sign * roundMoney(delta));
+      }
+      if ('marginPct' in p) next.marginPct = p.marginPct === null || next.pending || next.pendingCost || next.costPending || next.incomePending || next.estimatedCost || !next.rawIncome || next.rawCost === null || next.rawCost === undefined ? null : roundMoney(100 * (next.rawIncome - next.rawCost) / next.rawIncome);
+      next.productAdjustments = [...(p.productAdjustments ?? []).filter((a: any) => a.schema !== RED_PRODUCT_ADJUSTMENT_SCHEMA), adjustment];
+      return next;
+    });
+  };
+  const mapContract = (row: Record<string, any>) => updated.get(String(row.contractCode ?? row.codigoContratoIsp)) ?? row;
+  return {
+    ...report, products: productsFor(report.products),
+    ...(Array.isArray(report.contracts) ? { contracts: report.contracts.map(mapContract) } : {}),
+    ...(Array.isArray(report.clients) ? { clients: report.clients.map((c: any) => ({ ...c, contracts: (c.contracts ?? []).map(mapContract) })) } : {}),
+    controls: { ...(report.controls ?? {}), productAdjustments: [...(report.controls?.productAdjustments ?? []).filter((a: any) => !(a.tariff === DECT_TARIFF && a.fromProduct === DECT_FROM && a.toProduct === DECT_TO)), {
+      tariff: DECT_TARIFF, fromProduct: DECT_FROM, toProduct: DECT_TO, income: adjustment.billedIncome, rawIncome: adjustment.rawBilledIncome,
+      reason: 'Reclasificación analítica de tarifa exacta TERMINAL IP DECT.; ingreso facturado transferido entre productos, separado de la cuota contratada. Sin cambios en facturas, ingreso global ni cinco bloques.',
+    }] },
+    // Other months contain product totals only: never infer historical bills from this month's quotas.
+    ...(Array.isArray(report.monthly) ? { monthly: report.monthly.map((m: any) => m.month === (report.period ?? report.month) ? { ...m, products: productsFor(m.products ?? []) } : m) } : {}),
+  };
+}
 export function hasRedDirectIdentity(cost: Record<string, any>): boolean {
   return cost.allocation === 'DIRECT' || cost.allocation === 'DIRECTA' || ['directContract', 'directClient', 'clientIdentity', 'directSite', 'site'].some(k => cost[k] != null && String(cost[k]).trim() !== '') || redOperatorLineIdentity(cost).value !== null || redOperatorLineIdentity(cost).conflict;
 }
@@ -198,7 +313,8 @@ function sameSource(a: Record<string, any>, b: Record<string, any>): boolean {
 
 /**
  * Read-only projection of the existing Red propia source pool. Global/PR18–21 summaries,
- * income, product classification, personal and unrelated source fragments are untouched.
+ * personal and unrelated source fragments are untouched. The separate DECT product
+ * transfer changes product income only, with its public non-additive adjustment trace.
  * Both nested and flat contract lists point at the one recalculated contract (no double count).
  */
 export function applyRedComponentesToReport<T extends Record<string, any>>(report: T, rawConfig: RedComponentesConfig): T {
@@ -229,8 +345,8 @@ export function applyRedComponentesToReport<T extends Record<string, any>>(repor
   const sourceParts: RedComponentSourcePart[] = [];
   const knownSourceIds = new Set<string>();
   for (const source of sources) {
-    const component = redComponent(source)!, status = String(source.status ?? 'PENDIENTE'), amount = Number(source.amount);
-    if (!Number.isFinite(amount)) throw new Error('Importe de fuente de red ausente');
+    const component = redComponent(source)!, status = String(source.status ?? 'PENDIENTE'), amount = numericAmount(source.amount);
+    if (amount === null) throw new Error('Importe de fuente de red ausente');
     const sourceIdentity = JSON.stringify([source.source ?? null, source.sourceId ?? null, status, source.payer ?? 'IO', component, canonicalRedTariff(source.provider ?? source.proveedor)]);
     // Two same-ID source fragments are ambiguous, never a permission to count a pool twice.
     if (knownSourceIds.has(sourceIdentity)) throw new Error('Fuente de componente duplicada');
@@ -240,7 +356,8 @@ export function applyRedComponentesToReport<T extends Record<string, any>>(repor
     let allocations: RedComponentAllocation[] = [];
     if (source.allocation !== 'UNALLOCATED' && !source.commonCost && !historicalDirect) {
       if (direct) {
-        const candidates = redDirectCandidates({ ...source, product: 'Red propia' }, original);
+        // Income reclassification must not erase a documentary direct cost on replay.
+        const candidates = redDirectCandidates({ ...source, product: 'Red propia' }, original.map(r => adjustedDectContract(r) ? { ...r, product: DECT_FROM } : r));
         allocations = allocateExact(amount, candidates.map(r => ({ key: String(r.contractCode ?? r.codigoContratoIsp), weight: 1 })));
       } else {
         const candidates = original.filter(r => redComponentesTariff(config, r.tariff ?? r.tarifa) !== null || r.product === 'Red propia').map(r => ({ ...r, key: String(r.contractCode ?? r.codigoContratoIsp), active: candidateActive(r, month) }));
@@ -297,5 +414,5 @@ export function applyRedComponentesToReport<T extends Record<string, any>>(repor
   const previousManaged=(total:number|undefined,managed:number)=>total===undefined?managed:Math.sign(total)===Math.sign(managed)?Math.sign(managed)*Math.min(Math.abs(total),Math.abs(managed)):0;
   const projectedProduct={...product,redComponentes,unallocatedCost:roundMoney(Number(product.unallocatedCost ?? oldUnallocatedReal)-previousManaged(product.unallocatedCost,oldUnallocatedReal)+redComponentes.unallocatedReal),unallocatedEstimatedCost:roundMoney(Number(product.unallocatedEstimatedCost ?? oldUnallocatedEstimated)-previousManaged(product.unallocatedEstimatedCost,oldUnallocatedEstimated)+redComponentes.unallocatedEstimated)};
   const controls = { ...(report.controls ?? {}), redComponentes: { engine: RED_COMPONENTES_SCHEMA, effectiveFrom: config.effectiveFrom, ruleHash: `fnv1a32:${(fingerprint >>> 0).toString(16).padStart(8, '0')}` } };
-  return { ...report, products: report.products.map((p: any) => p === product ? projectedProduct : p), clients, ...(Array.isArray(report.contracts) ? { contracts: report.contracts.map((r: any) => updated.get(String(r.contractCode ?? r.codigoContratoIsp)) ?? r) } : {}), controls };
+  return applyRedProductAdjustmentsToReport({ ...report, products: report.products.map((p: any) => p === product ? projectedProduct : p), clients, ...(Array.isArray(report.contracts) ? { contracts: report.contracts.map((r: any) => updated.get(String(r.contractCode ?? r.codigoContratoIsp)) ?? r) } : {}), controls }, config);
 }
