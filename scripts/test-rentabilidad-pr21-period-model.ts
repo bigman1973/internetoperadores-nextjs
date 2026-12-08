@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
+import { gzipSync } from 'node:zlib';
 import type { FastSummary } from '../lib/rentabilidad/fast-summary';
 import type { Report } from '../app/admin/rentabilidad/view-model';
-import { buildPublishedPeriodModel, type PublishedPeriodModel } from '../app/admin/rentabilidad/published-period-model';
+import { buildPublishedPeriodModel, resolvePublishedContractDetails, resolvePublishedProductSources, type PublishedPeriodModel } from '../app/admin/rentabilidad/published-period-model';
 
 const cents = (ns: number[]) => ns.reduce((s, n) => s + Math.round(n * 100), 0);
 const clone = <T,>(x: T): T => structuredClone(x);
@@ -125,6 +126,27 @@ test('verifica selected contra su mes publicado y suma de cada bloque contra Fas
   assert.throws(() => buildPublishedPeriodModel(z),/MONTH_TOTAL_MISMATCH_cost/);
 });
 
+// Independent public projection oracle for the pre-compaction DTO. Compare EACH
+// source, sign, null, status and locator, not only aggregate amounts.
+const text = (v: unknown): string | null => typeof v === 'string' && v.trim() ? v : null;
+const publicMoney = (v: unknown): number | null => typeof v === 'number' && Number.isFinite(v)
+  ? Math.sign(v) * Math.round((Math.abs(v) + Number.EPSILON) * 100) / 100 : null;
+function expectedSources(value: any) {
+  return (Array.isArray(value) ? value : []).filter(s => !/^GGCC:/i.test(String(s.source ?? ''))
+    && !/personal|n[oó]mina/i.test(String(s.method ?? ''))).map(s => ({
+      component: ['TEMPLUS','XOC','COGENT','RIPE'].includes(s.component) ? s.component : null,
+      provider: text(s.provider), amount: publicMoney(s.amount),
+      status: ['REAL','ESTIMADO','PENDIENTE','REFERENCIA'].includes(s.status) ? s.status : 'PENDIENTE',
+      sourceId: text(s.source) && /^(factura:|estimacion:|COSTES_XLSX_INITIAL|AUTO_LAST_KNOWN_EXTERNAL)/.test(s.source) ? s.source : text(s.sourceId),
+    }));
+}
+function expectedDetail(row: any, month: string) {
+  return { month, tariff: text(row.tariff), provider: text(row.provider),
+    speedMbps: typeof row.speedMbps === 'number' && Number.isFinite(row.speedMbps) ? row.speedMbps : null,
+    contractedIncome: row.contractedIncomePending === true ? null : publicMoney(row.rawContractedIncome ?? row.contractedIncome),
+    components: expectedSources(row.costSources) };
+}
+
 const corpusPath = process.argv.find(a => a.startsWith('--corpus='))?.slice('--corpus='.length)
   ?? '/home/ubuntu/rentabilidad-20261124/privado/20261206-pr18-native-public-reports.json';
 const summaryPath = '/home/ubuntu/rentabilidad-20261124/privado/20261206-pr18-production-caches-prepare.json.prepared.json';
@@ -136,7 +158,7 @@ test('corpus público PR18 offline: 69239.28 / 319702.57 / 225238.97; DTO compac
   const prepared = existsSync(summaryPath) ? JSON.parse(readFileSync(summaryPath,'utf8')) : null;
   const summary: FastSummary = prepared?.summary.rows.find((s: FastSummary) => s.period === '2026-12')
     ?? { period: '2026-12', engine: dec.businessBlocks.engine, ytd: dec.businessBlocks.ytd, selected: dec.businessBlocks.selected };
-  const closed = reports.filter(r => r.period <= '2026-11');
+  const closed = (prepared?.detail.real.rows.map((r: { report: Report }) => r.report) ?? reports).filter((r: Report) => r.period <= '2026-11');
   const before = JSON.stringify(closed); freeze(closed); freeze(summary);
   corpusModel = buildPublishedPeriodModel({year:'2026',summary,reports:closed});
   assert.equal(JSON.stringify(closed),before);
@@ -148,12 +170,41 @@ test('corpus público PR18 offline: 69239.28 / 319702.57 / 225238.97; DTO compac
   assert.equal(corpusModel.monthly.find(m => m.month === '2026-06')?.blocks.find(b => b.id === 'IO_TELECOM')?.afterPersonal,7499);
   assert.equal(corpusModel.clients.length,349);
   assert.equal(corpusModel.clients.reduce((s,c) => s+c.contractCount,0),1553);
-  assert.ok(Buffer.byteLength(JSON.stringify(corpusModel)) < 3_000_000,'compacto <3MB');
-  for (const p of corpusModel.products) {
+  // PR22 keeps every public source assignment and the unchanged PR21 financial core.
+  // Hard budget for actual uncompressed JSON, not merely gzip or a stripped model.
+  const json = JSON.stringify(corpusModel);
+  const { evidence, ...withoutEvidence } = corpusModel;
+  const core = { ...withoutEvidence,
+    clients: corpusModel.clients.map(c => ({ ...c, contracts: c.contracts.map(({ details, ...k }) => k) })),
+    products: corpusModel.products.map(({ componentSources, category, ...p }) => p) };
+  assert.ok(Buffer.byteLength(JSON.stringify(core)) < 3_000_000,'núcleo financiero PR21 compacto <3MB');
+  assert.ok(Buffer.byteLength(json) <= 4_000_000,'transporte público completo PR22 <=4MB');
+  assert.ok(gzipSync(json).length < 2_000_000,'detalle público comprimido <2MB');
+  const transported: PublishedPeriodModel = JSON.parse(json);
+  let detailCount = 0, assignedCount = 0, poolCount = 0;
+  for (const client of transported.clients) for (const contract of client.contracts) {
+    const details = resolvePublishedContractDetails(transported, contract);
+    assert.deepEqual(details.map(d => d.month), contract.monthly.map(m => m[0]), 'mismo censo exacto de meses');
+    for (const detail of details) {
+      detailCount++; assignedCount += detail.components.length;
+      const original = closed.find((r: Report) => r.period === detail.month)!.clients.find((c: any) => c.clientCode === client.clientCode)!.contracts.find((k: any) => k.contractCode === contract.contractCode)!;
+      assert.deepEqual(detail, JSON.parse(JSON.stringify(expectedDetail(original, detail.month))), 'metadata y cada assignment exactos tras JSON, no agregado de componente');
+      assert.deepEqual(Object.keys(detail).sort(), ['components','contractedIncome','month','provider','speedMbps','tariff']);
+      for (const source of detail.components) {
+        assert.deepEqual(Object.keys(source).sort(), ['amount','component','provider','sourceId','status']);
+        assert.doesNotMatch(source.sourceId ?? '', /^GGCC:/i);
+      }
+    }
+  }
+  for (const p of transported.products) {
+    const sources = resolvePublishedProductSources(transported, p); poolCount += sources.length;
+    assert.deepEqual(sources, JSON.parse(JSON.stringify(closed.flatMap((r: Report) => expectedSources(r.products.find((x: any) => x.product === p.product)?.sources).map(s => ({ month: r.period, ...s }))))), 'pool por fuente/mes/estado/proveedor/componente intacto');
     assert.equal(p.contractCount,new Set(p.clients.flatMap(c => c.contractCodes)).size);
     assert.equal(p.clientCount,new Set(p.clients.map(c => c.clientCode)).size);
     if (p.income !== null) assert.equal(Math.round(p.income*100),cents(closed.flatMap(r => r.products.filter(x => x.product === p.product).map(x => x.income))));
   }
+  assert.equal(detailCount, 14275); assert.equal(assignedCount, 86164); assert.equal(poolCount, 1593);
+  console.log(`PR22 corpus: JSON=${Buffer.byteLength(json)} bytes; gzip=${gzipSync(json).length}; detalles=${detailCount}; asignaciones=${assignedCount}; pool=${poolCount}; catálogo=${transported.evidence.sources.length}/${transported.evidence.terms.length}`);
   assert.doesNotMatch(JSON.stringify(corpusModel),/ggccId|clientCif|personalCost|datos_ocr_raw|original_filename|operatorLineId|privateStaff|rules|snapshots/);
 });
 

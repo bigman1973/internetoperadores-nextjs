@@ -8,6 +8,7 @@ import * as React from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { FastSummary } from '../lib/rentabilidad/fast-summary';
+import { PUBLISHED_PERIOD_VERSION, resolvePublishedContractDetails, resolvePublishedProductSources } from '../app/admin/rentabilidad/published-period-model';
 import type { PublishedPeriodModel } from '../app/admin/rentabilidad/published-period-model';
 
 // SYNTHETIC_FIXTURE_ONLY. Real TSX -> transpileModule -> closed VM -> React SSR.
@@ -49,6 +50,8 @@ export function loadPublishedPeriodUi(react: object = React) {
       window: browser, fetch: offlineFetch,
       require(name: string) {
         if (name === 'react') return react;
+        // Real pure decoders only; do not widen the closed VM's module graph.
+        if (name === './published-period-model') return { resolvePublishedContractDetails, resolvePublishedProductSources };
         if (name === 'react/jsx-runtime') return jsx;
         if (name === './io-ui.css' || name === './compact-summary.css') return {};
         if (normalized === 'components/io-ui/kit.tsx' && name === './fonts') return { ioFontClasses: '' };
@@ -107,17 +110,17 @@ function fixture(): { summary: FastSummary; model: PublishedPeriodModel } {
     engine: 'synthetic-published-only', revision: '21', snapshot: { id: 'synthetic-publication', version: 21, sourceHash: 'synthetic' }, preparedAt: '2026-12-06T00:00:00.000Z' } as unknown as FastSummary;
   const attributionMonth = { product: 'Cloud 101', providerCost: 248.75, providerReal: 200, providerEstimated: 48.75,
     directCost: 0, residual: null, unattributedBalance: 248.75, proportional: true, direct: [], pendingReason: 'SYNTHETIC atribución sin acreditar' };
-  const contract = { ...analytical(), contractCode: 'SYNTH-K1', product: 'Cloud 101', monthly: months.map(amounts), proportionalCost: true, costInDraxtonGroup: false };
+  const contract = { ...analytical(), contractCode: 'SYNTH-K1', product: 'Cloud 101', monthly: months.map(amounts), details: months.map(() => [0, []]), accountMonths: null, licenseMonths: null, proportionalCost: true, costInDraxtonGroup: false };
   const clients = [{ ...analytical(), clientCode: 'SYNTH-C1', clientName: 'SYNTHETIC cliente uno', contractCount: 1, monthly: months.map(amounts), contracts: [contract] },
     { ...analytical({ cost: null, margin: null, marginPct: null, pending: true }), clientCode: 'SYNTH-C2', clientName: 'SYNTHETIC cliente dos', contractCount: 1,
       monthly: [amounts('2026-11')], contracts: [{ ...contract, contractCode: 'SYNTH-K2', proportionalCost: false, costInDraxtonGroup: true, cost: null, margin: null, marginPct: null, pending: true }] }];
   const products = [{ ...analytical(), product: 'Cloud 101', contractCount: 2, clientCount: 2, monthly: months.map(amounts),
     clients: clients.map(client => ({ ...analytical(), clientCode: client.clientCode, clientName: client.clientName, contractCodes: client.contracts.map(row => row.contractCode) })),
-    attribution: { ...attributionMonth, label: PROPORTIONAL_LITERAL, months: [{ ...attributionMonth, month: '2026-11' }] } }];
+    category: 'BACKUP Y CLOUD', componentSources: [], attribution: { ...attributionMonth, label: PROPORTIONAL_LITERAL, months: [{ ...attributionMonth, month: '2026-11' }] } }];
   const zoom = months.map((month, index) => ({ customer: `SYNTHETIC Zoom ${month}`, sale: { id: `synth-sale-${index}`, number: `SYNTH-Z/${index + 1}`, month },
     purchases: [{ sourceId: `synth-purchase-${index}`, number: `SYNTH-P/${index + 1}`, originalMonth: '2026-01', destinationMonth: month, cost: 1200 + index, status: 'REAL' }],
     originalMonths: ['2026-01'], destinationMonth: month, income: 2400 + index, cost: 1200 + index, margin: 1200, status: 'REAL', matchStatus: 'MATCHED_EXACT_CUSTOMER', alerts: [] }));
-  const model = { version: 'published-period-20261207-v1', year: '2026', from: months[0], through: '2026-11', months, excludedOpenMonths: ['2026-12'],
+  const model = { version: PUBLISHED_PERIOD_VERSION, evidence: { sources: [], terms: [{ tariff: null, provider: null, speedMbps: null, contractedIncome: null }] }, year: '2026', from: months[0], through: '2026-11', months, excludedOpenMonths: ['2026-12'],
     summary: ytd, monthly, products, clients, zoom, draxton: { recurring, projects,
       monthly: monthly.map((row, i) => ({ month: row.month, recurring: row.blocks[1], projects: metric('INSTALACIONES_DRAXTON', { income: 100 + i }) })) } } as unknown as PublishedPeriodModel;
   return { summary, model };
@@ -138,6 +141,14 @@ const blockRow = (html: string, id: string) => { const row = html.match(new RegE
 const annual = (data = fixture(), view = 'resumen') => renderToStaticMarkup(<Client initialSummary={data.summary} initialModel={data.model} initialView={view} />);
 const detail = (model: PublishedPeriodModel, view: string) => renderToStaticMarkup(<Details model={model} view={view} />);
 function viewTable(model: PublishedPeriodModel, view: string, label: string) {
+  if (view === 'clientes') {
+    const harness = hooksHarness(), DetailsWithHooks = harness.load(app + 'PublishedPeriodDetails.tsx').default;
+    const panel = DetailsWithHooks({ model, view });
+    const tree = harness.render(panel.type, panel.props);
+    const RealTable = harness.load('components/io-ui/kit.tsx').FilterTable;
+    const node = elements(tree).find(node => node.type === RealTable && node.props.ariaLabel === label);
+    assert.ok(node, label); return node;
+  }
   const panel = Details({ model, view });
   const tree = panel.type(panel.props);
   const node = elements(tree).find(node => node.type === kit.FilterTable && node.props.ariaLabel === label);
@@ -270,7 +281,11 @@ test('PR21 10 clientes/contratos únicos: expand anidado, evidencia mensual y et
   assert.match(html, /Contratos anuales SYNTH-C1/);
   assert.match(html, /SYNTH-K1/);
   assert.match(html, /coste repartido proporcionalmente, no real/);
-  const contractTable = elements(node.props.expand(data.model.clients[0])).find(element => element.type === kit.FilterTable)!;
+  const nested = elements(node.props.expand(data.model.clients[0])).find(element => typeof element.type === 'function' && element.props.contracts)!;
+  assert.ok(nested, 'Componente real de contratos seleccionados');
+  const contractTable = (nested.type as React.FunctionComponent<any>)(nested.props) as React.ReactElement<any>;
+  assert.equal(contractTable.type, node.type, 'FilterTable real del mismo arnés, no mock');
+  assert.deepEqual(contractTable.props.rows.map((row: any) => row.contractCode), ['SYNTH-K1']);
   assert.equal(typeof contractTable.props.expand, 'function');
   const monthly = renderToStaticMarkup(contractTable.props.expand(data.model.clients[0].contracts[0]));
   for (const month of months) assert.ok(monthly.includes(kit.monthLabel(month)));
