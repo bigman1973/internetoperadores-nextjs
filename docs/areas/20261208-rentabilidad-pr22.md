@@ -1,6 +1,6 @@
 # Rentabilidad · PR22 · Red propia por componentes · 08/12/2026
 
-Estado actual: v3 guardada una sola vez en staging, vigente desde enero de 2026. La autorización condicional de Víctor del 08/12 a las 19:27:47 CET sustituye la anterior; su alcance y resultados están en la última sección. Production permanece en PR21 mientras se completa el candidato selectivo y su ensayo sobre la copia restaurada. Las secciones v0/v1/v2 conservan el alcance y los resultados históricos de cada entrega.
+Estado actual: aplicación de base de datos Production completada una sola vez y verificada; el despliegue web continúa READY en PR21 mientras GitHub mantiene pendiente el merge del PR22. La autorización condicional de Víctor del 08/12 a las 19:27:47 CET y su reanudación a las 20:49:36 CET siguen vigentes. El resultado efectivo más reciente está al final; las secciones anteriores conservan los estados históricos de cada entrega.
 
 ## Alcance autorizado
 
@@ -199,3 +199,23 @@ La continuación finalizó a las 20:24:46 UTC: veinticuatro proyecciones válida
 El rollback SQL se ejecutó realmente en la copia local, tras exportar la única fila del historial con microsegundos, fsync y SHA-256 verificado. Restauró el catálogo original de 257 tablas, sus funciones y triggers, y los veinticuatro HIT de PR21. No se ejecutó rollback ni escritura PR22 en Production. El recibo final debe leerse junto a los marcadores del intento original: no convierte su salida fallida en una salida correcta ni borra la incidencia del comprobador.
 
 Production sigue READY en PR21, SHA `b865fa80ba0bb83f9326cfb49d93c6fd03035d91`, comprobado a las 20:21 UTC. La publicación selectiva continúa condicionada a staging READY, PR normal/checks verdes, revisión/pins vigentes, paridad exacta y aplicación controlada sin reintentos. La tabla de noviembre y el margen anual preparados todavía no son cifras publicadas.
+
+## Aplicación Production verificada · publicación web pendiente de GitHub
+
+Staging `06cc24a8ccaf3c57324022b2790a5436756117a9` quedó READY en `dpl_3pzK4oe93e5RCEbKeZ9xnr8zWZWi`; humo anónimo sin 5xx, sin usuarios ni sesiones nuevos. El candidato selectivo `8c6d644f2993f5e371770704a748be72f87572db`, hijo exacto de PR21, pasó de nuevo build y 634 pruebas correctas, cero fallos y una integración omitida. Staging pasó 525 pruebas correctas, cero fallos y una omitida, más build e inventario. Los recibos se vinculan a esos SHA exactos. Historial staging: 1131–1133, sin duplicar 1129–1130.
+
+El PR normal #22 se abrió con checks de áreas y Vercel correctos, estado CLEAN y main fijado en PR21. El preflight Production de solo lectura terminó correctamente a las 20:43:47 UTC: revisión 18, pins y cabezas exactos, 257 tablas, 103 funciones y 230 triggers originales. Dos fallos anteriores eran del comparador propio de catálogo (triggers multilínea y CONSTRAINT TRIGGER); se corrigieron tras demostrar cero diferencias contra el esquema restaurado, sin cambiar SQL ni guardas.
+
+El único intento Production empezó a las 20:44 UTC y terminó con PASS a las 20:55 UTC. Confirmó cinco transacciones de escritura separadas: doce resúmenes, doce detalles REAL, doce CONTRATADO, migración aditiva y guardado nativo de matriz. No hubo replay remoto. Production tiene ahora v1 propia con procedencia Stage v3, 33 tarifas, actor Víctor, vigencia enero 2026 y ejecución asistida explícita. El ledger histórico, la revisión 18 y los pins financieros permanecen intactos.
+
+Pasaron las 24 proyecciones y sus huellas derivadas, la protección exacta de Draxton/Dominios y los cinco bloques, el reparto completo de cada componente en los once cierres, y el anual de 2.950.780 bytes. Las 255 tablas originales ajenas a cachés mantuvieron sus huellas. El historial nuevo se exportó completo solo al archivo privado 0600, con payload, microsegundos, fsync y SHA-256 verificado. No se ejecutó rollback en Production.
+
+El modelo anual realmente obtenido suma 90.650,94 € de ingreso y 32.862,83 € de coste Red. Su margen mensual acumulado publicado en el modelo es 57.788,10 €, 63,75 %. La base de ingreso usada en margen suma 90.650,93 €: abril conserva un céntimo de redondeo frente al ingreso mostrado. La resta directa de los dos agregados daría 57.788,11 €; no se fuerza ese céntimo ni se atribuye al cambio PR22. Mientras el lector web siga PR21, estas cifras describen los datos/proyecciones aplicados, no una pantalla PR22 publicada.
+
+La primera petición de merge normal devolvió 502. Las consultas posteriores mostraban PR abierto y main sin cambios; una petición REST acotada respondió 405 «Merge already in progress». Ese estado demuestra que OPEN/null no bastaba para concluir que la primera petición no había empezado internamente. Se conserva la corrección del diagnóstico y no se envían más peticiones de merge. No se fuerza main, no se saltan checks y no se repite ninguna aplicación de base de datos.
+
+A las 21:08 UTC el PR sigue abierto, CLEAN, y main permanece `b865fa80ba0bb83f9326cfb49d93c6fd03035d91`. Vercel confirma los alias Production READY en `dpl_A4WbE2zj33NDuq9yRHJcCkRrrLvY` (PR21). Se continúa únicamente con comprobaciones de lectura; no se declara SHA ni tabla PR22 publicados, ni humo autenticado. El resultado de la última verificación y la observación finita se añadirá al cierre.
+
+La verificación final `verify-read-only` terminó correctamente a las 21:14:19 UTC: misma configuración/historial v1 con procedencia Stage v3, 24 detalles coherentes, once cierres con saldo cero, anual a céntimos y las 255 huellas conservadas. No hubo DDL, publicación de cachés, simulación ni guardado en esta lectura.
+
+La segunda observación finita de GitHub agotó su plazo a las 21:19 UTC, sin más solicitudes de merge. El PR #22 continúa OPEN/CLEAN y los checks permanecen verdes; main y los alias Production continúan en PR21, confirmado por Vercel a las 21:19:26 UTC. Se cierra la ejecución como aplicación de datos completada y publicación web pendiente de GitHub. No se revierte automáticamente la base ni se reaplica nada. La petición que GitHub describe como «en curso» podría finalizar posteriormente; entonces habrá que identificar el SHA, comprobar el árbol del candidato, READY, humo y lectura posterior. La tabla por tarifa y el margen anual no se presentan como una pantalla PR22 publicada.
