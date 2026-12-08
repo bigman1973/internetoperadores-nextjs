@@ -3,11 +3,13 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import {
   type Dataset, type Estado, type TipoCliente, type Resultado,
   PRESETS, TIPO_LABEL, calcular, estadoBase, fechaLimiteAviso, histograma, kpis, porcentajeContrato,
+  OWN_NETWORK_CATEGORY, scopeIndices, sinScope, totalesSeleccion,
 } from '@/lib/subida-precios/calc';
 import type { DatasetMeta } from '@/lib/subida-precios/data';
 import { Fold, IoShell, Kpis, MarginChip, Note, Pill, Tabs, Toast, TopBar, eur, num, pct } from '@/components/io-ui/kit';
 import { Histo, ProdChart, Waterfall } from './charts';
-import { categoryOptions, productCategory, simulatorContractIndices, simulatorSelectionTotals } from '../rentabilidad/contract-selection';
+import { redNetworkGroupOptions } from '@/lib/rentabilidad/red-network-classification';
+import { categoryOptions, matchesProduct } from '../rentabilidad/contract-selection';
 
 type Vista = 'resumen' | 'productos' | 'clientes' | 'escenarios' | 'criterios';
 type DS = Dataset & { meta: DatasetMeta };
@@ -91,7 +93,8 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
 
   const res = useMemo(() => (ds && st ? calcular(ds, st) : null), [ds, st]);
   const k = useMemo(() => (ds && res ? kpis(ds, res) : null), [ds, res]);
-  const porCli = useMemo(() => { const m = new Map<number, number[]>(); ds?.contratos.forEach((c, i) => { const a = m.get(c.cliente) ?? []; a.push(i); m.set(c.cliente, a); }); return m; }, [ds]);
+  const indices = useMemo(() => ds ? scopeIndices(ds, st?.scope) : [], [ds, st?.scope]);
+  const porCli = useMemo(() => { const m = new Map<number, number[]>(); indices.forEach(i => { const c = ds!.contratos[i]; const a = m.get(c.cliente) ?? []; a.push(i); m.set(c.cliente, a); }); return m; }, [ds, indices]);
   const sucio = !!st && JSON.stringify(st) !== guardado;
   const set = (patch: Partial<Estado>) => setSt(s => (s ? { ...s, ...patch } : s));
 
@@ -111,7 +114,8 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
   const exportCsv = () => {
     const sep = ';', qt = (v: unknown) => `"${String(v).replace(/"/g, '""')}"`, n = (v: number) => v.toFixed(2).replace('.', ',');
     const lines = [['Cliente', 'Tipo', 'Nº contrato', 'Tarifa', 'Producto', 'Periodicidad', 'Precio mensual hoy', 'Subida %', 'Precio mensual nuevo', 'Subida €/mes', 'Coste mensual asignado', 'Margen % hoy', 'Margen % nuevo'].map(qt).join(sep)];
-    ds.contratos.forEach((c, i) => {
+    indices.forEach(i => {
+      const c = ds.contratos[i];
       const x = res.con[i]; const m0 = mg(c.ingreso, c.coste), m1 = mg(x.i1, x.c1);
       lines.push([qt(ds.clientes[c.cliente].nombre), qt(TIPO_LABEL[ds.clientes[c.cliente].tipo]), qt(c.codigo), qt(c.tarifa), qt(ds.grupos[c.grupo].nombre), qt(PER_LABEL[c.periodicidad]),
         n(c.ingreso), n(x.p), n(x.i1), n(x.dI), n(c.coste), c.ingreso && m0 != null ? n(m0 * 100) : '', x.i1 && m1 != null ? n(m1 * 100) : ''].join(sep));
@@ -144,6 +148,25 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
       </TopBar>
 
       <main className="wrap">
+        <div className="panel" style={{ marginBottom: 14 }}>
+          <h2>Ámbito de la simulación</h2>
+          <div className="row">
+            <select className="f" aria-label="Categoría de producto" value={st.scope?.category ?? ''} onChange={e => {
+              const category = e.target.value;
+              set({ scope: category ? { version: 1, category } : undefined });
+            }}><option value="">Todas las categorías</option>{categoryOptions(ds.grupos.map(g => g.nombre), ds.grupos).map(category => <option key={category} value={category}>{category === OWN_NETWORK_CATEGORY ? 'Red propia · contratos acreditados' : category}</option>)}</select>
+            {st.scope?.category === OWN_NETWORK_CATEGORY && <select className="f" aria-label="Grupo de Red propia" value={st.scope.networkGroup ?? ''} onChange={e => set({ scope: { ...st.scope!, networkGroup: e.target.value || undefined } })}>
+              <option value="">Todos los grupos de Red propia</option>{redNetworkGroupOptions(ds.contratos.filter(c => c.tieneRedpropia === true).map(c => c.redNetworkGroup ?? c.grupoRed)).map(group => <option key={group}>{group}</option>)}
+            </select>}
+            <select className="f" aria-label="Producto del ámbito" value={st.scope?.product ?? ''} onChange={e => {
+              const product = e.target.value;
+              const scope = { version: 1 as const, ...st.scope, product: product || undefined };
+              set({ scope: scope.category || scope.networkGroup || product ? scope : undefined });
+            }}><option value="">Todos los productos</option>{ds.grupos.filter(g => matchesProduct(g.nombre, { category: st.scope?.category }, ds.grupos)).map(g => <option key={g.nombre}>{g.nombre}</option>)}</select>
+            <button className="btn ghost" type="button" disabled={!st.scope} onClick={() => { setSt(sinScope(st)); setAviso('Ámbito restablecido: escenario íntegro, ajustes conservados'); }}>Restablecer ámbito</button>
+          </div>
+          <p className="help">{num(indices.length)} de {num(ds.contratos.length)} contratos. La subida de precio, el cambio de coste y las bajas se aplican solo a este ámbito, también al guardar, exportar y aprobar. Los demás contratos y todos los ajustes se conservan. El coste se reparte antes del filtro, sobre el censo y divisor originales.</p>
+        </div>
         {(!migracionLista || error || nAvisos > 0 || ds.meta.tendencias?.length > 0) && <div style={{ display: 'grid', gap: 10, marginBottom: 14 }}>
           {!migracionLista && <Note>Falta aplicar la migración de Subida de precios en esta base de datos: se puede simular, pero no guardar escenarios.</Note>}
           {error && <Note tone="bad">{error}</Note>}
@@ -154,7 +177,7 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
         </div>}
 
         {vista === 'resumen' && <Resumen ds={ds} res={res} st={st} set={set} gAll={gAll} setGAll={setGAll} porCli={porCli}
-          onPreset={id => { const p = PRESETS.find(x => x.id === id)!; setSt(p.build(ds)); setAviso(`Escenario base: ${p.nombre}`); }}
+          onPreset={id => { const p = PRESETS.find(x => x.id === id)!; setSt({ ...p.build(ds), ...(st.scope ? { scope: st.scope } : {}) }); setAviso(`Escenario base: ${p.nombre}`); }}
           onGAll={() => { const ing = { ...st.ing }; for (const g of ds.grupos) if (!g.sinPrecio && !g.nombre.startsWith('Draxton')) ing[g.nombre] = gAll; set({ ing }); setAviso(`${f1(gAll)} aplicado a todos los productos (sin Draxton, comisiones ni hotspot)`); }}
           periodo={periodoSel} setPeriodo={setPeriodoSel} cargando={cargando} onPeriodo={() => cargar(periodoSel, true)}
           onVer={n => { setQ(n); setVista('clientes'); }} />}
@@ -299,7 +322,10 @@ function Tendencias({ ds }: { ds: DS }) {
 /* ───────────────────────── POR PRODUCTO ───────────────────────── */
 function Productos({ ds, st, set, res }: { ds: DS; st: Estado; set: (p: Partial<Estado>) => void; res: Resultado }) {
   const filas = ds.grupos.map(g => ({ g, a: res.byG[g.nombre] })).filter(x => x.a && x.a.n);
-  const cal = ds.meta.calidadCoste; const t = res.tot;
+  const cal = st.scope ? Object.fromEntries(ds.grupos.map((g, gi) => {
+    const contracts = scopeIndices(ds, st.scope).map(i => ds.contratos[i]).filter(c => c.grupo === gi);
+    return [g.nombre, { real: contracts.reduce((n, c) => n + c.coste - c.costeEstimado, 0), estimado: contracts.reduce((n, c) => n + c.costeEstimado, 0) }];
+  })) : ds.meta.calidadCoste; const t = res.tot;
   const grafico = filas.filter(x => x.a.i0 > 0).map(({ g, a }) => ({ name: g.nombre, m0: mg(a.i0, a.c0), m1: mg(a.i1, a.c1) }));
   return (
     <>
@@ -335,19 +361,19 @@ function Clientes({ ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: 
   ds: DS; st: Estado; set: (p: Partial<Estado>) => void; res: Resultado; porCli: Map<number, number[]>; q: string; setQ: (v: string) => void; setDs: (d: DS) => void; onMsg: (m: string) => void; onError: (m: string) => void;
 }) {
   const [qLive, setQLive] = useState(q);
-  const [tipo, setTipo] = useState(''); const [prod, setProd] = useState(''); const [flag, setFlag] = useState('');
-  const [category, setCategory] = useState('');
+  const [tipo, setTipo] = useState(''); const [flag, setFlag] = useState('');
   const [sort, setSort] = useState<{ k: string; dir: 'asc' | 'desc' }>({ k: 'i0', dir: 'desc' });
   const [page, setPage] = useState(0); const [open, setOpen] = useState<Set<number>>(new Set());
   const top = useRef<HTMLDivElement>(null);
   useEffect(() => { setQLive(q); setPage(0); }, [q]);
+  useEffect(() => { setPage(0); }, [st.scope]);
   useEffect(() => { const t = setTimeout(() => { if (qLive !== q) { setQ(qLive); setPage(0); } }, 150); return () => clearTimeout(t); }, [qLive, q, setQ]);
 
   const filas = useMemo(() => {
     const t = q.trim().toLowerCase();
     let a = ds.clientes.map((c, i) => {
-      const ks = simulatorContractIndices(ds, porCli.get(i) ?? [], { product: prod, category });
-      return { c, i, ks, r: prod || category ? simulatorSelectionTotals(ds, res, ks) : res.cli[i] };
+      const ks = scopeIndices(ds, st.scope, porCli.get(i) ?? []);
+      return { c, i, ks, r: st.scope ? totalesSeleccion(ds, res, ks) : res.cli[i] };
     }).filter(x => x.ks.length);
     if (t) a = a.filter(x => x.c.nombre.toLowerCase().includes(t) || (x.c.cif ?? '').toLowerCase().includes(t) || x.ks.some(k => ds.contratos[k].codigo.toLowerCase().includes(t) || (ds.contratos[k].tarifa ?? '').toLowerCase().includes(t)));
     if (tipo) a = a.filter(x => x.c.tipo === tipo);
@@ -359,7 +385,7 @@ function Clientes({ ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: 
     const s = sort.dir === 'asc' ? 1 : -1;
     const val = (x: (typeof a)[number]): number | string => sort.k === 'name' ? x.c.nombre.toLowerCase() : sort.k === 'm0' ? (mg(x.r.i0, x.r.c0) ?? -9) : sort.k === 'm1' ? (mg(x.r.i1, x.r.c1) ?? -9) : sort.k === 'd' ? x.r.dI : sort.k === 'dp' ? (x.r.i0 ? x.r.dI / x.r.i0 : 0) : x.r.i0;
     return a.sort((x, y) => { const vx = val(x), vy = val(y); return (vx < vy ? -1 : vx > vy ? 1 : 0) * s; });
-  }, [ds, res, st, q, tipo, prod, category, flag, sort, porCli]);
+  }, [ds, res, st, q, tipo, flag, sort, porCli]);
 
   const pages = Math.max(1, Math.ceil(filas.length / PS)); const pg = Math.min(page, pages - 1);
   const tot = filas.reduce((s, x) => ({ i0: s.i0 + x.r.i0, c0: s.c0 + x.r.c0, i1: s.i1 + x.r.i1, c1: s.c1 + x.r.c1, d: s.d + x.r.dI }), { i0: 0, c0: 0, i1: 0, c1: 0, d: 0 });
@@ -378,13 +404,11 @@ function Clientes({ ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: 
     <div className="panel" ref={top}>
       <h2>Simulación por cliente</h2>
       <p className="help">Pon un % en «Subida propia» para tratar un cliente aparte. Despliega un cliente para ver y ajustar cada contrato. Deja la casilla vacía para volver a la regla del producto. El tipo de cliente también se puede corregir aquí.</p>
-      <Note>«Subida propia» de cliente afecta a todos sus contratos, también a los ocultos por los filtros. Se mantienen las reglas, topes y prioridades del escenario. Las cifras de la tabla y sus subtotales corresponden sólo al ámbito visible; guardar y descargar CSV conserva el escenario completo. «Quitar todos los ajustes» también afecta al escenario completo.</Note>
+      <Note>«Subida propia» se aplica solo a los contratos del ámbito de simulación. Los ajustes de contratos excluidos se conservan, pero no se aplican hasta restablecer el ámbito. Buscar, filtrar por tipo o margen y paginar solo cambia la tabla. «Quitar todos los ajustes» afecta al escenario completo.</Note>
       <p className="small muted">Ingreso y margen nuevos incluyen la previsión de bajas del escenario, también en cada contrato desplegado. Subida % y €/mes muestran el ajuste de precio antes de bajas.</p>
       <div className="row" style={{ marginBottom: 10 }}>
         <input className="search" type="search" placeholder="Buscar cliente, CIF, contrato o tarifa" value={qLive} onChange={e => setQLive(e.target.value)} />
         <select className="f" aria-label="Tipo" value={tipo} onChange={e => { setTipo(e.target.value); setPage(0); }}><option value="">Todos los tipos</option><option value="E">Empresas</option><option value="R">Particulares</option><option value="P">Sector público</option></select>
-        <select className="f" aria-label="Categoría de producto" value={category} onChange={e => { setCategory(e.target.value); setProd(''); setPage(0); }}><option value="">Todas las categorías</option>{categoryOptions(ds.grupos.map(g => g.nombre)).map(n => <option key={n}>{n}</option>)}</select>
-        <select className="f" aria-label="Producto" value={prod} onChange={e => { setProd(e.target.value); setPage(0); }}><option value="">Todos los productos</option>{ds.grupos.filter(g => !category || productCategory(g.nombre) === category).map(g => <option key={g.nombre} value={g.nombre}>{g.nombre}</option>)}</select>
         <select className="f" aria-label="Filtro" value={flag} onChange={e => { setFlag(e.target.value); setPage(0); }}>
           <option value="">Todos</option><option value="neg">Margen negativo hoy</option><option value="low">Margen bajo 20 % hoy</option><option value="negAfter">Sigue negativo con el escenario</option><option value="ovr">Con ajuste propio</option><option value="zero">Sin subida</option></select>
         <button className="btn ghost" type="button" onClick={quitar}>Quitar todos los ajustes por cliente</button>
@@ -400,19 +424,21 @@ function Clientes({ ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: 
                 <td className="cname" title={c.nombre}>{c.nombre}<div className="small muted">{c.id}</div></td>
                 <td style={{ whiteSpace: 'nowrap' }}><select className={`f tsel tag ${c.tipo}`} aria-label={`Tipo de ${c.nombre}`} title={`Origen del tipo: ${c.tipoOrigen === 'MANUAL' ? 'corregido a mano' : c.tipoOrigen === 'CRM' ? 'CRM' : 'detectado por NIF o nombre'}`} value={c.tipo} onChange={e => cambiarTipo(i, e.target.value as TipoCliente)}>{TIPOS.map(t => <option key={t} value={t}>{TIPO_LABEL[t]}</option>)}</select>{c.tipoOrigen === 'MANUAL' && <button className="btn ghost small" type="button" style={{ marginLeft: 4 }} onClick={() => cambiarTipo(i, null)} title="Volver a la detección automática">auto</button>}</td>
                 <td className="n">{ks.length}</td>
-                <td className="n">{eur(r.i0, 2)}</td><td className="n">{mTag(mg(r.i0, r.c0))}</td>
+                <td className="n">{eur(r.i0, 2)}<div className="small muted">Coste: {eur(r.c0, 2)}</div></td><td className="n">{mTag(mg(r.i0, r.c0))}</td>
                 <td className="n"><PctIn value={ov} placeholder="regla" onCommit={v => setPropio('cli', c.id, v)} label={`Subida propia ${c.nombre}`} /> %</td>
                 <td className="n">{P(r.i0 ? r.dI / r.i0 : 0)}</td><td className="n">{eur(r.dI, 2)}</td><td className="n">{eur(r.i1, 2)}</td><td className="n">{mTag(mg(r.i1, r.c1))}</td></tr>
               {isOpen && ks.map(ki => { const kk = ds.contratos[ki]; const x = res.con[ki]; const co = st.con[kk.clave] ?? null; const g = ds.grupos[kk.grupo];
                 return <tr className="sub" key={kk.clave + ki}><td></td>
-                  <td colSpan={3}><span className="muted">{kk.sinContrato || !kk.codigo ? 'Partida sin contrato' : `Nº ${kk.codigo}`}</span> · {kk.tarifa || '—'} <span className="muted">· {g.nombre}{kk.periodicidad !== 'M' ? ` · ${PER_LABEL[kk.periodicidad].toLowerCase()}` : ''}</span></td>
-                  <td className="n">{eur(kk.ingreso, 2)}</td><td className="n">{mTag(mg(kk.ingreso, kk.coste))}</td>
+                  <td colSpan={3}><span className="muted">{kk.sinContrato || !kk.codigo ? 'Partida sin contrato' : `Nº ${kk.codigo}`}</span> · {kk.tarifa || '—'} <span className="muted">· {g.nombre}{kk.redNetworkGroup ? ` · ${kk.redNetworkGroup}` : ''}{kk.redNetworkReview ? ' · clasificación pendiente de revisión' : ''}{kk.periodicidad !== 'M' ? ` · ${PER_LABEL[kk.periodicidad].toLowerCase()}` : ''}</span>
+                    {kk.componentesRed && Object.entries(kk.componentesRed).length > 0 && <div className="small muted">{Object.entries(kk.componentesRed).map(([name, part]) => `${name}: ${eur(part.real + part.estimado, 2)}${part.estimado ? ` (estimado ${eur(part.estimado, 2)})` : ''}`).join(' · ')}</div>}
+                  </td>
+                  <td className="n">{eur(kk.ingreso, 2)}<div className="small muted">Coste: {eur(kk.coste, 2)}</div></td><td className="n">{mTag(mg(kk.ingreso, kk.coste))}</td>
                   <td className="n"><PctIn value={co} placeholder={String(Math.round(porcentajeContrato(st, g, c, kk).p * 10) / 10).replace('.', ',')} onCommit={v => setPropio('con', kk.clave, v)} label={`Subida contrato ${kk.codigo}`} /> %</td>
                   <td className="n">{P(kk.ingreso ? x.dI / kk.ingreso : 0)}</td><td className="n">{eur(x.dI, 2)}</td><td className="n">{eur(x.iE, 2)}</td><td className="n">{mTag(mg(x.iE, x.cE))}</td></tr>; })}
             </Fragment>;
           })}
           {!filas.length ? <tr><td colSpan={11} className="empty">Ningún cliente cumple el filtro.</td></tr>
-            : <tr className="tot"><td></td><td colSpan={3}>Subtotal ámbito visible · {num(filas.length)} clientes · {num(filas.reduce((n, x) => n + x.ks.length, 0))} contratos</td><td className="n">{eur(tot.i0)}</td><td className="n">{mTag(mg(tot.i0, tot.c0))}</td><td></td><td className="n">{P(tot.i0 ? tot.d / tot.i0 : null)}</td><td className="n">{eur(tot.d)}</td><td className="n">{eur(tot.i1)}</td><td className="n">{mTag(mg(tot.i1, tot.c1))}</td></tr>}
+            : <tr className="tot"><td></td><td colSpan={3}>Subtotal ámbito visible · {num(filas.length)} clientes · {num(filas.reduce((n, x) => n + x.ks.length, 0))} contratos</td><td className="n">{eur(tot.i0)}<div className="small muted">Coste: {eur(tot.c0, 2)}</div></td><td className="n">{mTag(mg(tot.i0, tot.c0))}</td><td></td><td className="n">{P(tot.i0 ? tot.d / tot.i0 : null)}</td><td className="n">{eur(tot.d)}</td><td className="n">{eur(tot.i1)}</td><td className="n">{mTag(mg(tot.i1, tot.c1))}</td></tr>}
         </tbody>
       </table></div>
       <div className="pager"><span>Página {pg + 1} de {pages} · {num(filas.length)} clientes</span>
@@ -495,7 +521,7 @@ function Criterios({ ds }: { ds: DS }) {
         <ul className="clean">
           <li><b>Ingresos:</b> contratos activos del panel (carga de contratos de ISP), con el importe menos el descuento pasado a mes: anual entre 12, trimestral entre 3, semestral entre 6.</li>
           <li><b>Costes:</b> media mensual del periodo {m.desde} a {m.hasta} del coste de Rentabilidad (facturas recibidas más costes externos). Lo que falta va estimado y se marca en amarillo.</li>
-          <li><b>Coste por contrato:</b> en los operadores, el coste del proveedor se reparte según el peso del contrato en el ingreso de ese proveedor; la red propia, por Mb de bajada; Draxton, por sede según su coste real. Cuando la API de ISP dé el coste por línea, sustituirá este reparto.</li>
+          <li><b>Coste por contrato:</b> en los operadores, el coste del proveedor se reparte según el peso del contrato en el ingreso de ese proveedor; Draxton, por sede según su coste real. En Red propia se conserva el reparto y saldo acreditados de cada mes por componentes y configuración vigente. El ámbito nunca vuelve a repartir costes.</li>
           {m.reglasCoste?.map(r => <li key={r.producto}><b>Coste de {r.producto}:</b> {r.regla}</li>)}
           {m.sinImporte?.contratos ? <li><b>Contratos sin importe:</b> {m.sinImporte.contratos} contratos activos de ISP no tienen importe en el panel (no se pueden subir ni llevan coste) y quedan fuera: {Object.entries(m.sinImporte.productos).map(([k, v]) => `${k} ${v}`).join(', ')}.</li> : null}
           <li><b>Comisiones y hotspot</b> son ingresos de Aire y Xfera, no precios a clientes: por defecto no suben.</li>

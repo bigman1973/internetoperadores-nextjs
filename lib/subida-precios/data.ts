@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import {
   type Cliente, type Contrato, type Dataset, type Grupo, type Periodicidad, type TipoCliente,
-  COSTE_FIJO, SIN_PRECIO, propuestaPorDefecto, r2, tipoPorDocumento, tipoPorNombre,
+  COSTE_FIJO, SIN_PRECIO, propuestaPorDefecto, r2, tipoPorDocumento, tipoPorNombre, redNetworkGroup, productCategory,
 } from './calc';
 import { OPERADORES, costeUltimosMeses, tendencia, type Tendencia } from './coste';
 import { businessBlocksStageConfigured } from '../rentabilidad/bloques-reader';
@@ -134,7 +134,26 @@ export function allocateProductionSubidaNetwork(
   };
   const totals = average(false), estimates = average(true);
   const amounts = sums.map((_, i) => ({ real: (totals[i] - estimates[i]) / 100, est: estimates[i] / 100 }));
-  return { allocations: new Map(keys.map((key, i) => [key, amounts[i]])), unallocated: amounts[amounts.length - 1], notices: monthly.flatMap(m => m.notices) };
+  // Public detail follows each month's existing allocation; reconcile only the
+  // presentation cents to the unchanged canonical per-contract average.
+  const components = new Map(keys.map((key, i) => {
+    const names = [...new Set(monthly.flatMap(m => Object.keys(m.components?.get(key) ?? {})))].sort();
+    const parts = names.map(name => monthly.reduce((sum, m) => {
+      const part = m.components?.get(key)?.[name];
+      return { real: sum.real + (part?.real ?? 0), est: sum.est + (part?.est ?? 0) };
+    }, { real: 0, est: 0 }));
+    const round = (estimated: boolean) => {
+      const exact = parts.map(p => (estimated ? p.est : p.real + p.est) * 100 / divisor);
+      const out = exact.map(Math.floor), goal = Math.round((estimated ? amounts[i].est : amounts[i].real + amounts[i].est) * 100);
+      const order = exact.map((v, j) => ({ j, rem: v - out[j] })).sort((a, b) => b.rem - a.rem || a.j - b.j);
+      const diff = goal - out.reduce((n, v) => n + v, 0);
+      if (order.length) for (let j = 0; j < Math.abs(diff); j++) out[order[j % order.length].j] += Math.sign(diff);
+      return out;
+    };
+    const total = round(false), est = round(true);
+    return [key, Object.fromEntries(names.map((name, j) => [name, { real: (total[j] - est[j]) / 100, est: est[j] / 100 }]))] as const;
+  }));
+  return { allocations: new Map(keys.map((key, i) => [key, amounts[i]])), unallocated: amounts[amounts.length - 1], notices: monthly.flatMap(m => m.notices), components };
 }
 
 /** Lee el estado de Rentabilidad (solo lectura) y construye el conjunto de datos que alimenta el simulador. */
@@ -224,6 +243,7 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
   // PR22 changes only the own-network source/assignment. The active census,
   // requested interval/divisor and every other product retain their legacy rules.
   let network: SubidaNetworkResult | null = null;
+  let networkConfig: ReturnType<typeof effectiveRedComponentesConfig> | null = null;
   const { redComponentesProductionConfigured } = await import('../rentabilidad/red-componentes-production');
   if (process.env.VERCEL_ENV === 'production' && process.env.RENTABILIDAD_ENABLED === '1'
     && !redComponentesProductionConfigured()) throw productionNetworkPending();
@@ -239,6 +259,7 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
         return readProductionSubidaNetworkFromTransaction(tx,Array.from(rango));
       },{isolationLevel:'RepeatableRead',timeout:30_000,maxWait:10_000});
       const config = effectiveRedComponentesConfig(sealed.references, hasta);
+      networkConfig = config;
       const movedDect = utiles.filter(c => c.product === 'Red propia' && canonicalRedTariff(c.tariff) === 'TERMINALIPDECT'
         && redComponentesTariff(config, c.tariff)?.inOwnNetwork === false);
       for (const contract of movedDect) contract.product = 'Comunicaciones unificadas';
@@ -257,6 +278,7 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
     const { readRedComponentesVersions, networkReferences } = await import('../rentabilidad/red-componentes-store');
     const references = networkReferences(await readRedComponentesVersions((sql, args = []) => prisma.$queryRawUnsafe(sql, ...args)));
     const config = effectiveRedComponentesConfig(references, hasta);
+    networkConfig = config;
     const movedDect = utiles.filter(c => c.product === 'Red propia' && canonicalRedTariff(c.tariff) === 'TERMINALIPDECT'
       && redComponentesTariff(config, c.tariff)?.inOwnNetwork === false);
     for (const contract of movedDect) contract.product = 'Comunicaciones unificadas';
@@ -302,7 +324,7 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
 
   const nombresGrupo = Array.from(new Set([...utiles.map(c => c.product), ...PARTIDAS_SIN_CONTRATO.filter(p => (ingMedio.get(p) ?? 0) > 0),
     ...(network && costeMes.has('Red propia') ? ['Red propia'] : [])])).sort((a, b) => a.localeCompare(b, 'es'));
-  const grupos: Grupo[] = nombresGrupo.map(nombre => ({ nombre, fijoCoste: COSTE_FIJO(nombre), sinPrecio: SIN_PRECIO(nombre), propuesta: propuestaPorDefecto(nombre) }));
+  const grupos: Grupo[] = nombresGrupo.map(nombre => ({ nombre, fijoCoste: COSTE_FIJO(nombre), sinPrecio: SIN_PRECIO(nombre), propuesta: propuestaPorDefecto(nombre), categoria: productCategory(nombre) }));
   const gIdx = new Map(grupos.map((g, i) => [g.nombre, i]));
 
   // Pesos de reparto del coste dentro de cada producto: Mb (red propia), coste del mes de referencia (Draxton, por sede) o ingreso.
@@ -358,6 +380,13 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
       contratosOut.push({
         clave: c.code, cliente: clienteDe(c.ccode, c.client, c.cif), grupo: gIdx.get(prod)!, codigo: c.code, tarifa: c.tariff ?? '',
         periodicidad: perMap.get(c.code) ?? 'M', ingreso: r2(ingreso), coste: r2(coste), costeEstimado: r2(estimado),
+        ...(networkConfig ? (() => {
+          const row = redComponentesTariff(networkConfig, c.tariff);
+          const own = prod === 'Red propia' && row?.inOwnNetwork === true;
+          const group = own ? redNetworkGroup(c.tariff, { group: row?.group ?? '', inOwnNetwork: row?.inOwnNetwork === true }) : null;
+          return { tieneRedpropia: own, redNetworkGroup: group, grupoRed: group, redNetworkReview: row?.review ?? false,
+            componentesRed: Object.fromEntries(Object.entries(network?.components?.get(c.code) ?? {}).map(([name, v]) => [name, { real: v.real, estimado: v.est }])) };
+        })() : {}),
       });
     });
   }

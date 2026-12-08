@@ -3,24 +3,33 @@
  * y en el servidor (aprobación y exportaciones), de modo que lo que se ve es lo que se exporta.
  * Réplica y mejora del simulador de referencia de Víctor.
  */
+import { productCategory } from '../../app/admin/rentabilidad/contract-selection';
+export { productCategory };
+export { redNetworkGroup } from '../rentabilidad/red-network-classification';
 export type TipoCliente = 'E' | 'R' | 'P';
 export type Periodicidad = 'M' | 'T' | 'S' | 'A';
 export const TIPO_LABEL: Record<TipoCliente, string> = { E: 'Empresa', R: 'Particular', P: 'Sector público' };
 
-export interface Grupo { nombre: string; fijoCoste: boolean; sinPrecio: boolean; propuesta: number }
+export interface Grupo { nombre: string; fijoCoste: boolean; sinPrecio: boolean; propuesta: number; categoria?: string }
 export interface Cliente { id: string; nombre: string; cif: string | null; tipo: TipoCliente; tipoOrigen: 'MANUAL' | 'CRM' | 'NIF' | 'NOMBRE'; email?: string | null }
 export interface Contrato {
   clave: string; cliente: number; grupo: number; codigo: string; tarifa: string; periodicidad: Periodicidad;
   ingreso: number; coste: number; costeEstimado: number; importe?: number; descuento?: number; sinContrato?: boolean;
+  /** Proyección pública de la configuración efectiva; nunca la matriz ni sus pesos. */
+  tieneRedpropia?: boolean; grupoRed?: string | null; redNetworkReview?: boolean;
+  redNetworkGroup?: string | null;
+  componentesRed?: Record<string, { real: number; estimado: number }>;
 }
 export interface Dataset { grupos: Grupo[]; clientes: Cliente[]; contratos: Contrato[] }
 
+export interface SubidaScope { version: 1; category?: string; product?: string; networkGroup?: string }
 export interface Estado {
   nombre: string; nota: string;
   ing: Record<string, number>; cost: Record<string, number>;
   pub: number; capR: number; inclAnual: boolean; rounding: number; churnE: number; churnR: number;
   cli: Record<string, number>; con: Record<string, number>;
   aviso: Record<TipoCliente, number>; fechaEfecto: string;
+  scope?: SubidaScope;
 }
 
 export interface Agg { i0: number; c0: number; i1: number; c1: number; n: number }
@@ -94,8 +103,37 @@ function uniforme(ds: Dataset, nombre: string, v: number): Estado {
 
 const vacio = (): Agg => ({ i0: 0, c0: 0, i1: 0, c1: 0, n: 0 });
 
+export const OWN_NETWORK_CATEGORY = 'Red propia';
+/** La selección no cambia el censo, los costes asignados ni las claves de overrides. */
+export function contratoEnScope(g: Grupo, k: Contrato, scope?: SubidaScope): boolean {
+  if (!scope) return true;
+  if (scope.version !== 1) throw new Error('Versión de ámbito no admitida');
+  if (scope.product && g.nombre !== scope.product) return false;
+  // DTO legacy: el producto sigue siendo autoritativo. Un false acreditado
+  // excluye la fila; un grupo concreto siempre exige metadatos explícitos.
+  if (scope.category === OWN_NETWORK_CATEGORY && (g.nombre !== 'Red propia' || k.tieneRedpropia === false)) return false;
+  if (scope.category && scope.category !== OWN_NETWORK_CATEGORY && productCategory(g.nombre, [g]) !== scope.category) return false;
+  if (scope.networkGroup && (g.nombre !== 'Red propia' || k.tieneRedpropia !== true || (k.redNetworkGroup ?? k.grupoRed) !== scope.networkGroup)) return false;
+  return true;
+}
+export function scopeIndices(ds: Dataset, scope?: SubidaScope, indices = ds.contratos.map((_, i) => i)): number[] {
+  return indices.filter(i => contratoEnScope(ds.grupos[ds.contratos[i].grupo], ds.contratos[i], scope));
+}
+/** Quitar el ámbito conserva todos los parámetros y overrides del escenario abierto. */
+export function sinScope(st: Estado): Estado {
+  const { scope: _scope, ...rest } = st;
+  return rest;
+}
+export function totalesSeleccion(ds: Dataset, res: Resultado, indices: number[]) {
+  return indices.reduce((a, i) => {
+    const k = ds.contratos[i], x = res.con[i];
+    return { i0: a.i0 + k.ingreso, c0: a.c0 + k.coste, i1: a.i1 + x.iE, c1: a.c1 + x.cE, dI: a.dI + x.dI, n: a.n + 1 };
+  }, { ...vacio(), dI: 0 });
+}
+
 /** Porcentaje efectivo que se aplica a un contrato y de dónde sale. */
 export function porcentajeContrato(st: Estado, g: Grupo, cliente: Cliente, k: Contrato): { p: number; origen: 'CONTRATO' | 'CLIENTE' | 'PRODUCTO' } {
+  if (!contratoEnScope(g, k, st.scope)) return { p: 0, origen: 'PRODUCTO' };
   const propio = st.con[k.clave];
   if (propio != null) return { p: propio, origen: 'CONTRATO' };
   const sinAnual = k.periodicidad !== 'M' && !st.inclAnual;
@@ -117,6 +155,10 @@ export function calcular(ds: Dataset, st: Estado): Resultado {
   for (const t of ['E', 'R', 'P'] as TipoCliente[]) r.byT[t] = { ...vacio(), dI: 0, nC: 0 };
   ds.contratos.forEach((k, idx) => {
     const g = ds.grupos[k.grupo]; const c = ds.clientes[k.cliente]; const t = c.tipo;
+    if (!contratoEnScope(g, k, st.scope)) {
+      r.con[idx] = { p: 0, i1: k.ingreso, c1: k.coste, iE: k.ingreso, cE: k.coste, dI: 0 };
+      return;
+    }
     const { p } = porcentajeContrato(st, g, c, k);
     const meses = MESES_PERIODO[k.periodicidad];
     let i1 = k.ingreso;
@@ -145,7 +187,8 @@ export function kpis(ds: Dataset, r: Resultado): Kpis {
     ingresoHoy: r2(t.i0), ingresoNuevo: r2(t.i1), extraAnual: r2((t.i1 - t.i0) * 12), margenHoy: r2(t.i0 - t.c0), margenNuevo: r2(t.i1 - t.c1),
     margenPctHoy: t.i0 ? (t.i0 - t.c0) / t.i0 : null, margenPctNuevo: t.i1 ? (t.i1 - t.c1) / t.i1 : null,
     clientesConSubida: r.cli.filter(c => c.dI > 0.005).length, contratosConSubida: t.nUp,
-    particularesConSubida: r.cli.filter((c, i) => ds.clientes[i].tipo === 'R' && c.dI > 0.005).length, clientes: ds.clientes.length,
+    particularesConSubida: r.cli.filter((c, i) => ds.clientes[i].tipo === 'R' && c.dI > 0.005).length,
+    clientes: r.tot.n === ds.contratos.length ? ds.clientes.length : r.cli.filter(c => c.n > 0).length,
   };
 }
 

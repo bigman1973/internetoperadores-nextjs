@@ -19,11 +19,11 @@ export function productCategory(product: string, catalog: Row[] = []): string {
   return typeof category === 'string' && official.includes(category.trim().toUpperCase()) ? category.trim().toUpperCase() : PRODUCT_CATEGORIES[product] ?? NO_CATEGORY;
 }
 export function categoryOptions(products: string[], catalog: Row[] = []): string[] {
-  return [...new Set(products.map(p => productCategory(p, catalog)))].sort((a, b) => a.localeCompare(b, 'es'));
+  return [...new Set([...products.map(p => productCategory(p, catalog)), ...(products.includes('Red propia') ? ['Red propia'] : [])])].sort((a, b) => a.localeCompare(b, 'es'));
 }
 export type ContractSelection = { product?: string; category?: string };
 export function matchesProduct(product: string, selection: ContractSelection, catalog: Row[] = []): boolean {
-  return (!selection.product || product === selection.product) && (!selection.category || productCategory(product, catalog) === selection.category);
+  return (!selection.product || product === selection.product) && (!selection.category || (selection.category === 'Red propia' ? product === 'Red propia' : productCategory(product, catalog) === selection.category));
 }
 /** Guarda el índice original para no desalinear contratos, resultados ni overrides. */
 export function visibleContracts(contracts: Row[], selection: ContractSelection = {}, catalog: Row[] = []) {

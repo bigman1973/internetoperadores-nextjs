@@ -1,0 +1,33 @@
+.io-ui .contract-table-wrap{width:100%;max-width:100%;min-width:0}
+.io-ui table.contract-table{table-layout:fixed;width:100%;min-width:0}
+.io-ui .contract-col-name{width:28%}
+.io-ui .contract-col-tariff{width:22%}
+.io-ui .contract-col-mb{width:6%}
+.io-ui .contract-col-money{width:11%}
+.io-ui .contract-col-percent{width:11%}
+.io-ui .contract-table th,.io-ui .contract-table td{padding:7px 6px;min-width:0;white-space:normal;overflow-wrap:anywhere}
+.io-ui .contract-table td.n,.io-ui .contract-table th.n{white-space:normal;overflow-wrap:normal;font-variant-numeric:tabular-nums}
+.io-ui .contract-table tr.sub td:first-child{padding-left:20px}
+.io-ui .contract-table .m{min-width:0;padding:2px 4px;white-space:nowrap}
+.io-ui .contract-table .m.good{background:var(--good-soft);color:var(--good)}
+.io-ui .contract-table .m.low{background:var(--warn-soft);color:var(--warn)}
+.io-ui .contract-table .m.bad{background:var(--bad-soft);color:var(--bad)}
+.io-ui .contract-sort{font:inherit;font-weight:500;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit;white-space:normal}
+.io-ui .contract-sort:disabled{cursor:default;opacity:1}
+.io-ui .contract-sort:focus-visible,.io-ui .contract-info summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.io-ui .contract-info{display:inline-block;vertical-align:middle;margin-left:6px;max-width:100%}
+.io-ui .contract-info summary{display:inline-flex;align-items:center;gap:4px;cursor:pointer;list-style:none;color:var(--muted);font-size:11px}
+.io-ui .contract-info summary::-webkit-details-marker{display:none}
+.io-ui .contract-info summary>span:first-child{border:1px solid var(--line);border-radius:50%;width:16px;height:16px;display:inline-flex;align-items:center;justify-content:center;font-style:normal}
+.io-ui .contract-components{display:inline-flex;gap:2px}
+.io-ui .contract-components abbr{font-size:10px;text-decoration:none;border:1px solid var(--line);padding:0 2px;border-radius:3px}
+.io-ui .contract-info[open]{display:block;margin:6px 0 0}
+.io-ui .contract-info-body{margin-top:6px;padding:8px;border:1px solid var(--line);border-radius:4px;font-size:11px;line-height:1.45;background:var(--surface);white-space:normal;overflow-wrap:anywhere}
+.io-ui .contract-source-list{white-space:normal;margin:4px 0;min-width:0}
+.io-ui .contract-source-list li+li{margin-top:6px}
+.io-ui .contract-meta{font-size:11px;color:var(--muted);margin-top:3px;white-space:normal}
+.io-ui .contract-provisional{display:block;font-size:10px;color:var(--warn);font-weight:500;white-space:normal}
+.io-ui .contract-table .contract-money{white-space:nowrap}
+.io-ui .contract-table .contract-pending{display:block;font-size:10px;color:var(--muted);font-weight:400}
+@media (min-width:761px) and (max-width:1100px){.io-ui .contract-table{font-size:12px}.io-ui .contract-table th,.io-ui .contract-table td{padding:6px 4px}.io-ui .contract-col-name{width:26%}.io-ui .contract-col-tariff{width:21%}.io-ui .contract-col-money{width:12%}}
+@media (max-width:760px){.io-ui table.contract-table{min-width:680px}.io-ui .contract-table-wrap{overflow-x:auto}}
