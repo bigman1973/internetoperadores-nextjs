@@ -5,6 +5,8 @@ import {
   COSTE_FIJO, SIN_PRECIO, propuestaPorDefecto, r2, tipoPorDocumento, tipoPorNombre,
 } from './calc';
 import { OPERADORES, costeUltimosMeses, tendencia, type Tendencia } from './coste';
+import { businessBlocksStageConfigured } from '../rentabilidad/bloques-reader';
+import { asignarRedPropiaPeriodo, type SubidaNetworkCandidate, type SubidaNetworkResult } from './network-allocation';
 
 export const PERIODO_DEFECTO = { desde: '2026-01', hasta: '2026-10' };
 const MES = /^20\d{2}-(0[1-9]|1[0-2])$/;
@@ -67,17 +69,19 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
       'tariff', c->>'tariff', 'product', c->>'product', 'active', COALESCE((c->>'active')::boolean, false),
       'inc', NULLIF(c->>'contractedIncome','')::numeric, 'speed', NULLIF(c->>'speedMbps','')::numeric,
       'cost', NULLIF(c->>'cost','')::numeric, 'est', NULLIF(c->>'estimatedCost','')::numeric)) AS c
-    FROM rentabilidad_snapshots s, jsonb_array_elements(s.payload->'contracts') c WHERE s.id = ${s.id}`);
+    FROM rentabilidad_snapshots s, jsonb_array_elements(s.payload->'contracts') c WHERE s.id = ${s.id} LIMIT 1`);
   const contratos = contratosRaw[0]?.c ?? [];
   const mesesRaw = await prisma.$queryRaw<{ m: FilaMes[] | null }[]>(Prisma.sql`
     SELECT jsonb_agg(jsonb_build_object('month', m->>'month', 'product', p->>'product',
       'inc', COALESCE(NULLIF(p->>'incomeRecurring','')::numeric, 0), 'cost', COALESCE(NULLIF(p->>'costRecurring','')::numeric, 0),
       'est', COALESCE(NULLIF(p->>'estimatedCost','')::numeric, 0))) AS m
-    FROM rentabilidad_snapshots s, jsonb_array_elements(s.payload->'monthly') m, jsonb_array_elements(m->'products') p WHERE s.id = ${s.id}`);
+    FROM rentabilidad_snapshots s, jsonb_array_elements(s.payload->'monthly') m, jsonb_array_elements(m->'products') p WHERE s.id = ${s.id} LIMIT 1`);
   const meses = (mesesRaw[0]?.m ?? []).map(x => ({ ...x, inc: num(x.inc), cost: num(x.cost), est: num(x.est) }));
-  const periodos = await prisma.$queryRaw<{ code: string | null; per: string | null }[]>(Prisma.sql`
-    SELECT DISTINCT ON (stable_key) payload->>'contractCode' AS code, payload->>'periodicity' AS per
-    FROM rentabilidad_versiones WHERE kind = 'contract' ORDER BY stable_key, version DESC`);
+  const periodosRaw = await prisma.$queryRaw<{ rows: { code: string | null; per: string | null }[] | null }[]>(Prisma.sql`
+    SELECT jsonb_agg(jsonb_build_object('code', v.code, 'per', v.per)) AS rows FROM (
+      SELECT DISTINCT ON (stable_key) payload->>'contractCode' AS code, payload->>'periodicity' AS per
+      FROM rentabilidad_versiones WHERE kind = 'contract' ORDER BY stable_key, version DESC) v LIMIT 1`);
+  const periodos = periodosRaw[0]?.rows ?? [];
   const perMap = new Map(periodos.filter(p => p.code).map(p => [String(p.code), perCode(p.per)]));
 
   const rango = new Set(mesesEntre(desde, hasta));
@@ -136,7 +140,53 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
   }
   const utiles = activos.filter(c => !EXCLUIDOS.has(c.product));
 
-  const nombresGrupo = Array.from(new Set([...utiles.map(c => c.product), ...PARTIDAS_SIN_CONTRATO.filter(p => (ingMedio.get(p) ?? 0) > 0)])).sort((a, b) => a.localeCompare(b, 'es'));
+  // PR22 is an additive, read-only staging path. Production retains the old
+  // weighting below; neither the snapshot nor the mutable contract census is saved.
+  let network: SubidaNetworkResult | null = null;
+  if (businessBlocksStageConfigured() && process.env.RENTABILIDAD_ENABLED === '1') {
+    const { readRedComponentesVersions, networkReferences } = await import('../rentabilidad/red-componentes-store');
+    const references = networkReferences(await readRedComponentesVersions((sql, args = []) => prisma.$queryRawUnsafe(sql, ...args)));
+    const scoped = await prisma.$queryRaw<{
+      months: { month: string; sources: Record<string, unknown>[] | null }[] | null;
+      contracts: Record<string, unknown>[] | null;
+    }[]>(Prisma.sql`
+      SELECT (SELECT jsonb_agg(jsonb_build_object('month', m->>'month', 'sources',
+        (SELECT jsonb_agg(jsonb_build_object(
+          'source', f->'source', 'sourceId', f->'sourceId', 'amount', f->'amount', 'status', f->'status', 'payer', f->'payer',
+          'provider', f->'provider', 'proveedor', f->'proveedor', 'component', f->'component', 'componentId', f->'componentId', 'componente', f->'componente',
+          'allocation', f->'allocation', 'commonCost', f->'commonCost', 'oneOff', f->'oneOff', 'nonRecurrent', f->'nonRecurrent',
+          'directContract', f->'directContract', 'directClient', f->'directClient', 'clientIdentity', f->'clientIdentity', 'directSite', f->'directSite', 'site', f->'site',
+          'directLineId', f->'directLineId', 'operatorLineId', f->'operatorLineId', 'identificadorLineaOperador', f->'identificadorLineaOperador',
+          'lineId', f->'lineId', 'operatorIdentifier', f->'operatorIdentifier', 'identificadorLinea', f->'identificadorLinea',
+          'lineIdentifier', f->'lineIdentifier', 'numeroLinea', f->'numeroLinea', 'telefono', f->'telefono', 'serviceId', f->'serviceId', 'operatorLineIdConflict', f->'operatorLineIdConflict'))
+          FROM jsonb_array_elements(coalesce(p->'sources', '[]'::jsonb)) f)))
+        FROM jsonb_array_elements(coalesce(s.payload->'monthly', '[]'::jsonb)) m,
+          jsonb_array_elements(coalesce(m->'products', '[]'::jsonb)) p
+        WHERE p->>'product' = 'Red propia' AND m->>'month' >= ${desde} AND m->>'month' <= ${hasta}) AS months,
+        (SELECT jsonb_agg(jsonb_build_object('contractCode', c->'contractCode', 'clientCode', c->'clientCode', 'clientName', c->'clientName',
+          'clientCif', c->'clientCif', 'description', c->'description', 'directSite', c->'directSite', 'site', c->'site',
+          'directLineId', c->'directLineId', 'operatorLineId', c->'operatorLineId', 'identificadorLineaOperador', c->'identificadorLineaOperador',
+          'lineId', c->'lineId', 'operatorIdentifier', c->'operatorIdentifier', 'identificadorLinea', c->'identificadorLinea',
+          'lineIdentifier', c->'lineIdentifier', 'numeroLinea', c->'numeroLinea', 'telefono', c->'telefono', 'serviceId', c->'serviceId', 'operatorLineIdConflict', c->'operatorLineIdConflict',
+          'costSources', (SELECT jsonb_agg(jsonb_build_object('source', f->'source', 'sourceId', f->'sourceId', 'status', f->'status', 'payer', f->'payer', 'method', f->'method',
+            'provider', f->'provider', 'proveedor', f->'proveedor', 'component', f->'component', 'componentId', f->'componentId', 'componente', f->'componente'))
+            FROM jsonb_array_elements(coalesce(c->'costSources', '[]'::jsonb)) f)))
+          FROM jsonb_array_elements(coalesce(s.payload->'contracts', '[]'::jsonb)) c WHERE coalesce((c->>'active')::boolean, false)) AS contracts
+      FROM rentabilidad_snapshots s WHERE s.id = ${s.id} LIMIT 1`);
+    const metadata = new Map((scoped[0]?.contracts ?? []).map(c => [String(c.contractCode), c]));
+    const candidates: SubidaNetworkCandidate[] = utiles.map(c => ({ ...metadata.get(c.code),
+      key: c.code, contractCode: c.code, clientCode: c.ccode, clientName: c.client, clientCif: c.cif,
+      product: c.product, tariff: c.tariff, active: c.active,
+    }));
+    const sources = new Map((scoped[0]?.months ?? []).map(m => [m.month, m.sources]));
+    const monthly = Array.from(costeMes.get('Red propia') ?? []).map(([month, cost]) => ({ month, ...cost, sources: sources.get(month) }));
+    network = asignarRedPropiaPeriodo(monthly, candidates, references, div);
+    avisos.push(...network.notices);
+    reglasCoste.push({ producto: 'Red propia', regla: `Media del periodo sobre ${div} meses con datos: reparto mensual por componentes TEMPLUS/XOC/COGENT/RIPE y matriz vigente en cada mes, sobre los contratos activos de la foto seleccionada; saldo no acreditado sin repartir, sin inferir por Mb ni ingresos.` });
+  }
+
+  const nombresGrupo = Array.from(new Set([...utiles.map(c => c.product), ...PARTIDAS_SIN_CONTRATO.filter(p => (ingMedio.get(p) ?? 0) > 0),
+    ...(network && costeMes.has('Red propia') ? ['Red propia'] : [])])).sort((a, b) => a.localeCompare(b, 'es'));
   const grupos: Grupo[] = nombresGrupo.map(nombre => ({ nombre, fijoCoste: COSTE_FIJO(nombre), sinPrecio: SIN_PRECIO(nombre), propuesta: propuestaPorDefecto(nombre) }));
   const gIdx = new Map(grupos.map((g, i) => [g.nombre, i]));
 
@@ -184,12 +234,27 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
     const pesos = lista.map(c => peso(c, prod, lista)); const suma = pesos.reduce((a, b) => a + b, 0);
     lista.forEach((c, i) => {
       const w = suma > 0 ? pesos[i] / suma : 1 / lista.length;
+      const red = network?.allocations.get(c.code);
+      const coste = network && prod === 'Red propia' ? r2((red?.real ?? 0) + (red?.est ?? 0))
+        : r2(costeTotal * w) + r2((red?.real ?? 0) + (red?.est ?? 0));
+      const estimado = network && prod === 'Red propia' ? red?.est ?? 0
+        : (costeTotal ? r2(costeTotal * w * (estM / (realM + estM || 1))) : 0) + (red?.est ?? 0);
       const ingreso = num(c.inc ?? 0);
       contratosOut.push({
         clave: c.code, cliente: clienteDe(c.ccode, c.client, c.cif), grupo: gIdx.get(prod)!, codigo: c.code, tarifa: c.tariff ?? '',
-        periodicidad: perMap.get(c.code) ?? 'M', ingreso: r2(ingreso), coste: r2(costeTotal * w), costeEstimado: costeTotal ? r2(costeTotal * w * (estM / (realM + estM || 1))) : 0,
+        periodicidad: perMap.get(c.code) ?? 'M', ingreso: r2(ingreso), coste: r2(coste), costeEstimado: r2(estimado),
       });
     });
+  }
+  if (network && costeMes.has('Red propia')) {
+    const cb = costeBase('Red propia'); calidad['Red propia'] = { real: r2(cb.real), estimado: r2(cb.est) };
+    const saldo = network.unallocated;
+    if (saldo.real || saldo.est) {
+      const nombre = 'Saldo proveedor Red propia sin repartir';
+      contratosOut.push({ clave: 'sc:red-propia:sin-repartir', cliente: clienteDe('sc:red-propia:sin-repartir', nombre, null),
+        grupo: gIdx.get('Red propia')!, codigo: '—', tarifa: nombre, periodicidad: 'M', ingreso: 0,
+        coste: r2(saldo.real + saldo.est), costeEstimado: saldo.est, sinContrato: true });
+    }
   }
   // Partidas sin contrato: una línea por producto, con el coste del producto entero.
   for (const prod of PARTIDAS_SIN_CONTRATO) {
@@ -219,7 +284,7 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
 
 export async function datasetDisponible(): Promise<boolean> {
   try {
-    const r = await prisma.$queryRaw<{ t: string | null; e: string | null }[]>(Prisma.sql`SELECT to_regclass('public.rentabilidad_snapshots')::text AS t, to_regclass('public.area2_subida_escenarios')::text AS e`);
+    const r = await prisma.$queryRaw<{ t: string | null; e: string | null }[]>(Prisma.sql`SELECT to_regclass('public.rentabilidad_snapshots')::text AS t, to_regclass('public.area2_subida_escenarios')::text AS e LIMIT 1`);
     return Boolean(r[0]?.t && r[0]?.e);
   } catch { return false; }
 }
