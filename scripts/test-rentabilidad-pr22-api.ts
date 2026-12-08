@@ -9,7 +9,7 @@ import {monthSchema,RentabilidadError} from '../lib/rentabilidad/types';
 import {defaultRedComponentesConfig,redComponentesConfigSchema} from '../lib/rentabilidad/red-componentes';
 const config=defaultRedComponentesConfig(),url='https://staging.internetoperadores.com/api/admin/rentabilidad/red-componentes';
 const transpile=(text:string)=>ts.transpileModule(text,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
-function harness({production=false,unauthorized=false}:{production?:boolean;unauthorized?:boolean}={}){
+function harness({production=false,nativeProduction=false,unauthorized=false}:{production?:boolean;nativeProduction?:boolean;unauthorized?:boolean}={}){
   const calls={auth:0,simulate:0,save:0,read:0};
   const m={exports:{} as any};
   const sharedSource=readFileSync('app/api/admin/rentabilidad/_shared.ts','utf8');
@@ -20,6 +20,7 @@ function harness({production=false,unauthorized=false}:{production?:boolean;unau
     if(name==='zod')return {z};if(name.endsWith('/types'))return {monthSchema,RentabilidadError};
     if(name.endsWith('/auth'))return {requireRentabilidadAdmin:async()=>{calls.auth++;return unauthorized?{error:reply({error:'unauthorized'},401)}:{userId:4};}};
     if(name.endsWith('/red-componentes'))return {redComponentesConfigSchema};
+    if(name.endsWith('/red-componentes-production'))return {redComponentesProductionConfigured:()=>nativeProduction,requireProductionRedComponentesAdmin:async()=>{calls.auth++;return unauthorized?{error:reply({error:'unauthorized'},401)}:{userId:3};}};
     if(name.endsWith('/red-componentes-store'))return {assertRedComponentesRuntime(){if(production)throw new RentabilidadError('RENTABILIDAD_STAGING_REQUIRED',404);},getRedComponentesConfig:async()=>{calls.read++;return {};},simulateRedComponentes:async()=>{calls.simulate++;return {simulationToken:'a'.repeat(64)};},saveRedComponentes:async()=>{calls.save++;return {saved:true};}};
     if(name==='../_shared')return {reply,readJson:j.exports.readJson,failure:(e:any)=>reply({code:e.code},e instanceof RentabilidadError?e.status:e instanceof z.ZodError||e instanceof SyntaxError?400:500)};
     throw Error('NO_NETWORK_OR_DATABASE_IMPORT:'+name);
@@ -42,3 +43,21 @@ test('API no consulta datos sin autorización y rechaza parámetros GET duplicad
   for(const query of ['?month=2026-11&month=2026-12','?month=2026-11&actorId=3']){const h=harness();assert.equal((await h.api.GET(new NextRequest(url+query))).status,400);assert.equal(h.calls.read,0);}
 });
 test('API SIMULAR válida llama exactamente una vez, nunca guarda ni prepara cachés',async()=>{const h=harness();assert.equal((await h.api.POST(request({action:'SIMULAR',month:'2026-11',config}))).status,200);assert.equal(h.calls.simulate,1);assert.equal(h.calls.save,0);});
+
+test('Production exacta guarda y refresca solo GET, sin importación de preparadores ni motor',async()=>{
+  const h=harness({nativeProduction:true}),r=await h.api.POST(request({action:'GUARDAR',month:'2026-11',config,simulationToken:'a'.repeat(64),confirmation:'GUARDAR_RED_COMPONENTES'},{'sec-fetch-site':'same-origin'}));
+  assert.equal(r.status,200);assert.equal(h.calls.save,1);assert.equal(h.calls.read,1);assert.equal(h.calls.auth,1);
+  assert.equal((await r.json()).pendingRecalculation,false);
+});
+test('Production exige HTTPS, origen propio, fetch-site y sin headers de identidad antes de auth',async()=>{
+  for(const headers of [{},{'sec-fetch-site':'cross-site'},{'sec-fetch-site':'same-origin',origin:'https://evil.invalid'},{'sec-fetch-site':'same-origin','next-action':'x'},{'sec-fetch-site':'same-origin','x-io-user-id':'3'}]){
+    const h=harness({nativeProduction:true});assert.equal((await h.api.POST(request({action:'SIMULAR',month:'2026-11',config},headers))).status,403);assert.equal(h.calls.auth,0);
+  }
+  const h=harness({nativeProduction:true});assert.equal((await h.api.GET(new NextRequest('http://synthetic.invalid/api/admin/rentabilidad/red-componentes?month=2026-11'))).status,403);assert.equal(h.calls.auth,0);
+});
+test('La procedencia de promoción nunca entra por HTTP y SIMULAR Production no escribe',async()=>{
+  const h=harness({nativeProduction:true});assert.equal((await h.api.POST(request({action:'SIMULAR',month:'2026-11',config},{'sec-fetch-site':'same-origin'}))).status,200);assert.equal(h.calls.save+h.calls.read,0);
+  for(const extra of [{provenance:{sourceVersion:3}},{execution:{method:'ASSISTED_USER_INSTRUCTION'}}]){
+    const h=harness({nativeProduction:true});assert.equal((await h.api.POST(request({action:'SIMULAR',month:'2026-11',config,...extra},{'sec-fetch-site':'same-origin'}))).status,400);assert.equal(h.calls.simulate,0);
+  }
+});

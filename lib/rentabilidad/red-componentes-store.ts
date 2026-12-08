@@ -2,11 +2,13 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { actorSchema, monthSchema, sourceHash, RentabilidadError, moneyToCents } from './types';
 import { businessBlocksStageConfigured } from './bloques-reader';
 import { canonicalRedTariff, canonicalRedComponentesConfig, defaultRedComponentesConfig, effectiveRedComponentesConfig, applyRedComponentesToReport, redComponent, redComponentesTariff } from './red-componentes';
+import { redComponentesProductionConfigured } from './red-componentes-production';
 
 type Query = (sql:string,args?:unknown[])=>Promise<any[]>;
 export const RED_COMPONENTES_KEY='network-components:config:v1';
 const POLICY='RED_COMPONENTES_PR22_V1';
 export function assertRedComponentesRuntime(env:Record<string,string|undefined>=process.env) {
+  if(redComponentesProductionConfigured(env))return;
   if(!businessBlocksStageConfigured(env)||env.RENTABILIDAD_ENABLED!=='1') throw new RentabilidadError('RENTABILIDAD_STAGING_REQUIRED',404);
 }
 export async function readRedComponentesVersions(q:Query):Promise<any[]> {
@@ -98,6 +100,7 @@ async function prepare(q:Query,month:string,config:any,actorId:number,versions:a
   return {simulationToken:signRedComponentesToken(commitment),simulation:redComponentesSimulation(photo.report,config)};
 }
 export async function getRedComponentesConfig(month:string,actorId:number) {
+  if(redComponentesProductionConfigured())return (await import('./red-componentes-production')).getProductionRedComponentesConfig(month,actorId);
   monthSchema.parse(month);
   return transaction(actorId,false,async q=>{
     const versions=await readRedComponentesVersions(q),currentConfig=effectiveRedComponentesConfig(networkReferences(versions),month)??defaultRedComponentesConfig('2026-01');
@@ -106,11 +109,14 @@ export async function getRedComponentesConfig(month:string,actorId:number) {
   });
 }
 export async function simulateRedComponentes(month:string,raw:unknown,actorId:number) {
+  if(redComponentesProductionConfigured())return (await import('./red-componentes-production')).simulateProductionRedComponentes(month,raw,actorId);
   monthSchema.parse(month);const config=canonicalRedComponentesConfig(raw);
   return transaction(actorId,false,async q=>prepare(q,month,config,actorId,await readRedComponentesVersions(q)));
 }
 export type RedComponentesAssistedExecution={method:'ASSISTED_USER_INSTRUCTION';executor:'Manus';requestedAt:string};
-export async function saveRedComponentes(month:string,raw:unknown,simulationToken:string,confirmation:string,actorId:number,execution?:RedComponentesAssistedExecution) {
+export type RedComponentesInternalProvenance=import('./red-componentes-production').RedComponentesPromotion;
+export async function saveRedComponentes(month:string,raw:unknown,simulationToken:string,confirmation:string,actorId:number,execution?:RedComponentesAssistedExecution,provenance?:RedComponentesInternalProvenance) {
+  if(redComponentesProductionConfigured())return (await import('./red-componentes-production')).saveProductionRedComponentes(month,raw,simulationToken,confirmation,actorId,execution,provenance);
   monthSchema.parse(month);const config=canonicalRedComponentesConfig(raw);
   if(execution&&(execution.method!=='ASSISTED_USER_INSTRUCTION'||execution.executor!=='Manus'||!/^20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/.test(execution.requestedAt)))throw new RentabilidadError('RED_COMPONENTES_EXECUTION_INVALID',400);
   if(confirmation!=='GUARDAR_RED_COMPONENTES'||!/^[a-f0-9]{64}$/.test(simulationToken))throw new RentabilidadError('RED_COMPONENTES_CONFIRMATION_REQUIRED',400);

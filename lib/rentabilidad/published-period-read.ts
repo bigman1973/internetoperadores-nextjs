@@ -48,8 +48,7 @@ export async function readPublishedPeriodSummary(year: string): Promise<FastSumm
     } else {
       // This accepted Production-only adapter is intentionally absent on staging.
       // Resolve lazily so staging never imports or instantiates Production code.
-      const productionReader = './fast-summary-production';
-      const { readProductionFastSummary } = await import(productionReader);
+      const { readProductionFastSummary } = await import('./fast-summary-production');
       summary = await readProductionFastSummary(`${year}-12`);
     }
     if (!summary) throw new RentabilidadError('PUBLISHED_PERIOD_SUMMARY_MISS', 503);

@@ -107,6 +107,11 @@ export async function readDetailCache(period:string,mode:DetailMode='real') {
     if(!rows.length)return null;
     const row=validateDetailCacheRow(rows[0].payload);assertDetailCacheContext(row,{environment,period,mode,head:h});
     if(row.reportHash!==rows[0].hash||row.sourcePin!==rows[0].pin)throw Error('DETAIL_CACHE_STORED_HASH_MISMATCH');
+    if(environment==='PRODUCTION') {
+      const {projectProductionRedComponentesFromTransaction}=await import('./red-componentes-production-projection');
+      const projected=await projectProductionRedComponentesFromTransaction(tx,row.report,{head:h,sourcePin:row.sourcePin,reportHash:row.reportHash,mode,period});
+      return {...projected,revision:h.revision,period,mode,hit:true as const};
+    }
     return {report:row.report,reportHash:row.reportHash,parityHash:row.parityHash,revision:h.revision,period,mode,hit:true as const};
   },{isolationLevel:'RepeatableRead',timeout:15_000,maxWait:10_000});
 }
@@ -163,6 +168,7 @@ export async function readPublishedDetailReports(periods:string[],expectedRevisi
         environment,detailCacheScope(environment),expectedRevision,boundHeads,BUSINESS_BLOCKS_ENGINE,DETAIL_CACHE_SCHEMA,DETAIL_CACHE_CONVERSION);
       if(rows.length!==requested.length)throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
       const reports=new Map<string,Report>();let sourcePin:string|undefined;
+      const bases=new Map<string,ReturnType<typeof validateDetailCacheRow>>();
       for(const stored of rows) {
         const period=stored.period,h=heads.get(period);
         if(!h||reports.has(period)||typeof stored.payload_text!=='string')throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
@@ -170,7 +176,17 @@ export async function readPublishedDetailReports(periods:string[],expectedRevisi
         if(row.reportHash!==stored.hash||row.sourcePin!==stored.pin
           ||sourcePin!==undefined&&sourcePin!==row.sourcePin)throw new RentabilidadError('PUBLISHED_PERIOD_DETAIL_MISS',503);
         sourcePin=row.sourcePin;
-        reports.set(period,row.report as Report);
+        reports.set(period,row.report as Report);bases.set(period,row);
+      }
+      if(environment==='PRODUCTION') {
+        const {projectProductionRedComponentesFromTransaction}=await import('./red-componentes-production-projection');
+        const versions=await (await import('./red-componentes-production')).readProductionRedComponentesVersions((sql,args=[])=>tx.$queryRawUnsafe(sql,...args));
+        for(const period of requested) {
+          const row=bases.get(period)!;
+          const {report}=await projectProductionRedComponentesFromTransaction(tx,row.report,
+            {head:heads.get(period)!,sourcePin:row.sourcePin,reportHash:row.reportHash,mode:'real',period},versions);
+          reports.set(period,report as Report);
+        }
       }
       return requested.map(period=>reports.get(period)!);
     },{isolationLevel:'RepeatableRead',timeout:30_000,maxWait:10_000});

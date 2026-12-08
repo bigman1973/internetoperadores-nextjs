@@ -6,8 +6,9 @@ import {
 } from './calc';
 import { OPERADORES, costeUltimosMeses, tendencia, type Tendencia } from './coste';
 import { businessBlocksStageConfigured } from '../rentabilidad/bloques-reader';
-import { asignarRedPropiaPeriodo, type SubidaNetworkCandidate, type SubidaNetworkResult } from './network-allocation';
+import { asignarRedPropiaPeriodo, type SubidaNetworkCandidate, type SubidaNetworkMonth, type SubidaNetworkResult } from './network-allocation';
 import { canonicalRedTariff, effectiveRedComponentesConfig, redComponentesTariff } from '../rentabilidad/red-componentes';
+import { RentabilidadError, sourceHash } from '../rentabilidad/types';
 
 export const PERIODO_DEFECTO = { desde: '2026-01', hasta: '2026-10' };
 const MES = /^20\d{2}-(0[1-9]|1[0-2])$/;
@@ -56,6 +57,85 @@ export function validarPeriodo(desde?: string | null, hasta?: string | null) {
 
 interface FilaContrato { code: string; client: string; cif: string | null; ccode: string | null; tariff: string | null; product: string; active: boolean; inc: number | null; speed: number | null; cost: number | null; est: number | null }
 interface FilaMes { month: string; product: string; inc: number; cost: number; est: number }
+
+type NetworkEvidence = { month: SubidaNetworkMonth; contracts: Map<string, Record<string, any>> };
+const productionNetworkPending = () => new RentabilidadError('SUBIDA_RED_PRODUCTION_PENDING', 503);
+/** Only sealed current monthly REAL bases, one caller-owned RR/RO snapshot. No latest
+ * annual Draxton, mutable matrix, engine, financial pin scan, writes or scenario save. */
+export async function readProductionSubidaNetworkFromTransaction(
+  tx: { $queryRawUnsafe: (sql: string, ...args: any[]) => Promise<any[]> }, periods: string[],
+) {
+  if (!periods.length || periods.length > 11 || new Set(periods).size !== periods.length
+    || periods.some(p => !/^2026-(0[1-9]|1[01])$/.test(p))) throw productionNetworkPending();
+  const { readProductionRedComponentesVersions, readProductionRedComponentesBasis } = await import('../rentabilidad/red-componentes-production');
+  const { productionRedConfig, productionRedReferences } = await import('../rentabilidad/red-componentes-production-projection');
+  const q = (sql: string, args: any[] = []) => tx.$queryRawUnsafe(sql, ...args);
+  const versions = await readProductionRedComponentesVersions(q), evidence: NetworkEvidence[] = [];
+  let headHash: string | undefined, sourcePin: string | undefined;
+  for (const period of periods) {
+    productionRedConfig(versions, period); // Missing policy is pending, never a default matrix.
+    const basis = await readProductionRedComponentesBasis(q, period), base = basis.report;
+    if (base?.period !== period || base.mode !== 'real' || sourceHash(base) !== basis.reportHash
+      || headHash !== undefined && headHash !== sourceHash(basis.head)
+      || sourcePin !== undefined && sourcePin !== basis.sourcePin) throw productionNetworkPending();
+    headHash = sourceHash(basis.head); sourcePin = basis.sourcePin;
+    const monthly = (base.monthly ?? []).filter((m: any) => m.month === period);
+    const selected = (base.products ?? []).filter((p: any) => p.product === 'Red propia');
+    const totals = monthly.length === 1 ? (monthly[0].products ?? []).filter((p: any) => p.product === 'Red propia') : [];
+    if (selected.length !== 1 || totals.length !== 1) throw productionNetworkPending();
+    const product = selected[0], total = totals[0];
+    if (!Number.isFinite(total.costRecurring) || !Number.isFinite(total.estimatedCost)
+      || product.costRecurring !== total.costRecurring || product.estimatedCost !== total.estimatedCost
+      || !Array.isArray(product.sources)) throw productionNetworkPending();
+    const metadata = new Map<string, Record<string, any>>();
+    for (const client of base.clients ?? []) for (const contract of client.contracts ?? []) {
+      const code = String(contract.contractCode ?? contract.codigoContratoIsp ?? '');
+      if (!code || metadata.has(code)) throw productionNetworkPending();
+      metadata.set(code, { ...contract, clientCode: contract.clientCode ?? client.clientCode,
+        clientName: contract.clientName ?? client.clientName, clientCif: contract.clientCif ?? client.clientCif });
+    }
+    evidence.push({ month: { month: period, real: total.costRecurring, est: total.estimatedCost, sources: product.sources }, contracts: metadata });
+  }
+  return { evidence, references: productionRedReferences(versions) };
+}
+
+/** One allocator call per month keeps documentary line/site/provider identities tied
+ * to that month's sealed base. A final call only averages integer-cent allocations
+ * using the existing divisor; no last-month metadata or new monetary rounding rule. */
+export function allocateProductionSubidaNetwork(
+  evidence: NetworkEvidence[], candidates: SubidaNetworkCandidate[], references: any[], divisor: number,
+): SubidaNetworkResult {
+  const monthly = evidence.map(e => asignarRedPropiaPeriodo([e.month], candidates.map(c => {
+    const metadata = e.contracts.get(c.contractCode);
+    // The current census and classification stay authoritative. Documentary identities
+    // come only from this base; a missing identity cannot match a direct provider source.
+    return { ...(metadata ?? {}), ...c, costSources: metadata?.costSources ?? [],
+      clientCode: metadata?.clientCode ?? null, clientName: metadata?.clientName ?? null, clientCif: metadata?.clientCif ?? null,
+      ...Object.fromEntries(['description','directSite','site','directLineId','operatorLineId','identificadorLineaOperador',
+        'lineId','operatorIdentifier','identificadorLinea','lineIdentifier','numeroLinea','telefono','serviceId','operatorLineIdConflict']
+        .map(key => [key, metadata?.[key] ?? null])),
+    };
+  }), references, 1));
+  if (!Number.isInteger(divisor) || divisor < 1) throw productionNetworkPending();
+  const keys = candidates.map(c => c.key).sort();
+  const sums = [...keys, null].map(key => monthly.reduce((sum, month) => {
+    const value = key === null ? month.unallocated : month.allocations.get(key)!;
+    return { real: sum.real + value.real, est: sum.est + value.est };
+  }, { real: 0, est: 0 }));
+  // Same signed largest-remainder convention as asignarRedPropiaPeriodo. Average
+  // total and estimate independently so allocated + residual equals the source pool.
+  const average = (estimated: boolean) => {
+    const exact = sums.map(v => (estimated ? v.est : v.real + v.est) * 100 / divisor);
+    const rounded = exact.map(Math.floor), target = Math.round(exact.reduce((s, v) => s + v, 0) + Number.EPSILON);
+    const ranked = exact.map((v, i) => ({ i, remainder: v - rounded[i] })).sort((a, b) => b.remainder - a.remainder || a.i - b.i);
+    const left = target - rounded.reduce((s, v) => s + v, 0);
+    for (let i = 0; i < left; i++) rounded[ranked[i % ranked.length].i]++;
+    return rounded;
+  };
+  const totals = average(false), estimates = average(true);
+  const amounts = sums.map((_, i) => ({ real: (totals[i] - estimates[i]) / 100, est: estimates[i] / 100 }));
+  return { allocations: new Map(keys.map((key, i) => [key, amounts[i]])), unallocated: amounts[amounts.length - 1], notices: monthly.flatMap(m => m.notices) };
+}
 
 /** Lee el estado de Rentabilidad (solo lectura) y construye el conjunto de datos que alimenta el simulador. */
 export async function construirDataset(desdeIn?: string | null, hastaIn?: string | null): Promise<DatasetResp> {
@@ -141,10 +221,39 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
   }
   const utiles = activos.filter(c => !EXCLUIDOS.has(c.product));
 
-  // PR22 is an additive, read-only staging path. Production retains the old
-  // weighting below; neither the snapshot nor the mutable contract census is saved.
+  // PR22 changes only the own-network source/assignment. The active census,
+  // requested interval/divisor and every other product retain their legacy rules.
   let network: SubidaNetworkResult | null = null;
-  if (businessBlocksStageConfigured() && process.env.RENTABILIDAD_ENABLED === '1') {
+  const { redComponentesProductionConfigured } = await import('../rentabilidad/red-componentes-production');
+  if (process.env.VERCEL_ENV === 'production' && process.env.RENTABILIDAD_ENABLED === '1'
+    && !redComponentesProductionConfigured()) throw productionNetworkPending();
+  if (redComponentesProductionConfigured()) {
+    try {
+      const sealed = await prisma.$transaction(async tx => {
+        await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+        const identity = await tx.$queryRawUnsafe<any[]>(`SELECT current_database() AS db,current_user AS usr,
+          current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation,
+          current_setting('session_replication_role') AS replication LIMIT 1`);
+        if(identity.length!==1||identity[0].db!=='railway'||identity[0].usr!=='postgres'||identity[0].ro!=='on'
+          ||identity[0].isolation!=='repeatable read'||identity[0].replication!=='origin')throw productionNetworkPending();
+        return readProductionSubidaNetworkFromTransaction(tx,Array.from(rango));
+      },{isolationLevel:'RepeatableRead',timeout:30_000,maxWait:10_000});
+      const config = effectiveRedComponentesConfig(sealed.references, hasta);
+      const movedDect = utiles.filter(c => c.product === 'Red propia' && canonicalRedTariff(c.tariff) === 'TERMINALIPDECT'
+        && redComponentesTariff(config, c.tariff)?.inOwnNetwork === false);
+      for (const contract of movedDect) contract.product = 'Comunicaciones unificadas';
+      if (movedDect.length) avisos.push(`DECT: ${movedDect.length} contratos reclasificados de Red propia a Comunicaciones unificadas por decisión de Víctor; ingreso total del escenario idéntico.`);
+      const candidates: SubidaNetworkCandidate[] = utiles.map(c => ({ key:c.code,contractCode:c.code,clientCode:c.ccode,
+        clientName:c.client,clientCif:c.cif,product:c.product,tariff:c.tariff,active:c.active }));
+      network = allocateProductionSubidaNetwork(sealed.evidence,candidates,sealed.references,div);
+      // Only network quality/cost totals now use the fixed monthly pool. No other
+      // product, historic operator index, active contract or scenario income changes.
+      costeProd.set('Red propia',sealed.evidence.reduce((sum,e)=>({real:sum.real+e.month.real,est:sum.est+e.month.est}),{real:0,est:0}));
+      costeMes.set('Red propia',new Map(sealed.evidence.map(e=>[e.month.month,{real:e.month.real,est:e.month.est}])));
+      avisos.push(...network.notices);
+      reglasCoste.push({producto:'Red propia',regla:`Media del periodo sobre ${div} meses con datos: fuentes REAL selladas de cada mes y matriz Production vigente, en una única lectura coherente; sin recalcular Draxton ni Dominios.`});
+    } catch { throw productionNetworkPending(); }
+  } else if (businessBlocksStageConfigured() && process.env.RENTABILIDAD_ENABLED === '1') {
     const { readRedComponentesVersions, networkReferences } = await import('../rentabilidad/red-componentes-store');
     const references = networkReferences(await readRedComponentesVersions((sql, args = []) => prisma.$queryRawUnsafe(sql, ...args)));
     const config = effectiveRedComponentesConfig(references, hasta);

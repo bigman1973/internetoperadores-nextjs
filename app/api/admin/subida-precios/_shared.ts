@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
+import { RentabilidadError } from '@/lib/rentabilidad/types';
 
 export const NO_STORE = { 'Cache-Control': 'private, no-store' };
 export const reply = (body: unknown, status = 200) => NextResponse.json(body, { status, headers: NO_STORE });
@@ -9,6 +10,8 @@ export class ApiError extends Error { constructor(public code: string, public st
 
 export function failure(e: unknown) {
   if (e instanceof ApiError) return reply({ error: e.detail ?? e.code, code: e.code }, e.status);
+  if (e instanceof RentabilidadError && e.code === 'SUBIDA_RED_PRODUCTION_PENDING' && e.status === 503)
+    return reply({ error: 'SUBIDA_RED_PRODUCTION_PENDING', code: 'SUBIDA_RED_PRODUCTION_PENDING' }, 503);
   if (e instanceof z.ZodError) return reply({ error: 'Datos no válidos', code: 'VALIDATION', issues: e.issues.slice(0, 5).map(i => `${i.path.join('.')}: ${i.message}`) }, 400);
   if (e instanceof SyntaxError) return reply({ error: 'JSON no válido', code: 'JSON' }, 400);
   const msg = e instanceof Error ? e.message : String(e);

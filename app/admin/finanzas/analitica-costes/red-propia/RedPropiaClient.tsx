@@ -21,7 +21,7 @@ type Simulation = {
   notes: string[]; sourceHash: string;
 };
 type History = { version: number; effectiveFrom: string; actorId: number | string; actorName?: string | null; assisted?: boolean; createdAt: string; changes: string[] };
-type Data = { month: string; currentConfig: Config | null; headVersion: number; history: History[]; simulation?: Simulation; readOnly: boolean };
+type Data = { month: string; currentConfig: Config | null; headVersion: number; history: History[]; simulation?: Simulation; readOnly: boolean; environment?: 'PRODUCTION'; sourceStageVersion?: number | null };
 type Fresh = { token: string; fingerprint: string; revision: number };
 const endpoint = '/api/admin/rentabilidad/red-componentes';
 const providers: { key: ComponentKey; field: FlagKey; name: string; short: string }[] = [
@@ -76,6 +76,8 @@ function simulationValid(value: any): value is Simulation {
 function readData(value: any): Data {
   return { month: monthValid(value?.month) ? value.month : '', currentConfig: readConfig(value?.currentConfig),
     headVersion: Number.isSafeInteger(value?.headVersion) ? value.headVersion : 0,
+    environment: value?.environment === 'PRODUCTION' ? 'PRODUCTION' : undefined,
+    sourceStageVersion: value?.sourceStageVersion === 3 ? 3 : null,
     history: Array.isArray(value?.history) ? value.history.filter((item: any) => record(item) && Number.isSafeInteger(item.version)
       && typeof item.effectiveFrom === 'string' && (typeof item.actorId === 'string' || typeof item.actorId === 'number')
       && typeof item.createdAt === 'string' && Array.isArray(item.changes) && item.changes.every((field: unknown) => typeof field === 'string'))
@@ -217,7 +219,7 @@ export default function RedPropiaClient({ initialData }: { initialData: any }) {
   return <IoShell><Wrap as="main"><section className="view" aria-label="Red propia · costes por componente" aria-busy={!!busy} style={{ minWidth: 0, maxWidth: '100%' }}>
     <Panel>
       <div className="row" style={{ justifyContent: 'space-between', gap: 16 }}>
-        <div style={{ minWidth: 0 }}><div className="eyebrow">Finanzas · Analítica de costes · SOLO STAGING</div>
+        <div style={{ minWidth: 0 }}><div className="eyebrow">Finanzas · Analítica de costes · {data.environment === 'PRODUCTION' ? 'PRODUCTION' : 'SOLO STAGING'}</div>
           <h1 style={{ fontFamily: 'var(--f-display)', fontSize: 26, margin: '4px 0' }}>Red propia · costes por componente</h1>
           <p className="help">Matriz de reparto por tarifa. Simula antes de crear una versión con vigencia mensual.</p></div>
         <Pill tone="mod">{data.readOnly ? 'Sólo lectura' : 'Edición · SUPER_ADMIN'}</Pill>
@@ -225,7 +227,7 @@ export default function RedPropiaClient({ initialData }: { initialData: any }) {
       <div className="row" style={{ marginTop: 12, gap: 16, alignItems: 'end' }}>
         <label className="small">Mes de consulta<br /><input type="month" aria-label="Mes de consulta" style={fieldStyle} value={month} disabled={!!busy} onChange={event => void loadMonth(event.target.value)} /></label>
         <button type="button" className="btn" disabled={!!busy || !monthValid(month)} onClick={() => void loadMonth(month)}>Recargar mes y fuentes</button>
-        <span className="small muted">Versión actual: v{data.headVersion} · Recargar descarta los cambios sin guardar.</span>
+        <span className="small muted">{data.environment === 'PRODUCTION' ? `${data.sourceStageVersion ? `v${data.sourceStageVersion} promovida · ` : ''}revisión Production ${data.headVersion}` : `Versión actual: v${data.headVersion}`} · Recargar descarta los cambios sin guardar.</span>
       </div>
       <p className="small muted">La autorización la valida el servidor. Esta pantalla no crea sesiones ni concede permisos.</p>
       {data.readOnly && <p className="note">Modo sólo lectura: no se permite editar, simular ni guardar versiones.</p>}

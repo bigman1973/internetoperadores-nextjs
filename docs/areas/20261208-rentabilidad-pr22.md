@@ -1,6 +1,6 @@
 # Rentabilidad · PR22 · Red propia por componentes · 08/12/2026
 
-Estado actual: v2 guardada en staging con IPs = 0 para Interconexión de operador XOC. La autorización de Production de las 18:40 CET está condicionada a todas las comprobaciones indicadas al final. No se publica: el margen acumulado no coincide y enero–septiembre conservan pools sin repartir. Production permanece en PR21. Las secciones v0/v1 siguientes conservan el alcance histórico de cada entrega.
+Estado actual: v3 guardada una sola vez en staging, vigente desde enero de 2026. La autorización condicional de Víctor del 08/12 a las 19:27:47 CET sustituye la anterior; su alcance y resultados están en la última sección. Production permanece en PR21 mientras se completa el candidato selectivo y su ensayo sobre la copia restaurada. Las secciones v0/v1/v2 conservan el alcance y los resultados históricos de cada entrega.
 
 ## Alcance autorizado
 
@@ -125,3 +125,77 @@ Para retomar la publicación hay que resolver en staging la diferencia previa de
 Regresión PR22: 108/108 pruebas correctas, cero fallos y cero omitidas, incluidas tres nuevas sobre el cero explícito de Interconexión, vigencia desde enero y conservación de desconocidos históricos. La captura real local también comprueba reparto completo de RIPE, idempotencia y paridad de producto, resumen y bloques al pasar a v2. `pnpm build` terminó correctamente el 08/12 a las 17:46 UTC con las mismas dependencias y configuración. El build conserva la configuración previa de TypeScript; no sustituye un chequeo global de tipos ni convierte sus diagnósticos históricos en verde.
 
 Preparación nativa completada el 08/12 a las 17:49 UTC: revisión 32, doce resúmenes y veinticuatro detalles. Paridad exacta de seleccionados, acumulados y cinco bloques frente a revisión 31 en los doce meses. Las seis huellas fuente permanecen iguales. El detalle preparado de noviembre confirma los cuatro componentes íntegramente asignados y los totales de esta tabla. El recibo externo de cierre incorporará el resultado efectivo de publicación de las cachés de staging, SHA, READY e historial; no se anticipa su resultado.
+
+## V3 y candidato selectivo autorizado · 08/12, 19:27:47 CET
+
+Víctor autoriza añadir VOLIBRI 20, POOL IP /29 y PACK HOSTING BASICO -CLIENTES- con sus parámetros expresos, conservando las treinta filas de v2 y el cero de IPs de Interconexión XOC. V3 se guardó una sola vez a las 18:32 UTC, actor 3 Victor Giró Marqués, efectiva desde 2026-01 y con 33 filas. La procedencia identifica la instrucción y la ejecución asistida por Manus, no una sesión o un clic del titular. Las seis huellas de las fuentes de staging se conservaron.
+
+El alcance Production queda limitado a Red propia, sus filtros y el traslado analítico DECT. Draxton y Dominios deben conservar exactamente la base Production PR21. Los aumentos de coste de Draxton de octubre, 42,85 €, y noviembre, 321,42 €, quedan pendientes de revisión separada; no se atribuyen a una guardia o persona sin evidencia. El cambio de Dominios tampoco se incorpora. No se fusiona staging completo ni se adopta su matriz anual más reciente.
+
+La publicación no requiere otra confirmación si se cumplen todas las condiciones: build y pruebas verdes; facturación y cinco bloques idénticos; ingreso enero–noviembre de 1.095.847,75 € (1.095.848 € en pantalla), margen antes de personal de 319.702,57 € y después de 225.238,97 €; saldo sin repartir cero en cada mes enero–noviembre; copia nueva restaurada y verificada; PR normal con checks verdes y rollback preparado. Si alguna falla, no se publica y Production permanece en PR21.
+
+### Base Production preparada en solo lectura
+
+La inspección confirmó que las cachés conservaban revisión 6 mientras la revisión viva era 18. Las guardas rechazaban esas cachés antiguas correctamente. El preparador nativo PR21, con el carrier público fijado de Production y sin adoptar reglas recientes de staging, obtuvo doce resúmenes en revisión 18. Enero–noviembre coinciden exactamente con los seleccionados y acumulados certificados de PR21. Diciembre sigue abierto y fuera del acumulado; su selección cambia por la evolución ordinaria de fuentes.
+
+La preparación nativa de veinticuatro detalles terminó a las 18:42 UTC. Los once cierres conservan Draxton, Dominios, resumen y cinco bloques. Aplicar v3 en memoria deja saldo cero en todos los componentes de cada mes cerrado y es idempotente. Son resultados preparados: todavía no se han escrito cachés, configuración ni migraciones en Production.
+
+La copia nueva `20261208pr22pre` se obtuvo de una única instantánea de solo lectura. Terminó a las 18:42:43 UTC, con 117.728.928 bytes. La restauración aislada por socket local verificó las 257 tablas y sus huellas, con cero diferencias. El dump y los recibos se conservan en el espacio privado; aún debe completarse el ensayo de aplicación, huella y reversión del ejecutor nuevo.
+
+### Registro propio y protección financiera
+
+El ledger histórico `rentabilidad_versiones` rechaza escrituras Production por su trigger de staging. No se modifica ni se desactiva esa protección. El candidato prepara un registro aditivo exclusivo `rentabilidad_red_componentes_versiones`, con propietario Víctor, historial append-only y cabeza propia. Su primera revisión local de Production será 1 y conservará la procedencia de la v3 de staging; no fabrica revisiones previas ni copia tokens HMAC entre entornos.
+
+La lectura proyectará la matriz sobre detalles PR21 sellados y vigentes, dentro de la misma transacción de solo lectura que verifica cabezas y fuentes. El cambio no altera el pin financiero, la revisión de los cinco bloques ni sus costes. Un MISS o una huella incoherente no permite recurrir al motor ni leer una revisión antigua. La implementación, las pruebas completas, el build, el ensayo restaurado y el rollback efectivo siguen pendientes en este punto del registro.
+
+### Cachés v3 e integración del candidato
+
+La publicación nativa de staging terminó a las 18:50 UTC en revisión 33. Se verificaron doce resúmenes HIT y veinticuatro detalles HIT. El anual contiene once meses cerrados y ocupa 2.948.418 bytes, por debajo de 4.000.000. Las seis huellas fuente permanecen iguales; no se repitió el guardado v3 ni se escribió en Production.
+
+La revisión focalizada del nuevo registro pasó 59 pruebas de almacén, API, matriz y permisos. El inventario de áreas pasó 10 pruebas. La proyección se ensayó además sobre los 24 informes reales/contratados certificados; conserva las bases firmadas PR21 y aplica únicamente el delta Red/DECT. Reconstruir entero el modo contratado desde REAL alteraba importes puntuales históricos: esa ruta se descartó antes del ensayo SQL. El modelo anual puro quedó en 2.950.780 bytes, con los acumulados exigidos y diciembre excluido.
+
+La integración conserva PR21 como base financiera. Los hunks PR22 se aplican por archivo; no se incorporan las diferencias previas del motor, de Draxton o de Dominios. Staging recibió copias byte a byte de los adaptadores aceptados `fast-summary-production.ts` y `production-blocks-publication.ts` para resolver su dependencia estática. No cambian el comportamiento de staging ni se sustituyen los adaptadores del candidato. El import literal Production se mantiene para el trazado de Next.js.
+
+### Publicación detenida · 08/12, 20:02 CET
+
+El único ensayo real sobre la copia restaurada empezó a las 18:59:43 UTC. Verificó las 257 huellas iniciales, publicó las doce cachés de resumen y veinticuatro de detalle nativas PR21 en la copia local y comprobó sus HIT. La migración aditiva se aplicó solo a esa copia. El guardado nativo posterior fue rechazado por el trigger con SQLSTATE `23514`, `RED_COMPONENTES_PAYLOAD_INVALID`. La transacción de guardado se revirtió; la tabla local permanece vacía. El ensayo no alcanzó el replay, las comprobaciones posteriores ni el rollback SQL, por lo que estos no se declaran verificados. Se conservan la copia original, los registros y el estado local para diagnóstico. No se repite el ensayo ni se modifica/reaplica la migración en esta ejecución.
+
+La condición de ensayo restaurado no se cumple. Se detiene la publicación conforme a la regla de Víctor; no se han escrito cachés, matriz ni migración PR22 en Production. Tampoco se han creado usuarios o sesiones, modificado variables o ejecutado ISP. Vercel volvió a confirmar a las 19:02 UTC que `www.internetoperadores.com` sigue READY en PR21, SHA `b865fa80ba0bb83f9326cfb49d93c6fd03035d91`, despliegue `dpl_A4WbE2zj33NDuq9yRHJcCkRrrLvY`.
+
+Las primeras regresiones completas tampoco fueron verdes: staging 512 PASS, 3 FAIL y 1 SKIP; candidato 572 PASS, 13 FAIL y 1 SKIP. Los registros muestran arneses anteriores a las nuevas consultas/imports y errores de Prisma del candidato, cuya generación se completó después del inicio de la batería. Las correcciones de arnés ya en curso se terminan sin tocar el runtime ni la migración. No se declaran pruebas completas o build verdes. No hay commit/push ni despliegue nuevo de esta integración. La tabla de noviembre y el margen anual Red calculados en preparación no se presentan como cifras publicadas.
+
+La corrección focalizada del arnés de `test-rentabilidad-bloques-reader.ts` terminó con 13/13 pruebas correctas y red aislada. Distingue la lectura parametrizada de configuración Red de los overrides Mayorista: el mock anterior contaba los 28 caracteres de la clave Red como documentos. Conserva censo e importes originales y añade negativos de privacidad, límites y escrituras. No altera runtime ni migración y no resuelve el rechazo del ensayo SQL.
+
+Los arneses heredados del candidato `test-rentabilidad-production-readonly.ts` y `test-rentabilidad-pr21-period-ui.tsx` terminaron con 32/32 pruebas focalizadas correctas. Se actualizaron imports sintéticos cerrados y fixture del modelo anual, sin cambiar importes, runtime o migración. El test de solo lectura añade rechazo de MISS sin fallback, reautenticación y permisos vivos. Esta corrección no sustituye la batería completa ni resuelve el bloqueo SQL. Historial staging actualizado: registros 1129 (v3/cachés) y 1130 (diagnóstico y parada); cero conexiones Production en ese registro.
+
+## Reanudación autorizada · 08/12, 20:49:36 CET
+
+Víctor autoriza diagnosticar y corregir la divergencia `RED_COMPONENTES_PAYLOAD_INVALID`, resolver los arneses y la generación de Prisma, y repetir el ensayo completo sobre una copia restaurada nueva. Se conservan el intento fallido y sus recibos. No se repite el guardado v3 ni la publicación de cachés de staging. El circuito exige migración, guardado nativo, replay, proyecciones y rollback SQL correctos antes de cualquier aplicación Production.
+
+Se mantiene la publicación condicional de alcance selectivo: solo Red propia y traslado DECT, Draxton y Dominios exactamente PR21; paridad cerrada enero–noviembre 1.095.847,75 € / 319.702,57 € / 225.238,97 €, coste Red íntegramente repartido cada mes, build y pruebas verdes, copia nueva verificada y PR normal con checks verdes. Si falla una condición financiera o el nuevo ensayo real, se detiene y se avisa; los errores de lanzador o arnés local se corrigen sin pedir nueva confirmación.
+
+### Diagnóstico de la validación SQL
+
+El rechazo se debía a la precedencia de operadores en dos allowlists anidadas. Las expresiones `s->'totals' - ARRAY[...]` y `r->'components' - ARRAY[...]` intentaban convertir los textos `totals` y `components` a JSON antes de extraer el objeto. PostgreSQL produce `22P02`; el bloque de excepción devuelve false y el trigger lo comunica como `23514 RED_COMPONENTES_PAYLOAD_INVALID`. La corrección añade únicamente los paréntesis de extracción en esas dos expresiones. No modifica claves admitidas, tipos, límites, null, ceros, owner, HMAC/CAS, basis, watermark ni append-only. La regresión focalizada del almacén pasa 17/17.
+
+La configuración nativa reconstruida conserva las 33 filas y la huella v3 `3bde9aaec8243909a65e93e54d73ef6f48c23708464110790def29cc8501f990`. El orden de tarifas ya coincide con `COLLATE C`; el grafo literal coincide con `PRODUCTION_GET_GRAPH`. La lectura forense previa que aparentaba revisión 9 ordenaba el alias textual: no se cambia el grafo ni la revisión.
+
+Nueva copia `20261208pr22fpre`, terminada a las 19:55:48 UTC: 117.728.928 bytes, 257 tablas, 323.369 filas, SHA-256 `2cf33e059b709560333f7cc2376dc532ba453fe2fddc9a787c00e4cb5bd066c9`. Restauración nueva por socket local verificada con cero diferencias. Los doce resúmenes preparados nuevamente en solo lectura conservan las cifras certificadas de enero–noviembre en revisión 18. Son preparación, no publicación Production.
+
+### Regresiones completas tras corregir los arneses
+
+Candidato estable: 635 pruebas, 634 correctas, cero fallos y una integración omitida sin conexión de pruebas. Los checks locales de áreas también pasan, incluida la convención de migración; son comprobación CI local, no sustituyen el ensayo SQL restaurado. Staging estable: 526 pruebas, 525 correctas, cero fallos y 1 omitida; inventario de áreas correcto. Ambos recibos verifican que las fuentes permanecieron estables durante la ejecución.
+
+Las tres regresiones que esperaban integración del motor de staging se trasladaron al overlay puro/cache-only del candidato. Conservan el reparto legacy 0,77/9,23, reparto Templus 5/5, consumo documental y rechazos ambiguos; no se cambia el motor PR21. Se corrigieron además un import literal a un módulo exclusivo de staging y la traducción estrecha del pendiente de Subida a HTTP 503, sin fallback ni exposición de errores privados.
+
+### Builds y ensayo restaurado completos · 08/12, 21:24 CET
+
+Los builds obligatorios `pnpm build` finalizaron correctamente a las 20:12 UTC en staging y a las 20:13 UTC en el candidato selectivo. Las fuentes permanecieron estables en ambos. Se mantuvieron las versiones de dependencias y la configuración previa; no se declara verde el chequeo global de tipos. El trazado del build conserva el import literal Production y los chunks del lector con sus guardas. Motor, lector de bloques, adaptadores financieros, package/lock, Prisma y Next permanecen idénticos a PR21 en el candidato.
+
+El nuevo ensayo sobre `20261208pr22fpre` completó la migración, guardado nativo de Production v1 con procedencia Stage v3 y replay idempotente. El primer proceso se interrumpió en una comprobación propia: intentaba calcular la huella de `businessBlocks` ausente en el DTO contratado. Se continuó desde el estado guardado sin repetir DDL, guardado, replay ni publicación de cachés. La continuación corrigió también el acceso al log privado y la comparación de −0 frente a 0 según la serialización JSON sellada; son errores del arnés, no cambios del runtime ni de cifras. Se conservan todos los registros fallidos y el recibo complementario final.
+
+La continuación finalizó a las 20:24:46 UTC: veinticuatro proyecciones válidas, resúmenes/bloques invariantes y saldo cero por componente en cada cierre enero–noviembre. El anual conserva once meses y ocupa 2.950.780 bytes, dentro del límite existente. Las 255 tablas originales distintas de las dos cachés mantuvieron sus huellas. Pasaron los rechazos de UPDATE, DELETE, TRUNCATE, token inválido y escritura en el ledger histórico.
+
+El rollback SQL se ejecutó realmente en la copia local, tras exportar la única fila del historial con microsegundos, fsync y SHA-256 verificado. Restauró el catálogo original de 257 tablas, sus funciones y triggers, y los veinticuatro HIT de PR21. No se ejecutó rollback ni escritura PR22 en Production. El recibo final debe leerse junto a los marcadores del intento original: no convierte su salida fallida en una salida correcta ni borra la incidencia del comprobador.
+
+Production sigue READY en PR21, SHA `b865fa80ba0bb83f9326cfb49d93c6fd03035d91`, comprobado a las 20:21 UTC. La publicación selectiva continúa condicionada a staging READY, PR normal/checks verdes, revisión/pins vigentes, paridad exacta y aplicación controlada sin reintentos. La tabla de noviembre y el margen anual preparados todavía no son cifras publicadas.

@@ -70,7 +70,7 @@ function storeHarness(environment: 'STAGING' | 'PRODUCTION' = 'STAGING') {
   const rows = new Map<string, any>();
   const heads = new Map<string, any>();
   let transactions = 0, installed = true, identityValid = true, mutateInput: (() => void) | undefined;
-  let productionHead: any = plain(head), productionInstalled = 0;
+  let productionHead: any = plain(head), productionInstalled = 0, matrixReads=0, projectedPeriods:string[]=[];
   let transformHeads = (rows: any[]) => rows, transformPayloads = (rows: any[]) => rows;
   const tx = {
     async $executeRawUnsafe(sql: string) { statements.push({ sql, args: [] }); assert.equal(sql, 'SET TRANSACTION READ ONLY'); return 0; },
@@ -118,7 +118,11 @@ function storeHarness(environment: 'STAGING' | 'PRODUCTION' = 'STAGING') {
       throw Error(`UNEXPECTED_SQL ${sql}`);
     },
   };
-  const mocks = { ...commonMocks(), './detail-cache-production': { FAST_PRODUCTION_HEAD_SQL: PRODUCTION_HEAD_SQL,
+  const mocks = { ...commonMocks(), './red-componentes-production':{readProductionRedComponentesVersions:async()=>{matrixReads++;return [{version:1,hash:'d'.repeat(64)}];}},
+    './red-componentes-production-projection':{projectProductionRedComponentesFromTransaction:async(received:any,report:any,context:any,versions:any[])=>{
+      assert.equal(received,tx);assert.equal(versions.length,1);assert.equal(context.mode,'real');assert.equal(context.head.revision,'12');
+      projectedPeriods.push(context.period);return {report};
+    }}, './detail-cache-production': { FAST_PRODUCTION_HEAD_SQL: PRODUCTION_HEAD_SQL,
     async productionFastSummaryInstalled(received: any) { assert.equal(received, tx); productionInstalled++; return installed; } },
     '../prisma': { prisma: { async $transaction(fn: any, options: any) {
     transactions++; assert.equal(options.isolationLevel, 'RepeatableRead'); assert.equal(options.timeout, 30_000);
@@ -135,7 +139,7 @@ function storeHarness(environment: 'STAGING' | 'PRODUCTION' = 'STAGING') {
   }
   for (const period of months(12)) put(period);
   return { store, rows, heads, statements, put, imports: isolated.imports,
-    get productionInstalled() { return productionInstalled; }, set productionHead(v: any) { productionHead = v; },
+    get matrixReads(){return matrixReads;},get projectedPeriods(){return projectedPeriods;},get productionInstalled() { return productionInstalled; }, set productionHead(v: any) { productionHead = v; },
     set transformHeads(v: (rows: any[]) => any[]) { transformHeads = v; },
     set transformPayloads(v: (rows: any[]) => any[]) { transformPayloads = v; },
     get transactions() { return transactions; }, set installed(v: boolean) { installed = v; },
@@ -448,9 +452,16 @@ test('static boundary: new readers never call engine/raw graph/writers/HTTP and 
   assert.match(detail, /ORDER BY requested\.period LIMIT 12/); assert.match(detail, /ORDER BY d\.period LIMIT 12/);
   assert.match(detail, /validateDetailCacheRow/); assert.match(detail, /assertDetailCacheContext/);
   assert.match(detail, /sourcePin!==row\.sourcePin/); assert.match(detail, /d\.conversion_version=\$7 ORDER BY d\.period LIMIT 12/);
-  assert.equal((detail.match(/tx\.\$queryRawUnsafe(?:<any\[\]>)?\(/g) ?? []).length, 2);
+  assert.equal((detail.match(/tx\.\$queryRawUnsafe(?:<any\[\]>)?\(/g) ?? []).length, 3);
+  assert.match(detail,/readProductionRedComponentesVersions/);assert.match(detail,/projectProductionRedComponentesFromTransaction/);
+  assert.match(period,/import\('\.\/fast-summary-production'\)/);
   assert.match(period, /import type \{ PublishedPeriodModel \}/); assert.match(period, /await requireRentabilidadAdmin\(\)/);
   assert.match(period, /auth\.error\.status/); assert.match(period, /readPublishedDetailReports\(closedMonths\(year, summary\), summary\.revision\)/);
   assert.doesNotMatch(period, /\.ytd\.months|readDetailCache\(|getServerSession|role[s]?\s*:/);
   for (const source of [FAST_HEAD_SQL, PRODUCTION_HEAD_SQL]) { assert.match(source, /^SELECT/); assert.match(source, /LIMIT 1$/); assert.doesNotMatch(source, /payload|SELECT\s+\*/); }
 });
+
+ test('Production annual overlay uses one history read and every exact validated closed REAL base in same RR/RO',async()=>{
+   const h=storeHarness('PRODUCTION');await h.store.readPublishedDetailReports(months(),'12');
+   assert.equal(h.matrixReads,1);assert.deepEqual(h.projectedPeriods,months());assert.equal(h.transactions,1);
+ });

@@ -428,3 +428,8 @@ test('PR22 v1: historial identifica al titular y diferencia ejecución asistida 
   const html=ssr(fixture({history:[{version:1,effectiveFrom:'2026-01',actorId:3,actorName:'Víctor de prueba',execution:{method:'ASSISTED_USER_INSTRUCTION'},createdAt:'2026-12-08T17:05:51Z',changes:['effectiveFrom']}]}));
   assert.match(html,/Víctor de prueba/);assert.match(html,/Ejecución asistida por Manus por instrucción del titular/);assert.match(html,/sin sesión creada/);
 });
+test('PR22 Production: sourceStageVersion no se confunde con secuencia Production y no cambia la matriz',()=>{
+  const data=fixture({environment:'PRODUCTION',sourceStageVersion:3,headVersion:1}),before=JSON.stringify(data),html=ssr(data);
+  assert.match(html,/v3 promovida · revisión Production 1/);assert.doesNotMatch(html,/SOLO STAGING/);
+  assert.equal(JSON.stringify(data),before);assert.match(html,/aria-label="Mb de SYNTHETIC Cloud 101"[^>]*value="111"/);
+});

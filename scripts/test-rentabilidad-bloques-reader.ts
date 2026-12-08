@@ -8,6 +8,39 @@ import { assertRentabilidadSqlPrivacy } from './rentabilidad-sql-privacy-test-he
 const env = { FINANCE_STAGING_SANDBOX: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', DATABASE_URL: 'postgresql://io_staging_finanzas:NOT-A-CREDENTIAL@yamanote.proxy.rlwy.net:34880/io_staging_finanzas' };
 const report = () => ({ period: '2026-11', mode: 'real', monthly: [{ month: '2026-11', products: [{ product: 'Servicios IT', income: 425.48, cost: 0, estimatedCost: 0, pending: true }], imputaciones: { totals: { poolCents: '0' }, blockPools: { ioTelecomCents: '0', draxtonGroupCents: '0' } } }], clients: [] });
 
+// Payload is required only by these closed reference-ledger contracts. Invoice
+// and snapshot reads still use minimal projections; a table-name match alone
+// must never classify a scalar config key as an array of Mayorista sale keys.
+function readerSelect(sql: string, args: unknown[] = []): 'config' | 'mayorista' | null {
+  assertBusinessBlocksSelect(sql);
+  assertRentabilidadSqlPrivacy(sql);
+  const statement = sql.replace(/\s+/g, ' ').trim();
+  if (/\bFROM rentabilidad_versiones\b/i.test(statement)) {
+    assert.equal(args.length, 1);
+    if (typeof args[0] === 'string') {
+      const network = args[0] === 'network-components:config:v1';
+      assert.ok(network || args[0] === 'installation-estimates:config:v1');
+      const columns = network
+        ? 'id,version,source_hash AS hash,payload,actor_id AS "actorId",created_at AS "createdAt"'
+        : 'version,source_hash AS hash,actor_id AS "actorId",created_at AS "createdAt",payload';
+      const limit = network ? 100 : 500;
+      const page = / OFFSET (\d+)$/.exec(statement);
+      assert.ok(page);
+      const offset = Number(page[1]);
+      assert.ok(Number.isSafeInteger(offset) && offset >= 0 && offset < 100000 && offset % limit === 0);
+      assert.equal(statement, `SELECT ${columns} FROM rentabilidad_versiones WHERE kind='reference' AND stable_key=$1 ORDER BY version DESC LIMIT ${limit} OFFSET ${offset}`);
+      return 'config';
+    }
+    assert.ok(Array.isArray(args[0]));
+    assert.ok(args[0].length > 0 && args[0].length <= 100);
+    assert.ok(args[0].every(key => typeof key === 'string' && /^mayorista:(?:factura:\d+|emitida:[a-f0-9-]{36})$/.test(key)));
+    assert.equal(statement, 'SELECT DISTINCT ON (stable_key) stable_key AS key,version,source_hash AS hash,actor_id AS "actorId",created_at AS "recordedAt",payload FROM rentabilidad_versiones WHERE kind=\'reference\' AND stable_key=ANY($1::text[]) ORDER BY stable_key,version DESC LIMIT 100');
+    return 'mayorista';
+  }
+  assert.doesNotMatch(statement, /\bpayload\b(?!\s*(?:->|#>|\?))/i);
+  return null;
+}
+
 /** Narrow offline evaluator of the actual boolean SQL predicates, not a DB/SQL-engine test. */
 function sourcePredicate(sql: string, marker: string) {
   const at = sql.indexOf(marker); assert.ok(at >= 0, `Missing predicate ${marker}`);
@@ -86,9 +119,9 @@ test('conexión no READ ONLY y usuario no aislado fallan cerrado', async () => {
 
 test('lector pagina SELECT de columnas mínimas y usa contratos del mismo mes', async () => {
   const queries: string[] = [];
-  const q = async (sql: string) => {
-    queries.push(sql); assertBusinessBlocksSelect(sql);
-    assertRentabilidadSqlPrivacy(sql); assert.doesNotMatch(sql, /payload\s*,/i);
+  const q = async (sql: string, args: unknown[] = []) => {
+    queries.push(sql);
+    if (readerSelect(sql, args) === 'config') return [];
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
     if (sql.startsWith('SELECT f.id AS native_id')) return !sql.includes('f.id > $3') ? Array.from({ length: 500 }, (_, i) => ({ native_id: i + 1, issued_id: `issued-${i}`, number: `INST26/${i}`, series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', id_cliente: i === 0 ? 1969 : null, total: '1.21', base: '1.00', state: 'EMITIDA' })) : [{ native_id: 501, issued_id: 'issued-501', number: 'INST26/501', series: 'INST', date: '2026-11-05', client_name: 'Cliente sintético', base: '1.00', state: 'EMITIDA' }];
     if (sql.includes('FROM rentabilidad_snapshots')) return [{ id: 'snapshot-synth', month: '2026-11', version: 12, contracts: [{ product: 'Servicios IT', contractCode: '2585', ggccId: null, income: 425.48 }], draxton: null }];
@@ -112,6 +145,36 @@ test('lector pagina SELECT de columnas mínimas y usa contratos del mismo mes', 
 test('SQL no admite mutaciones, select estrella ni LIMIT omitido', () => {
   for (const sql of ['UPDATE facturas SET base=0', 'SELECT id FROM facturas', 'SELECT * FROM facturas LIMIT 1', 'SELECT id FROM facturas LIMIT 1; DELETE FROM facturas']) assert.throws(() => assertBusinessBlocksSelect(sql), /SELECT_ONLY/);
   assertBusinessBlocksSelect('SELECT id FROM facturas ORDER BY id LIMIT 500 OFFSET 0');
+});
+
+test('mocks ledger: payload sólo con clave, columnas y paginación cerradas; nunca en facturas', () => {
+  const sql = 'SELECT id,version,source_hash AS hash,payload,actor_id AS "actorId",created_at AS "createdAt" FROM rentabilidad_versiones WHERE kind=\'reference\' AND stable_key=$1 ORDER BY version DESC LIMIT 100 OFFSET 0';
+  const args = ['network-components:config:v1'];
+  assert.equal(readerSelect(sql, args), 'config');
+  assert.equal(readerSelect(sql.replace('OFFSET 0', 'OFFSET 100'), args), 'config');
+  assert.throws(() => readerSelect(sql, ['otra-config:v1']));
+  assert.throws(() => readerSelect(sql, [args]));
+  assert.throws(() => readerSelect(sql, []));
+  for (const [from, to] of [
+    ['SELECT id,', 'SELECT *,id,'],
+    ['SELECT id,', 'SELECT datos_ocr_raw,id,'],
+    ['SELECT id,', 'SELECT original_filename,id,'],
+    ['payload,', 'payload,otra_columna,'],
+    ["kind='reference' AND ", ''],
+    [' AND stable_key=$1', ''],
+    ['stable_key=$1', 'stable_key=ANY($1::text[])'],
+    ['LIMIT 100', 'LIMIT 500'],
+    [' LIMIT 100', ''],
+    ['OFFSET 0', 'OFFSET 1'],
+    ['rentabilidad_versiones', 'facturas'],
+  ]) {
+    const unsafe = sql.replace(from, to); assert.notEqual(unsafe, sql);
+    assert.throws(() => readerSelect(unsafe, args));
+  }
+  assert.throws(() => readerSelect(`${sql}; DELETE FROM facturas`, args));
+  for (const columns of ['id,payload', 'payload,id', 'f.payload AS leaked,id']) {
+    assert.throws(() => readerSelect(`SELECT ${columns} FROM facturas f LIMIT 500`));
+  }
 });
 
 test('privacidad SQL: sólo identidad Zoom acotada; rechaza OCR directo, añadido o con alias', async () => {
@@ -155,7 +218,8 @@ test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una 
   const nativeCursors: number[] = [], sidecarKeys: string[] = [];
   const uuid = '00000000-0000-0000-0000-000000000099';
   const result = await readBusinessBlocksSource(async (sql, args = []) => {
-    assertBusinessBlocksSelect(sql);
+    const ledger = readerSelect(sql, args);
+    if (ledger === 'config') return [];
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
     if (sql.startsWith('SELECT f.id AS native_id')) {
       const offset = args.length === 2 ? 0 : Number(args[2]); nativeCursors.push(offset);
@@ -172,8 +236,7 @@ test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una 
       return [{ issued_id: uuid, number: 'INST26/issued-only', series: 'INST', date: '2026-11-04',
         client_name: 'Sin FK nativo', base: '2.00', total: '2.42', state: 'EMITIDA', identity_conflict: false }];
     }
-    if (args[0] === 'installation-estimates:config:v1') { assert.match(sql,/stable_key=\$1/); return []; }
-    if (sql.includes('FROM rentabilidad_versiones')) {
+    if (ledger === 'mayorista') {
       const keys = args[0] as string[]; assert.ok(keys.length <= 100); sidecarKeys.push(...keys);
       assert.ok(!/INSERT|UPDATE|DELETE|usuarios_admin|nominas/i.test(sql));
     }
@@ -256,12 +319,12 @@ test('overrides sidecar versionados aplicados mediante consultas validadas, sin 
     recordedAt: '2026-12-04T10:00:00.000Z', invoiceFingerprint };
   const hash = sourceHash(payload); let sidecarReads = 0;
   const result = await readBusinessBlocksSource(async (sql, args = []) => {
-    assertBusinessBlocksSelect(sql);
+    const ledger = readerSelect(sql, args);
+    if (ledger === 'config') return [];
     if (sql.includes('current_database()')) return [{ db: 'io_staging_finanzas', usuario: 'io_staging_finanzas', readonly: 'on' }];
     if (sql.startsWith('SELECT f.id AS native_id')) return [{ native_id: 1, issued_id: null, number: 'CLL26/1', series: 'CLL',
       date: '2026-11-05', client_name: 'Cliente no selector', id_cliente: 100, base: '100.00', total: '121.00', identity_conflict: false }];
-    if (args[0] === 'installation-estimates:config:v1') { assert.match(sql,/stable_key=\$1/); return []; }
-    if (sql.includes('FROM rentabilidad_versiones')) {
+    if (ledger === 'mayorista') {
       sidecarReads++; assert.deepEqual(args, [['mayorista:factura:1']]);
       return [{ key: 'mayorista:factura:1', version: 4, hash, actorId: 1, recordedAt: payload.recordedAt, payload }];
     }

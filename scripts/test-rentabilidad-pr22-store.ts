@@ -29,7 +29,7 @@ test('readonly impide guardar antes de importar el cliente de base de datos',asy
 });
 test('API mantiene origen/JSON/límite, SUPER_ADMIN nativo y prohibición de cabeceras de identidad',()=>{
   const api=readFileSync('app/api/admin/rentabilidad/red-componentes/route.ts','utf8');
-  assert.match(api,/requireRentabilidadAdmin/);assert.match(api,/readJson\(req\)/);assert.match(api,/\.strict\(\)/);assert.match(api,/x-io-actor-id/);assert.match(api,/gate\(req\).*requireRentabilidadAdmin/);
+  assert.match(api,/requireRentabilidadAdmin/);assert.match(api,/readJson\(req\)/);assert.match(api,/\.strict\(\)/);assert.match(api,/x-io-actor-id/);assert.match(api,/gate\(req\).*requireRedComponentesAdmin/);
   const store=readFileSync('lib/rentabilidad/red-componentes-store.ts','utf8');
   assert.match(store,/rentabilidad:writer:v1/);assert.match(store,/Serializable/);assert.match(store,/SET TRANSACTION READ ONLY/);assert.match(store,/rol::text='SUPER_ADMIN'/);assert.match(store,/INSERT INTO rentabilidad_versiones/);assert.doesNotMatch(store,/UPDATE rentabilidad_versiones|DELETE FROM|rentabilidad_versiones_privadas/);
 });

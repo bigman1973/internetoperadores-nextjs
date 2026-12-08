@@ -2816,7 +2816,6 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         path: "/admin/finanzas/analitica-costes/red-propia",
         kind: "page",
         actions: ["V"],
-        availability: { stagingOnly: true },
         menu: [{ id: "finanzas.analitica_costes:red-propia", label: "Red propia · componentes", icon: "signal", appearances: [
           { presentation: "agrupado", order: 1, parent: "finanzas.analitica_costes:0:0" },
           { presentation: "historico", order: 1, parent: "finanzas.analitica_costes:0:0" },
@@ -2826,7 +2825,6 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         path: "/api/admin/rentabilidad/red-componentes",
         kind: "api",
         actions: ["V", "E", "C"],
-        availability: { stagingOnly: true },
         request: { commandBodyLimit: 65536, confirmCommands: ["GUARDAR"] },
       },
       {

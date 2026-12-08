@@ -11,6 +11,7 @@ import * as calc from '../lib/subida-precios/calc';
 import * as coste from '../lib/subida-precios/coste';
 import { defaultRedComponentesConfig } from '../lib/rentabilidad/red-componentes';
 import * as redComponentsModule from '../lib/rentabilidad/red-componentes';
+import { sourceHash, RentabilidadError } from '../lib/rentabilidad/types';
 const source=(provider:string,amount:number,status='ESTIMADO',extra:any={})=>({source:'AUTO_LAST_KNOWN_EXTERNAL',provider,amount,status,payer:'Vola',...extra});
 const candidate=(key:string,tariff='PERDIU 1',extra:any={})=>({key,contractCode:key,product:'Red propia',active:true,tariff,...extra});
 const cents=(n:number)=>Math.round(n*100);
@@ -64,7 +65,7 @@ test('duplicate contract/month and invalid divisor are rejected',()=>{
  assert.throws(()=>asignarRedPropiaPeriodo([{month:'2026-11',real:0,est:0},{month:'2026-11',real:0,est:0}],[],[],1));
 });
 
-function datasetModule(stage:boolean,withDect=false){
+function datasetModule(stage:boolean,withDect=false,production=false){
  const calls:string[]=[];
  const prisma={$queryRaw:async(query:any)=>{
    const sql=String(query.sql??query.text);calls.push(sql);assert.match(sql,/\bLIMIT\s+\d+/i);assert.doesNotMatch(sql,/\b(?:INSERT|UPDATE|DELETE)\b/i);
@@ -76,15 +77,38 @@ function datasetModule(stage:boolean,withDect=false){
    if(sql.includes('FROM clientes_web')||sql.includes('FROM area2_subida_tipo_cliente'))return [];
    throw Error('Unexpected fixture query');
  }};
+ const config=defaultRedComponentesConfig();
+ const payload={kind:'network_components_config',policy:'RED_COMPONENTES_PR22_V1',config,actorId:3};
+ const versions=[{version:1,hash:sourceHash(payload),payload}];
+ let configReads=0,basisReads=0,transactions=0;
+ (prisma as any).$transaction=async(fn:any,options:any)=>{
+   transactions++;assert.equal(options.isolationLevel,'RepeatableRead');assert.equal(options.timeout,30000);
+   return fn({$executeRawUnsafe:async(sql:string)=>{assert.equal(sql,'SET TRANSACTION READ ONLY');return 0;},
+     $queryRawUnsafe:async(sql:string)=>{assert(sql.includes('current_database()'));return [{db:'railway',usr:'postgres',ro:'on',isolation:'repeatable read',replication:'origin'}];}});
+ };
  const target={exports:{} as any};const filename=path.resolve(__dirname,'../lib/subida-precios/data.ts');
  const code=ts.transpileModule(fs.readFileSync(filename,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
  vm.runInNewContext(code,{module:target,exports:target.exports,process:{env:{RENTABILIDAD_ENABLED:'1'}},require(name:string){
    if(name==='@prisma/client')return {Prisma};if(name==='@/lib/prisma')return {prisma};if(name==='./calc')return calc;if(name==='./coste')return coste;
    if(name==='../rentabilidad/bloques-reader')return {businessBlocksStageConfigured:()=>stage};if(name==='./network-allocation')return networkModule;
    if(name==='../rentabilidad/red-componentes')return redComponentsModule;
+   if(name==='../rentabilidad/types')return {sourceHash:(v:any)=>sourceHash(JSON.parse(JSON.stringify(v))),RentabilidadError};
+   if(name==='../rentabilidad/red-componentes-production-projection')return {
+     productionRedReferences:(v:any[])=>v.map(x=>({...x.payload,version:x.version})),
+     productionRedConfig:(v:any[],month:string)=>{assert(v.length);return redComponentsModule.effectiveRedComponentesConfig(v,month);},
+   };
+   if(name==='../rentabilidad/red-componentes-production')return {redComponentesProductionConfigured:()=>production,
+     readProductionRedComponentesVersions:async()=>{configReads++;return versions;},
+     readProductionRedComponentesBasis:async(_:any,month:string)=>{
+       basisReads++;const sources=[source('Templus',10,'REAL'),source('XOC',20),source('RIPE',30),source('DE-CIX',40)];
+       const product={product:'Red propia',costRecurring:10,estimatedCost:90,sources};
+       const report={period:month,mode:'real',products:[product],monthly:[{month,products:[{product:'Red propia',costRecurring:10,estimatedCost:90}]}],
+         clients:[{clientCode:'A',contracts:[{contractCode:'1',clientCode:'A'}]},{clientCode:'B',contracts:[{contractCode:'2',clientCode:'B'}]}]};
+       return {report,head:{revision:'18',id:'synthetic',version:2,hash:'a'.repeat(64)},sourcePin:'b'.repeat(64),reportHash:sourceHash(report)};
+     }};
    if(name==='../rentabilidad/red-componentes-store')return {readRedComponentesVersions:async()=>[],networkReferences:()=>[]};
    throw Error('Unexpected fixture module: '+name);
- }},{filename,timeout:5000});return {module:target.exports,calls};
+ }},{filename,timeout:5000});return {module:target.exports,calls,get configReads(){return configReads;},get basisReads(){return basisReads;},get transactions(){return transactions;}};
 }
 test('actual dataset staging path includes real component costs and explicit residual without changing income',async()=>{
  const {module,calls}=datasetModule(true),result=await module.construirDataset('2026-11','2026-11');
@@ -92,16 +116,16 @@ test('actual dataset staging path includes real component costs and explicit res
  const balance=result.contratos.find((c:any)=>c.sinContrato);assert(balance);assert.equal(balance.coste,70);assert.equal(balance.ingreso,0);
  assert(result.contratos.find((c:any)=>c.codigo==='1').coste>0);assert(calls.some(s=>s.includes('AS months')));
 });
-test('Production path does not query matrix and retains the original Mb allocation',async()=>{
+test('nonconfigured legacy path retains original Mb allocation',async()=>{
   const {module,calls}=datasetModule(false),result=await module.construirDataset('2026-11','2026-11');
  assert.equal(result.contratos.length,2);assert.equal(result.contratos.find((c:any)=>c.codigo==='1').coste,100);assert.equal(result.contratos.find((c:any)=>c.codigo==='2').coste,0);
   assert(!calls.some(s=>s.includes('AS months')));
 });
-test('DECT se reclasifica solo en staging conservando cuota y escenario completo',async()=>{
+test('DECT staging y Production conservan cuota y escenario completo',async()=>{
   const stage=await datasetModule(true,true).module.construirDataset('2026-11','2026-11');
-  const production=await datasetModule(false,true).module.construirDataset('2026-11','2026-11');
+  const production=await datasetModule(false,true,true).module.construirDataset('2026-11','2026-11');
   const s=stage.contratos.find((c:any)=>c.codigo==='3'),p=production.contratos.find((c:any)=>c.codigo==='3');
-  assert.equal(stage.grupos[s.grupo].nombre,'Comunicaciones unificadas');assert.equal(production.grupos[p.grupo].nombre,'Red propia');
+  assert.equal(stage.grupos[s.grupo].nombre,'Comunicaciones unificadas');assert.equal(production.grupos[p.grupo].nombre,'Comunicaciones unificadas');
   assert.equal(s.ingreso,p.ingreso);assert.equal(stage.contratos.reduce((n:number,c:any)=>n+cents(c.ingreso),0),production.contratos.reduce((n:number,c:any)=>n+cents(c.ingreso),0));
   assert(stage.meta.avisos.some((a:string)=>a.includes('DECT')));
 });
@@ -111,4 +135,34 @@ test('authorised local November corpus: all suppliers reconciled and unknown RIP
  const result=asignarRedPropiaPeriodo([{month:'2026-11',real:capture.red.cost,est:capture.red.estimatedCost,sources:capture.red.sources}],capture.contracts.map((c:any)=>({...c,key:String(c.contractCode),active:c.active===true})),[],1);
  assert.equal(total(result),cents(capture.red.cost+capture.red.estimatedCost));assert.equal(result.unallocated.est,150.15);
  assert.equal([...result.allocations.values()].reduce((n,v)=>n+cents(v.real+v.est),0),283738);assert(!result.notices.some(n=>n.includes('duplicadas')));
+});
+
+ test('Production dataset reads all eleven sealed requested bases and matrix once in one RR/RO; no stage source query',async()=>{
+   const h=datasetModule(false,true,true),result=await h.module.construirDataset('2026-01','2026-11');
+   assert.equal(h.transactions,1);assert.equal(h.configReads,1);assert.equal(h.basisReads,11);
+   assert(!h.calls.some(s=>s.includes('AS months')));
+   // Existing corpus has only one month: preserve the divisor 1, not requested-month count 11.
+   assert.equal(result.contratos.reduce((n:number,c:any)=>n+cents(c.coste),0),110000);
+   assert.equal(result.contratos.reduce((n:number,c:any)=>n+cents(c.ingreso),0),25000);
+   assert.equal(result.contratos.find((c:any)=>c.sinContrato).coste,770);
+   const dect=result.contratos.find((c:any)=>c.codigo==='3');assert.equal(dect.ingreso,50);
+   assert.equal(result.grupos[dect.grupo].nombre,'Comunicaciones unificadas');
+ });
+ test('Production unsupported year and December fail closed, no legacy network allocation',async()=>{
+   for(const [from,to] of [['2026-12','2026-12'],['2025-11','2025-11']]){
+     const h=datasetModule(false,false,true);
+     await assert.rejects(()=>h.module.construirDataset(from,to),(e:any)=>e.code==='SUBIDA_RED_PRODUCTION_PENDING'&&e.status===503);
+     assert.equal(h.basisReads,0);
+   }
+ });
+
+test('Production monthly direct identity uses each sealed base, not the latest census line or last-month metadata',()=>{
+ const h=datasetModule(false,false,true);
+ const references=[{kind:'network_components_config',version:1,config:defaultRedComponentesConfig()}];
+ const evidence=[{month:{month:'2026-10',real:10,est:0,sources:[source('XOC',10,'REAL',{lineId:'old-circuit'})]},contracts:new Map([
+   ['1',{contractCode:'1',operatorLineId:'old-circuit'}],['2',{contractCode:'2',operatorLineId:'new-circuit'}]])},
+   {month:{month:'2026-11',real:20,est:0,sources:[source('XOC',20,'REAL',{lineId:'old-circuit'})]},contracts:new Map([
+   ['1',{contractCode:'1',operatorLineId:'new-circuit'}],['2',{contractCode:'2',operatorLineId:'old-circuit'}]])}];
+ const result=h.module.allocateProductionSubidaNetwork(evidence,[candidate('1','PERDIU 1',{operatorLineId:'latest-wrong'}),candidate('2','PERDIU 2')],references,2);
+ assert.equal(result.allocations.get('1').real,5);assert.equal(result.allocations.get('2').real,10);assert.equal(result.unallocated.real,0);
 });
