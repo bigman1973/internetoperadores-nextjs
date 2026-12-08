@@ -1,6 +1,6 @@
 # Rentabilidad · PR22 · Red propia por componentes · 08/12/2026
 
-Estado actual: la entrega inicial descrita abajo corresponde a PR22/v0. La ampliación autorizada a las 18:05 CET sustituye la decisión pendiente de DECT y permite el guardado asistido de v1; su alcance y resultados están al final. No es una autorización de Production.
+Estado actual: v2 guardada en staging con IPs = 0 para Interconexión de operador XOC. La autorización de Production de las 18:40 CET está condicionada a todas las comprobaciones indicadas al final. No se publica: el margen acumulado no coincide y enero–septiembre conservan pools sin repartir. Production permanece en PR21. Las secciones v0/v1 siguientes conservan el alcance histórico de cada entrega.
 
 ## Alcance autorizado
 
@@ -97,3 +97,31 @@ Verificación visual local con los componentes reales y el historial real de v1:
 Publicación nativa terminada el 08/12 a las 17:28 UTC en revisión 31: doce resúmenes HIT, veinticuatro detalles HIT y once meses cerrados en anual, 2.871.146 bytes (límite 4.000.000). Diciembre abierto queda fuera. Las seis huellas fuente se conservan. El único cambio de configuración es la versión append-only v1 ya registrada; no se repite el guardado. Las cachés se publicaron una sola vez tras la preparación verificada.
 
 Rollback de esta ampliación, solo si fuera necesario: código anterior `0dc64146cc66b24452c4a29076139ff27c1cf2e6` y regeneración nativa de cachés compatible. La configuración v1 y su historial no se borran; cualquier corrección funcional requiere una nueva versión explícita, no una actualización destructiva. El recibo externo de ampliación incluirá el SHA, READY, humo anónimo e identificadores reales de desarrollo una vez comprobados.
+
+## Corrección v2 y autorización condicional · 08/12, 18:40 CET
+
+Víctor valida IPs = 0 para INTERCONEXIÓN DE OPERADOR XOC y autoriza registrar v2 a su nombre desde enero de 2026. Autoriza publicar PR22 sin otra confirmación únicamente si pasan build y pruebas, paridad de facturación global y bloques, acumulado antes de personal de 319.702,57 €, reparto completo de costes de Red propia, copia nueva verificada y rollback preparado. Si falla una condición, ordena no publicar y dejar Production en PR21. Esta instrucción sustituye la restricción previa de no publicar sin nuevo «adelante», pero no elimina las condiciones.
+
+V2 se guardó una sola vez el 08/12 a las 17:42 UTC mediante el flujo nativo asistido, actor 3 Victor Giró Marqués, efectiva desde 2026-01. Única diferencia de configuración frente a v1: `INTERCONEXIONDEOPERADORXOC.ips`, de null a 0. Se conserva la procedencia explícita de ejecución asistida por Manus. No se creó usuario ni sesión y no se repite el guardado.
+
+Noviembre cumple el reparto: Templus 1.254,60 € ESTIMADO, XOC 737,78 € ESTIMADO, Cogent 845,00 € REAL y RIPE 150,15 € ESTIMADO. Total de proveedores 2.987,53 €, completamente asignado y saldo cero en los cuatro componentes. Red propia conserva ingreso 7.659,89 € y margen asignado provisional 4.672,36 € (61,0 %). Continúan las etiquetas REVISAR y el ajuste DECT de 49,86 € entre productos, sin modificar bloques. La conciliación conserva 90,57 € de Templus y 0,49 € de RIPE asignados fuera de la tabla de tarifas de Red propia, además de −0,08 € entre ingresos de contratos redondeados y agregado de producto. No son saldo sin repartir ni compras adicionales.
+
+### Condiciones que impiden Production
+
+El contraste puro aplica v2 a los doce informes nativos preparados de revisión 31. Cada resumen y los cinco bloques son exactamente iguales antes/después, y la aplicación es idempotente. El acumulado enero–noviembre de esta foto de staging es 1.095.847,75 € de ingreso, que se presenta como 1.095.848 € al redondear a euros. El margen antes de personal es 319.344,58 €, frente a los 319.702,57 € exigidos: diferencia −357,99 €. Esta diferencia ya existía antes de v2; octubre explica −42,85 € y noviembre −315,14 €. No se alteran reglas ni fuentes para forzar la paridad con Production.
+
+Enero–septiembre tienen 2.987,53 € por mes sin repartir en la simulación v2. Las tarifas históricas sin parámetros validados son PACK HOSTING BASICO -CLIENTES-, POOL IP /29 y VOLIBRI 20, según el mes. El cero de Interconexión resuelve noviembre, pero no autoriza inventar Mb, IPs o pesos para esas tarifas. Octubre y noviembre sí quedan sin saldo; diciembre también en la simulación, pero permanece abierto y fuera del acumulado cerrado.
+
+El control local de migraciones falla por la migración antigua `20261202_area3_easy_auto_ventana_20261125`, que contiene SQL no aditivo. No se aplica ni se relaja el comprobador. El HEAD de staging tampoco se debe fusionar entero: las rutas PR22 conservan el cierre de staging y el lector Production sigue siendo el adaptador de PR21. No se prepara una activación parcial que aparente estar publicada.
+
+Production se comprobó en Vercel a las 17:41 UTC: PR21, SHA `b865fa80ba0bb83f9326cfb49d93c6fd03035d91`, despliegue `dpl_A4WbE2zj33NDuq9yRHJcCkRrrLvY`, READY. El contraste acotado de lectura con su adaptador no obtuvo una caché válida y se detuvo; no se sustituye por una cifra recordada ni se regenera en Production. Cero escrituras o despliegues Production. No se crea una copia nueva ni se afirma tener preparado el rollback de PR22 porque la publicación se ha detenido en las condiciones previas.
+
+### Continuación mínima
+
+Para retomar la publicación hay que resolver en staging la diferencia previa de 357,99 € con evidencia de su causa y validar los parámetros de las tres tarifas históricas. Después corresponderá preparar un candidato selectivo desde PR21 que conserve sus rutas de lectura, superar los checks de áreas sin relajar guardas y comprobar todas las condiciones antes de la copia nueva y del PR normal. La tabla de noviembre de esta entrega es de v2 en STAGING, no de Production.
+
+### Verificaciones de v2
+
+Regresión PR22: 108/108 pruebas correctas, cero fallos y cero omitidas, incluidas tres nuevas sobre el cero explícito de Interconexión, vigencia desde enero y conservación de desconocidos históricos. La captura real local también comprueba reparto completo de RIPE, idempotencia y paridad de producto, resumen y bloques al pasar a v2. `pnpm build` terminó correctamente el 08/12 a las 17:46 UTC con las mismas dependencias y configuración. El build conserva la configuración previa de TypeScript; no sustituye un chequeo global de tipos ni convierte sus diagnósticos históricos en verde.
+
+Preparación nativa completada el 08/12 a las 17:49 UTC: revisión 32, doce resúmenes y veinticuatro detalles. Paridad exacta de seleccionados, acumulados y cinco bloques frente a revisión 31 en los doce meses. Las seis huellas fuente permanecen iguales. El detalle preparado de noviembre confirma los cuatro componentes íntegramente asignados y los totales de esta tabla. El recibo externo de cierre incorporará el resultado efectivo de publicación de las cachés de staging, SHA, READY e historial; no se anticipa su resultado.

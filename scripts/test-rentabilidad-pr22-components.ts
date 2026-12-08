@@ -53,6 +53,28 @@ test('zero is explicit; null/unknown eligible blocks the whole affected pool, no
   assert.deepEqual(allocateRedComponent(cost('Templus'),[candidate('1','EXTENSIÓN IP')],config()),[]);
   assert.deepEqual(allocateRedComponent(cost('RIPE'),[candidate('1','PERDIU 1')],config()),[]);
 });
+test('v2 zero IPs for Interconexion XOC assigns every RIPE cent only to validated IPs', () => {
+  const v1=config(),v2=canonicalRedComponentesConfig({...v1,rows:v1.rows.map(r=>r.tariff==='INTERCONEXIONDEOPERADORXOC'?{...r,ips:0}:r)});
+  const rows=[candidate('ip','IP FIJA'),candidate('pool','POOL IP /24'),candidate('trencalos','TRENCALOS 12'),candidate('pingui','PINGÜÍ DEDICADA 4'),candidate('xoc','INTERCONEXIÓN DE OPERADOR XOC'),candidate('perdiu','PERDIU 1')];
+  assert.equal(redComponentesTariff(v1,'INTERCONEXIÓN DE OPERADOR XOC')?.ips,null);
+  assert.equal(redComponentesTariff(v2,'INTERCONEXIÓN DE OPERADOR XOC')?.ips,0);
+  const actual=allocateRedComponent(cost('RIPE',150.15,{status:'ESTIMADO'}),rows,v2);
+  assert.deepEqual(actual,allocate(150.15,[{key:'ip',weight:1},{key:'pool',weight:256},{key:'trencalos',weight:1},{key:'pingui',weight:1}]));
+  assert.equal(sum(actual),15015);assert.ok(actual.every(r=>!['xoc','perdiu'].includes(r.key)));
+});
+test('v2 supersedes v1 from January without mutating the earlier unknown IPs', () => {
+  const v1=config(),v2=canonicalRedComponentesConfig({...v1,rows:v1.rows.map(r=>r.tariff==='INTERCONEXIONDEOPERADORXOC'?{...r,ips:0}:r)});
+  const refs=[{kind:'network_components_config',version:1,config:v1},{kind:'network_components_config',version:2,config:v2}];
+  for(const month of ['2026-01','2026-09','2026-11'])assert.deepEqual(effectiveRedComponentesConfig(refs,month),v2);
+  assert.equal(redComponentesTariff(v1,'INTERCONEXIÓN DE OPERADOR XOC')?.ips,null);
+});
+test('v2 leaves unvalidated historical tariffs and their affected pools explicitly unknown', () => {
+  const v1=config(),v2=canonicalRedComponentesConfig({...v1,rows:v1.rows.map(r=>r.tariff==='INTERCONEXIONDEOPERADORXOC'?{...r,ips:0}:r)});
+  for(const tariff of ['PACK HOSTING BASICO -CLIENTES-','POOL IP /29','VOLIBRI 20']){
+    assert.equal(redComponentesTariff(v2,tariff),null);
+    assert.deepEqual(allocateRedComponent(cost('RIPE',150.15),[candidate('known','IP FIJA'),candidate('unknown',tariff)],v2),[]);
+  }
+});
 test('active only, exact cents/negative signs and same allocator legacy tie convention', () => {
   const rows=[candidate('b','PERDIU 1'),candidate('a','PERDIU 1'),candidate('c','PERDIU 1',false)];
   for (const amount of [0,0.01,1.005,-1.005,100.01,-100.01,999999.99]) {
@@ -167,4 +189,10 @@ test('authorised LOCAL capture: 200 real contracts, exact provider identity and 
   const beforeDecix=capture.contracts.flatMap((r:any)=>r.costSources??[]).filter((s:any)=>/DE.CIX/i.test(s.provider));
   const afterDecix=projected.contracts.flatMap((r:any)=>r.costSources??[]).filter((s:any)=>/DE.CIX/i.test(s.provider));
   assert.deepEqual(afterDecix,beforeDecix);
+  const v2=canonicalRedComponentesConfig({...config(),rows:config().rows.map(r=>r.tariff==='INTERCONEXIONDEOPERADORXOC'?{...r,ips:0}:r)});
+  const projectedV2=applyRedComponentesToReport(projected,v2),v2Parts=projection(projectedV2).sourceParts;
+  assert.ok(v2Parts.every((s:any)=>s.unallocated===0));assert.equal(v2Parts.find((s:any)=>s.component==='RIPE').allocated,150.15);
+  assert.strictEqual(projectedV2.summary,projected.summary);assert.strictEqual(projectedV2.businessBlocks,projected.businessBlocks);
+  assert.equal(projectedV2.products[0].cost,projected.products[0].cost);assert.equal(projectedV2.products[0].estimatedCost,projected.products[0].estimatedCost);
+  assert.deepEqual(applyRedComponentesToReport(projectedV2,v2),projectedV2);
 });
