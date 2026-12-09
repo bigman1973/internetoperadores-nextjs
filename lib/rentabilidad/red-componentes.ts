@@ -139,6 +139,10 @@ export function allocateRedComponent(cost: RedComponentCost, candidates: readonl
     // An unmapped active tariff is an unknown denominator, not a non-consumer.
     if (!row) return [];
     if (!row.inOwnNetwork || !row[component.toLowerCase() as 'templus' | 'xoc' | 'cogent' | 'ripe']) continue;
+    // V4: these generic tariff names also occur on unrelated external services.
+    // Their new consumption belongs only to the own-network product. Preserve
+    // existing cross-product Templus/IP bridges for all previously enabled rows.
+    if (['SERVICIOSVARIOS', 'APHOTSPOT'].includes(row.tariff) && candidate.product !== 'Red propia') continue;
     const weight = row[basis];
     if (weight === null) return [];
     weights.push({ key, weight });

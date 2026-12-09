@@ -65,3 +65,37 @@ Diez capturas finales de componentes reales fueron revisadas. Red y Por cliente 
 El arnés offline Subida utiliza `migracionLista:false` y aprobación deshabilitada. Su aviso de migración pertenece al arnés y no acredita el estado real de la base. Solo dos GET fueron respondidos en memoria desde el DTO; no se solicitó guardado ni se abrió una sesión.
 
 El commit de staging y su build obligatorio se realizan a continuación. READY, historial y humo solo se comunicarán tras sus resultados efectivos.
+
+## Revisión de Víctor y matriz v4 · 09/12, 09:12 CET
+
+La decisión de Víctor del 09/12 a las 08:44:46 CET amplía el alcance anterior exclusivamente en staging. Autoriza modificar cuatro filas de la matriz vigente desde enero de 2026 y refrescar las cachés nativas, junto con las correcciones de presentación. Sustituye la prohibición previa de asignar esas cuatro tarifas. Production continúa en PR22 y no está autorizada. Subida, sus filtros aprobados y sus fórmulas no se modifican.
+
+SERVICIOS VARIOS de STE, contrato 5057, recibe Cogent por 1.000 Mb y Templus con peso 1; no consume XOC ni RIPE. AP HOTSPOT consume solo Templus con peso 0,2. WIFI4EU tiene consumo de red cero acreditado y nota «solo coste de personal». MANTENIMIENTO SERVIDOR/DATA queda fuera de la matriz, con «pendiente revisar» y margen parcial del cliente sobre sus demás contratos. INTERCONEXIÓN DE OPERADOR XOC conserva IPs cero y su consumo cero validado.
+
+La configuración conserva las 33 filas y cambia exactamente esas cuatro. El guardado nativo único terminó correctamente: versión 4, actor existente 3 (Víctor), procedencia `ASSISTED_USER_INSTRUCTION`, ejecutor Manus y fecha de instrucción 08:44:46 CET. Hash de configuración `5c6bb16576a5ddd6e081c8b9302b1050c9f54ec67cc1d742ccc64a08550781bb`. Revisión staging después del guardado: 37. No hay nueva migración, usuarios, sesiones, fuentes ISP, envíos, variables Vercel ni ejecución diaria.
+
+## Alcance del reparto y conservación de cifras
+
+La primera simulación detectó que SERVICIOS VARIOS también nombra 43 contratos de otros productos. Se descartó antes de guardar. El core compartido limita las nuevas filas SERVICIOS VARIOS y AP HOTSPOT al producto canónico Red propia. Conserva los puentes históricos Templus/RIPE de las demás tarifas. Las regresiones verifican que los homónimos externos no reciben el nuevo reparto, que STE sí recibe sus 1.000 Mb y que PBX externo conserva su puente anterior.
+
+Noviembre mantiene ingreso Red propia 7.659,89 €, coste 2.987,53 € y margen provisional antes de personal 4.672,36 €. Los pools conservan Templus 1.254,60 € ESTIMADO, XOC 737,78 € ESTIMADO, Cogent 845,00 € REAL y RIPE 150,15 € ESTIMADO. Saldo sin repartir cero en la simulación de cada uno de los doce meses. El ingreso y los cinco bloques permanecen intactos, con Draxton y Dominios preservados.
+
+La comparación corregida de noviembre asigna a STE 5057 Templus 7,28 € y Cogent 436,24 €; XOC y RIPE cero. Los contratos Red suman coste 2.898,27 € y el puente fuera del producto 89,26 €, frente a 2.896,47 € y 91,06 € anteriores. El puente no es coste sin repartir. Se conserva el ajuste histórico de ingreso −0,08 € entre contratos y producto.
+
+Acceso radio residencial conserva ingreso 2.005,17 €; su coste pasa de 2.010,50 € a 1.685,64 €. El margen pasa de −5,33 € a 319,53 €, y los clientes residenciales negativos de 44 a 14. El libro final incluirá todos los negativos antes o después, las tarifas, los grupos, las cuatro fuentes y los ejemplos solicitados; se vinculará a los datos nativos efectivamente publicados, no a la simulación descartada.
+
+## Presentación y metadatos públicos
+
+Ingreso visible cero muestra porcentaje «—», neutral, con «sin ingreso en el mes», aunque el raw conserve un residuo de céntimos. Un cero acreditado vence las marcas legacy de pendiente; un coste raw explícitamente nulo nunca acredita cero. Sin matriz aparece en gris, y el cliente conserva margen parcial y su base conocida. El subtotal de Por cliente usa el mismo margen parcial que su porcentaje. Mb se muestra «—» en servicios no acceso. Notas compactas de WIFI4EU y mantenimiento se presentan bajo el coste, escapadas y sin datos individuales de personal.
+
+El lector nuevo de metadatos opera solamente en staging y en modo real, después del ACL vigente. Usa transacción RepeatableRead/READ ONLY, identidad exacta y solo versiones guardadas. La semántica está vinculada a la huella de la matriz que produjo el informe; una matriz futura o distinta no reinterpreta una caché vieja. No recalcula costes ni escribe cachés. El anual conserva sus fórmulas y la suma mensual nativa.
+
+La auditoría actual preparó doce resúmenes y veinticuatro detalles v3 en solo lectura. Comparada con la caché previa de noviembre, todas las cifras y estados financieros son idénticos. Solo difieren los metadatos de snapshot noviembre 19→20 y diciembre 14→15, ya creados por la ejecución diaria consumida de esta madrugada. El certificado separado comprueba exactamente esos dos campos y la huella del recibo original; no se borra ni se modifica la evidencia de auditoría. Las cachés antiguas no daban HIT con revisión 36: la nueva preparación/publicación v4 tendrá que acreditar el HIT en ambos modos y los doce resúmenes.
+
+## Validación de revisión y cierre pendiente
+
+Batería integrada final `v4-review-3`: 580 pruebas, **579 correctas, cero fallos y una omitida**; inventario administrativo correcto y fuentes estables. Huella de código `7a83d27ac54775d25b4ccc64837cf02e7092129b2d49e100ce30e69e503986e9`. TypeScript conserva 176 diagnósticos globales heredados, ninguno en los archivos modificados o nuevos. Las dos correcciones adicionales de nulos raw y subtotal parcial pasaron una revisión independiente y sus regresiones.
+
+Las áreas pasan 17/17 pruebas puras. La puerta completa sigue bloqueada exclusivamente por la migración previa `20261202_area3_easy_auto_ventana_20261125`; no se modifica SQL, baseline ni comprobador para ocultarlo. No autoriza Production ni el merge general de staging.
+
+A continuación se prepara y verifica el resultado nativo v4 de los doce meses, con fuentes y otras versiones intactas, resumen/bloques/ingresos/personal exactos y protección de productos ajenos. Después se publican las nuevas cachés con CAS y se comprueba cada HIT. El commit staging exige build del SHA exacto antes del push. READY, historial nuevo, Excel y capturas se comunicarán solo tras sus resultados efectivos. Las capturas son renders locales de componentes reales con datos de staging y rótulo no autenticado; la revisión autenticada corresponde a Víctor/Claude con su sesión existente.

@@ -1,8 +1,7 @@
 import type { ReactNode } from 'react';
 import { eur } from '@/components/io-ui/kit';
-import { rowTotals } from './io-model';
-import { noKnownCost, numeric, type Mode, type Row } from './view-model';
-import { costProvider, costSources } from './contract-selection';
+import { numeric, type Mode, type Row } from './view-model';
+import { contractPresentation, costProvider, costSources, type RedCostBasis } from './contract-selection';
 import { PROPORTIONAL_COST_LABEL } from './product-cost-attribution';
 import { summaryMoney } from './summary-format';
 import './contract-table.css';
@@ -11,11 +10,24 @@ export type ContractSort = { k: string; dir: 'asc' | 'desc' };
 export const clientMoney = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—' : summaryMoney(value);
 export const contractMoney = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—' : summaryMoney(value, 2);
 /** Presentation only: an unresolved zero with no known cost is not an accredited zero. */
-export const displayedContractCost = (cost: number | null, contracts: Row[], mode: Mode) => mode === 'real' && cost === 0 && contracts.some(noKnownCost) ? null : cost;
+export const displayedContractCost = (cost: number | null, contracts: Row[], mode: Mode) => mode === 'real' && contracts.length
+  && (contracts.every(k => contractPresentation(k, mode).costBasis === 'NO_MATRIX') || cost === 0 && contracts.some(k => contractPresentation(k, mode).displayedCost === null)) ? null : cost;
 export const contractPercentTone = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? 'na' : value < 0 ? 'bad' : value <= 25 ? 'low' : 'good';
 export function ContractPercent({ value }: { value: number | null | undefined }) {
   const valid = value != null && Number.isFinite(value);
   return <span className={`m ${contractPercentTone(value)}`}>{valid ? `${value.toLocaleString('es-ES', { minimumFractionDigits: 1, maximumFractionDigits: 1 }).replace(/^-/, '−')} %` : '—'}</span>;
+}
+export function ContractCost({ value, basis = null, client = false }: { value: number | null; basis?: RedCostBasis | null; client?: boolean }) {
+  return basis === 'NO_MATRIX' ? <span className="contract-no-matrix">sin matriz</span> : <><span className="contract-money">{client ? clientMoney(value) : contractMoney(value)}</span>{basis === 'PENDING' && <span className="contract-pending">coste pendiente</span>}</>;
+}
+export function ContractRedCostNote({ note }: { note: string | null }) {
+  return note ? <span className="contract-red-cost-note">{note}</span> : null;
+}
+export function ContractIncomeNote({ noIncome }: { noIncome: boolean }) {
+  return noIncome ? <span className="contract-pending">sin ingreso en el mes</span> : null;
+}
+export function PartialMarginNote({ missingMatrix, pendingCosts = 0 }: { missingMatrix: number; pendingCosts?: number }) {
+  return <>{missingMatrix > 0 && <span className="contract-pending">parcial: {missingMatrix} contratos sin matriz</span>}{pendingCosts > 0 && <span className="contract-pending">parcial: {pendingCosts} contratos con coste pendiente</span>}</>;
 }
 
 /** Only sorts existing canonical metrics. Missing metrics remain last in either direction. */
@@ -31,10 +43,10 @@ export function sortContractRows<T>(rows: readonly T[], sort: ContractSort, valu
 }
 export function sortedContracts<T>(rows: readonly T[], mode: Mode, sort: ContractSort, contract: (row: T) => Row, hideMargin: (row: Row) => boolean = () => false): T[] {
   return sortContractRows(rows, sort, row => {
-    const k = contract(row), t = rowTotals(k, mode);
+    const k = contract(row), t = contractPresentation(k, mode);
     if (sort.k === 'name') return String(k.contractCode ?? '');
     if (sort.k === 'm' || sort.k === 'mp') return hideMargin(k) ? null : sort.k === 'm' ? t.margin : t.marginPct;
-    return sort.k === 'c' ? t.cost : t.income;
+    return sort.k === 'c' ? t.displayedCost : t.income;
   });
 }
 export function ContractSortHeader({ sort, field, children, onSort, numeric: n = false, disabled = false }: { sort: ContractSort; field: string; children: ReactNode; onSort: (field: string) => void; numeric?: boolean; disabled?: boolean }) {

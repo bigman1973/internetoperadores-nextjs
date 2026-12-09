@@ -12,6 +12,8 @@
 .io-ui .contract-table .m.good{background:var(--good-soft);color:var(--good)}
 .io-ui .contract-table .m.low{background:var(--warn-soft);color:var(--warn)}
 .io-ui .contract-table .m.bad{background:var(--bad-soft);color:var(--bad)}
+.io-ui .contract-table .m.na{background:var(--surface);color:var(--muted)}
+.io-ui .contract-table .contract-no-matrix{color:var(--muted);font-size:11px;font-weight:400}
 .io-ui .contract-sort{font:inherit;font-weight:500;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:inherit;white-space:normal}
 .io-ui .contract-sort:disabled{cursor:default;opacity:1}
 .io-ui .contract-sort:focus-visible,.io-ui .contract-info summary:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
@@ -29,5 +31,6 @@
 .io-ui .contract-provisional{display:block;font-size:10px;color:var(--warn);font-weight:500;white-space:normal}
 .io-ui .contract-table .contract-money{white-space:nowrap}
 .io-ui .contract-table .contract-pending{display:block;font-size:10px;color:var(--muted);font-weight:400}
+.io-ui .contract-table .contract-red-cost-note{display:block;font-size:10px;line-height:1.25;color:var(--muted);font-weight:400;white-space:normal;overflow-wrap:anywhere}
 @media (min-width:761px) and (max-width:1100px){.io-ui .contract-table{font-size:12px}.io-ui .contract-table th,.io-ui .contract-table td{padding:6px 4px}.io-ui .contract-col-name{width:26%}.io-ui .contract-col-tariff{width:21%}.io-ui .contract-col-money{width:12%}}
 @media (max-width:760px){.io-ui table.contract-table{min-width:680px}.io-ui .contract-table-wrap{overflow-x:auto}}
