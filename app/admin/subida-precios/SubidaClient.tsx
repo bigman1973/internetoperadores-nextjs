@@ -27,6 +27,27 @@ const mTag = (m: number | null) => <MarginChip value={m == null ? null : m * 100
 const f1 = (v: number) => v.toLocaleString('es-ES') + ' %';
 const fecha = (iso: string) => iso.split('-').reverse().join('/');
 
+/** Validación de UI: no invertir ni normalizar silenciosamente la selección. */
+export function periodoValido(p: { desde: string; hasta: string }) {
+  const mes = /^20\d{2}-(0[1-9]|1[0-2])$/;
+  return mes.test(p.desde) && mes.test(p.hasta) && p.desde <= p.hasta;
+}
+export function mismoPeriodo(a: { desde: string; hasta: string }, b: { desde: string; hasta: string }) {
+  return a.desde === b.desde && a.hasta === b.hasta;
+}
+/** Sólo aceptar metadatos del rango solicitado; nunca parchear el censo en cliente. */
+export function periodoDeRespuesta(meta: Pick<DatasetMeta, 'desde' | 'hasta' | 'redCensus'>, solicitado: { desde: string; hasta: string }) {
+  if (!meta || !periodoValido(meta) || !mismoPeriodo(meta, solicitado)) {
+    throw new Error('El periodo del dataset no coincide con el solicitado. Reintenta la carga.');
+  }
+  const [year, month] = meta.hasta.split('-').map(Number);
+  const corte = new Date(Date.UTC(year, month, 0)).toISOString().slice(0, 10);
+  if (meta.redCensus && meta.redCensus.cutoff !== corte) {
+    throw new Error('El corte del censo no coincide con el final del periodo del dataset. Reintenta la carga.');
+  }
+  return { desde: meta.desde, hasta: meta.hasta };
+}
+
 async function api<T = any>(url: string, init?: RequestInit): Promise<T> {
   const r = await fetch(url, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) }, cache: 'no-store' });
   const j = await r.json().catch(() => ({}));
@@ -74,16 +95,38 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
   const [sName, setSName] = useState(''); const [sNote, setSNote] = useState('');
   const [q, setQ] = useState(clienteInicial);
 
-  const cargar = useCallback(async (p = periodo, conservar = true) => {
-    setCargando(true); setError('');
+  const peticion = useRef(0);
+  const aborto = useRef<AbortController | null>(null);
+  const seleccionActual = useRef(periodoSel);
+  const [errorPeriodo, setErrorPeriodo] = useState('');
+
+  const cargar = useCallback(async (p = seleccionActual.current, conservar = true) => {
+    const id = ++peticion.current;
+    aborto.current?.abort();
+    // La secuencia también protege entornos sin AbortController y respuestas ya recibidas.
+    const controller = typeof AbortController === 'undefined' ? null : new AbortController();
+    aborto.current = controller;
+    if (!periodoValido(p)) { setCargando(false); return; }
+    setCargando(true); setErrorPeriodo('');
     try {
-      const d = await api<DS>(`/api/admin/subida-precios/dataset?desde=${p.desde}&hasta=${p.hasta}`);
+      const d = await api<DS>(`/api/admin/subida-precios/dataset?desde=${encodeURIComponent(p.desde)}&hasta=${encodeURIComponent(p.hasta)}`, { signal: controller?.signal });
+      if (id !== peticion.current) return;
+      const aplicado = periodoDeRespuesta(d.meta, p);
       setDs(d); setSt(prev => (conservar && prev ? prev : estadoBase(d)));
       setGuardado(prev => prev || JSON.stringify(estadoBase(d)));
-      setPeriodo(p); setPeriodoSel(p);
-    } catch (e: any) { setError(e.message); } finally { setCargando(false); }
-  }, [periodo]);
-  useEffect(() => { void cargar(); /* eslint-disable-next-line */ }, []);
+      setPeriodo(aplicado); setPeriodoSel(aplicado); seleccionActual.current = aplicado;
+    } catch (e: any) {
+      if (id === peticion.current) setErrorPeriodo(e.message || 'No se pudo cargar el periodo.');
+    } finally { if (id === peticion.current) setCargando(false); }
+  }, []);
+  const cambiarPeriodo = (p: { desde: string; hasta: string }) => {
+    seleccionActual.current = p; setPeriodoSel(p);
+    void cargar(p, true);
+  };
+  useEffect(() => {
+    void cargar();
+    return () => { ++peticion.current; aborto.current?.abort(); };
+  }, [cargar]);
   useEffect(() => { if (!aviso) return; const t = setTimeout(() => setAviso(''), 2600); return () => clearTimeout(t); }, [aviso]);
 
   const recargarLista = useCallback(async () => {
@@ -98,13 +141,16 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
   const sucio = !!st && JSON.stringify(st) !== guardado;
   const set = (patch: Partial<Estado>) => setSt(s => (s ? { ...s, ...patch } : s));
 
-  if (error && !ds) return <IoShell><main className="wrap"><section className="panel"><h2>Subida de precios</h2><Note tone="bad">{error}</Note><div className="row" style={{ marginTop: 10 }}><button className="btn" onClick={() => cargar()}>Reintentar</button></div></section></main></IoShell>;
+  const rangoValido = periodoValido(periodoSel);
+  const periodoListo = !!ds && !cargando && !errorPeriodo && rangoValido && mismoPeriodo(periodoSel, ds.meta);
+
+  if ((error || errorPeriodo) && !ds) return <IoShell><main className="wrap"><section className="panel"><h2>Subida de precios</h2><Note tone="bad">{error || errorPeriodo}</Note><div className="row" style={{ marginTop: 10 }}><button className="btn" onClick={() => cargar()}>Reintentar</button></div></section></main></IoShell>;
   if (!ds || !st || !res || !k) return <IoShell><main className="wrap"><section className="panel"><p className="help">Cargando contratos y costes del panel…</p></section></main></IoShell>;
 
   /* ───── acciones de la barra ───── */
-  const abrirGuardar = () => { setSName(st.nombre === 'Propuesta inicial' ? '' : st.nombre); setSNote(st.nota ?? ''); dlg.current?.showModal(); };
+  const abrirGuardar = () => { if (!periodoListo) return; setSName(st.nombre === 'Propuesta inicial' ? '' : st.nombre); setSNote(st.nota ?? ''); dlg.current?.showModal(); };
   const guardar = async () => {
-    const nombre = sName.trim(); if (!nombre) return; setBusy(true);
+    const nombre = sName.trim(); if (!nombre || !periodoListo) return; setBusy(true);
     try {
       const s = { ...st, nombre, nota: sNote.trim() };
       await api('/api/admin/subida-precios/escenarios', { method: 'POST', body: JSON.stringify({ estado: s, periodo, resumen: k }) });
@@ -112,6 +158,7 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
     } catch (e: any) { setAviso(''); setError(e.message); dlg.current?.close(); } finally { setBusy(false); }
   };
   const exportCsv = () => {
+    if (!periodoListo) return;
     const sep = ';', qt = (v: unknown) => `"${String(v).replace(/"/g, '""')}"`, n = (v: number) => v.toFixed(2).replace('.', ',');
     const lines = [['Cliente', 'Tipo', 'Nº contrato', 'Tarifa', 'Producto', 'Periodicidad', 'Precio mensual hoy', 'Subida %', 'Precio mensual nuevo', 'Subida €/mes', 'Coste mensual asignado', 'Margen % hoy', 'Margen % nuevo', 'Aviso de censo Red propia', 'Decisión de censo'].map(qt).join(sep)];
     indices.forEach(i => {
@@ -128,14 +175,16 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
   };
 
   const nAvisos = ds.meta.avisos.length;
+  const saldoRed = st.scope && (st.scope.category === OWN_NETWORK_CATEGORY || st.scope.product === OWN_NETWORK_CATEGORY || st.scope.networkGroup)
+    ? ds.contratos.filter(c => c.clave === 'sc:red-propia:sin-repartir').reduce((total, c) => total + c.coste, 0) : null;
   return (
     <IoShell>
       <TopBar eyebrow="Subida de precios · enero 2027"
         controls={<>
           <span className="eyebrow">Escenario</span><strong>{st.nombre}</strong>
           <Pill tone={sucio ? 'mod' : 'ok'}>{sucio ? 'Con cambios sin guardar' : 'Sin cambios'}</Pill>
-          <button className="btn" type="button" onClick={abrirGuardar} disabled={!migracionLista} title={migracionLista ? undefined : 'Falta aplicar la migración de Subida de precios en esta base de datos'}>Guardar escenario</button>
-          <button className="btn" type="button" onClick={exportCsv}>Descargar CSV</button>
+          <button className="btn" type="button" onClick={abrirGuardar} disabled={!migracionLista || !periodoListo} title={migracionLista ? undefined : 'Falta aplicar la migración de Subida de precios en esta base de datos'}>Guardar escenario</button>
+          <button className="btn" type="button" onClick={exportCsv} disabled={!periodoListo}>Descargar CSV</button>
         </>}
         tabs={<Tabs<Vista> label="Vistas" value={vista} onChange={setVista} tabs={[{ key: 'resumen', label: 'Resumen' }, { key: 'productos', label: 'Por producto' }, { key: 'clientes', label: 'Por cliente' }, { key: 'escenarios', label: 'Escenarios guardados' }, { key: 'criterios', label: 'Criterios' }]} />}>
         <Kpis items={[
@@ -150,6 +199,12 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
 
       <main className="wrap">
         <div className="panel" style={{ marginBottom: 14 }}>
+          <p className="help" role="status">Periodo aplicado (datos en pantalla): {MES_LABEL(ds.meta.desde)} a {MES_LABEL(ds.meta.hasta)}.
+            {cargando ? ` Cargando ${MES_LABEL(periodoSel.desde)} a ${MES_LABEL(periodoSel.hasta)}; se mantienen los datos del periodo aplicado.`
+              : !rangoValido ? ' Selección inválida: «desde» debe ser anterior o igual a «hasta»; no se ha aplicado.'
+              : !periodoListo ? ` Selección ${MES_LABEL(periodoSel.desde)} a ${MES_LABEL(periodoSel.hasta)} no aplicada. Reintenta la carga.`
+              : ' Selección aplicada.'}
+          </p>
           <h2>Ámbito de la simulación</h2>
           <div className="row">
             <select className="f" aria-label="Categoría de producto" value={st.scope?.category ?? ''} onChange={e => {
@@ -167,11 +222,13 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
             <button className="btn ghost" type="button" disabled={!st.scope} onClick={() => { setSt(sinScope(st)); setAviso('Ámbito restablecido: escenario íntegro, ajustes conservados'); }}>Restablecer ámbito</button>
           </div>
           <p className="help">{num(indices.length)} de {num(ds.contratos.length)} contratos. La subida de precio, el cambio de coste y las bajas se aplican solo a este ámbito, también al guardar, exportar y aprobar. Los demás contratos y todos los ajustes se conservan. El coste se reparte antes del filtro, sobre el censo y divisor originales.</p>
+          {saldoRed != null && ds.contratos.some(c => c.clave === 'sc:red-propia:sin-repartir') && <p className="help">Saldo proveedor sin contrato de Red propia: {eur(saldoRed)} de coste mensual original. Fuera del ámbito, de la simulación y del CSV; no se incluye en el contador de contratos. El coste original se conserva.</p>}
           {ds.meta.redCensus && <p className="help" role="status">Red propia · censo al {ds.meta.redCensus.cutoff}: {ds.meta.redCensus.active} activos · {ds.meta.redCensus.pending} por verificar en ISP · {ds.meta.redCensus.noIncome} sin ingreso en el mes. Avisos superpuestos, incluidos en activos; saldo sin contrato fuera del contador.</p>}
         </div>
-        {(!migracionLista || error || nAvisos > 0 || ds.meta.tendencias?.length > 0) && <div style={{ display: 'grid', gap: 10, marginBottom: 14 }}>
+        {(!migracionLista || error || errorPeriodo || nAvisos > 0 || ds.meta.tendencias?.length > 0) && <div style={{ display: 'grid', gap: 10, marginBottom: 14 }}>
           {!migracionLista && <Note>Falta aplicar la migración de Subida de precios en esta base de datos: se puede simular, pero no guardar escenarios.</Note>}
           {error && <Note tone="bad">{error}</Note>}
+          {errorPeriodo && <Note tone="bad">{errorPeriodo}</Note>}
           {(nAvisos > 0 || ds.meta.tendencias?.length > 0) && <Fold title={<>Avisos del cálculo <span className="tag">{nAvisos}</span><span className="muted small"> · facturas pendientes y tendencia del coste</span></>}>
             {nAvisos > 0 && <ul className="clean">{ds.meta.avisos.map(a => <li key={a}>{a}</li>)}</ul>}
             {ds.meta.tendencias?.length > 0 && <Tendencias ds={ds} />}
@@ -181,12 +238,12 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
         {vista === 'resumen' && <Resumen ds={ds} res={res} st={st} set={set} gAll={gAll} setGAll={setGAll} porCli={porCli}
           onPreset={id => { const p = PRESETS.find(x => x.id === id)!; setSt({ ...p.build(ds), ...(st.scope ? { scope: st.scope } : {}) }); setAviso(`Escenario base: ${p.nombre}`); }}
           onGAll={() => { const ing = { ...st.ing }; for (const g of ds.grupos) if (!g.sinPrecio && !g.nombre.startsWith('Draxton')) ing[g.nombre] = gAll; set({ ing }); setAviso(`${f1(gAll)} aplicado a todos los productos (sin Draxton, comisiones ni hotspot)`); }}
-          periodo={periodoSel} setPeriodo={setPeriodoSel} cargando={cargando} onPeriodo={() => cargar(periodoSel, true)}
+          periodo={periodoSel} setPeriodo={cambiarPeriodo} cargando={cargando} onPeriodo={() => cargar(periodoSel, true)}
           onVer={n => { setQ(n); setVista('clientes'); }} />}
         {vista === 'productos' && <Productos ds={ds} st={st} set={set} res={res} />}
-        {vista === 'clientes' && <Clientes ds={ds} st={st} set={set} res={res} porCli={porCli} q={q} setQ={setQ} setDs={setDs} onMsg={setAviso} onError={setError} />}
-        {vista === 'escenarios' && <Escenarios ds={ds} st={st} k={k} res={res} lista={lista} listaOk={listaOk} busy={busy} setBusy={setBusy} puedeAprobar={puedeAprobar} rol={rol} recargar={recargarLista}
-          onOpen={(e, p) => { setSt(e); setPeriodo(p); setGuardado(JSON.stringify(e)); void cargar(p, true); setVista('resumen'); setAviso(`Escenario abierto: ${e.nombre}`); }} onMsg={setAviso} onError={setError} />}
+        {vista === 'clientes' && <Clientes periodoListo={periodoListo} ds={ds} st={st} set={set} res={res} porCli={porCli} q={q} setQ={setQ} setDs={setDs} onMsg={setAviso} onError={setError} />}
+        {vista === 'escenarios' && <Escenarios periodoListo={periodoListo} ds={ds} st={st} k={k} res={res} lista={lista} listaOk={listaOk} busy={busy} setBusy={setBusy} puedeAprobar={puedeAprobar} rol={rol} recargar={recargarLista}
+          onOpen={(e, p) => { setSt(e); setGuardado(JSON.stringify(e)); cambiarPeriodo(p); setVista('resumen'); setAviso(`Escenario abierto: ${e.nombre}`); }} onMsg={setAviso} onError={setError} />}
         {vista === 'criterios' && <Criterios ds={ds} />}
       </main>
 
@@ -195,7 +252,7 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
           <h2 style={{ margin: '0 0 10px', fontFamily: 'var(--f-display)' }}>Guardar escenario</h2>
           <div className="ctl"><label htmlFor="sName">Nombre</label><input id="sName" required maxLength={120} placeholder="Por ejemplo: IPC + Telefónica 7 %" value={sName} onChange={e => setSName(e.target.value)} /></div>
           <div className="ctl"><label htmlFor="sNote">Nota para el comité (opcional)</label><textarea id="sNote" rows={3} maxLength={2000} value={sNote} onChange={e => setSNote(e.target.value)} /></div>
-          <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn" type="button" onClick={() => dlg.current?.close()}>Cancelar</button><button className="btn primary" type="submit" disabled={busy}>Guardar</button></div>
+          <div className="row" style={{ justifyContent: 'flex-end' }}><button className="btn" type="button" onClick={() => dlg.current?.close()}>Cancelar</button><button className="btn primary" type="submit" disabled={busy || !periodoListo}>Guardar</button></div>
         </form>
       </dialog>
       <Toast text={aviso} />
@@ -250,7 +307,7 @@ function Resumen({ ds, res, st, set, gAll, setGAll, onPreset, onGAll, periodo, s
             <select className="f" aria-label="Costes desde" value={periodo.desde} onChange={e => setPeriodo({ ...periodo, desde: e.target.value })}>{MESES.map(m => <option key={m} value={m}>{MES_LABEL(m)}</option>)}</select>
             <span className="hint">a</span>
             <select className="f" aria-label="Costes hasta" value={periodo.hasta} onChange={e => setPeriodo({ ...periodo, hasta: e.target.value })}>{MESES.map(m => <option key={m} value={m}>{MES_LABEL(m)}</option>)}</select>
-            <button className="btn" type="button" disabled={cargando} onClick={onPeriodo}>{cargando ? 'Calculando…' : 'Aplicar periodo'}</button>
+            <button className="btn" type="button" disabled={cargando || !periodoValido(periodo)} onClick={onPeriodo}>{cargando ? 'Calculando…' : 'Aplicar periodo'}</button>
           </div>
           <span className="hint">Coste medio mensual de las facturas recibidas del periodo.</span>
         </div>
@@ -359,8 +416,8 @@ function Productos({ ds, st, set, res }: { ds: DS; st: Estado; set: (p: Partial<
 }
 
 /* ───────────────────────── POR CLIENTE ───────────────────────── */
-function Clientes({ ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: {
-  ds: DS; st: Estado; set: (p: Partial<Estado>) => void; res: Resultado; porCli: Map<number, number[]>; q: string; setQ: (v: string) => void; setDs: (d: DS) => void; onMsg: (m: string) => void; onError: (m: string) => void;
+function Clientes({ periodoListo, ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: {
+  periodoListo: boolean; ds: DS; st: Estado; set: (p: Partial<Estado>) => void; res: Resultado; porCli: Map<number, number[]>; q: string; setQ: (v: string) => void; setDs: (d: DS) => void; onMsg: (m: string) => void; onError: (m: string) => void;
 }) {
   const [qLive, setQLive] = useState(q);
   const [tipo, setTipo] = useState(''); const [flag, setFlag] = useState('');
@@ -395,6 +452,7 @@ function Clientes({ ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: 
   const setPropio = (kind: 'cli' | 'con', key: string, v: number | null) => { const n = { ...st[kind] }; if (v == null) delete n[key]; else n[key] = v; set({ [kind]: n } as Partial<Estado>); };
   const quitar = () => { const n = Object.keys(st.cli).length + Object.keys(st.con).length; set({ cli: {}, con: {} }); onMsg(n ? `${n} ajustes quitados` : 'No había ajustes por cliente'); };
   async function cambiarTipo(i: number, t: TipoCliente | null) {
+    if (!periodoListo) return;
     const c = ds.clientes[i];
     try {
       await api('/api/admin/subida-precios/tipo-cliente', { method: 'PUT', body: JSON.stringify({ clave: c.id, nombre: c.nombre, tipo: t }) });
@@ -424,7 +482,7 @@ function Clientes({ ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: 
               <tr>
                 <td><button className="expand" type="button" aria-expanded={isOpen} aria-label="Ver contratos" onClick={() => setOpen(s => { const n = new Set(s); n.has(i) ? n.delete(i) : n.add(i); return n; })}>{isOpen ? '▾' : '▸'}</button></td>
                 <td className="cname" title={c.nombre}>{c.nombre}<div className="small muted">{c.id}</div></td>
-                <td style={{ whiteSpace: 'nowrap' }}><select className={`f tsel tag ${c.tipo}`} aria-label={`Tipo de ${c.nombre}`} title={`Origen del tipo: ${c.tipoOrigen === 'MANUAL' ? 'corregido a mano' : c.tipoOrigen === 'CRM' ? 'CRM' : 'detectado por NIF o nombre'}`} value={c.tipo} onChange={e => cambiarTipo(i, e.target.value as TipoCliente)}>{TIPOS.map(t => <option key={t} value={t}>{TIPO_LABEL[t]}</option>)}</select>{c.tipoOrigen === 'MANUAL' && <button className="btn ghost small" type="button" style={{ marginLeft: 4 }} onClick={() => cambiarTipo(i, null)} title="Volver a la detección automática">auto</button>}</td>
+                <td style={{ whiteSpace: 'nowrap' }}><select className={`f tsel tag ${c.tipo}`} aria-label={`Tipo de ${c.nombre}`} disabled={!periodoListo} title={`Origen del tipo: ${c.tipoOrigen === 'MANUAL' ? 'corregido a mano' : c.tipoOrigen === 'CRM' ? 'CRM' : 'detectado por NIF o nombre'}`} value={c.tipo} onChange={e => cambiarTipo(i, e.target.value as TipoCliente)}>{TIPOS.map(t => <option key={t} value={t}>{TIPO_LABEL[t]}</option>)}</select>{c.tipoOrigen === 'MANUAL' && <button className="btn ghost small" type="button" style={{ marginLeft: 4 }} onClick={() => cambiarTipo(i, null)} disabled={!periodoListo} title="Volver a la detección automática">auto</button>}</td>
                 <td className="n">{ks.length}</td>
                 <td className="n">{eur(r.i0, 2)}<div className="small muted">Coste: {eur(r.c0, 2)}</div></td><td className="n">{mTag(mg(r.i0, r.c0))}</td>
                 <td className="n"><PctIn value={ov} placeholder="regla" onCommit={v => setPropio('cli', c.id, v)} label={`Subida propia ${c.nombre}`} /> %</td>
@@ -451,22 +509,25 @@ function Clientes({ ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: 
 }
 
 /* ───────────────────────── ESCENARIOS ───────────────────────── */
-function Escenarios({ ds, st, k, res, lista, listaOk, busy, setBusy, puedeAprobar, rol, recargar, onOpen, onMsg, onError }: {
-  ds: DS; st: Estado; k: ReturnType<typeof kpis>; res: Resultado; lista: Escenario[]; listaOk: boolean; busy: boolean; setBusy: (b: boolean) => void; puedeAprobar: boolean; rol: string; recargar: () => Promise<void>;
+function Escenarios({ periodoListo, ds, st, k, res, lista, listaOk, busy, setBusy, puedeAprobar, rol, recargar, onOpen, onMsg, onError }: {
+  periodoListo: boolean; ds: DS; st: Estado; k: ReturnType<typeof kpis>; res: Resultado; lista: Escenario[]; listaOk: boolean; busy: boolean; setBusy: (b: boolean) => void; puedeAprobar: boolean; rol: string; recargar: () => Promise<void>;
   onOpen: (e: Estado, p: { desde: string; hasta: string }) => void; onMsg: (m: string) => void; onError: (m: string) => void;
 }) {
   const [cmp, setCmp] = useState<string[]>([]); const [cmpData, setCmpData] = useState<{ n: string; k: ReturnType<typeof kpis> }[]>([]);
   const abrir = async (id: string) => { try { const e = await api(`/api/admin/subida-precios/escenarios/${id}`); onOpen({ ...estadoBase(ds), ...e.estado }, { desde: e.desde, hasta: e.hasta }); } catch (er: any) { onError(er.message); } };
   const borrar = async (e: Escenario) => {
+    if (!periodoListo) return;
     if (!confirm(`¿Borrar el escenario «${e.nombre}»?`)) return; if (!confirm('Confirma otra vez: el borrado no se puede deshacer.')) return;
     try { await api(`/api/admin/subida-precios/escenarios/${e.id}`, { method: 'DELETE' }); onMsg('Escenario borrado'); await recargar(); } catch (er: any) { onError(er.message); }
   };
   const aprobar = async (e: Escenario) => {
+    if (!periodoListo) return;
     if (!confirm(`Aprobar «${e.nombre}»: se congelará el cálculo con los datos de hoy y se generarán la lista de nuevos precios y la de clientes a avisar. No se escribe en ISP ni se envía ningún correo. ¿Continuar?`)) return;
     setBusy(true);
     try { const r = await api(`/api/admin/subida-precios/escenarios/${e.id}/aprobar`, { method: 'POST', body: JSON.stringify({ confirmo: true }) }); onMsg(`Aprobado: ${r.contratos} contratos y ${r.clientes} clientes a avisar`); await recargar(); } catch (er: any) { onError(er.message); } finally { setBusy(false); }
   };
   const comparar = async () => {
+    if (!periodoListo) return;
     try {
       const out = [] as { n: string; k: ReturnType<typeof kpis> }[];
       for (const id of cmp) { const e = await api(`/api/admin/subida-precios/escenarios/${id}`); const s = { ...estadoBase(ds), ...e.estado } as Estado; out.push({ n: e.nombre, k: kpis(ds, calcular(ds, s)) }); }
@@ -496,12 +557,12 @@ function Escenarios({ ds, st, k, res, lista, listaOk, busy, setBusy, puedeAproba
                 <td className="small muted">{new Date(e.createdAt).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Madrid' })}</td>
                 <td><div className="row" style={{ flexWrap: 'nowrap' }}>
                   <button className="btn" type="button" onClick={() => abrir(e.id)}>Abrir</button>
-                  {e.estadoAprobacion === 'BORRADOR' && puedeAprobar && <button className="btn primary" type="button" disabled={busy} onClick={() => aprobar(e)}>Aprobar</button>}
-                  {e.estadoAprobacion === 'APROBADO' && <><a className="btn" href={`/api/admin/subida-precios/escenarios/${e.id}/export?tipo=xlsx`}>Excel</a><a className="btn" href={`/api/admin/subida-precios/escenarios/${e.id}/export?tipo=precios`}>CSV precios (ISP)</a><a className="btn" href={`/api/admin/subida-precios/escenarios/${e.id}/export?tipo=avisos`}>CSV avisos</a></>}
-                  {e.estadoAprobacion === 'BORRADOR' && <button className="btn ghost" type="button" onClick={() => borrar(e)}>Borrar</button>}</div></td></tr>)}
+                  {e.estadoAprobacion === 'BORRADOR' && puedeAprobar && <button className="btn primary" type="button" disabled={busy || !periodoListo} onClick={() => aprobar(e)}>Aprobar</button>}
+                  {e.estadoAprobacion === 'APROBADO' && periodoListo && <><a className="btn" href={`/api/admin/subida-precios/escenarios/${e.id}/export?tipo=xlsx`}>Excel</a><a className="btn" href={`/api/admin/subida-precios/escenarios/${e.id}/export?tipo=precios`}>CSV precios (ISP)</a><a className="btn" href={`/api/admin/subida-precios/escenarios/${e.id}/export?tipo=avisos`}>CSV avisos</a></>}
+                  {e.estadoAprobacion === 'BORRADOR' && <button className="btn ghost" type="button" disabled={!periodoListo} onClick={() => borrar(e)}>Borrar</button>}</div></td></tr>)}
             </tbody></>}
         </table></div>
-        <div className="row" style={{ marginTop: 10 }}><button className="btn" type="button" disabled={cmp.length < 2} onClick={comparar}>Comparar seleccionados ({cmp.length})</button><span className="hint small muted">Se recalculan con los datos actuales del periodo elegido.</span></div>
+        <div className="row" style={{ marginTop: 10 }}><button className="btn" type="button" disabled={cmp.length < 2 || !periodoListo} onClick={comparar}>Comparar seleccionados ({cmp.length})</button><span className="hint small muted">Se recalculan con los datos actuales del periodo elegido.</span></div>
         {!puedeAprobar && <p className="help" style={{ marginTop: 8 }}>Tu rol ({rol}) puede crear y comparar escenarios. Solo el superadmin aprueba y genera las listas.</p>}
       </div>
       {cmpData.length > 0 && <div className="panel" style={{ marginTop: 18 }}><h2>Comparación</h2><div className="tablewrap"><table className="cmp">

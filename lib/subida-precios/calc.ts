@@ -110,6 +110,10 @@ export function contratoEnScope(g: Grupo, k: Contrato, scope?: SubidaScope): boo
   if (!scope) return true;
   if (scope.version !== 1) throw new Error('Versión de ámbito no admitida');
   if (scope.product && g.nombre !== scope.product) return false;
+  // El saldo conserva el coste proveedor en el dataset, pero no es un contrato
+  // de Red propia: no entra en su ámbito, CSV ni simulación de precio/coste/bajas.
+  const redScope = scope.category === OWN_NETWORK_CATEGORY || scope.product === OWN_NETWORK_CATEGORY || !!scope.networkGroup;
+  if (redScope && k.sinContrato) return false;
   // DTO legacy: el producto sigue siendo autoritativo. Un false acreditado
   // excluye la fila; un grupo concreto siempre exige metadatos explícitos.
   if (scope.category === OWN_NETWORK_CATEGORY && (g.nombre !== 'Red propia' || k.tieneRedpropia === false)) return false;
