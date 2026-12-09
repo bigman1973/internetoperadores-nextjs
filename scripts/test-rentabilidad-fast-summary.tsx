@@ -24,7 +24,7 @@ function loader(mocks:Record<string,any>={}) {
  // Identity-only doubles keep page/store tests offline without bypassing their
  // existing page gate, transactional RO identity or financial validation.
  const reconciliation={readReconciliationReport:async(report:any)=>report,readReconciliationFastSummary:async(summary:any)=>summary};
- mocks={'@/lib/rentabilidad/reconciliation-report':reconciliation,'./reconciliation-report':reconciliation,...mocks};
+ mocks={'@/lib/rentabilidad/reconciliation-report':reconciliation,'./reconciliation-report':reconciliation,'@/lib/rentabilidad/annual-services-store':{readAnnualServicesRuntime:async(report:any)=>report},...mocks};
  const cache=new Map<string,any>();
  function load(file:string):any {const abs=path.resolve(root,file);if(cache.has(abs))return cache.get(abs).exports;
  const module={exports:{} as any};cache.set(abs,module);
@@ -69,10 +69,10 @@ test('SSR renders actual fast client and aggregate tables, with no legacy/module
 });
 test('page ACL runs BEFORE head, cache hit bypasses full report, miss falls back, revoked denied',async()=>{
  let calls:string[]=[],denied=false,hit=true;
- const load=loader({'@/lib/rentabilidad/auth':{requireRentabilidadPage:async()=>{calls.push('acl');if(denied)throw Error('DENIED');}},'@/lib/rentabilidad/fast-summary-store':{readFastSummary:async()=>{calls.push('head');return hit?seal(fixture()):null;}},'@/lib/rentabilidad/red-cost-presentation-reader':{readRedCostPresentation:async(report:any)=>{calls.push('presentation');return report;}},'@/lib/rentabilidad/report':{checkedMonth:()=> '2026-11',getRentabilidadReport:async()=>{calls.push('legacy');return {period:'2026-11'};}},'./RentabilidadClient':{__esModule:true,default:()=> <div>LEGACY</div>},'./FastSummaryClient':{__esModule:true,default:()=> <div>FAST</div>}});
+ const load=loader({'@/lib/rentabilidad/auth':{requireRentabilidadPage:async()=>{calls.push('acl');if(denied)throw Error('DENIED');}},'@/lib/rentabilidad/annual-services-store':{readAnnualServicesRuntime:async(report:any)=>{calls.push('annual');assert.equal(calls.at(-2),'presentation');return report;}},'@/lib/rentabilidad/fast-summary-store':{readFastSummary:async()=>{calls.push('head');return hit?seal(fixture()):null;}},'@/lib/rentabilidad/red-cost-presentation-reader':{readRedCostPresentation:async(report:any)=>{calls.push('presentation');return report;}},'@/lib/rentabilidad/report':{checkedMonth:()=> '2026-11',getRentabilidadReport:async()=>{calls.push('legacy');return {period:'2026-11'};}},'./RentabilidadClient':{__esModule:true,default:()=> <div>LEGACY</div>},'./FastSummaryClient':{__esModule:true,default:()=> <div>FAST</div>}});
  const Page=load('app/admin/rentabilidad/page.tsx').default;
  const props={searchParams:Promise.resolve({month:'2026-11'})};assert.equal(renderToStaticMarkup(await Page(props)),'<div>FAST</div>');assert.deepEqual(calls,['acl','head']);
- calls=[];hit=false;assert.equal(renderToStaticMarkup(await Page(props)),'<div>LEGACY</div>');assert.deepEqual(calls,['acl','head','legacy','presentation']);calls=[];denied=true;await assert.rejects(()=>Page(props),/DENIED/);assert.deepEqual(calls,['acl']);
+ calls=[];hit=false;assert.equal(renderToStaticMarkup(await Page(props)),'<div>LEGACY</div>');assert.deepEqual(calls,['acl','head','legacy','presentation','annual']);calls=[];denied=true;await assert.rejects(()=>Page(props),/DENIED/);assert.deepEqual(calls,['acl']);
 });
 
 test('connected store: head + one row, dirty/missing never stale, corruption/crossscope rejected, RO identity',async()=>{

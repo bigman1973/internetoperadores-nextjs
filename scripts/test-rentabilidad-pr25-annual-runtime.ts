@@ -447,3 +447,10 @@ test('runtime source stays read-only: explicit SELECT columns/LIMIT and no netwo
   assert.doesNotMatch(sourceText, /process\.env\.[A-Z_]+\s*=|\b(?:INSERT\s+INTO|DELETE\s+FROM|TRUNCATE\s+TABLE|CREATE\s+TABLE|ALTER\s+TABLE)\b/i);
   assert(!h.imports.some(name => /(?:https?|net|child_process|fs|session|user)/i.test(name)));
 });
+
+test('SSR fallback and detail API apply annual correction after reconciliation and red presentation',()=>{
+  for(const file of ['app/admin/rentabilidad/page.tsx','app/api/admin/rentabilidad/_shared.ts']){
+    const text=fs.readFileSync(path.join(root,file),'utf8');
+    assert.match(text,/readAnnualServicesRuntime\(await readRedCostPresentation\(await readReconciliationReport\(/);
+  }
+});
