@@ -30,10 +30,10 @@ function harness(){
   const cache=new Map<string,any>();
   function load(relative:string):any{
     if(cache.has(relative))return cache.get(relative).exports;
-    assert(['lib/rentabilidad/red-componentes-production-projection.ts','lib/rentabilidad/detail-cache.ts','lib/rentabilidad/presentation.ts'].includes(relative));
+    assert(['lib/rentabilidad/red-componentes-production-projection.ts','lib/rentabilidad/detail-cache.ts','lib/rentabilidad/presentation.ts','lib/rentabilidad/red-componentes-production-source.ts','lib/rentabilidad/red-cost-presentation.ts','lib/rentabilidad/red-census-reader.ts','lib/rentabilidad/red-census-decision.ts'].includes(relative));
     const module={exports:{} as any};cache.set(relative,module);
     const code=ts.transpileModule(fs.readFileSync(path.join(root,relative),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
-    vm.runInNewContext(code,{module,exports:module.exports,Buffer,require(name:string){
+    vm.runInNewContext(code,{module,exports:module.exports,Buffer,Date,require(name:string){
       if(name==='node:util')return native(name);if(name==='zod')return native(name);
       if(name==='./types')return {sourceHash:(v:any)=>sourceHash(plain(v)),RentabilidadError};
       if(name==='./red-componentes')return red;
@@ -64,7 +64,7 @@ function componentBase(provider:string,amount:number,documentary:any={}){
     income:100,rawIncome:100,cost:i===0?amount:0,rawCost:i===0?amount:0,estimatedCost:0,rawEstimatedCost:0,
     margin:100-(i===0?amount:0),costSources:i===0?[{...source}]:[]}));
   base.clients=rows.map(r=>({clientCode:r.clientCode,income:r.income,cost:r.cost,estimatedCost:r.estimatedCost,contracts:[r]}));
-  base.products[0]={...base.products[0],income:200,rawIncome:200,cost:amount,rawCost:amount,estimatedCost:0,rawEstimatedCost:0,sources:[source]};
+  (base.products as any[])[0]={...base.products[0],income:200,rawIncome:200,cost:amount,rawCost:amount,estimatedCost:0,rawEstimatedCost:0,sources:[source]};
   base.monthly=[{month:base.period,products:base.products.map(({sources,...p})=>p)}];
   return base;
 }
@@ -218,7 +218,7 @@ function pureAnnualModel(){
  function load(file:string):any{
    assert(['app/admin/rentabilidad/published-period-model.ts','app/admin/rentabilidad/view-model.ts',
      'app/admin/rentabilidad/product-cost-attribution.ts','app/admin/rentabilidad/contract-selection.ts',
-     'app/admin/rentabilidad/io-model.ts','lib/subida-precios/calc.ts'].includes(file),'PURE_MODEL_MODULE '+file);
+     'app/admin/rentabilidad/io-model.ts','lib/subida-precios/calc.ts','lib/rentabilidad/red-network-classification.ts'].includes(file),'PURE_MODEL_MODULE '+file);
    if(cache.has(file))return cache.get(file).exports;const module={exports:{} as any};cache.set(file,module);
    const code=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
    vm.runInNewContext(code,{module,exports:module.exports,require(name:string){

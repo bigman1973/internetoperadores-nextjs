@@ -11,6 +11,8 @@ import { defaultRedComponentesConfig, redComponentesConfigSchema } from '../lib/
 import * as redComponents from '../lib/rentabilidad/red-componentes';
 import * as calc from '../lib/subida-precios/calc';
 import * as coste from '../lib/subida-precios/coste';
+import * as redCensusReader from '../lib/rentabilidad/red-census-reader';
+import * as redCensusDecision from '../lib/rentabilidad/red-census-decision';
 
 function load(file: string, resolve: (name: string) => any, extra: Record<string, unknown> = {}) {
   const target = { exports: {} as any };
@@ -177,6 +179,8 @@ function pendingDataset(kind: 'unconfigured' | 'december' | 'missing-basis') {
     if (name === './coste') return coste;
     if (name === '../rentabilidad/types') return { RentabilidadError, sourceHash };
     if (name === '../rentabilidad/red-componentes') return redComponents;
+    if (name === '../rentabilidad/red-census-reader') return redCensusReader;
+    if (name === '../rentabilidad/red-census-decision') return redCensusDecision;
     if (name === '../rentabilidad/bloques-reader') return { businessBlocksStageConfigured: () => { calls.stage++; return true; } };
     if (name === './network-allocation') return { asignarRedPropiaPeriodo: () => { calls.allocations++; return forbidden('allocator fallback'); } };
     if (name === '../rentabilidad/red-componentes-production') return {

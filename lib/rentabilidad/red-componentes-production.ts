@@ -6,6 +6,7 @@ import { DETAIL_CACHE_SCHEMA, DETAIL_CACHE_CONVERSION, detailCacheScope, detailH
 import { FAST_PRODUCTION_HEAD_SQL } from './detail-cache-production';
 import { PRODUCTION_GET_GRAPH } from './fast-summary';
 import { BUSINESS_BLOCKS_ENGINE } from './bloques';
+import { acceptedProductionRedRecordSourceStageVersion, acceptedProductionRedSourceStageVersion } from './red-componentes-production-source';
 
 export type RedComponentesProductionEnv = Record<string,string|undefined>;
 export type RedComponentesProductionQuery = (sql:string,args?:unknown[])=>Promise<any[]>;
@@ -148,9 +149,8 @@ export async function getProductionRedComponentesFromTransaction(tx:RedComponent
   monthSchema.parse(month);const q=await context(tx,actorId,false,env),versions=await readProductionRedComponentesVersions(q);
   const currentConfig=effectiveRedComponentesConfig(versions,month),basis=await readProductionRedComponentesBasis(q,month);
   const {redComponentesSimulation}=await import('./red-componentes-store');
-  const selected=versions.filter(v=>v.payload.config.effectiveFrom<=month).sort((a,b)=>b.payload.config.effectiveFrom.localeCompare(a.payload.config.effectiveFrom)||b.version-a.version)[0];
-  return {month,currentConfig,headVersion:versions[0]?.version??0,environment:'PRODUCTION' as const,sourceStageVersion:selected?.payload.provenance?.sourceVersion??null,
-    readOnly:env.FINANCE_DEPLOYMENT_READ_ONLY==='1'||env.IO_PRODUCTION_READ_ONLY==='1',history:versions.slice(0,100).map(v=>({version:v.version,effectiveFrom:v.payload.config.effectiveFrom,actorId:v.actorId,actorName:v.payload.actorName,execution:v.payload.execution,sourceStageVersion:v.payload.provenance?.sourceVersion??null,createdAt:new Date(v.createdAt).toISOString(),changes:v.payload.changes})),simulation:redComponentesSimulation(basis.report,currentConfig)};
+  return {month,currentConfig,headVersion:versions[0]?.version??0,environment:'PRODUCTION' as const,sourceStageVersion:acceptedProductionRedSourceStageVersion(versions,month),
+    readOnly:env.FINANCE_DEPLOYMENT_READ_ONLY==='1'||env.IO_PRODUCTION_READ_ONLY==='1',history:versions.slice(0,100).map(v=>({version:v.version,effectiveFrom:v.payload.config.effectiveFrom,actorId:v.actorId,actorName:v.payload.actorName,execution:v.payload.execution,sourceStageVersion:acceptedProductionRedRecordSourceStageVersion(v,versions),createdAt:new Date(v.createdAt).toISOString(),changes:v.payload.changes})),simulation:redComponentesSimulation(basis.report,currentConfig)};
 }
 export async function simulateProductionRedComponentesFromTransaction(tx:RedComponentesProductionTx,month:string,raw:unknown,actorId:number,execution?:unknown,provenance?:RedComponentesPromotion,env:RedComponentesProductionEnv=process.env) {
   monthSchema.parse(month);const config=canonicalRedComponentesConfig(raw),m=metadata(execution,provenance,config),q=await context(tx,actorId,false,env);
@@ -165,7 +165,7 @@ export async function saveProductionRedComponentesFromTransaction(tx:RedComponen
   const replay=versions.find(v=>v.payload.simulationToken===simulationToken);
   if(replay) {
     if(replay.payload.requestHash!==hash)throw new RentabilidadError('RED_COMPONENTES_TOKEN_CONFLICT',409);
-    return {saved:true,version:replay.version,simulation:replay.payload.simulation,pendingRecalculation:false,environment:'PRODUCTION' as const,sourceStageVersion:replay.payload.provenance?.sourceVersion??null};
+    return {saved:true,version:replay.version,simulation:replay.payload.simulation,pendingRecalculation:false,environment:'PRODUCTION' as const,sourceStageVersion:acceptedProductionRedRecordSourceStageVersion(replay,versions)};
   }
   const p=await prepare(q,month,config,actorId,versions,m.execution,m.provenance,env);
   // Advisory locks cannot refresh an already established Serializable snapshot.
@@ -182,7 +182,8 @@ export async function saveProductionRedComponentesFromTransaction(tx:RedComponen
   const payload={policy:POLICY,kind:'network_components_config',environment:'PRODUCTION',config,actorId,actorName:actor.nombre,execution:m.execution,requestHash:hash,simulationToken,simulation:p.simulation,changes,previousHash:versions[0]?.hash??null,basis:p.basis,...(m.provenance?{provenance:m.provenance}:{})};
   parsePayload(payload);assertRuntime(env,actorId,true);
   await tx.$executeRawUnsafe(`INSERT INTO ${TABLE} (id,kind,stable_key,version,source_hash,payload,actor_id) VALUES ($1,'reference',$2,$3,$4,$5::jsonb,$6)`,randomUUID(),KEY,version,sourceHash(payload),JSON.stringify(payload),actorId);
-  return {saved:true,version,simulation:p.simulation,pendingRecalculation:false,environment:'PRODUCTION' as const,sourceStageVersion:m.provenance?.sourceVersion??null};
+  const savedRecord={version,hash:sourceHash(payload),payload,actorId};
+  return {saved:true,version,simulation:p.simulation,pendingRecalculation:false,environment:'PRODUCTION' as const,sourceStageVersion:acceptedProductionRedRecordSourceStageVersion(savedRecord,[savedRecord,...versions])};
 }
 async function transaction<T>(actorId:number,write:boolean,op:(tx:RedComponentesProductionTx)=>Promise<T>,env:RedComponentesProductionEnv=process.env):Promise<T> {
   assertRuntime(env,actorId,write);const {prisma}=await import('../prisma');

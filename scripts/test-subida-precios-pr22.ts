@@ -12,6 +12,8 @@ import * as coste from '../lib/subida-precios/coste';
 import { defaultRedComponentesConfig } from '../lib/rentabilidad/red-componentes';
 import * as redComponentsModule from '../lib/rentabilidad/red-componentes';
 import { sourceHash, RentabilidadError } from '../lib/rentabilidad/types';
+import * as redCensusReader from '../lib/rentabilidad/red-census-reader';
+import * as redCensusDecision from '../lib/rentabilidad/red-census-decision';
 const source=(provider:string,amount:number,status='ESTIMADO',extra:any={})=>({source:'AUTO_LAST_KNOWN_EXTERNAL',provider,amount,status,payer:'Vola',...extra});
 const candidate=(key:string,tariff='PERDIU 1',extra:any={})=>({key,contractCode:key,product:'Red propia',active:true,tariff,...extra});
 const cents=(n:number)=>Math.round(n*100);
@@ -92,6 +94,8 @@ function datasetModule(stage:boolean,withDect=false,production=false){
    if(name==='@prisma/client')return {Prisma};if(name==='@/lib/prisma')return {prisma};if(name==='./calc')return calc;if(name==='./coste')return coste;
    if(name==='../rentabilidad/bloques-reader')return {businessBlocksStageConfigured:()=>stage};if(name==='./network-allocation')return networkModule;
    if(name==='../rentabilidad/red-componentes')return redComponentsModule;
+   if(name==='../rentabilidad/red-census-reader')return redCensusReader;
+   if(name==='../rentabilidad/red-census-decision')return redCensusDecision;
    if(name==='../rentabilidad/types')return {sourceHash:(v:any)=>sourceHash(JSON.parse(JSON.stringify(v))),RentabilidadError};
    if(name==='../rentabilidad/red-componentes-production-projection')return {
      productionRedReferences:(v:any[])=>v.map(x=>({...x.payload,version:x.version})),
