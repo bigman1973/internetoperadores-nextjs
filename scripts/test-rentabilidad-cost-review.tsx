@@ -75,6 +75,18 @@ const CompactSummary = (() => {
   });
   return moduleObject.exports;
 })();
+// PR25 sibling is pure presentation: execute its real TSX, with only JSX allowed.
+const StructureGroup = (() => {
+  const moduleObject: { exports: any } = { exports: {} };
+  vm.runInNewContext(transpile(source('app/admin/rentabilidad/StructureGroupPanel.tsx'), 'StructureGroupPanel.tsx'), {
+    module: moduleObject, exports: moduleObject.exports,
+    require(name: string) {
+      if (name === 'react/jsx-runtime') return jsxRuntime;
+      throw Error(`SYNTH_UNEXPECTED_STRUCTURE_IMPORT: ${name}`);
+    },
+  });
+  return moduleObject.exports;
+})();
 function nodes(tree: unknown): React.ReactElement<any>[] {
   if (Array.isArray(tree)) return tree.flatMap(nodes);
   if (!React.isValidElement<{ children?: React.ReactNode }>(tree)) return [];
@@ -213,6 +225,7 @@ async function main() {
         if (name === '@/components/io-ui/kit') return kit;
         if (name === './CostReviewPanel') return { __esModule: true, default: CostReviewPanel, CostReviewLink };
         if (name === './CompactBusinessSummary') return CompactSummary;
+        if (name === './StructureGroupPanel') return StructureGroup;
         if (name === './summary-format') return SummaryFormat;
         if (name === './PeriodModeSelector') {
           const selector = { exports: {} as any };

@@ -31,24 +31,24 @@ export function fixture(): any {
 }
 const contract = (r: any, code: string) => r.clients.flatMap((c: any) => c.contracts).find((k: any) => k.contractCode === code);
 
-test('empty/alert-only/no assignment/stale ledger preserves object identity and every original primitive', () => {
+test('empty source census restores identity; unassigned/stale source evidence moves budget to Structure without income/staff changes', () => {
   const r = freeze(fixture()); assert.equal(projectReconciliationReport(r, []), r);
-  assert.equal(projectReconciliationReport(r, [response([line('factura:SYNTHETIC:linea:0', '10000', null)])]), r);
-  const stale = line(); stale.assignment!.stale = true;
-  assert.equal(projectReconciliationReport(r, [response([stale])]), r);
-  const old = line(); old.assignment!.sourceHash = 'b'.repeat(64);
-  assert.equal(projectReconciliationReport(r, [response([old])]), r);
-  const oldVersion = line(); oldVersion.assignment!.sourceVersion = 'v0';
-  assert.equal(projectReconciliationReport(r, [response([oldVersion])]), r);
-  const pr18 = line(); pr18.assignment!.version = 0; pr18.assignment!.ruleKey = 'PR18_ZOOM_POLICY';
-  assert.equal(projectReconciliationReport(r, [response([pr18])]), r);
+  const cases = [line('factura:SYNTHETIC:linea:0', '10000', null), line(), line(), line()];
+  cases[1].assignment!.stale = true; cases[2].assignment!.sourceHash = 'b'.repeat(64); cases[3].assignment!.sourceVersion = 'v0';
+  for (const l of cases) {
+    const next = projectReconciliationReport(r, [response([l])]);
+    assert.equal(next.products[0].cost, 0); assert.equal(contract(next, 'C1').cost, 0); assert.equal(contract(next, 'C2').cost, 0);
+    assert.equal(next.controls.structure.monthly[month].amountCents, '10000'); assert.equal(next.controls.structure.monthly[month].knownCents, '0');
+    assert.equal(next.businessBlocks.selected.blocks[0].cost, 0); assert.equal(next.businessBlocks.selected.total.cost, 100);
+    assert.deepEqual(next.imputaciones, r.imputaciones); assert.equal(contract(next, 'C1').income, 100);
+  }
 });
-test('partial assignment replaces covered pool; residue remains proportional, never falsely REAL', () => {
+test('partial assignment replaces covered pool; residue stays Structure, never proportional or falsely REAL', () => {
   const r = freeze(fixture()), next = projectReconciliationReport(r, [response([line(), line('factura:SYNTHETIC:linea:1', '4000', null)])]);
-  assert.equal(contract(next, 'C1').cost, 60); assert.equal(contract(next, 'C1').estimatedCost, 16);
-  assert.equal(contract(next, 'C2').cost, 0); assert.equal(contract(next, 'C2').estimatedCost, 24);
+  assert.equal(contract(next, 'C1').cost, 60); assert.equal(contract(next, 'C1').estimatedCost, 0);
+  assert.equal(contract(next, 'C2').cost, 0); assert.equal(contract(next, 'C2').estimatedCost, 0);
   assert.equal(contract(next, 'C1').costSources.find((s: any) => s.reconciliation && s.status === 'REAL').amount, 60);
-  assert.equal(next.products[0].cost, 100); assert.equal(next.summary.month.cost, r.summary.month.cost);
+  assert.equal(next.products[0].cost, 60); assert.equal(next.controls.structure.monthly[month].amountCents, '4000'); assert.equal(next.products[0].reconciliation.proportional, false); assert.equal(next.summary.month.cost, r.summary.month.cost);
   assert.equal(contract(next, 'C1').income, contract(r, 'C1').income); assert.equal(contract(next, 'C1').personalCost, 7);
   assert.deepEqual(next.imputaciones, r.imputaciones); assert.deepEqual(next.products[2], r.products[2]);
   assert.deepEqual(next.summary.draxtonGroup, r.summary.draxtonGroup); assert.deepEqual(next.businessBlocks.selected.blocks[1], r.businessBlocks.selected.blocks[1]);
@@ -63,7 +63,7 @@ test('same or changed overlay reapplication is idempotent after JSON roundtrip',
 test('internal and no-sale costs remain explicit and total conserved', () => {
   for (const kind of ['internal', 'no_sale']) {
     const r = fixture(), next = projectReconciliationReport(r, [response([line('factura:SYNTHETIC:linea:0', '10000', { kind })])]);
-    assert.equal(next.products[0].cost, 100); assert.equal(contract(next, 'C1').cost, 0); assert.equal(contract(next, 'C2').cost, 0);
+    assert.equal(next.products[0].cost, 0); assert.equal(next.controls.structure.monthly[month].knownCents, '10000'); assert.equal(next.businessBlocks.selected.total.cost, 100); assert.equal(contract(next, 'C1').cost, 0); assert.equal(contract(next, 'C2').cost, 0);
     assert.equal(next.products[0].reconciliation.pools[0][kind === 'internal' ? 'internalCents' : 'noSaleCents'], '10000');
   }
 });
@@ -77,12 +77,12 @@ test('missing native source pool/overbudget fail closed instead of adding over o
   assert.throws(() => projectReconciliationReport(r, [response([unknown])]), /RECONCILIATION_SOURCE_POOL_UNPROVEN/);
   assert.throws(() => projectReconciliationReport(r, [response([line('factura:SYNTHETIC:linea:0', '10001')])]), /RECONCILIATION_POOL_BUDGET/);
 });
-test('negative credits preserve cents and proportional sign', () => {
+test('negative credits preserve cents and signed Structure without proportional allocation', () => {
   const r = fixture(); r.products[0].cost = r.products[0].rawCost = r.products[0].knownCost = -100; r.products[0].sources[0].amount = -100;
   for (const c of r.clients.slice(0, 2)) { c.contracts[0].cost *= -1; c.contracts[0].rawCost *= -1; c.contracts[0].costSources[0].amount *= -1; }
   const next = projectReconciliationReport(r, [response([line('factura:SYNTHETIC:linea:0', '-6000'), line('factura:SYNTHETIC:linea:1', '-4000', null)])]);
-  assert.equal(contract(next, 'C1').cost, -60); assert.equal(contract(next, 'C1').estimatedCost, -16); assert.equal(contract(next, 'C2').estimatedCost, -24);
-  assert.equal(next.products[0].cost, -100);
+  assert.equal(contract(next, 'C1').cost, -60); assert.equal(contract(next, 'C1').estimatedCost, 0); assert.equal(contract(next, 'C2').estimatedCost, 0);
+  assert.equal(next.products[0].cost, -60); assert.equal(next.controls.structure.monthly[month].amountCents, '-4000');
 });
 test('confirmed manual Google substitutes same month estimate once, header not added', () => {
   const r = fixture(); r.products[0].product = 'Google Workspace'; r.products[0].cost = r.products[0].rawCost = r.products[0].knownCost = 0; r.products[0].estimatedCost = r.products[0].rawEstimatedCost = 100;
@@ -155,17 +155,17 @@ test('several manual Google documents replace one monthly estimate with their si
   for (const assigned of [true, false]) {
     const r = freeze(googleFixture()), lines = [...manualGoogle('DOC-A', ['3000', '2000'], assigned), ...manualGoogle('DOC-B', ['4000'], assigned), ...manualGoogle('CREDIT', ['-1000'], assigned)];
     const resp = googleResponse(lines), next = projectReconciliationReport(r, [resp]), p = next.products[0];
-    assert.equal(p.cost, 80); assert.equal(p.estimatedCost, 0); assert.equal(p.sources.length, 4);
-    assert.equal(new Set(p.sources.map((s: any) => s.source)).size, 4);
-    assert.equal(p.sources.reduce((s: number, row: any) => s + row.amount, 0), 80);
+    assert.equal(p.cost, assigned ? 80 : 0); assert.equal(p.estimatedCost, 0); assert.equal(p.sources.length, assigned ? 4 : 0); assert.equal(next.controls.structure.monthly[month]?.amountCents ?? '0', assigned ? '0' : '8000');
+    assert.equal(new Set(p.sources.map((s: any) => s.source)).size, assigned ? 4 : 0);
+    assert.equal(p.sources.reduce((s: number, row: any) => s + row.amount, 0), assigned ? 80 : 0);
     assert.equal(next.summary.month.cost, 80); assert.equal(next.summary.ytd.cost, 80);
     assert.equal(next.businessBlocks.selected.total.cost, 80); assert.equal(next.businessBlocks.ytd.total.cost, 80);
-    assert.equal(contract(next, 'C1').cost, assigned ? 80 : 0); assert.equal(contract(next, 'C1').estimatedCost, assigned ? 0 : 32);
-    assert.equal(contract(next, 'C2').cost, 0); assert.equal(contract(next, 'C2').estimatedCost, assigned ? 0 : 48);
+    assert.equal(contract(next, 'C1').cost, assigned ? 80 : 0); assert.equal(contract(next, 'C1').estimatedCost, 0);
+    assert.equal(contract(next, 'C2').cost, 0); assert.equal(contract(next, 'C2').estimatedCost, 0);
     assert.equal(projectReconciliationReport(next, [resp]), next);
     const reverse = projectReconciliationReport(r, [googleResponse([...lines].reverse())]);
     for (const code of ['C1', 'C2']) for (const field of ['cost', 'estimatedCost', 'margin']) assert.equal(contract(reverse, code)[field], contract(next, code)[field]);
-    assert.equal(reverse.products[0].cost, 80); assert.equal(reverse.products[0].estimatedCost, 0);
+    assert.equal(reverse.products[0].cost, assigned ? 80 : 0); assert.equal(reverse.products[0].estimatedCost, 0);
     assert.deepEqual(projectReconciliationReport(JSON.parse(JSON.stringify(next)), [resp]), next);
     assert.deepEqual(projectReconciliationReport(next, []), r);
   }
@@ -306,10 +306,10 @@ test('multi-document Google detail and fast-summary share exact sealed monthly/Y
   assert.deepEqual(fast.ytdMaterial, summary.ytdMaterial); const { projectionHash, ...body } = fast; assert.equal(projectionHash, sourceHash(body));
 });
 
-test('observed PR18 native_sale version zero is not a new manual financial overlay', () => {
+test('observed PR18 native_sale version zero preserves native income and assigned documentary cost', () => {
   const r = freeze(zoomDetailFixture()), l = nativeZoomLine(0, '10000');
   l.assignment!.version = 0; l.assignment!.origin = 'rule'; l.assignment!.ruleKey = 'PR18_ZOOM_POLICY';
-  const resp = nativeZoomResponse([l]); assert.equal(projectReconciliationReport(r, [resp]), r);
+  const resp = nativeZoomResponse([l]), next = projectReconciliationReport(r, [resp]); assert.equal(next.products[0].cost, 100); assert.equal(next.products[0].income, r.products[0].income); assert.equal(next.businessBlocks.selected.total.cost, r.businessBlocks.selected.total.cost); assert.equal(next.products[0].reconciliation.pools[0].structureCents, '0'); assert.equal(projectReconciliationReport(next, [resp]), next);
 });
 
 test('Zoom internal/no-sale decisions remove the purchase from native sale margins without inventing revenue', () => {
@@ -320,7 +320,7 @@ test('Zoom internal/no-sale decisions remove the purchase from native sale margi
     assert.equal(p.customerInvoices[2].sale, null); assert.equal(p.customerInvoices[2].income, null); assert.equal(p.customerInvoices[2].cost, 100);
     assert.equal(p.customerInvoices[2].margin, null); assert.equal(p.customerInvoices[2].purchases.length, 1);
     assert.equal(p.customerInvoices.flatMap((a: any) => a.purchases).length, 1); assert.equal(p.income, r.products[0].income);
-    assert.equal(p.cost, 100); assert.equal(p.margin, null); assert.equal(next.summary.month.cost, r.summary.month.cost);
+    assert.equal(p.cost, 0); assert.equal(next.controls.structure.monthly[month].knownCents, '10000'); assert.equal(p.margin, null); assert.equal(next.summary.month.cost, r.summary.month.cost);
     assert.equal(p.reconciliation.pools[0][kind === 'internal' ? 'internalCents' : 'noSaleCents'], '10000');
     assert.equal(projectReconciliationReport(next, [response([l])]), next); assert.deepEqual(projectReconciliationReport(next, []), r);
   }

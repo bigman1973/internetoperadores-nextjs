@@ -6,6 +6,8 @@ import { summaryValue, summaryPercentTone } from './summary-format';
 import { resolvePublishedContractDetails, resolvePublishedProductSources } from './published-period-model';
 import type { PublishedPeriodModel, PublishedMetrics, PublishedProduct, PublishedClient, PublishedMonthAmounts, PublishedContract, PublishedCostComponent } from './published-period-model';
 import RedProviderTable from './RedProviderTable';
+import StructureGroupPanel from './StructureGroupPanel';
+import AnnualServicesPanel from './AnnualServicesPanel';
 
 const money = (value: number | null | undefined) => eur(value, 2);
 const cents = (n: number) => Math.sign(n) * Math.round((Math.abs(n) + Number.EPSILON) * 100);
@@ -185,5 +187,5 @@ function Draxton({ model }: { model: PublishedPeriodModel }) {
 }
 
 export default function PublishedPeriodDetails({ model, view }: { model: PublishedPeriodModel; view: 'productos' | 'clientes' | 'draxton' }) {
-  return view === 'productos' ? <Products model={model} /> : view === 'clientes' ? <Clients model={model} /> : <Draxton model={model} />;
+  return <>{view === 'productos' ? <Products model={model} /> : view === 'clientes' ? <Clients model={model} /> : <Draxton model={model} />}<StructureGroupPanel report={model.structure} period={`${model.year}-12`} annual />{view === 'clientes' && model.annualServices && <AnnualServicesPanel services={model.annualServices} />}</>;
 }

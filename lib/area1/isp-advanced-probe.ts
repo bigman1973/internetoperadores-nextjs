@@ -22,7 +22,7 @@ export function probeRequestGate(request: Request, env: Env = process.env): { st
   const mode = u.searchParams.get('modo') || 'puente'
   const materialMode = mode === 'material-objetivo' || mode === 'material-descubrimiento' || mode === 'material-lineas'
   if (!materialMode && (u.searchParams.has('objetivo') || u.searchParams.has('variante'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
-  if(u.searchParams.has('campos')&&(mode!=='libro'||u.searchParams.get('operacion')!=='facturas_avanzadas'||!['detalle-v1','material-v1'].includes(u.searchParams.get('campos')||'')))return {status:400,code:'INVALID_DIAGNOSTIC'}
+  if(u.searchParams.has('campos')&&(mode!=='libro'||u.searchParams.get('operacion')!=='facturas_avanzadas'||!['detalle-v1','material-v1','billed-lines-v1'].includes(u.searchParams.get('campos')||'')))return {status:400,code:'INVALID_DIAGNOSTIC'}
   if (mode === 'material-lineas') {
     if (u.searchParams.get('operacion') !== 'facturas_avanzadas' || !/^(?:[1-9]|1[0-5])$/.test(u.searchParams.get('objetivo') || '')
       || (u.searchParams.has('variante') && u.searchParams.get('variante') !== 'pagina-minima')
@@ -152,6 +152,24 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
     if(!book)return {status:503,body:{codigo:'BOOK_READER_REQUIRED'}}
     const operation=u.searchParams.get('operacion') as 'clientes'|'contratos_todos'|'facturas_avanzadas'
     const page:IspBookPage={pagina:Number(u.searchParams.get('pagina')||'0'),...(u.searchParams.has('periodo')?{periodo:u.searchParams.get('periodo')!}:{}),...(u.searchParams.has('campos')?{campos:u.searchParams.get('campos') as IspBookPreset}:{})}
+    if(page.campos==='billed-lines-v1') {
+      const {projectBilledLineInspection,IspBilledLinesError}=await import('./isp-billed-lines-probe')
+      try {
+        const result=await book(operation,page)
+        if(!Array.isArray(result.records)||result.records.length>100
+          ||(result.receivedRecords??result.records.length)!==result.records.length
+          ||result.envelope!==undefined&&!['ARRAY','ENVELOPE','TERMINAL_MESSAGE'].includes(result.envelope))throw Error('BILLED_BOOK_INVALID')
+        const projection=projectBilledLineInspection(result.records)
+        return {status:200,body:{diagnostico:ISP_ADVANCED_DIAGNOSTIC,modo:'libro',operacion:operation,
+          pagina:page.pagina,periodo:page.periodo,camposSolicitados:page.campos,mostrar:100,recibidos:result.records.length,
+          ...projection,formato:result.envelope??'UNVERIFIED',
+          cobertura:'PAGINA_NO_TOTAL',escriturasISP:0,importaciones:0,recalculos:0}}
+      } catch(error) {
+        // Sólo código cerrado: no mensaje upstream, payload, huella raw ni salida parcial.
+        return {status:502,body:{codigo:error instanceof IspBilledLinesError?error.code:'BILLED_LINES_READ_FAILED',
+          escriturasISP:0,importaciones:0,recalculos:0}}
+      }
+    }
     const result=await book(operation,page)
     if(result.records.length>100||(result.receivedRecords??result.records.length)!==result.records.length)throw Error('BOOK_TRUNCATED')
     const projection=page.campos==='material-v1'

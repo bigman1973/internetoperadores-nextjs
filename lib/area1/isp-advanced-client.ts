@@ -32,13 +32,14 @@ export const ISP_ADVANCED_OPERATIONS: readonly IspAdvancedOperation[] = Object.f
 export const ISP_COMPARISON_OPERATIONS = ['clientes', 'contratos_todos', 'facturas_avanzadas', 'facturacion', 'efectos'] as const
 export type IspComparisonOperation = typeof ISP_COMPARISON_OPERATIONS[number]
 export type IspComparisonPage = Readonly<{ pagina: number; periodo?: '2026-10' | '2026-11' }>
-export type IspBookPreset = 'detalle-v1' | 'material-v1'
+export type IspBookPreset = 'detalle-v1' | 'material-v1' | 'billed-lines-v1'
 export type IspBookPage = Readonly<{ pagina: number; periodo?: string; campos?: IspBookPreset }>
 // 05/12: proyecciones cerradas. Nunca campos/filtros/IDs de factura del caller.
 // material-v1 conserva la cabecera anterior (sin campos_cabecera explícito).
 const bookDetailPresets: Readonly<Record<IspBookPreset, string>> = Object.freeze({
   'detalle-v1': 'id,id_factura,id_linea,contrato,id_contrato,conm_id,concepto,concepto_facturacion,descripcion,fecha_inicio,fecha_fin,periodo,unidades,cantidad,precio,precio_unitario,base_imponible,base,iva,total,total_linea,descuento',
   'material-v1': 'product_name,id_articulo,cantidad,precio_producto,total_linea,precio_costo,iva',
+  'billed-lines-v1': 'precio_costo',
 })
 
  export const ISP_MATERIAL_TARGET_VARIANTS = ['pagina-original', 'numero-minimo', 'numero-cabecera',
@@ -506,6 +507,8 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
       // Parámetro GET documentado: preset literal, nunca nombre/campo del caller.
       // El formato CSV aún requiere acreditar el shape real antes del adaptador.
       if(page.campos!==undefined)url.searchParams.set('campos_detalle',bookDetailPresets[page.campos])
+      // 09/12: mismo precedente pagina-solo-costo; proyección cerrada, no filtros.
+      if(page.campos==='billed-lines-v1')url.searchParams.set('campos_cabecera','factura,fecha,base_imponible,base_imponible_operacion')
       return execute(url,undefined,(text,type,attempts,httpStatus)=>{
         try {
           if(type!=='application/json'&&!/^application\/[a-z0-9.+_-]+\+json$/.test(type)&&type!=='text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')
@@ -520,7 +523,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
         } catch(error) {
           throw new IspAdvancedError(error instanceof IspAdvancedError?error.code:'ISP_ADVANCED_RESPONSE_INVALID',responseEvidence(text,type,httpStatus))
         }
-      })
+      },page.campos==='billed-lines-v1'?0:retries)
     },
     readComparisonPage(operation: IspComparisonOperation, page: IspComparisonPage) {
       if (!(ISP_COMPARISON_OPERATIONS as readonly unknown[]).includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')

@@ -6,6 +6,7 @@ import ts from 'typescript';
 import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
+import StructureGroupPanel from '../app/admin/rentabilidad/StructureGroupPanel';
 import Pr18Details, { Pr18DraxtonTelecomDetails, Pr18ZoomDetails } from '../app/admin/rentabilidad/Pr18Details';
 import { pr18DetailsEnabled, pr18DraxtonTelecomSubgroups, zoomCustomerInvoicesForMonth, monthProducts, productMonthMargin, rowTotals, totalsOf, type Pr18DraxtonTelecomSubgroup } from '../app/admin/rentabilidad/io-model';
 import { array, numeric, type Report } from '../app/admin/rentabilidad/view-model';
@@ -59,7 +60,7 @@ assert.equal(extracted.diagnostics?.length, 0);
 const sandbox = { exports: {}, module: { exports: {} }, require: (name: string) => {
   assert.equal(name, 'react/jsx-runtime'); return jsxRuntime;
 }, Fragment: React.Fragment, pr18DetailsEnabled, pr18DraxtonTelecomSubgroups, zoomCustomerInvoicesForMonth, array, numeric,
-  rowTotals, totalsOf, monthProducts, productMonthMargin, Pr18Details,
+  rowTotals, totalsOf, monthProducts, productMonthMargin, Pr18Details, StructureGroupPanel,
   shiftMonth: () => '2026-03', f100: (n: number | null) => n == null ? null : n / 100,
   MESES_LARGO: ['enero', 'febrero', 'marzo', 'abril'], eur: money,
   Chip: () => null, Spark: () => null, Dot: () => null,

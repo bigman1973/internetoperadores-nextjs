@@ -68,7 +68,9 @@ export async function readPublishedPeriod(year: string): Promise<{ summary: Fast
     let reports = await readPublishedDetailReports(closedMonths(year, summary), summary.revision);
     if (detailCacheEnvironment() === 'STAGING') {
       const { readReconciliationReports } = await import('./reconciliation-report');
-      reports = await readReconciliationReports(reports);
+      reports = await readReconciliationReports(reports,{revision:summary.revision});
+      const { readAnnualServicesReports } = await import('./annual-services-store');
+      reports = await readAnnualServicesReports(reports,{revision:summary.revision});
     }
     const { buildPublishedPeriodModel } = await import('../../app/admin/rentabilidad/published-period-model');
     return { summary, model: buildPublishedPeriodModel({ year, summary, reports }) };

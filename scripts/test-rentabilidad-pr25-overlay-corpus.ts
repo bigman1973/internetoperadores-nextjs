@@ -35,7 +35,7 @@ test('offline current published corpus: synthetic Cloud→Red4744 assignment con
   const nextTarget = next.clients.flatMap((c: any) => c.contracts).find((k: any) => k.contractCode === '4744');
   assert.equal(nextTarget.product, target.product); assert.equal(nextTarget.income, target.income); assert.equal(nextTarget.personalCost, target.personalCost); assert.equal(nextTarget.cost, Number(proposed) / 100);
   assert.equal(nextTarget.estimatedCost, target.estimatedCost);
-  assert.equal(next.products.find((p: any) => p.product === 'Cloud 101').cost, Number(BigInt(total) - proposed) / 100);
+  assert.equal(next.products.find((p: any) => p.product === 'Cloud 101').cost, 0); assert.equal(next.controls.structure.monthly[month].amountCents, (BigInt(total) - proposed).toString()); assert.equal(next.businessBlocks.selected.blocks.find((b: any) => b.id === 'IO_TELECOM').cost, Math.round((report.businessBlocks.selected.blocks.find((b: any) => b.id === 'IO_TELECOM').cost - Number(BigInt(total) - proposed) / 100) * 100) / 100);
   const redBefore = report.products.find((p: any) => p.product === 'Red propia'), redAfter = next.products.find((p: any) => p.product === 'Red propia');
   assert.equal(redAfter.cost, Number(BigInt(Math.round(redBefore.rawCost * 100)) + proposed) / 100);
   assert.equal(nextTarget.costSources.filter((s: any) => s.reconciliation && s.status === 'REAL').length, 1);

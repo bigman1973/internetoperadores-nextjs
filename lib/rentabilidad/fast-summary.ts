@@ -13,6 +13,30 @@ const sha = z.string().regex(/^[a-f0-9]{64}$/);
 const count = z.number().int().nonnegative();
 const number = z.number().finite();
 const nullable = number.nullable();
+const period = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
+const cents = z.string().regex(/^-?\d+$/);
+const structureAmountsSchema = z.object({
+  amountCents: cents, knownCents: cents, estimatedCents: cents, pendingCents: cents,
+  unknownLines: count, pendingLines: count, pending: z.boolean(), groupCostCents: cents,
+  nativeGroupCostCents: cents, clientAssignedCents: cents, structureCents: cents,
+  reconciliationDeltaCents: cents, providers: z.record(z.string(), cents),
+  groupCostReconciliation: z.object({ groupCents: cents, clientAssignedCents: cents, structureCents: cents, differenceCents: cents }).strict(),
+}).strict();
+const structureLineSchema = z.object({
+  key: z.string().min(1), provider: z.string().min(1), month: period,
+  amountCents: cents.nullable(), state: z.enum(['REAL', 'ESTIMADO', 'PENDIENTE']),
+  label: z.literal('Estructura grupo LFGD'), scope: z.enum(['internal', 'no_sale', 'unassigned', 'stale', 'unknown', 'native_budget']),
+  invoiceNumber: z.string().nullable(), invoiceDate: z.string().nullable(), description: z.string(),
+}).strict();
+const structureSchema = z.object({
+  version: z.literal('PR25_LFGD_STRUCTURE_V2'), label: z.literal('Estructura grupo LFGD'),
+  scope: z.literal('four-providers'), providers: z.array(z.string().min(1)), closedThrough: period.nullable(),
+  lines: z.array(structureLineSchema), monthly: z.record(z.string(), structureAmountsSchema), yearly: structureAmountsSchema,
+  noClientProductAllocation: z.literal(true),
+  controls: z.object({ monthly: z.literal(true), yearly: z.literal(true), lineLevel: z.literal(true), noClientProductAllocation: z.literal(true), scope: z.literal('four-providers') }).strict(),
+}).strict();
+export type PublicStructureAmounts = z.infer<typeof structureAmountsSchema>;
+export type PublicStructureReport = z.infer<typeof structureSchema>;
 const materialSchema = z.object({
   blockDocumentCount: count, blockIncome: nullable, allInstCount: count, allInstRevenue: number,
   pilotCount: count, pilotRevenue: number, outsidePilotCount: count, outsidePilotDocumentCount: count,
@@ -22,11 +46,11 @@ const materialSchema = z.object({
 }).strict();
 export type FastMaterial = z.infer<typeof materialSchema>;
 const snapshotSchema = z.object({ id: z.string().uuid(), version: z.number().int().positive(), sourceHash: sha }).strict();
-const period = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
 const transportSchema = z.object({ schema: z.enum([FAST_SUMMARY_SCHEMA, FAST_PRODUCTION_SCHEMA]), scope: sha, graph: z.enum([GET_GRAPH, PRODUCTION_GET_GRAPH]),
   engine: z.literal(BUSINESS_BLOCKS_ENGINE), period, revision: z.string().regex(/^\d+$/), snapshot: snapshotSchema,
   preparedAt: z.string().datetime(), projectionHash: sha, selected: z.unknown(), ytd: z.unknown(),
   selectedMaterial: materialSchema.nullable(), ytdMaterial: materialSchema.nullable(),
+  structure: structureSchema.optional(),
 }).strict();
 export type FastSummary = Omit<z.infer<typeof transportSchema>, 'selected' | 'ytd'> & {
   selected: PublicBlocksSummary['selected']; ytd: PublicBlocksSummary['ytd'];
@@ -37,11 +61,12 @@ function material(blocks: any): FastMaterial | null {
   return materialSchema.parse(Object.fromEntries(Object.keys(materialSchema.shape).map(k => [k, row[k]])));
 }
 /** All twelve projections are produced by the existing engine, not by summing rounded DTOs. */
-export function prepareFastSummary(blocks: any, snapshot: FastSummary['snapshot'], revision: string, preparedAt: string): FastSummary {
+export function prepareFastSummary(blocks: any, snapshot: FastSummary['snapshot'], revision: string, preparedAt: string, structure?: unknown): FastSummary {
   const dto = projectPublicSummary(blocks, true);
   const body = { schema: FAST_SUMMARY_SCHEMA, scope: FAST_SCOPE, graph: GET_GRAPH, engine: dto.engine, period: dto.period,
     revision, snapshot, preparedAt, selected: dto.selected, ytd: dto.ytd,
-    selectedMaterial: material(blocks.selected), ytdMaterial: material(blocks.ytd) };
+    selectedMaterial: material(blocks.selected), ytdMaterial: material(blocks.ytd),
+    ...(structure === undefined ? {} : { structure: structureSchema.parse(structure) }) };
   return validateFastSummary({ ...body, projectionHash: sourceHash(body) });
 }
 /** Same public primitives, separate environment/audience/engine/revision identity.
@@ -59,7 +84,7 @@ export function validateFastSummary(raw: unknown): FastSummary {
   const row = transportSchema.parse(raw);
   const production = row.schema === FAST_PRODUCTION_SCHEMA;
   if (row.scope !== (production ? FAST_PRODUCTION_SCOPE : FAST_SCOPE) || row.graph !== (production ? PRODUCTION_GET_GRAPH : GET_GRAPH)
-    || production && (row.selectedMaterial !== null || row.ytdMaterial !== null)) throw Error('FAST_SUMMARY_SCOPE_MISMATCH');
+    || production && (row.selectedMaterial !== null || row.ytdMaterial !== null || row.structure !== undefined)) throw Error('FAST_SUMMARY_SCOPE_MISMATCH');
   const { projectionHash, ...body } = row;
   if (sourceHash(body) !== projectionHash) throw Error('FAST_SUMMARY_HASH_MISMATCH');
   const selected: any = row.selected;

@@ -1,10 +1,12 @@
 import { applyReconciliationOverlay } from './reconciliation';
+import { buildStructureReport, hasCurrentAssignment, type StructureBudgetPool } from './structure-report';
 import { PROVIDERS, type ReconciliationLine, type ReconciliationResponse, type ReconciliationProvider } from './reconciliation-types';
+import { restoreAnnualServicesProjection } from './annual-services-projection';
 import { RentabilidadError, sourceHash } from './types';
 import type { FastSummary } from './fast-summary';
 
 /** Post-read only. Never changes a snapshot, a native source, income or staff weights. */
-export const RECONCILIATION_REPORT_VERSION = 'PR25_REPORT_V1';
+export const RECONCILIATION_REPORT_VERSION = 'PR25_LFGD_STRUCTURE_V3';
 type Row = Record<string, any>;
 const list = (v: any): Row[] => Array.isArray(v) ? v : [];
 const product: Record<ReconciliationProvider, string> = { ZOOM: 'Zoom', CLOUD_101: 'Cloud 101', ACENS: 'Acens', GOOGLE_WORKSPACE: 'Google Workspace' };
@@ -17,9 +19,7 @@ const euro = (n: bigint) => { if (!Number.isSafeInteger(Number(n))) throw new Re
 const numeric = (n: any) => typeof n === 'number' && Number.isFinite(n);
 const amount = (r: Row, field: string) => numeric(r[`raw${field[0].toUpperCase()}${field.slice(1)}`]) ? cents(r[`raw${field[0].toUpperCase()}${field.slice(1)}`]) : numeric(r[field]) ? cents(r[field]) : ZERO;
 const protectedProduct = (p: any) => p === 'Dominios' || String(p).startsWith('Draxton') || p === 'Servicios IT';
-const active = (l: ReconciliationLine) => !l.nonAdditive && l.assignable && l.state === 'REAL' && l.amountCents !== null && !!l.assignment && !l.assignment.stale
-  && l.assignment.version > 0 && l.assignment.ruleKey !== 'PR18_ZOOM_POLICY'
-  && l.assignment.lineKey === l.key && l.assignment.sourceHash === l.sourceHash && l.assignment.sourceVersion === l.sourceVersion && l.assignment.amountCents === l.amountCents;
+const active = hasCurrentAssignment;
 const manual = (l: ReconciliationLine) => !l.nonAdditive && l.invoice.table === 'manual_google' && l.state === 'REAL' && l.nativeState === 'PANEL_DOCUMENT_CONFIRMED' && l.assignable && l.amountCents !== null;
 
 /** Inverse field patches make a serialized overlay reversible, not a second financial base. */
@@ -41,13 +41,47 @@ function restore(value: any): any {
   if (b) { Object.assign(r, b.values); for (const key of b.absent) delete r[key]; }
   return r;
 }
+const raw = (row: Row, field: string) => {
+  const key = `raw${field[0].toUpperCase()}${field.slice(1)}`;
+  return Object.hasOwn(row, key) ? row[key] : row[field];
+};
+function percentages(row: Row, changes: Row) {
+  const denominator = Object.hasOwn(row, 'marginIncome') ? row.marginIncome : raw(row, 'income');
+  for (const [key, margin] of [['marginPct', 'margin'], ['provisionalMarginPct', 'provisionalMargin'], ['afterPersonalMarginPct', 'afterPersonal'], ['afterPersonalProvisionalMarginPct', 'afterPersonalProvisional']] as const) {
+    if (!Object.hasOwn(row, key) || row[key] === null) continue;
+    const value = Object.hasOwn(changes, margin) ? changes[margin] : row[margin];
+    const afterCents = Object.hasOwn(changes, 'afterPersonalCents') ? changes.afterPersonalCents : row.afterPersonalCents;
+    const numerator = margin === 'afterPersonal' && !Object.hasOwn(row, margin) && typeof afterCents === 'string' && /^-?\d+$/.test(afterCents) ? euro(BigInt(afterCents)) : value;
+    changes[key] = numeric(denominator) && denominator !== 0 && numeric(numerator) ? Math.round(10000 * numerator / denominator) / 100 : null;
+  }
+}
+/** Analytic cost is REAL; ledger cost is TOTAL. Only native-ledger DTOs use
+ * total cost for their provisional mirrors; other provisional fields use known cost. */
+function derived(row: Row, changes: Row, total: bigint, known: bigint) {
+  const provisional = row.financialProjection === 'NATIVE_INVOICE_LEDGER_ONCE' ? total : known;
+  for (const key of ['margin', 'afterPersonal']) if (numeric(row[key])) changes[key] = euro(cents(row[key]) - total);
+  for (const key of ['provisionalMargin', 'afterPersonalProvisional']) if (numeric(row[key])) changes[key] = euro(cents(row[key]) - provisional);
+  if (typeof row.afterPersonalCents === 'string' && /^-?\d+$/.test(row.afterPersonalCents)) changes.afterPersonalCents = (BigInt(row.afterPersonalCents) - total).toString();
+}
 function costFields(row: Row, real: bigint, estimated: bigint, pending: boolean): Row {
-  const income = numeric(row.rawIncome ?? row.income) ? cents(row.rawIncome ?? row.income) : null;
-  const margin = income === null ? null : euro(income - real - estimated);
-  return { cost: euro(real), rawCost: euro(real), knownCost: euro(real), estimatedCost: euro(estimated), rawEstimatedCost: euro(estimated),
+  const income = numeric(raw(row, 'income')) ? cents(raw(row, 'income')) : null;
+  const margin = income === null || row.margin === null ? null : euro(income - real - estimated);
+  const changes: Row = { cost: euro(real), rawCost: euro(real), knownCost: euro(real), estimatedCost: euro(estimated), rawEstimatedCost: euro(estimated),
     margin, marginPct: income === null || income === ZERO || pending ? null : Math.round(10000 * margin! / euro(income)) / 100,
     pending: !!row.incomePending || pending, pendingCost: pending, costPending: pending, hasCost: real !== ZERO || estimated !== ZERO,
     status: row.incomePending || pending ? 'PENDIENTE' : estimated !== ZERO ? 'ESTIMADO' : 'REAL' };
+  derived(row, changes, real + estimated - amount(row, 'cost') - amount(row, 'estimatedCost'), real - (numeric(row.knownCost) ? cents(row.knownCost) : amount(row, 'cost')));
+  changes.margin = margin;
+  if (numeric(row.costRecurring)) {
+    // Zoom invoice purchases are one-off, not a recurring supplier budget.
+    changes.costRecurring = row.product === 'Zoom' ? 0 : row.oneOffCost === null ? null : euro(real - (numeric(row.oneOffCost) ? cents(row.oneOffCost) : ZERO));
+  }
+  if (row.product === 'Zoom' && numeric(row.oneOffCost)) changes.oneOffCost = euro(real + estimated);
+  const recurring = Object.hasOwn(changes, 'costRecurring') ? changes.costRecurring : row.costRecurring;
+  if (numeric(row.marginRecurring)) changes.marginRecurring = income === null || !numeric(recurring) ? null : euro(income - cents(recurring) - estimated);
+  percentages(row, changes);
+  if (pending || row.incomePending || income === null || margin === null || row.marginPct === null) changes.marginPct = null;
+  return changes;
 }
 function adjustMetric(row: Row | undefined, cost: bigint, known: bigint) {
   if (!row || cost === ZERO && known === ZERO) return;
@@ -55,17 +89,14 @@ function adjustMetric(row: Row | undefined, cost: bigint, known: bigint) {
   for (const key of ['cost', 'rawCost']) if (numeric(row[key])) changes[key] = euro(cents(row[key]) + cost);
   for (const key of ['knownCost']) if (numeric(row[key])) changes[key] = euro(cents(row[key]) + known);
   for (const key of ['estimatedCost', 'rawEstimatedCost']) if (numeric(row[key])) changes[key] = euro(cents(row[key]) + cost - known);
-  for (const key of ['margin', 'provisionalMargin', 'afterPersonal', 'afterPersonalProvisional']) if (numeric(row[key])) changes[key] = euro(cents(row[key]) - cost);
-  for (const key of ['afterPersonalCents']) if (typeof row[key] === 'string' && /^-?\d+$/.test(row[key])) changes[key] = (BigInt(row[key]) - cost).toString();
-  const denominator = row.marginIncome ?? row.income;
-  if (numeric(denominator) && denominator !== 0) {
-    for (const [key, margin] of [['marginPct', 'margin'], ['provisionalMarginPct', 'provisionalMargin'], ['afterPersonalMarginPct', 'afterPersonal'], ['afterPersonalProvisionalMarginPct', 'afterPersonalProvisional']] as const)
-      if (numeric(row[key]) && numeric(changes[margin] ?? row[margin])) changes[key] = Math.round(10000 * (changes[margin] ?? row[margin]) / denominator) / 100;
-  }
+  if (numeric(row.costRecurring)) changes.costRecurring = euro(cents(row.costRecurring) + known);
+  if (numeric(row.marginRecurring)) changes.marginRecurring = euro(cents(row.marginRecurring) - cost);
+  derived(row, changes, cost, known);
+  percentages(row, changes);
   set(row, changes);
 }
 function sourceMatches(source: Row, line: ReconciliationLine): boolean {
-  return source.source === line.key || source.source === `factura:${line.invoice.id}:cabecera` || source.source === `factura:${line.invoice.id}:linea:0` && line.invoice.detailOrigin === 'header'
+  return source.source === line.key || source.source === `factura:${line.invoice.id}:cabecera` || source.source === `factura:${line.invoice.id}:linea:0`
     || source.source === `factura:${line.invoice.id}` || source.sourceId === line.invoice.id && !source.source;
 }
 function sourcesFor(p: Row, service: Row | undefined): Row[] {
@@ -74,18 +105,6 @@ function sourcesFor(p: Row, service: Row | undefined): Row[] {
   if (fragments.length) return fragments.map(s => ({ ...s, provider: p.product }));
   return list(p.customerInvoices).flatMap(a => list(a.purchases).map(s => ({ sourceId: s.sourceId, amount: s.cost, status: s.status, provider: 'West Telco', destinationMonth: s.destinationMonth })));
 }
-function proportion(total: bigint, weights: Array<{ contractCode: string; amountCents: string }>) {
-  if (!weights.length || weights.reduce((s, w) => s + BigInt(w.amountCents), ZERO) === total) return weights;
-  // Reuse the cents helper for the residue; partial original allocation cannot claim full coverage.
-  const absolute = weights.map(w => ({ ...w, weight: BigInt(w.amountCents) < ZERO ? -BigInt(w.amountCents) : BigInt(w.amountCents) }));
-  const sum = absolute.reduce((s, w) => s + w.weight, ZERO); if (!sum) return [];
-  const sign = total < ZERO ? -BigInt(1) : BigInt(1), n = total * sign;
-  const rows = absolute.map(w => ({ contractCode: w.contractCode, n: n * w.weight / sum, rest: n * w.weight % sum }));
-  let left = n - rows.reduce((s, r) => s + r.n, ZERO);
-  for (const r of [...rows].sort((a, b) => a.rest === b.rest ? a.contractCode.localeCompare(b.contractCode) : a.rest > b.rest ? -1 : 1)) if (left-- > ZERO) r.n++;
-  return rows.map(r => ({ contractCode: r.contractCode, amountCents: (r.n * sign).toString() }));
-}
-
 /** Documentary Zoom detail is a projection of purchases, not a second revenue
  * census. Preserve every sealed sale/income; never append nativeSales as income. */
 function projectZoomCustomerInvoices(report: Row, lines: ReconciliationLine[]) {
@@ -93,13 +112,14 @@ function projectZoomCustomerInvoices(report: Row, lines: ReconciliationLine[]) {
   views.push({ month: report.period, products: list(report.products) });
   const zoom = views.flatMap(v => v.products.filter(p => p.product === 'Zoom' && Array.isArray(p.customerInvoices)).map(p => ({ ...v, p, rows: structuredClone(list(p.customerInvoices)), changed: false })));
   const invoices = new Map<string, ReconciliationLine[]>();
-  for (const l of lines.filter(l => l.provider === 'ZOOM' && active(l))) invoices.set(l.invoice.id, [...(invoices.get(l.invoice.id) ?? []), l]);
+  for (const l of lines.filter(l => l.provider === 'ZOOM' && !l.nonAdditive)) invoices.set(l.invoice.id, [...(invoices.get(l.invoice.id) ?? []), l]);
   const changedRows = new Set<Row>();
   for (const [id, own] of invoices) {
     const placements = own.map(l => {
-      const target = l.assignment!.target as Row;
+      const target = active(l) ? l.assignment!.target as Row : { kind: 'unassigned' };
       return target.kind === 'native_sale' ? String(target.saleId) : target.kind === 'contract' ? l.sale?.id ?? null : null;
     });
+    if (own.some(active) && own.some(l => !active(l))) throw new RentabilidadError('RECONCILIATION_ZOOM_DETAIL_BUDGET', 409);
     if (new Set(placements).size !== 1 || new Set(own.map(l => l.month)).size !== 1) throw new RentabilidadError('RECONCILIATION_ZOOM_DETAIL_AMBIGUOUS', 409);
     const saleId = placements[0], month = own[0].month;
     const matches = zoom.flatMap(v => v.rows.flatMap(row => list(row.purchases).filter(p => p.sourceId === id).map(purchase => ({ v, row, purchase }))));
@@ -110,7 +130,7 @@ function projectZoomCustomerInvoices(report: Row, lines: ReconciliationLine[]) {
     if (saleId && candidates.length !== 1) throw new RentabilidadError('RECONCILIATION_ZOOM_DETAIL_SALE_UNPROVEN', 409);
     let destination = candidates[0];
     if (!saleId) {
-      if (own.some(l => l.assignment!.target.kind !== 'internal' && l.assignment!.target.kind !== 'no_sale')) continue;
+      if (own.some(l => active(l) && l.assignment!.target.kind !== 'internal' && l.assignment!.target.kind !== 'no_sale')) continue;
       const views = zoom.filter(v => v.month === month);
       if (views.length !== 1) throw new RentabilidadError('RECONCILIATION_ZOOM_DETAIL_SALE_UNPROVEN', 409);
       const v = views[0], row: Row = { customer: null, sale: null, purchases: [], originalMonths: [], destinationMonth: month,
@@ -118,10 +138,11 @@ function projectZoomCustomerInvoices(report: Row, lines: ReconciliationLine[]) {
       v.rows.push(row); destination = { v, row };
     }
     if (!destination) continue;
-    const total = own.reduce((s, l) => s + BigInt(l.amountCents!), ZERO);
-    if (!numeric(old.purchase.cost) || cents(old.purchase.cost) !== total) throw new RentabilidadError('RECONCILIATION_ZOOM_DETAIL_BUDGET', 409);
+    const detailComplete = own.every(l => l.amountCents !== null);
+    const total = own.reduce((s, l) => s + BigInt(l.amountCents ?? '0'), ZERO);
+    if (!numeric(old.purchase.cost) || detailComplete && cents(old.purchase.cost) !== total) throw new RentabilidadError('RECONCILIATION_ZOOM_DETAIL_BUDGET', 409);
     old.row.purchases = list(old.row.purchases).filter(p => p !== old.purchase);
-    destination.row.purchases = [...list(destination.row.purchases), { ...old.purchase, destinationMonth: month, cost: euro(total), status: 'REAL' }];
+    destination.row.purchases = [...list(destination.row.purchases), { ...old.purchase, destinationMonth: month, cost: detailComplete ? euro(total) : old.purchase.cost, status: own.every(active) ? 'REAL' : 'PENDIENTE' }];
     old.v.changed = destination.v.changed = true;
     changedRows.add(old.row); changedRows.add(destination.row);
   }
@@ -151,24 +172,30 @@ function projectZoomCustomerInvoices(report: Row, lines: ReconciliationLine[]) {
   if (selected && zoom.some(v => v.month === report.period && v.changed)) set(selected, { products: structuredClone(report.products) });
 }
 
-/** Empty/alert-only/stale ledgers return the original object, with no metadata or rounding. */
+/** Read-only allocation of the four native provider budgets, including an empty assignment ledger. */
 export function projectReconciliationReport<T extends Row>(report: T, responses: ReconciliationResponse[]): T {
   if (report.mode !== 'real') return report;
-  const lines = responses.flatMap(r => r.lines).filter(l => active(l) || manual(l));
-  if (!lines.length) return report.controls?.reconciliation?.version === RECONCILIATION_REPORT_VERSION ? restore(report) : report;
-  const fingerprint = sourceHash(lines.map(l => ({ key: l.key, month: l.month, sourceHash: l.sourceHash, assignment: l.assignment, manual: manual(l) })).sort((a, b) => a.key.localeCompare(b.key)));
-  if (report.controls?.reconciliation?.fingerprint === fingerprint) return report;
-  const result: Row = restore(structuredClone(report));
+  // Every additive line participates, including unknown pending amounts. Only a
+  // validated contract/native-sale assignment may enter a client or product.
+  const lines = responses.flatMap(r => r.lines).filter(l => !l.nonAdditive);
+  if (!responses.length) return report.controls?.reconciliation ? restore(restoreAnnualServicesProjection(report)) : report;
+  const fingerprint = sourceHash({ providers: responses.map(r => r.provider).sort(), lines: lines.map(l => ({ key: l.key, month: l.month, amountCents: l.amountCents, state: l.state, sourceHash: l.sourceHash, sourceVersion: l.sourceVersion, assignment: l.assignment, manual: manual(l) })).sort((a, b) => a.key.localeCompare(b.key)), closedThrough: report.businessBlocks?.ytd && Object.hasOwn(report.businessBlocks.ytd, 'closedThrough') ? report.businessBlocks.ytd.closedThrough : report.period });
+  if (report.controls?.reconciliation?.version === RECONCILIATION_REPORT_VERSION && report.controls.reconciliation.fingerprint === fingerprint) return report;
+  // Annual services is the outer financial overlay. Its inverses may contain
+  // reconciliation patches: unwind it FIRST, then restore the sealed inner base.
+  const result: Row = restore(restoreAnnualServicesProjection(report));
   const monthly = list(result.monthly);
   const months = [...new Set([...monthly.map(m => m.month), result.period])].sort();
-  const deltas = new Map<string, { cost: bigint; known: bigint }>();
+  const deltas = new Map<string, { cost: bigint; known: bigint; groupCost: bigint; groupKnown: bigint }>();
+  const structurePools: StructureBudgetPool[] = [];
   let changed = false;
-  const addDelta = (month: string, cost: bigint, known: bigint) => {
-    const old = deltas.get(month) ?? { cost: ZERO, known: ZERO };
-    deltas.set(month, { cost: old.cost + cost, known: old.known + known });
+  const addDelta = (month: string, cost: bigint, known: bigint, groupCost = cost, groupKnown = known) => {
+    const old = deltas.get(month) ?? { cost: ZERO, known: ZERO, groupCost: ZERO, groupKnown: ZERO };
+    deltas.set(month, { cost: old.cost + cost, known: old.known + known, groupCost: old.groupCost + groupCost, groupKnown: old.groupKnown + groupKnown });
   };
   // Purchase placement is found in the sealed source itself, NOT guessed from date proximity.
   const zoomPlacements = new Map<string, ReconciliationLine[]>();
+  const movedZoomSources = new Set<string>();
   for (const l of lines.filter(l => l.provider === 'ZOOM' && active(l))) zoomPlacements.set(l.invoice.id, [...(zoomPlacements.get(l.invoice.id) ?? []), l]);
   for (const assigned of zoomPlacements.values()) {
     const l = assigned[0];
@@ -190,6 +217,7 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
       const selected = list(result.products).find(p => p.product === 'Zoom');
       if (selected) set(selected, { ...costFields(selected, amount(selected, 'cost') - known, amount(selected, 'estimatedCost') - (wasReal ? ZERO : value), true), sources: old.sources.filter(s => s !== source) });
     }
+    movedZoomSources.add(`${old.month}:${l.invoice.id}`);
     addDelta(old.month, -value, -known); addDelta(l.month, value, known);
   }
   for (const month of months) {
@@ -199,14 +227,22 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
     const services = list((selected ? result.serviceDevengo : m?.serviceDevengo)?.products);
     const own = lines.filter(l => l.month === month);
     const pools = new Map<string, ReconciliationLine[]>();
-    // All confirmed Google documents share the one same-month estimate and its
-    // original contract weights. Per-invoice iteration would consume those weights
-    // on the first document and misplace the following residuals.
+    // Confirmed Google documents consume the same-month native estimate once.
+    // Group their signed detail before projecting clients and structure.
     for (const l of own) { const k = l.invoice.table === 'manual_google' ? `${l.provider}:manual:${month}` : `${l.provider}:${l.invoice.id}`; pools.set(k, [...(pools.get(k) ?? []), l]); }
-    let monthCost = ZERO, monthKnown = ZERO;
+    let monthCost = ZERO, monthKnown = ZERO, groupCost = ZERO, groupKnown = ZERO;
+    const consumed = new Map<string, Set<string>>();
+    const nativeSources = new Map(ps.map(p => [p.product, sourcesFor(p, services.find(s => s.product === p.product)).filter(s => p.product !== 'Zoom' || !movedZoomSources.has(`${month}:${s.sourceId}`))]));
+    const nativeMetrics = new Map(ps.map(p => [p.product, { real: amount(p, 'cost'), estimate: amount(p, 'estimatedCost'), known: numeric(p.knownCost) ? cents(p.knownCost) : ZERO, unknown: !numeric(p.rawCost ?? p.cost) && (!numeric(p.rawEstimatedCost ?? p.estimatedCost) || amount(p, 'estimatedCost') === ZERO) }]));
+    const knownRemaining = new Map(ps.map(p => [p.product, numeric(p.knownCost) ? cents(p.knownCost) : ZERO]));
+    const takeKnown = (name: string, value: bigint) => {
+      const remaining = knownRemaining.get(name) ?? ZERO;
+      const taken = value > ZERO && remaining > ZERO ? value < remaining ? value : remaining : value < ZERO && remaining < ZERO ? value > remaining ? value : remaining : ZERO;
+      knownRemaining.set(name, remaining - taken); return taken;
+    };
     for (const [key, assigned] of pools) {
       const first = assigned[0], p = ps.find(p => p.product === product[first.provider]);
-      if (!p) throw new RentabilidadError('RECONCILIATION_PRODUCT_MISSING', 409);
+      if (!p) { if (assigned.some(active)) throw new RentabilidadError('RECONCILIATION_PRODUCT_MISSING', 409); continue; }
       const isManual = first.invoice.table === 'manual_google';
       const all = responses.flatMap(r => r.lines).filter(l => !l.nonAdditive && l.provider === first.provider && l.month === month
         && (isManual ? manual(l) : l.invoice.table === first.invoice.table && l.invoice.id === first.invoice.id));
@@ -214,14 +250,14 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
       const sourceRows = sourcesFor(p, services.find(s => s.product === p.product));
       const matched = sourceRows.filter(s => all.some(l => sourceMatches(s, l)));
       if (matched.some(s => !numeric(s.amount))) throw new RentabilidadError('RECONCILIATION_SOURCE_POOL_UNPROVEN', 409);
-      const total = !isManual && matched.length ? matched.reduce((s, r) => s + cents(r.amount), ZERO) : all.reduce((s, l) => s + BigInt(l.amountCents ?? '0'), ZERO);
-      if (!matched.length && !isManual && (amount(p, 'cost') !== ZERO || amount(p, 'estimatedCost') !== ZERO)) throw new RentabilidadError('RECONCILIATION_SOURCE_POOL_UNPROVEN', 409);
+      const total = isManual || !matched.length ? all.reduce((s, l) => s + BigInt(l.amountCents ?? '0'), ZERO) : matched.reduce((s, r) => s + cents(r.amount), ZERO);
+      if (!matched.length && !isManual && assigned.some(active)) throw new RentabilidadError('RECONCILIATION_SOURCE_POOL_UNPROVEN', 409);
       const identities = new Set(matched.map(s => s.source).filter(Boolean));
       const estimateRows = isManual ? sourceRows.filter(s => s.status !== 'REAL' && !matched.includes(s)) : [];
       const estimateIdentities = new Set(estimateRows.map(s => s.source).filter(Boolean));
       const oldSources = (k: Row) => list(k.costSources).filter(s => identities.has(s.source) || isManual && estimateIdentities.has(s.source) || all.some(l => sourceMatches(s, l)));
-      const weights = contracts.map(k => ({ contractCode: String(k.contractCode), amountCents: oldSources(k).reduce((s, r) => s + cents(r.amount), ZERO).toString() })).filter(w => w.amountCents !== '0');
       const effective = assigned.filter(active);
+      const clientEffective = effective.filter(l => l.assignment!.target.kind === 'contract' || l.assignment!.target.kind === 'native_sale');
       for (const l of effective) if (l.assignment!.target.kind === 'contract') {
         const target = contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode);
         const candidate = responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode && k.activeMonths.includes(month));
@@ -234,38 +270,40 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
           || !l.sale.clientCode || l.sale.clientCode !== sales[0].clientCode) throw new RentabilidadError('RECONCILIATION_NATIVE_SALE_NOT_VALID', 409);
       }
       // Signed Google credits cannot share a positive budget in the cents helper.
-      // Both sign pools use the ORIGINAL monthly weights, then are netted once.
+      // Split signed budgets, never allocate residue through client weights.
       const signKey = (value: string) => `${key}:${BigInt(value) < ZERO ? 'credit' : 'debit'}`;
       const signedTotals = new Map<string, bigint>();
       if (isManual) for (const l of all) signedTotals.set(signKey(l.amountCents!), (signedTotals.get(signKey(l.amountCents!)) ?? ZERO) + BigInt(l.amountCents!));
       const overlay = applyReconciliationOverlay({ pools: isManual
-        ? [...signedTotals].map(([key, value]) => ({ key, month, provider: first.provider, amountCents: value.toString(), proportional: proportion(value, weights) }))
-        : [{ key, month, provider: first.provider, amountCents: total.toString(), proportional: proportion(total, weights) }],
+        ? [...signedTotals].map(([key, value]) => ({ key, month, provider: first.provider, amountCents: value.toString(), proportional: [] }))
+        : [{ key, month, provider: first.provider, amountCents: total.toString(), proportional: [] }],
         // The reusable cents helper has no native-sales dimension. Reserve that
         // covered amount without fabricating a contract, then label it separately.
         assignments: effective.map(l => ({ poolKey: isManual ? signKey(l.amountCents!) : key, lineKey: l.key, amountCents: l.amountCents!, target: l.assignment!.target.kind === 'native_sale' ? { kind: 'internal' as const } : l.assignment!.target, state: l.state })) });
       const nativeSaleCents = effective.filter(l => l.assignment!.target.kind === 'native_sale').reduce((s, l) => s + BigInt(l.amountCents!), ZERO);
-      const projectedPools = overlay.pools.map(pool => ({ ...pool, internalCents: (BigInt(pool.internalCents) - nativeSaleCents).toString(), nativeSaleCents: nativeSaleCents.toString() }));
+      const projectedPools = overlay.pools.map(pool => ({ ...pool, internalCents: (BigInt(pool.internalCents) - nativeSaleCents).toString(), nativeSaleCents: nativeSaleCents.toString(), structureCents: (BigInt(pool.internalCents) + BigInt(pool.noSaleCents) + BigInt(pool.unallocatedCents) - nativeSaleCents).toString() }));
       // Confirmed manual Google document substitutes the same-period Google estimate once, not header + details.
       const removedEstimate = isManual ? estimateRows.reduce((s, r) => s + cents(r.amount), ZERO) || amount(p, 'estimatedCost') : ZERO;
       const oldReal = matched.filter(s => s.status === 'REAL').reduce((s, r) => s + cents(r.amount), ZERO);
       const oldEstimate = matched.filter(s => s.status !== 'REAL').reduce((s, r) => s + cents(r.amount), ZERO) + removedEstimate;
-      const transferred = effective.filter(l => l.assignment!.target.kind === 'contract').filter(l => {
+      const transferred = clientEffective.filter(l => l.assignment!.target.kind === 'contract').filter(l => {
         const code = (l.assignment!.target as any).contractCode;
         return (contracts.find(k => k.contractCode === code)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === code)?.product) !== p.product;
       }).reduce((s, l) => s + BigInt(l.amountCents!), ZERO);
-      const actualSources = all.filter(l => l.amountCents !== null).map(l => ({ source: l.key, sourceId: l.invoice.id, provider: p.product, amount: euro(BigInt(l.amountCents!)), status: l.state, method: 'conciliación PR25 · documento una vez', reconciliation: true }));
+      const actualSources = clientEffective.filter(l => l.amountCents !== null).map(l => ({ source: l.key, sourceId: l.invoice.id, provider: p.product, amount: euro(BigInt(l.amountCents!)), status: l.state, method: 'conciliación PR25 · documento una vez', reconciliation: true }));
       const baseReal = numeric(p.rawCost ?? p.cost) ? amount(p, 'cost') : sourceRows.filter(s => s.status === 'REAL' && numeric(s.amount)).reduce((s, r) => s + cents(r.amount), ZERO);
       const baseEstimate = numeric(p.rawEstimatedCost ?? p.estimatedCost) && !(amount(p, 'estimatedCost') === ZERO && !numeric(p.cost)) ? amount(p, 'estimatedCost') : sourceRows.filter(s => s.status !== 'REAL' && numeric(s.amount)).reduce((s, r) => s + cents(r.amount), ZERO);
-      const nativeKnownBefore = numeric(p.knownCost) ? cents(p.knownCost) : oldReal;
+
       const transferredKeys = new Set(effective.filter(l => l.assignment!.target.kind === 'contract' && (contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product) !== p.product).map(l => l.key));
-      set(p, { ...costFields(p, baseReal - oldReal + total - transferred, baseEstimate - oldEstimate, true),
+      const clientTotal = clientEffective.reduce((s, l) => s + BigInt(l.amountCents!), ZERO);
+      set(p, { ...costFields(p, baseReal - oldReal + clientTotal - transferred, baseEstimate - oldEstimate, true),
+        ...(all.some(l => l.amountCents === null) && !matched.length && !clientEffective.length ? { cost: null, rawCost: null, estimatedCost: null, rawEstimatedCost: null, margin: null, marginPct: null } : {}),
         sources: [...sourceRows.filter(s => !matched.includes(s) && !estimateRows.includes(s)), ...actualSources.filter(s => !transferredKeys.has(s.source))],
-        reconciliation: { version: RECONCILIATION_REPORT_VERSION, provider: first.provider, pools: [...list(p.reconciliation?.pools), ...projectedPools], realAssignedCents: (overlay.contracts.reduce((s, r) => s + BigInt(r.realCents), ZERO) + nativeSaleCents).toString(), proportional: overlay.pools.some(p => p.residualCents !== '0') } });
-      for (const targetProduct of new Set(effective.filter(l => l.assignment!.target.kind === 'contract').map(l => contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product))) {
+        reconciliation: { version: RECONCILIATION_REPORT_VERSION, provider: first.provider, pools: [...list(p.reconciliation?.pools), ...projectedPools], realAssignedCents: (overlay.contracts.reduce((s, r) => s + BigInt(r.realCents), ZERO) + nativeSaleCents).toString(), proportional: false, noClientProductAllocation: true } });
+      for (const targetProduct of new Set(clientEffective.filter(l => l.assignment!.target.kind === 'contract').map(l => contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product))) {
         if (targetProduct === p.product) continue;
         const tp = ps.find(p => p.product === targetProduct); if (!tp) throw new RentabilidadError('RECONCILIATION_PRODUCT_MISSING', 409);
-        const ownTargets = effective.filter(l => l.assignment!.target.kind === 'contract' && (contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product) === targetProduct);
+        const ownTargets = clientEffective.filter(l => l.assignment!.target.kind === 'contract' && (contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product) === targetProduct);
         set(tp, { ...costFields(tp, amount(tp, 'cost') + ownTargets.reduce((s, l) => s + BigInt(l.amountCents!), ZERO), amount(tp, 'estimatedCost'), !!tp.pending),
           sources: [...list(tp.sources), ...actualSources.filter(s => ownTargets.some(l => l.key === s.source))] });
       }
@@ -275,19 +313,48 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
         const real = amount(k, 'cost') - old.filter(s => s.status === 'REAL').reduce((s, r) => s + cents(r.amount), ZERO) + BigInt(next?.realCents ?? '0');
         const estimated = amount(k, 'estimatedCost') - old.filter(s => s.status !== 'REAL').reduce((s, r) => s + cents(r.amount), ZERO) + BigInt(next?.proportionalResidualCents ?? '0');
         const pending = estimated !== ZERO || !!k.incomePending || !!k.personalPending || !!k.pendingProvider;
-        const newSources = effective.filter(l => l.assignment!.target.kind === 'contract' && (l.assignment!.target as any).contractCode === k.contractCode).map(l => ({ source: l.key, sourceId: l.invoice.id, amount: euro(BigInt(l.amountCents!)), status: 'REAL', provider: p.product, method: 'directo documental único', reconciliation: true }));
-        if (next && next.proportionalResidualCents !== '0') newSources.push({ source: `factura:PR25-residual:${key}`, sourceId: first.invoice.id, amount: euro(BigInt(next.proportionalResidualCents)), status: 'ESTIMADO', provider: p.product, method: 'peso en ingreso del producto', reconciliation: true });
+        const newSources = clientEffective.filter(l => l.assignment!.target.kind === 'contract' && (l.assignment!.target as any).contractCode === k.contractCode).map(l => ({ source: l.key, sourceId: l.invoice.id, amount: euro(BigInt(l.amountCents!)), status: 'REAL', provider: p.product, method: 'directo documental único', reconciliation: true }));
         set(k, { ...costFields(k, real, estimated, pending), costSources: [...list(k.costSources).filter(s => !old.includes(s)), ...newSources], reconciliation: { version: RECONCILIATION_REPORT_VERSION, realCents: next?.realCents ?? '0', proportionalResidualCents: next?.proportionalResidualCents ?? '0', costCents: next?.costCents ?? '0' } });
       }
-      monthCost += total - oldReal - oldEstimate;
+      monthCost += clientTotal - oldReal - oldEstimate;
+      groupCost += isManual ? total - oldReal - oldEstimate : ZERO;
+      structurePools.push({ key, month, provider: first.provider, lineKeys: all.map(l => l.key), nativeCents: (oldReal + oldEstimate).toString(), groupCents: total.toString(), clientAssignedCents: clientTotal.toString(), state: 'PENDIENTE' });
+      const taken = consumed.get(p.product) ?? new Set<string>();
+      for (const s of [...matched, ...estimateRows]) taken.add(JSON.stringify(s));
+      consumed.set(p.product, taken);
       // The sealed native block may still classify documentary legacy fragments as estimates.
-      const covered = effective.reduce((s, l) => s + BigInt(l.amountCents!), ZERO);
-      const knownBase = nativeKnownBefore > ZERO && oldReal > ZERO ? (nativeKnownBefore < oldReal ? nativeKnownBefore : oldReal) : ZERO;
-      const knownCredit = nativeKnownBefore < ZERO && oldReal < ZERO ? (nativeKnownBefore > oldReal ? nativeKnownBefore : oldReal) : ZERO;
-      monthKnown += isManual ? total - knownBase - knownCredit : covered - (knownBase > ZERO ? (covered < knownBase ? covered : knownBase) : knownCredit < ZERO ? (covered > knownCredit ? covered : knownCredit) : ZERO);
+      const knownBase = takeKnown(p.product, oldReal);
+      monthKnown += clientTotal - knownBase;
+      groupKnown += isManual ? total - knownBase : ZERO;
       changed = true;
     }
-    if (!pools.size) continue;
+    // No invoice/assignment is required to remove an unmatched native provider budget from IO.
+    for (const provider of [...new Set(responses.map(r => r.provider))]) {
+      const p = ps.find(p => p.product === product[provider]); if (!p) continue;
+      const sourceRows = nativeSources.get(p.product) ?? [];
+      const taken = consumed.get(p.product) ?? new Set<string>();
+      const remaining = sourceRows.filter(s => !taken.has(JSON.stringify(s)) && !s.reconciliation);
+      if (!remaining.length && consumed.has(p.product)) continue;
+      const real = remaining.filter(s => s.status === 'REAL' && numeric(s.amount)).reduce((sum, s) => sum + cents(s.amount), ZERO);
+      const estimate = remaining.filter(s => s.status !== 'REAL' && numeric(s.amount)).reduce((sum, s) => sum + cents(s.amount), ZERO);
+      const metrics = nativeMetrics.get(p.product)!;
+      const native = remaining.length ? real + estimate : metrics.real + metrics.estimate;
+      const known = takeKnown(p.product, remaining.length ? real : metrics.known);
+      const unknown = !remaining.length && !consumed.has(p.product) && metrics.unknown;
+      structurePools.push({ key: `${provider}:native:${month}`, provider, month, lineKeys: [], nativeCents: native.toString(), groupCents: native.toString(), clientAssignedCents: '0',
+        unknown, state: estimate !== ZERO || !remaining.length && amount(p, 'estimatedCost') !== ZERO ? 'ESTIMADO' : 'PENDIENTE', description: 'Presupuesto nativo sin cliente asignado; no es una factura nueva.' });
+      if (native !== ZERO || remaining.length || unknown) {
+        monthCost -= native; monthKnown -= known;
+        set(p, { ...costFields(p, list(p.sources).filter(s => s.reconciliation && s.status === 'REAL').reduce((sum, s) => sum + cents(s.amount), ZERO), ZERO, true), ...(unknown ? { cost: null, rawCost: null, knownCost: 0, estimatedCost: null, rawEstimatedCost: null, margin: null, marginPct: null, hasCost: false } : {}), sources: list(p.sources).filter(s => s.reconciliation), reconciliation: { ...p.reconciliation, version: RECONCILIATION_REPORT_VERSION, provider, proportional: false, noClientProductAllocation: true } });
+        for (const k of contracts) {
+          const old = list(k.costSources).filter(s => !s.reconciliation && (remaining.some(r => s.source === r.source && s.provider === r.provider) || s.provider === p.product));
+          if (!old.length) continue;
+          set(k, { ...costFields(k, amount(k, 'cost') - old.filter(s => s.status === 'REAL').reduce((sum, s) => sum + cents(s.amount), ZERO), amount(k, 'estimatedCost') - old.filter(s => s.status !== 'REAL').reduce((sum, s) => sum + cents(s.amount), ZERO), !!k.incomePending || !!k.personalPending), costSources: list(k.costSources).filter(s => !old.includes(s)), reconciliation: { version: RECONCILIATION_REPORT_VERSION, realCents: '0', proportionalResidualCents: '0', costCents: '0' } });
+        }
+      }
+      changed = true;
+    }
+    if (!pools.size && !structurePools.some(p => p.month === month)) continue;
     if (selected) {
       for (const client of list(result.clients)) {
         const ks = list(client.contracts); if (!ks.some(k => k.reconciliation)) continue;
@@ -299,27 +366,29 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
       if (Array.isArray(result.contracts)) set(result, { contracts: result.contracts.map((k: Row) => contracts.find(c => c.contractCode === k.contractCode) ?? k) });
       if (m) set(m, { products: structuredClone(ps) });
     }
-    addDelta(month, monthCost, monthKnown);
+    addDelta(month, monthCost, monthKnown, groupCost, groupKnown);
   }
-  if (!changed) return report;
+  if (!changed && !lines.length) return report;
   projectZoomCustomerInvoices(result, lines);
   for (const period of list(result.businessBlocks?.months)) {
     const d = deltas.get(period.month); if (!d) continue;
     adjustMetric(list(period.blocks).find(b => b.id === 'IO_TELECOM'), d.cost, d.known);
-    adjustMetric(period.total, d.cost, d.known);
+    adjustMetric(period.total, d.groupCost, d.groupKnown);
   }
-  const selectedDelta = deltas.get(result.period) ?? { cost: ZERO, known: ZERO };
-  const through = result.businessBlocks?.ytd?.closedThrough ?? result.period;
-  const ytdDelta = [...deltas].filter(([month]) => month <= through).reduce((s, [, d]) => ({ cost: s.cost + d.cost, known: s.known + d.known }), { cost: ZERO, known: ZERO });
+  const selectedDelta = deltas.get(result.period) ?? { cost: ZERO, known: ZERO, groupCost: ZERO, groupKnown: ZERO };
+  const through = result.businessBlocks?.ytd && Object.hasOwn(result.businessBlocks.ytd, 'closedThrough') ? result.businessBlocks.ytd.closedThrough : result.period;
+  const ytdDelta = [...deltas].filter(([month]) => through && month.startsWith(`${String(result.period).slice(0, 4)}-`) && month <= through).reduce((s, [, d]) => ({ cost: s.cost + d.cost, known: s.known + d.known, groupCost: s.groupCost + d.groupCost, groupKnown: s.groupKnown + d.groupKnown }), { cost: ZERO, known: ZERO, groupCost: ZERO, groupKnown: ZERO });
   for (const [period, d] of [[result.businessBlocks?.selected, selectedDelta], [result.businessBlocks?.ytd, ytdDelta]] as const) {
-    adjustMetric(list(period?.blocks).find(b => b.id === 'IO_TELECOM'), d.cost, d.known); adjustMetric(period?.total, d.cost, d.known);
+    adjustMetric(list(period?.blocks).find(b => b.id === 'IO_TELECOM'), d.cost, d.known); adjustMetric(period?.total, d.groupCost, d.groupKnown);
   }
-  for (const [key, d] of [['month', selectedDelta], ['consolidated', selectedDelta], ['ioTelecom', selectedDelta], ['ytd', ytdDelta], ['consolidatedYtd', ytdDelta], ['consolidatedAnnual', ytdDelta]] as const) adjustMetric(result.summary?.[key], d.cost, d.known);
-  for (const m of monthly) { const d = deltas.get(m.month); if (d) adjustMetric(m.consolidated, d.cost, d.known); }
-  for (const [key, d] of [['month', selectedDelta], ['ioTelecom', selectedDelta], ['ytd', ytdDelta], ['annual', ytdDelta]] as const) adjustMetric(result.consolidated?.[key], d.cost, d.known);
-  for (const [month, r] of Object.entries(result.consolidated?.byMonth ?? {})) { const d = deltas.get(month); if (d) adjustMetric(r as Row, d.cost, d.known); }
+  for (const [key, d] of [['month', selectedDelta], ['consolidated', selectedDelta], ['ioTelecom', selectedDelta], ['ytd', ytdDelta], ['consolidatedYtd', ytdDelta], ['consolidatedAnnual', ytdDelta]] as const) adjustMetric(result.summary?.[key], key === 'ioTelecom' ? d.cost : d.groupCost, key === 'ioTelecom' ? d.known : d.groupKnown);
+  const december = deltas.get(`${String(result.period).slice(0, 4)}-12`);
+  if (december) adjustMetric(result.summary?.december, december.groupCost, december.groupKnown);
+  for (const m of monthly) { const d = deltas.get(m.month); if (d) adjustMetric(m.consolidated, d.groupCost, d.groupKnown); }
+  for (const [key, d] of [['month', selectedDelta], ['ioTelecom', selectedDelta], ['ytd', ytdDelta], ['annual', ytdDelta]] as const) adjustMetric(result.consolidated?.[key], key === 'ioTelecom' ? d.cost : d.groupCost, key === 'ioTelecom' ? d.known : d.groupKnown);
+  for (const [month, r] of Object.entries(result.consolidated?.byMonth ?? {})) { const d = deltas.get(month); if (d) adjustMetric(r as Row, d.groupCost, d.groupKnown); }
   result.controls ??= {};
-  set(result.controls, { reconciliation: { version: RECONCILIATION_REPORT_VERSION, fingerprint, sourceHash: sourceHash(responses.map(r => r.history)), readOnly: true } });
+  set(result.controls, { reconciliation: { version: RECONCILIATION_REPORT_VERSION, fingerprint, sourceHash: sourceHash(responses.map(r => r.history)), readOnly: true }, structure: buildStructureReport(responses, String(result.period).slice(0, 4), { closedThrough: through, pools: structurePools }) });
   return result as T;
 }
 
@@ -343,30 +412,44 @@ async function runtimeLedger() {
 }
 async function runtimeResponses(year: string, ledger: NonNullable<Awaited<ReturnType<typeof runtimeLedger>>>) {
   const { getReconciliation } = await import('./reconciliation-store');
-  const providers = PROVIDERS.filter(provider => ledger.history.some(h => h.kind !== 'alert' && h.payload.provider === provider));
+  const providers = PROVIDERS;
   const responses = await Promise.all(providers.map(provider => getReconciliation({ provider, year }, ledger.actorId)));
+  if (responses.some((response, index) => response.provider !== providers[index])) throw new RentabilidadError('RECONCILIATION_REVISION_CHANGED', 409);
   for (const r of responses) if (sourceHash(r.history) !== sourceHash(ledger.history.filter(h => h.payload.provider === r.provider))) throw new RentabilidadError('RECONCILIATION_REVISION_CHANGED', 409);
   return responses;
 }
 export async function readReconciliationReport<T extends Row>(report: T): Promise<T> {
   const ledger = await runtimeLedger();
-  if (!ledger || report.mode !== 'real' || !ledger.history.some(h => h.kind !== 'alert')) return report;
+  if (!ledger || report.mode !== 'real') return report;
   const responses = await runtimeResponses(String(report.period).slice(0, 4), ledger);
-  if (!responses.some(r => r.lines.some(l => active(l) || manual(l)))) return report;
   const { readDetailCache, readPublishedDetailReports } = await import('./detail-cache-store');
   const sealed = await readDetailCache(String(report.period), 'real');
   if (!sealed) throw new RentabilidadError('RECONCILIATION_SEALED_BASE_MISSING', 503);
-  const through = sealed.report.businessBlocks?.ytd?.closedThrough ?? report.period;
+  const through = sealed.report.businessBlocks?.ytd && Object.hasOwn(sealed.report.businessBlocks.ytd, 'closedThrough') ? sealed.report.businessBlocks.ytd.closedThrough : report.period;
   const year = String(report.period).slice(0, 4);
-  const months = Array.from({ length: Number(String(through).slice(5)) }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
+  const months = Array.from({ length: through ? Number(String(through).slice(5)) : 0 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
   const reports = await readPublishedDetailReports(months, sealed.revision);
   // Selected report is also taken from the current sealed revision: a stale legacy
   // snapshot cannot acquire a new assignment simply because its amount is equal.
   const live = Object.fromEntries(['runs', 'syncStatus', 'ruleHistory', 'externalCostHistory', 'resolvedExceptions', 'readOnly'].filter(k => Object.hasOwn(report, k)).map(k => [k, report[k]]));
   const base = { ...sealed.report, ...live };
-  return projectReconciliationReport(monthlyBases(base, reports), responses) as T;
+  const projected = compactMonthlyContext(projectReconciliationReport(monthlyBases(base, reports), responses), base);
+  return sealRead(projected, sealed.revision, sealed.period ?? report.period) as T;
 }
 
+function sealRead(report: Row, revision: string, period: string): Row {
+  return { ...report, controls: { ...report.controls, reconciliationReadSeal: { revision, period, source: 'SEALED_DETAIL_REVISION' } } };
+}
+/** Own-month clients are calculation context, not a second public annual census.
+ * Retain original fields and inverse patches; only discard added census fields. */
+function compactMonthlyContext(projected: Row, base: Row): Row {
+  return { ...projected, monthly: list(projected.monthly).map(m => {
+    const original = list(base.monthly).find(own => own.month === m.month);
+    const next = { ...m };
+    for (const key of ['clients', 'contracts']) if (!Object.hasOwn(original ?? {}, key)) delete next[key];
+    return next;
+  }) };
+}
 function monthlyBases(base: Row, reports: Row[]): Row {
   return { ...base, monthly: list(base.monthly).map(m => {
     const own = reports.find(r => r.period === m.month);
@@ -375,27 +458,30 @@ function monthlyBases(base: Row, reports: Row[]): Row {
 }
 /** Caller supplies only the same-revision sealed closed-month batch. One live gate
  * and one history/source census; each annual matrix uses its actual monthly rows. */
-export async function readReconciliationReports<T extends Row>(reports: T[]): Promise<T[]> {
+export async function readReconciliationReports<T extends Row>(reports: T[], current?: { revision: string }): Promise<T[]> {
   const ledger = await runtimeLedger();
-  if (!ledger || !reports.length || !ledger.history.some(h => h.kind !== 'alert')) return reports;
+  if (!ledger || !reports.length || reports.every(report => report.mode !== 'real')) return reports;
   const responses = await runtimeResponses(String(reports[0].period).slice(0, 4), ledger);
-  if (!responses.some(r => r.lines.some(l => active(l) || manual(l)))) return reports;
-  return reports.map(report => projectReconciliationReport(monthlyBases(report, reports), responses) as T);
+  return reports.map(report => {
+    const projected = compactMonthlyContext(projectReconciliationReport(monthlyBases(report, reports), responses), report);
+    return (current ? sealRead(projected, current.revision, report.period) : projected) as T;
+  });
 }
 /** No refresh/rebuild. Use the same revision-checked sealed annual base as the published detail. */
 export async function readReconciliationFastSummary(summary: FastSummary): Promise<FastSummary> {
   const ledger = await runtimeLedger();
-  if (!ledger || !ledger.history.some(h => h.kind !== 'alert')) return summary;
+  if (!ledger) return summary;
   const responses = await runtimeResponses(summary.period.slice(0, 4), ledger);
-  if (!responses.some(r => r.lines.some(l => active(l) || manual(l)))) return summary;
-  const year = summary.period.slice(0, 4), through = summary.ytd.closedThrough ?? summary.period;
-  const months = Array.from({ length: Number(through.slice(5)) }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
+  const year = summary.period.slice(0, 4), through = Object.hasOwn(summary.ytd, 'closedThrough') ? summary.ytd.closedThrough : summary.period;
+  const months = Array.from({ length: through ? Number(through.slice(5)) : 0 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
   const { readPublishedDetailReports } = await import('./detail-cache-store');
   const reports = await readPublishedDetailReports(months, summary.revision);
   const base = reports.at(-1);
   if (!base) throw new RentabilidadError('RECONCILIATION_SEALED_BASE_MISSING', 503);
   const composed = monthlyBases(base, reports);
-  const projected = projectReconciliationReport(composed, responses);
+  const reconciled = compactMonthlyContext(projectReconciliationReport(composed, responses), base);
+  const { readAnnualServicesRuntime } = await import('./annual-services-store');
+  const projected = await readAnnualServicesRuntime(reconciled, { revision: summary.revision });
   if (projected === composed) return summary;
   return projectReconciliationFastSummary(summary, base, projected);
 }
@@ -412,6 +498,7 @@ export function projectReconciliationFastSummary(summary: FastSummary, base: Row
       for (const key of ['cost', 'knownCost', 'estimatedCost', 'margin', 'marginPct', 'afterPersonal', 'afterPersonalMarginPct']) if (Object.hasOwn(b, key)) t[key] = b[key];
     }
   }
+  if (projected.controls?.structure) next.structure = projected.controls.structure;
   const { projectionHash: _, ...body } = next;
   return { ...next, projectionHash: sourceHash(body) };
 }

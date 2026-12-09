@@ -9,6 +9,7 @@ export type ReconciliationTarget = { kind: 'contract'; contractCode: string } | 
 export type ReconciliationNativeSale = { id: string; number: string; month: string; clientCode: string; clientName?: string; sourceHash?: string };
 export type ReconciliationSignature = { provider: ReconciliationProvider; reference: string | null; domain: string | null };
 export type ReconciliationAssignment = { lineKey: string; sourceHash: string; sourceVersion: string; amountCents: string; target: ReconciliationTarget; origin: 'manual' | 'rule'; ruleKey?: string; version: number; hash: string | null; stale?: boolean };
+export type ReconciliationAllocationStatus = 'CLIENT_ASSIGNED' | 'STRUCTURE_ASSIGNED' | 'STRUCTURE_PENDING';
 export type ReconciliationLine = {
   key: string; provider: ReconciliationProvider; amountCents: string | null; invoiceDate: string; month: string;
   originalMonth?: string; sale?: ReconciliationNativeSale | null;
@@ -18,6 +19,7 @@ export type ReconciliationLine = {
   description: string; reference: string | null; domain: string | null; state: DataState;
   nativeState: string; reasons: string[]; sourceHash: string; sourceVersion: string;
   assignable: boolean; signature: ReconciliationSignature | null; assignment: ReconciliationAssignment | null;
+  allocationStatus?: ReconciliationAllocationStatus;
 };
 export type ReconciliationContract = {
   contractCode: string; clientCode: string; clientName: string; provider: string | null; product: string;
@@ -39,7 +41,7 @@ export type ReconciliationResponse = {
   nativeSales?: Array<ReconciliationNativeSale & {clientName:string;amountCents:string|null}>;
   alerts: ReconciliationAlert[]; history: ReconciliationHistory[];
   googleCoverage: Array<{ month: string; invoiceIds: string[]; state: 'observed' | 'missing'; explanation: string }>;
-  totals: { observedCents: string; assignedCents: string; residualCents: string; unknownLines: number };
+  totals: { observedCents: string; assignedCents: string; residualCents: string; unknownLines: number; structureCents?: string; structurePendingCents?: string };
   persistenceAvailable: boolean; notes: string[];
 };
 const text = z.string().trim().min(1).max(240);
@@ -66,5 +68,5 @@ export type ReconciliationOverlayInput = { pools: ReconciliationOverlayPool[]; a
 export type ReconciliationOverlayResult = {
   contracts: Array<{contractCode:string;realCents:string;proportionalResidualCents:string;costCents:string;pending:boolean}>;
   pools: Array<{key:string;coveredCents:string;residualCents:string;internalCents:string;noSaleCents:string;unallocatedCents:string}>;
-  totalCents: string; fingerprint: string;
+  totalCents: string; structureCents: string; fingerprint: string;
 };

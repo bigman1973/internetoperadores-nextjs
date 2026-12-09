@@ -1,6 +1,7 @@
-import type { FastSummary } from '@/lib/rentabilidad/fast-summary';
+import type { FastSummary, PublicStructureReport } from '@/lib/rentabilidad/fast-summary';
 import type { PublicBlocksSummary } from '@/lib/rentabilidad/fast-summary-projection';
 import type { ZoomCustomerAllocation } from '@/lib/rentabilidad/pr18-zoom';
+import type { AnnualServicesDTO } from '@/lib/rentabilidad/annual-services';
 import { amount, array, isPending, type Report, type Row } from './view-model';
 import { contractCostInDraxtonGroup, productCostAttribution, PROPORTIONAL_COST_LABEL, type ProductAttribution } from './product-cost-attribution';
 import { productCategory } from './contract-selection';
@@ -68,6 +69,8 @@ export type PublishedPeriodModel = {
   productAdjustments?: { month: string; tariff: string; fromProduct: string; toProduct: string; income: number | null; rawIncome: number | null }[];
   draxton: { recurring: PublicMetric; projects: PublicMetric | null;
     monthly: { month: string; recurring: PublicMetric; projects: PublicMetric | null }[] };
+  structure?: PublicStructureReport;
+  annualServices?: AnnualServicesDTO;
 };
 
 const fail = (reason: string): never => { throw Error(`PUBLISHED_PERIOD_${reason}`); };
@@ -360,5 +363,7 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
       tariff: identity(a.tariff), fromProduct: identity(a.fromProduct), toProduct: identity(a.toProduct),
       income: euros(money(a.income)), rawIncome: typeof a.rawIncome === 'number' && Number.isFinite(a.rawIncome) ? a.rawIncome : null }))),
     draxton: { recurring: block(annual, 'DRAXTON_RECURRENTE'), projects: projects(annual),
-      monthly: publicMonths.map(p => ({ month: p.month!, recurring: block(p, 'DRAXTON_RECURRENTE'), projects: projects(p) })) } };
+      monthly: publicMonths.map(p => ({ month: p.month!, recurring: block(p, 'DRAXTON_RECURRENTE'), projects: projects(p) })) },
+    ...(summary.structure ? { structure: summary.structure } : {}),
+    ...(ordered.at(-1)?.controls?.annualServices ? { annualServices: ordered.at(-1)!.controls.annualServices } : {}) };
 }

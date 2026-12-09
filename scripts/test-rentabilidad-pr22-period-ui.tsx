@@ -13,7 +13,9 @@ import type { Report } from '../app/admin/rentabilidad/view-model';
 
 // SYNTHETIC_FIXTURE_ONLY: real DTO + real TSX/FilterTable in a closed VM. No DB/env/browser/HTTP.
 const root = path.resolve(__dirname, '..'), app = 'app/admin/rentabilidad/';
-const allowed = ['PublishedPeriodDetails.tsx', 'CompactBusinessSummary.tsx', 'summary-format.ts', 'CostReviewPanel.tsx']
+// Pure PR25 siblings are executed, not their server readers or financial engine.
+const allowed = ['PublishedPeriodDetails.tsx', 'CompactBusinessSummary.tsx', 'summary-format.ts', 'CostReviewPanel.tsx',
+  'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx']
   .map(p => app + p).concat('components/io-ui/kit.tsx');
 function harness() {
   const modules = new Map<string, any>(), states: any[] = []; let active = false, index = 0;
@@ -56,6 +58,15 @@ function nodes(x: any): React.ReactElement<any>[] {
 function findTable(tree: any, kit: any, label: string): React.ReactElement<any> {
   const t = nodes(tree).find(n => n.type === kit.FilterTable && n.props.ariaLabel === label);
   assert.ok(t, label); return t;
+}
+// PR25 keeps the active view first inside a Fragment, followed by pure panels.
+// Select it only for hook/table introspection; SSR tests keep the entire tree.
+function activeDetail(panel: React.ReactElement<any>): React.ReactElement<any> {
+  if (panel.type !== React.Fragment) return panel;
+  const child = React.Children.toArray(panel.props.children)[0];
+  assert.ok(React.isValidElement(child), 'Published details must retain its active view');
+  assert.equal(typeof child.type, 'function');
+  return child;
 }
 const metric = (id: string, income = 0, cost = 0) => ({ id, income, cost, knownCost: cost, estimatedCost: 0,
   margin: income - cost, marginIncome: income, excludedMarginIncome: 0, personal: 0, afterPersonal: income - cost,
@@ -177,7 +188,7 @@ test('PR22 clientes: filtros de categoría/producto actúan por contrato y subto
   assert.equal(cloud.length, 1); assert.equal(cloud[0].contracts.length, 1); assert.equal(cloud[0].income, 400);
   assert.equal(cloud[0].contracts[0].proportionalCost, true);
   assert.equal(h.ui.selectedClients(model, 'INTERNET', 'Cloud 101').length, 0);
-  const panel = h.ui.default({ model, view: 'clientes' });
+  const panel = activeDetail(h.ui.default({ model, view: 'clientes' }));
   let tree = h.render(panel.type, panel.props), table = findTable(tree, h.kit, 'Clientes del año');
   const selects = nodes(table.props.filters).filter(n => n.type === 'select');
   selects[0].props.onChange({ target: { value: 'BACKUP Y CLOUD' } });

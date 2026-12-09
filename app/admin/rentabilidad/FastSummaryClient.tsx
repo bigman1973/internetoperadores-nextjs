@@ -8,6 +8,7 @@ import CostReviewPanel, { CostReviewLink } from './CostReviewPanel';
 import CompactBusinessSummary, { COMPACT_SUMMARY_COLUMNS, type CompactSummaryRow } from './CompactBusinessSummary';
 import { summaryValue, summaryMetricClass, summaryPercentTone, summaryZeroMetric } from './summary-format';
 import PeriodModeSelector from './PeriodModeSelector';
+import StructureGroupPanel from './StructureGroupPanel';
 
 const LegacyClient = dynamic(() => import('./RentabilidadClient'), { loading: () => <p>Cargando vistas de detalle…</p> });
 const labels: Record<string, string> = {
@@ -81,6 +82,7 @@ export function FastSummaryTables({ summary, annualOnly = false }: { summary: Fa
       {period.periodState && <p className="small">Estado del periodo: {period.periodState.state} · {period.periodState.reason} · corte {period.periodState.asOf}</p>}
       {period.bridge && <><h3>Puente de conciliación · no aditivo</h3><MetricDetail row={period.bridge} /><dl>{COMPACT_SUMMARY_COLUMNS.map(([field, label]) => <div key={field}><dt>{label}</dt><dd>{format(period.bridge?.[field], field)}</dd></div>)}</dl></>}
     </div></details>
+    <StructureGroupPanel report={summary.structure} period={period.month ?? summary.period} annual={annualOnly} />
   </section>)}</>;
 }
 /** The first SSR contains only this public DTO. No legacy fetch until an explicit view/action/hash. */

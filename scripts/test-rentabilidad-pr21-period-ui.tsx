@@ -16,12 +16,13 @@ import type { PublishedPeriodModel } from '../app/admin/rentabilidad/published-p
 // CSS/font side effects, next/dynamic transport and the new PR25 Red child are replaced.
 // The Red child has its own real SSR/unit coverage. The kit,
 // FilterTable, annual client/details, selector and compact summary are REAL.
+// PR25 Structure/AnnualServices panels are also real pure TSX, never their readers.
 const root = path.resolve(__dirname, '..');
 const app = 'app/admin/rentabilidad/';
 const files = [
   'PublishedPeriodClient.tsx', 'PublishedPeriodDetails.tsx', 'PeriodModeSelector.tsx',
   'published-period-query.ts', 'FastSummaryClient.tsx', 'CompactBusinessSummary.tsx',
-  'summary-format.ts', 'CostReviewPanel.tsx',
+  'summary-format.ts', 'CostReviewPanel.tsx', 'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx',
 ].map(file => app + file).concat('components/io-ui/kit.tsx');
 let networkCalls = 0;
 const originalFetch = globalThis.fetch;
@@ -142,17 +143,26 @@ const bodyRows = (html: string) => [...html.matchAll(/<tr\b[^>]*>[\s\S]*?<\/tr>/
 const blockRow = (html: string, id: string) => { const row = html.match(new RegExp(`<tr[^>]*data-business-block="${id}"[^>]*>[\\s\\S]*?<\\/tr>`)); assert.ok(row, id); return row[0]; };
 const annual = (data = fixture(), view = 'resumen') => renderToStaticMarkup(<Client initialSummary={data.summary} initialModel={data.model} initialView={view} />);
 const detail = (model: PublishedPeriodModel, view: string) => renderToStaticMarkup(<Details model={model} view={view} />);
+// PR25 wraps the active view and the pure sibling panels in a Fragment. Inspect
+// the first real view component; full SSR above still renders every sibling.
+function activeDetail(panel: React.ReactElement<any>): React.ReactElement<any> {
+  if (panel.type !== React.Fragment) return panel;
+  const child = React.Children.toArray(panel.props.children)[0];
+  assert.ok(React.isValidElement(child), 'Published details must retain its active view');
+  assert.equal(typeof child.type, 'function');
+  return child;
+}
 function viewTable(model: PublishedPeriodModel, view: string, label: string) {
   if (view === 'clientes') {
     const harness = hooksHarness(), DetailsWithHooks = harness.load(app + 'PublishedPeriodDetails.tsx').default;
-    const panel = DetailsWithHooks({ model, view });
+    const panel = activeDetail(DetailsWithHooks({ model, view }));
     const tree = harness.render(panel.type, panel.props);
     const RealTable = harness.load('components/io-ui/kit.tsx').FilterTable;
     const node = elements(tree).find(node => node.type === RealTable && node.props.ariaLabel === label);
     assert.ok(node, label); return node;
   }
-  const panel = Details({ model, view });
-  const tree = panel.type(panel.props);
+  const panel = activeDetail(Details({ model, view }));
+  const tree = (panel.type as React.FunctionComponent<any>)(panel.props);
   const node = elements(tree).find(node => node.type === kit.FilterTable && node.props.ariaLabel === label);
   assert.ok(node, label); return node;
 }

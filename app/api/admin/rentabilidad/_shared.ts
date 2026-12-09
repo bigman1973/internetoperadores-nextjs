@@ -8,6 +8,7 @@ import { readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
 import { readDetailLivePresentation, publicDetailLivePresentation } from '@/lib/rentabilidad/detail-cache-live';
 import { readRedCostPresentation } from '@/lib/rentabilidad/red-cost-presentation-reader';
 import { readReconciliationReport } from '@/lib/rentabilidad/reconciliation-report';
+import { readAnnualServicesRuntime } from '@/lib/rentabilidad/annual-services-store';
 
 export const headers = { 'Cache-Control': 'private, no-store, max-age=0', 'X-Content-Type-Options': 'nosniff' };
 export const reply = (data: unknown, status = 200) => NextResponse.json(data, { status, headers });
@@ -96,7 +97,7 @@ export async function viewReport(month?: string, mode = 'real') {
   const period = checkedMonth(month), cached = await readDetailCache(period, mode);
   if (cached) {
     const live = publicDetailLivePresentation(await readDetailLivePresentation());
-    return decorateReport(await readRedCostPresentation(await readReconciliationReport({ ...cached.report, ...live })));
+    return decorateReport(await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport({ ...cached.report, ...live }))));
   }
   // Missing table/photo, dirty revision or different engine is a traced legacy
   // read, not a fabricated zero, stale acceptance, or an implicit cache writer.
@@ -104,7 +105,7 @@ export async function viewReport(month?: string, mode = 'real') {
   const live = publicDetailLivePresentation(Object.fromEntries(
     ['readOnly','runs','syncStatus','ruleHistory','externalCostHistory','resolvedExceptions']
       .filter(key => Object.prototype.hasOwnProperty.call(report,key)).map(key => [key,report[key]])));
-  return decorateReport(await readRedCostPresentation(await readReconciliationReport({ ...projectPublicDetailReport(report), ...live })));
+  return decorateReport(await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport({ ...projectPublicDetailReport(report), ...live }))));
 }
 export function decorateReport(report: any) {
   return {

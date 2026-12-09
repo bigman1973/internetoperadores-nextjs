@@ -8,6 +8,8 @@ import { createRequire } from 'node:module';
 import { RentabilidadError, sourceHash } from '../lib/rentabilidad/types';
 import { projectReconciliationReport, projectReconciliationFastSummary } from '../lib/rentabilidad/reconciliation-report';
 import { applyReconciliationOverlay } from '../lib/rentabilidad/reconciliation';
+import { buildStructureReport, hasCurrentAssignment } from '../lib/rentabilidad/structure-report';
+import { restoreAnnualServicesProjection } from '../lib/rentabilidad/annual-services-projection';
 
 const root = path.resolve(__dirname, '..'), native = createRequire(path.join(root, 'package.json'));
 function harness() {
@@ -19,14 +21,17 @@ function harness() {
     async $queryRawUnsafe(sql: string) { assert.match(sql, /^SELECT/); assert.match(sql, /LIMIT 1$/); calls.push('identity'); return [{ db: identity ? 'io_staging_finanzas' : 'wrong', usr: 'io_staging_finanzas', ro: 'on', isolation: 'repeatable read', replication: 'origin' }]; },
   };
   const mocks: any = {
+    './structure-report': { buildStructureReport: (r: any, year: any, options: any) => buildStructureReport(JSON.parse(JSON.stringify(r)), year, JSON.parse(JSON.stringify(options))), hasCurrentAssignment },
     './reconciliation': { applyReconciliationOverlay: (v: any) => applyReconciliationOverlay(JSON.parse(JSON.stringify(v))) },
+    './annual-services-projection': { restoreAnnualServicesProjection },
     './reconciliation-types': { PROVIDERS: ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'] },
     './types': { RentabilidadError, sourceHash: (v: any) => sourceHash(JSON.parse(JSON.stringify(v))) },
     './auth': { async requireRentabilidadAdmin() { calls.push('acl'); return allowed ? { userId: 3 } : { error: { status: 403 } }; } },
+    './annual-services-store': {async readAnnualServicesRuntime(report:any,current:any){assert(allowed&&stage&&identity);assert(report.controls?.structure);assert.equal(typeof current.revision,'string');assert(report.monthly.every((m:any)=>!Object.hasOwn(m,'clients')));calls.push('annual');return report;}},
     './detail-cache-store': { detailCacheEnvironment() { calls.push('environment'); return stage ? 'STAGING' : 'PRODUCTION'; },
       readDetailCache() { calls.push('detail'); return sealed; }, readPublishedDetailReports() { calls.push('details'); return reports; } },
     './reconciliation-store': { assertReconciliationRuntime() { calls.push('runtime'); }, async readReconciliation(query: any, actor: number) { calls.push('ledger'); assert.equal(actor, 3); assert.equal(typeof query, 'function'); return { available: false, history }; },
-      async getReconciliation(q: any, actor: number) { calls.push('sources'); assert.equal(q.year, '2026'); assert.equal(actor, 3); return response; } },
+      async getReconciliation(q: any, actor: number) { calls.push(`sources:${q.provider}`); assert.equal(q.year, '2026'); assert.equal(actor, 3); return q.provider === response.provider ? response : { provider: q.provider, lines: [], history: history.filter(h => h.payload.provider === q.provider), contracts: [] }; } },
     '../prisma': { prisma: { async $transaction(fn: any, options: any) { calls.push('transaction'); assert.deepEqual(JSON.parse(JSON.stringify(options)), { isolationLevel: 'RepeatableRead', timeout: 30000, maxWait: 10000 }); return fn(tx); } } },
   };
   const module = { exports: {} as any }, source = fs.readFileSync(path.join(root, 'lib/rentabilidad/reconciliation-report.ts'), 'utf8');
@@ -34,16 +39,20 @@ function harness() {
   vm.runInNewContext(code, { module, exports: module.exports, structuredClone, Buffer, require(name: string) { if (mocks[name]) return mocks[name]; assert.fail(`Unmocked import ${name}`); }, process: { env: {} }, console, fetch() { assert.fail('HTTP forbidden'); } });
   return { api: module.exports, calls, set allowed(v: boolean) { allowed = v; }, set stage(v: boolean) { stage = v; }, set identity(v: boolean) { identity = v; }, set history(v: any[]) { history = v; response.history = v; }, set response(v: any) { response = v; }, set sealed(v: any) { sealed = v; }, set reports(v: any[]) { reports = v; } };
 }
-test('report and fast-summary empty ledger preserve exact same object including transport and live gates on every hit', async () => {
-  const h = harness(), report = { mode: 'real', period: '2026-11', summary: { cost: null, income: -1.234567 } }, summary = { period: '2026-12', ytd: { cost: null } };
-  assert.equal(await h.api.readReconciliationReport(report), report); assert.equal(await h.api.readReconciliationReport(report), report);
-  assert.equal(await h.api.readReconciliationFastSummary(summary), summary);
-  assert.equal(h.calls.filter(c => c === 'acl').length, 3); assert.equal(h.calls.filter(c => c === 'ro').length, 3);
-  assert.equal(h.calls.filter(c => c === 'ledger').length, 3); assert.ok(!h.calls.includes('sources')); assert.ok(!h.calls.includes('detail')); assert.ok(!h.calls.includes('details'));
+test('empty ledger still reads four providers per request and sealed base; metadata is projected read-only', async () => {
+  const h = harness(), f = activeFixture(); h.sealed = { revision: '12', report: f.report }; h.reports = [f.report];
+  const report = { ...f.report }, summary = { period: '2026-11', ytd: { closedThrough: '2026-11' } };
+  const a = await h.api.readReconciliationReport(report); assert.equal(a.products[0].cost, 0); assert.equal(a.controls.structure.monthly['2026-11'].amountCents, '1000');
+  const batch = await h.api.readReconciliationReports([report]); assert.equal(batch[0].products[0].cost, 0);
+  // Summary path must also reach sealed lookup without an assignment. Projection shape is supplied below.
+  const noBase = harness(); await assert.rejects(() => noBase.api.readReconciliationFastSummary(summary), /RECONCILIATION_SEALED_BASE_MISSING/);
+  for (const provider of ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE']) assert.equal(h.calls.filter(c => c === `sources:${provider}`).length, 2);
+  assert.equal(h.calls.filter(c => c === 'acl').length, 2); assert.equal(h.calls.filter(c => c === 'ro').length, 2);
+  assert.equal(noBase.calls.filter(c => c.startsWith('sources:')).length, 4);
 });
-test('alert resolution is not financial and does not even read sources or sealed detail', async () => {
-  const h = harness(); h.history = [{ kind: 'alert', payload: { provider: 'CLOUD_101' } }];
-  const r = { mode: 'real', period: '2026-11' }; assert.equal(await h.api.readReconciliationReport(r), r); assert.ok(!h.calls.includes('sources'));
+test('alert-only ledger is not a source shortcut and still projects native budget to Structure', async () => {
+  const h = harness(), f = activeFixture(); h.history = [{ kind: 'alert', payload: { provider: 'CLOUD_101' } }]; h.sealed = { revision: '12', report: f.report }; h.reports = [f.report];
+  const next = await h.api.readReconciliationReport(f.report); assert.equal(next.products[0].cost, 0); assert.equal(next.controls.structure.monthly['2026-11'].amountCents, '1000'); assert.equal(h.calls.filter(c => c.startsWith('sources:')).length, 4);
 });
 test('SUPER_ADMIN gate/DB identity fail before ledger source reads; Production never imports Prisma branch', async () => {
   const h = harness(), r = { mode: 'real', period: '2026-11' }; h.allowed = false;
@@ -51,9 +60,9 @@ test('SUPER_ADMIN gate/DB identity fail before ledger source reads; Production n
   const bad = harness(); bad.identity = false; await assert.rejects(() => bad.api.readReconciliationReport(r), /RENTABILIDAD_STAGING_REQUIRED/); assert.ok(!bad.calls.includes('ledger'));
   const production = harness(); production.stage = false; assert.equal(await production.api.readReconciliationReport(r), r); assert.deepEqual(production.calls, ['acl', 'environment']);
 });
-test('stale/expired assignments no current financial lines preserve original without base cache reads', async () => {
+test('no current assignments still requires sealed base and four source reads', async () => {
   const h = harness(); h.history = [{ kind: 'assignment', payload: { provider: 'CLOUD_101' } }];
-  const r = { mode: 'real', period: '2026-11' }; assert.equal(await h.api.readReconciliationReport(r), r); assert.ok(h.calls.includes('sources')); assert.ok(!h.calls.includes('detail'));
+  const r = { mode: 'real', period: '2026-11' }; await assert.rejects(() => h.api.readReconciliationReport(r), /RECONCILIATION_SEALED_BASE_MISSING/); assert.equal(h.calls.filter(c => c.startsWith('sources:')).length, 4); assert.ok(h.calls.includes('detail'));
 });
 test('runtime module has no source writes, refresh/rebuild, HTTP, schedules, sessions or env assignment', () => {
   const source = fs.readFileSync(path.join(root, 'lib/rentabilidad/reconciliation-report.ts'), 'utf8');
@@ -78,7 +87,7 @@ test('financial ledger overlays current sealed base, never arbitrary legacy snap
   const legacy = { mode: 'real', period: '2026-11', products: [{ product: 'Cloud 101', cost: 999999 }], runs: [{ state: 'live' }] };
   const projected = await h.api.readReconciliationReport(legacy);
   assert.equal(projected.products[0].cost, 10); assert.deepEqual(JSON.parse(JSON.stringify(projected.runs)), legacy.runs); assert.ok(projected.controls.reconciliation);
-  assert.ok(h.calls.indexOf('acl') < h.calls.indexOf('ledger')); assert.ok(h.calls.indexOf('sources') < h.calls.indexOf('detail'));
+  assert.ok(h.calls.indexOf('acl') < h.calls.indexOf('ledger')); assert.ok(h.calls.indexOf('sources:ZOOM') < h.calls.indexOf('detail'));
   const missing = harness(); missing.history = f.history; missing.response = f.response;
   await assert.rejects(() => missing.api.readReconciliationReport(legacy), /RECONCILIATION_SEALED_BASE_MISSING/); assert.ok(!missing.calls.includes('details'));
 });
@@ -87,14 +96,38 @@ test('source-history revision race fails closed before sealed base lookup', asyn
   await assert.rejects(() => h.api.readReconciliationReport(f.report), /RECONCILIATION_REVISION_CHANGED/); assert.ok(!h.calls.includes('detail'));
 });
 
+test('individual and batch reads seal the exact revision without mutating or amplifying monthly client censuses', async () => {
+  const f = activeFixture(), h = harness(), before = JSON.stringify(f.report);
+  h.sealed = { revision: 'synthetic-42', period: f.report.period, report: f.report }; h.reports = [f.report];
+  const single = await h.api.readReconciliationReport(f.report);
+  assert.deepEqual(JSON.parse(JSON.stringify(single.controls.reconciliationReadSeal)), { revision: 'synthetic-42', period: '2026-11', source: 'SEALED_DETAIL_REVISION' });
+  assert.equal(single.products[0].cost, 0); assert.equal(Object.hasOwn(single.monthly[0], 'clients'), false);
+  assert.equal(Object.hasOwn(single.monthly[0], 'contracts'), false); assert.equal(JSON.stringify(f.report), before);
+  const batch = await h.api.readReconciliationReports([f.report], { revision: 'synthetic-43' });
+  assert.equal(batch[0].controls.reconciliationReadSeal.revision, 'synthetic-43');
+  assert.equal(batch[0].controls.reconciliationReadSeal.period, f.report.period);
+  assert.equal(Object.hasOwn(batch[0].monthly[0], 'clients'), false);
+  const legacyBatch = await h.api.readReconciliationReports([f.report]);
+  assert.equal(Object.hasOwn(legacyBatch[0].controls, 'reconciliationReadSeal'), false);
+  const withCensus:any = structuredClone(f.report); withCensus.monthly[0].clients = structuredClone(withCensus.clients); withCensus.monthly[0].contracts = structuredClone(withCensus.clients.flatMap((c:any)=>c.contracts));
+  h.reports = [withCensus];
+  const kept = await h.api.readReconciliationReports([withCensus], { revision: 'synthetic-44' });
+  assert.equal(kept[0].monthly[0].clients.length, 1); assert.equal(kept[0].monthly[0].contracts.length, 1);
+  assert.equal(kept[0].monthly[0].clients[0].clientCode, withCensus.clients[0].clientCode);
+});
+
 const currentCorpus = '/home/ubuntu/rentabilidad-20261124/privado/20261209-pr25-staging-public-report-before.json';
-test('runtime empty ledger preserves current v20 corpus and batch by identity without sealed/source reads', { skip: !fs.existsSync(currentCorpus) }, async () => {
+test('runtime empty ledger projects current v20 corpus and batch from sealed revision without writes', { skip: !fs.existsSync(currentCorpus) }, async () => {
   const report = JSON.parse(fs.readFileSync(currentCorpus, 'utf8')), before = JSON.stringify(report), h = harness();
-  assert.equal(report.snapshot.version, 20);
-  assert.equal(await h.api.readReconciliationReport(report), report); assert.equal(JSON.stringify(report), before);
-  const reports = [report]; assert.equal(await h.api.readReconciliationReports(reports), reports);
+  h.sealed = { revision: '37', report }; h.reports = [report];
+  const next = await h.api.readReconciliationReport(report); assert.equal(JSON.stringify(report), before); assert.equal(next.snapshot.version, 20); assert.equal(next.controls.structure.monthly[report.period].providers.GOOGLE_WORKSPACE, '100940');
+  assert.equal(next.businessBlocks.selected.total.cost, report.businessBlocks.selected.total.cost); assert.ok(next.businessBlocks.selected.blocks[0].cost < report.businessBlocks.selected.blocks[0].cost);
+  const reports = await h.api.readReconciliationReports([report]); assert.equal(reports[0].controls.structure.monthly[report.period].providers.CLOUD_101, '166358');
   const summary = { period: report.period, revision: '37', selected: report.businessBlocks.selected, ytd: report.businessBlocks.ytd };
-  assert.equal(await h.api.readReconciliationFastSummary(summary), summary);
+  const fast = await h.api.readReconciliationFastSummary(summary); assert.equal(fast.selected.total.cost, summary.selected.total.cost); assert.equal(fast.selected.blocks[0].cost, next.businessBlocks.selected.blocks[0].cost);
   assert.equal(h.calls.filter(c => c === 'acl').length, 3); assert.equal(h.calls.filter(c => c === 'ro').length, 3);
-  assert.ok(!h.calls.includes('sources')); assert.ok(!h.calls.includes('detail')); assert.ok(!h.calls.includes('details'));
+  for (const provider of ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE']) assert.equal(h.calls.filter(c => c === `sources:${provider}`).length, 3);
+  assert.equal(h.calls.filter(c => c === 'annual').length, 1);
+  assert.ok(h.calls.lastIndexOf('annual') > h.calls.lastIndexOf('sources:GOOGLE_WORKSPACE'));
+  assert.ok(h.calls.lastIndexOf('annual') > h.calls.lastIndexOf('details'));
 });
