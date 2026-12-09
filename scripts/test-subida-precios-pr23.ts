@@ -12,6 +12,8 @@ import * as red from '../lib/rentabilidad/red-componentes';
 import { generarResultado } from '../lib/subida-precios/export';
 import { sourceHash, RentabilidadError } from '../lib/rentabilidad/types';
 import { RED_NETWORK_GROUPS, redNetworkGroup, redNetworkGroupOptions } from '../lib/rentabilidad/red-network-classification';
+import * as census from '../lib/rentabilidad/red-census-reader';
+import * as censusDecision from '../lib/rentabilidad/red-census-decision';
 
 export function fixture(): calc.Dataset {
   const groups = ['Red propia', 'Aire Networks', 'Comunicaciones unificadas'];
@@ -67,6 +69,8 @@ function loadData(config: red.RedComponentesConfig, enabled = true) {
     if (name === './network-allocation') return network;
     if (name === '../rentabilidad/red-componentes') return red;
     if (name === '../rentabilidad/types') return { RentabilidadError, sourceHash };
+    if (name === '../rentabilidad/red-census-reader') return census;
+    if (name === '../rentabilidad/red-census-decision') return censusDecision;
     if (name === '../rentabilidad/bloques-reader') return { businessBlocksStageConfigured: () => enabled };
     if (name === '../rentabilidad/red-componentes-production') return { redComponentesProductionConfigured: () => false };
     if (name === '../rentabilidad/red-componentes-store') return { readRedComponentesVersions: async () => [], networkReferences: () => [{ kind: 'network_components_config', version: 3, config }] };

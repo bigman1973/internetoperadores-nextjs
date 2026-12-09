@@ -4,6 +4,7 @@
  * Réplica y mejora del simulador de referencia de Víctor.
  */
 import { productCategory } from '../../app/admin/rentabilidad/contract-selection';
+import type { RedCensusFlags } from '../rentabilidad/red-census-decision';
 export { productCategory };
 export { redNetworkGroup } from '../rentabilidad/red-network-classification';
 export type TipoCliente = 'E' | 'R' | 'P';
@@ -12,7 +13,7 @@ export const TIPO_LABEL: Record<TipoCliente, string> = { E: 'Empresa', R: 'Parti
 
 export interface Grupo { nombre: string; fijoCoste: boolean; sinPrecio: boolean; propuesta: number; categoria?: string }
 export interface Cliente { id: string; nombre: string; cif: string | null; tipo: TipoCliente; tipoOrigen: 'MANUAL' | 'CRM' | 'NIF' | 'NOMBRE'; email?: string | null }
-export interface Contrato {
+export interface Contrato extends RedCensusFlags {
   clave: string; cliente: number; grupo: number; codigo: string; tarifa: string; periodicidad: Periodicidad;
   ingreso: number; coste: number; costeEstimado: number; importe?: number; descuento?: number; sinContrato?: boolean;
   /** Proyección pública de la configuración efectiva; nunca la matriz ni sus pesos. */

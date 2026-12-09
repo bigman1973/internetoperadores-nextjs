@@ -9,6 +9,8 @@ import { businessBlocksStageConfigured } from '../rentabilidad/bloques-reader';
 import { asignarRedPropiaPeriodo, type SubidaNetworkCandidate, type SubidaNetworkMonth, type SubidaNetworkResult } from './network-allocation';
 import { canonicalRedTariff, effectiveRedComponentesConfig, redComponentesTariff } from '../rentabilidad/red-componentes';
 import { RentabilidadError, sourceHash } from '../rentabilidad/types';
+import { readRedCensusDataset } from '../rentabilidad/red-census-reader';
+import { redCensusTermination, type RedCensusSummary } from '../rentabilidad/red-census-decision';
 
 export const PERIODO_DEFECTO = { desde: '2026-01', hasta: '2026-10' };
 const MES = /^20\d{2}-(0[1-9]|1[0-2])$/;
@@ -30,6 +32,7 @@ export interface DatasetMeta {
   avisos: string[];
   sinImporte: { contratos: number; productos: Record<string, number> };
   reglasCoste: { producto: string; regla: string }[];
+  redCensus?: RedCensusSummary;
   /** Evolución mensual del coste de cada operador, con los meses de factura pendiente y la variación de los últimos 3 meses. */
   tendencias: Tendencia[];
 }
@@ -393,7 +396,7 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
   if (network && costeMes.has('Red propia')) {
     const cb = costeBase('Red propia'); calidad['Red propia'] = { real: r2(cb.real), estimado: r2(cb.est) };
     const saldo = network.unallocated;
-    if (saldo.real || saldo.est) {
+    if (saldo.real || saldo.est || contratosOut.some(k => grupos[k.grupo].nombre === 'Red propia' && redCensusTermination(k.codigo, hasta))) {
       const nombre = 'Saldo proveedor Red propia sin repartir';
       contratosOut.push({ clave: 'sc:red-propia:sin-repartir', cliente: clienteDe('sc:red-propia:sin-repartir', nombre, null),
         grupo: gIdx.get('Red propia')!, codigo: '—', tarifa: nombre, periodicidad: 'M', ingreso: 0,
@@ -412,7 +415,7 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
   // Contratos de ISP sin importe (listado 299 sin precio en la hoja de contratos): no se pueden subir y no llevan coste; se apartan y se cuentan.
   const sinImporte = { contratos: 0, productos: {} as Record<string, number> };
   const conImporte = contratosOut.filter(k => {
-    const quitar = !k.sinContrato && k.ingreso <= 0 && k.coste <= 0.005;
+    const quitar = grupos[k.grupo].nombre !== 'Red propia' && !k.sinContrato && k.ingreso <= 0 && k.coste <= 0.005;
     if (quitar) { sinImporte.contratos++; const g = grupos[k.grupo].nombre; sinImporte.productos[g] = (sinImporte.productos[g] ?? 0) + 1; }
     return !quitar;
   });
@@ -420,10 +423,10 @@ export async function construirDataset(desdeIn?: string | null, hastaIn?: string
   if (sinImporte.contratos) avisos.push(`${sinImporte.contratos} contratos activos de ISP sin importe en el panel (no se pueden subir) quedan fuera del simulador.`);
   contratosOut.sort((a, b) => a.cliente - b.cliente || a.grupo - b.grupo);
   if (!contratosOut.length) avisos.push('No hay contratos activos en la foto de Rentabilidad.');
-  return {
+  return readRedCensusDataset({
     grupos, clientes, contratos: contratosOut,
-    meta: { desde, hasta, mesReferencia: s.month, snapshotVersion: s.version, generadoAt: new Date().toISOString(), fuenteCoste: 'REPARTO_RENTABILIDAD', excluidos, calidadCoste: calidad, avisos, sinImporte, reglasCoste, tendencias },
-  };
+    meta: { desde, hasta, mesReferencia: s.month, snapshotVersion: s.version, generadoAt: new Date().toISOString(), fuenteCoste: 'REPARTO_RENTABILIDAD' as const, excluidos, calidadCoste: calidad, avisos, sinImporte, reglasCoste, tendencias },
+  }, hasta);
 }
 
 export async function datasetDisponible(): Promise<boolean> {

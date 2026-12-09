@@ -1,4 +1,5 @@
 import { array, numeric, type Mode, type Report, type Row } from './view-model';
+import type { RedCensusSummary } from '@/lib/rentabilidad/red-census-decision';
 
 export const PROPORTIONAL_COST_LABEL = 'coste repartido proporcionalmente, no real';
 export const ATTRIBUTION_PRODUCTS = ['Acens', 'Google Workspace', 'Cloud 101', 'Dominios'] as const;
@@ -31,12 +32,16 @@ export type ProductAttribution = {
   product: string; providerCost: number | null; providerReal: number | null; providerEstimated: number | null;
   proportional: boolean; directCost: number; direct: DirectCostEvidence[];
   residual: number | null; unattributedBalance: number | null; pendingReason: string | null;
+  redCensus?: RedCensusSummary;
 };
 
 /** Non-additive presentation. Product totals, contract allocations and DTO are never modified.
  * Only REAL supplier invoice pieces already present in product.sources can be explained
  * as direct. Estimated/history references, personal costs and duplicated pieces cannot. */
 export function productCostAttribution(report: Report, product: string, mode: Mode = report.mode): ProductAttribution | null {
+  if (product === 'Red propia' && report.controls?.redCensus) return { product, redCensus: report.controls.redCensus,
+    providerCost: null, providerReal: null, providerEstimated: null, proportional: false, directCost: 0, direct: [],
+    residual: null, unattributedBalance: null, pendingReason: null };
   if (mode !== 'real' || !(ATTRIBUTION_PRODUCTS as readonly string[]).includes(product)) return null;
   const p = array(report.products).find(p => p.product === product);
   if (!p) return null;

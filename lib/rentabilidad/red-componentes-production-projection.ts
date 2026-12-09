@@ -3,6 +3,8 @@ import { RentabilidadError, sourceHash } from './types';
 import { detailHeadSchema, projectPublicDetailReport, type DetailHead, type DetailMode } from './detail-cache';
 import { applyRedComponentesToReport, canonicalRedComponentesConfig, effectiveRedComponentesConfig } from './red-componentes';
 import { readProductionRedComponentesVersions, readProductionRedComponentesBasis } from './red-componentes-production';
+import { acceptedProductionRedSourceStageVersion } from './red-componentes-production-source';
+import { decorateRedCostPresentation } from './red-cost-presentation';
 
 export const PRODUCTION_RED_PROJECTION_SCHEMA = 'io-production-red-components-projection-v1' as const;
 export type ProductionRedQuery = (sql: string, args?: any[]) => Promise<any[]>;
@@ -52,7 +54,9 @@ export function projectProductionRedReal(base: any, context: ProductionRedProjec
   if (context.mode !== 'real' || base?.mode !== 'real' || base.period !== context.period
     || !sha.test(context.sourcePin) || !sha.test(context.reportHash) || sourceHash(base) !== context.reportHash) throw pending();
   const config = productionRedConfig(versions, context.period);
-  const projected = applyRedComponentesToReport(JSON.parse(JSON.stringify(base)), config);
+  const allocated = applyRedComponentesToReport(JSON.parse(JSON.stringify(base)), config);
+  const sourceStageVersion = acceptedProductionRedSourceStageVersion(versions, context.period);
+  const projected = decorateRedCostPresentation(allocated, config, sourceStageVersion ?? 0);
   assertProductionRedFinancialInvariants(base, projected);
   return { report: projected, head: h, configHash: sourceHash(config) };
 }

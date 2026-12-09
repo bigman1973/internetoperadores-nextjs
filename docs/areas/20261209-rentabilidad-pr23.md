@@ -99,3 +99,13 @@ Batería integrada final `v4-review-3`: 580 pruebas, **579 correctas, cero fallo
 Las áreas pasan 17/17 pruebas puras. La puerta completa sigue bloqueada exclusivamente por la migración previa `20261202_area3_easy_auto_ventana_20261125`; no se modifica SQL, baseline ni comprobador para ocultarlo. No autoriza Production ni el merge general de staging.
 
 A continuación se prepara y verifica el resultado nativo v4 de los doce meses, con fuentes y otras versiones intactas, resumen/bloques/ingresos/personal exactos y protección de productos ajenos. Después se publican las nuevas cachés con CAS y se comprueba cada HIT. El commit staging exige build del SHA exacto antes del push. READY, historial nuevo, Excel y capturas se comunicarán solo tras sus resultados efectivos. Las capturas son renders locales de componentes reales con datos de staging y rótulo no autenticado; la revisión autenticada corresponde a Víctor/Claude con su sesión existente.
+
+## Censo de Subida autorizado · 09/12, 11:18 CET
+
+Víctor cierra la diferencia del 181 y autoriza publicar PR23 más la matriz v4 con backup estable, rollback PR22 ensayado y paridad. El censo se aplica únicamente en Subida de precios después del reparto de costes. Rentabilidad conserva sus contratos, los cuatro componentes y el saldo sin repartir cero; no se traslada allí el coste de las bajas.
+
+La decisión versionada excluye las bajas acreditadas 971, 5672 y 5699 al corte correspondiente. Los siete pendientes de identidad permanecen dentro desde noviembre con «por verificar en ISP». Los contratos sin ingreso positivo permanecen dentro con «sin ingreso en el mes»; se conserva cualquier abono con su importe y signo. El coste asignado a las bajas se traslada al saldo de Subida sin redistribuirlo a los supervivientes. Saldo no es contrato ni recibe subida.
+
+El censo esperado de noviembre es 191 contratos: 184 acreditados y siete por verificar. Los doce sin ingreso positivo son un subconjunto: once ceros exactos y el abono 1319 de −22,16 €. No son doce ingresos transformados artificialmente a cero. La vista inicial mantiene enero–octubre y su propio corte; el cierre de noviembre se comprueba seleccionando un período que termina en noviembre.
+
+El padre limitó expresamente el cambio al dataset de Subida: retiró la llamada censal que se había extendido al overlay y al lector de Rentabilidad. Los tests de integración deben comprobar esta separación, además de importes, ámbitos y etiquetas. SHA, build, PR normal, READY y registro de historial se comunicarán únicamente cuando estén verificados.

@@ -79,8 +79,10 @@ export function ContractInfo({ label, children, contracts = [], provider = '', r
 }
 export function ContractIdentity({ contract: k, real, provider = '', children }: { contract: Row; real: boolean; provider?: string; children?: ReactNode }) {
   const code = String(k.contractCode ?? 'sin nº');
-  return <><span>{/^AUTO/i.test(code) ? 'Contrato' : `Nº ${code}`}</span><ContractInfo label={`Información del contrato ${code}`} contracts={[k]} real={real} provider={provider}>
+  return <><span>{/^AUTO/i.test(code) ? 'Contrato' : `Nº ${code}`}</span>{k.redCensusPending === true && <span className="contract-pending">por verificar en ISP</span>}<ContractInfo label={`Información del contrato ${code}`} contracts={[k]} real={real} provider={provider}>
     <div>Código: <code>{code}</code></div><div>Producto: {String(k.product ?? 'sin dato')}</div><div>Proveedor contrato: {String(k.provider ?? 'sin dato')}</div>
+    {k.redCensusNoIncome === true && <div>sin ingreso en el mes</div>}
+    {k.redCensusDecision && <div>Decisión de censo: {String(k.redCensusDecision)}</div>}
     <div>Cuota mensual: {eur(k.contractedIncomePending ? null : numeric(k.rawContractedIncome ?? k.contractedIncome), 2)}</div>{children}
   </ContractInfo></>;
 }

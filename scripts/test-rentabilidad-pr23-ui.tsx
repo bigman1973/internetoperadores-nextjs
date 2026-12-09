@@ -380,3 +380,17 @@ test('PR23 revisión: subtotal de clientes separados comparte margen y base parc
   const product = bodyRows(table(productHarness(r).html(),'Clientes y contratos · Red propia')).at(-1)!;
   assert.match(product,/60,00 €/);assert.match(product,/60,0 %/);assert.equal(JSON.stringify(r),before);
 });
+
+
+test('PR23 censo: siete pendientes visibles en tablas de producto y cliente; aviso cero superpuesto sin gate', () => {
+  const codes = ['310', '311', '5816', '5841', '5843', '5905', '5907'];
+  const contracts = codes.map((code, i) => contract(code, i ? 10 : 0, 2, { redCensusPending: true,
+    redCensusNoIncome: i === 0, redCensusDecision: 'PR23-v4-censo-20261209-1118', redCostBasis: 'ALLOCATED' }));
+  for (const component of ['product', 'client'] as const) {
+    const r = reviewFixture(contracts), original = JSON.stringify(r), { rows } = expandedReview(r, component);
+    for (const code of codes) assert.match(rows.find(row => row.includes(`Nº ${code}`))!, /por verificar en ISP/);
+    assert.match(rows.find(row => row.includes('Nº 310'))!, /sin ingreso en el mes/);
+    assert.equal(rows.filter(row => row.includes('por verificar en ISP')).length, 7);
+    assert.equal(JSON.stringify(r), original);
+  }
+});

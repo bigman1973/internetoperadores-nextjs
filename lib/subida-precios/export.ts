@@ -6,6 +6,7 @@ import {
 
 export interface FilaPrecio {
   cliente: string; cif: string; tipo: string; contrato: string; tarifa: string; producto: string; periodicidad: string;
+  redCensusPending?: boolean; redCensusNoIncome?: boolean; avisoCenso?: string; decisionCenso?: string;
   precioHoyMes: number; subidaPct: number; precioNuevoMes: number; subidaMes: number;
   precioHoyPeriodo: number; precioNuevoPeriodo: number; origenPct: string; costeMes: number; margenHoyPct: number | null; margenNuevoPct: number | null;
 }
@@ -26,6 +27,8 @@ export function generarResultado(ds: Dataset, st: Estado, r: Resultado = calcula
     const { origen } = porcentajeContrato(st, g, c, k);
     precios.push({
       cliente: c.nombre, cif: c.cif ?? '', tipo: TIPO_LABEL[c.tipo], contrato: k.codigo, tarifa: k.tarifa, producto: g.nombre, periodicidad: PER_LABEL[k.periodicidad],
+      ...(k.redCensusDecision ? { redCensusPending: k.redCensusPending, redCensusNoIncome: k.redCensusNoIncome,
+        avisoCenso: [k.redCensusPending ? 'por verificar en ISP' : '', k.redCensusNoIncome ? 'sin ingreso en el mes' : ''].filter(Boolean).join(' · '), decisionCenso: k.redCensusDecision } : {}),
       precioHoyMes: r2(k.ingreso), subidaPct: r2((res.i1 / k.ingreso - 1) * 100), precioNuevoMes: r2(res.i1), subidaMes: r2(res.dI),
       precioHoyPeriodo: r2(k.ingreso * m), precioNuevoPeriodo: r2(res.i1 * m), origenPct: ORIGEN[origen], costeMes: r2(res.c1),
       margenHoyPct: k.ingreso ? (k.ingreso - k.coste) / k.ingreso : null, margenNuevoPct: res.i1 ? (res.i1 - res.c1) / res.i1 : null,
@@ -50,6 +53,7 @@ const COLS_PRECIOS: [keyof FilaPrecio, string][] = [
   ['precioHoyPeriodo', 'Importe actual del periodo (neto)'], ['precioNuevoPeriodo', 'Importe nuevo del periodo (neto)'],
   ['precioHoyMes', 'Precio hoy €/mes'], ['subidaPct', 'Subida %'], ['precioNuevoMes', 'Precio nuevo €/mes'], ['subidaMes', 'Subida €/mes'],
   ['origenPct', 'Origen del %'], ['costeMes', 'Coste €/mes'], ['margenHoyPct', 'Margen hoy %'], ['margenNuevoPct', 'Margen nuevo %'],
+  ['avisoCenso', 'Aviso de censo Red propia'], ['decisionCenso', 'Decisión de censo'],
 ];
 const COLS_AVISOS: [keyof FilaAviso, string][] = [
   ['cliente', 'Cliente'], ['cif', 'CIF/NIF'], ['tipo', 'Tipo'], ['email', 'Correo'], ['contratos', 'Contratos con subida'], ['pctMedio', 'Subida media %'],

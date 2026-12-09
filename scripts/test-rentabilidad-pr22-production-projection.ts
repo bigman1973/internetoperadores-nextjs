@@ -30,10 +30,10 @@ function harness(){
   const cache=new Map<string,any>();
   function load(relative:string):any{
     if(cache.has(relative))return cache.get(relative).exports;
-    assert(['lib/rentabilidad/red-componentes-production-projection.ts','lib/rentabilidad/detail-cache.ts','lib/rentabilidad/presentation.ts'].includes(relative));
+    assert(['lib/rentabilidad/red-componentes-production-projection.ts','lib/rentabilidad/detail-cache.ts','lib/rentabilidad/presentation.ts','lib/rentabilidad/red-componentes-production-source.ts','lib/rentabilidad/red-cost-presentation.ts','lib/rentabilidad/red-census-reader.ts','lib/rentabilidad/red-census-decision.ts'].includes(relative));
     const module={exports:{} as any};cache.set(relative,module);
     const code=ts.transpileModule(fs.readFileSync(path.join(root,relative),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
-    vm.runInNewContext(code,{module,exports:module.exports,Buffer,require(name:string){
+    vm.runInNewContext(code,{module,exports:module.exports,Buffer,Date,require(name:string){
       if(name==='node:util')return native(name);if(name==='zod')return native(name);
       if(name==='./types')return {sourceHash:(v:any)=>sourceHash(plain(v)),RentabilidadError};
       if(name==='./red-componentes')return red;
@@ -58,6 +58,17 @@ function harness(){
 const context=(report:any,mode:any='real')=>({head:h,sourcePin:pin,reportHash:sourceHash(plain(report)),mode,period:report.period});
 const pending=(e:any)=>e instanceof RentabilidadError&&e.code==='RED_COMPONENTES_PRODUCTION_PENDING'&&e.status===503;
 
+function componentBase(provider:string,amount:number,documentary:any={}){
+  const base=fixture('2026-10'),source={source:'invoice',sourceId:1,provider,amount,status:'REAL',payer:'IO',allocation:'MB',...documentary};
+  const rows=base.clients.map((client,i)=>({...client.contracts[0],tariff:i===0?'PERDIU 1':'TRENCALOS 12',operatorLineId:`linea-${i+1}`,
+    income:100,rawIncome:100,cost:i===0?amount:0,rawCost:i===0?amount:0,estimatedCost:0,rawEstimatedCost:0,
+    margin:100-(i===0?amount:0),costSources:i===0?[{...source}]:[]}));
+  base.clients=rows.map(r=>({clientCode:r.clientCode,income:r.income,cost:r.cost,estimatedCost:r.estimatedCost,contracts:[r]}));
+  base.products[0]={...base.products[0],income:200,rawIncome:200,cost:amount,rawCost:amount,estimatedCost:0,rawEstimatedCost:0,sources:[source]};
+  base.monthly=[{month:base.period,products:base.products.map(({sources,...p})=>p)}];
+  return base;
+}
+
 test('REAL overlay detached, preserves certified financials and unrelated products, re-seals derived identity and public DTO',async()=>{
   const a=harness(),base=fixture(),before=plain(base);
   const r=await a.projection.projectProductionRedComponentesFromTransaction(a.tx,base,context(base));
@@ -79,6 +90,62 @@ test('config changes refresh derived identity without altering sealed base hash;
   const c=config();c.rows=c.rows.map(r=>({...r,templusWeight:r.tariff==='PERDIU1'?4:r.templusWeight}));
   const two=await a.projection.projectProductionRedComponentesFromTransaction(a.tx,base,context(base),history(c,2));
   assert.equal(a.reads,0);assert.equal(one.baseReportHash,two.baseReportHash);assert.notEqual(one.derivedSourceHash,two.derivedSourceHash);
+});
+test('explicit Production opt-in/config changes derivedSourceHash only, with effective policy separate from audit/history commitments',async()=>{
+  const a=harness(),base=componentBase('TEMPLUS',10),before=plain(base),versions=history();
+  const project=(v:any[])=>a.projection.projectProductionRedComponentesFromTransaction(a.tx,base,context(base),v);
+  const costs=(r:any)=>plain(r.report.clients.flatMap((c:any)=>c.contracts).map((r:any)=>r.cost));
+  const one=await project(versions),again=await project(versions);
+  assert.notEqual(one.derivedSourceHash,base.controls.sourceHash);assert.notEqual(one.derivedSourceHash,pin);
+  assert.equal(again.derivedSourceHash,one.derivedSourceHash);assert.equal(again.reportHash,one.reportHash);assert.deepEqual(costs(one),[5,5]);
+  const effectiveHash=one.report.controls.redComponentesProductionProjection.effectiveConfigHash;
+  assert.equal(effectiveHash,sourceHash(red.canonicalRedComponentesConfig(config())));
+  const changed=config();changed.rows=changed.rows.map(r=>r.tariff==='PERDIU1'?{...r,templusWeight:3}:r);
+  const two=await project(history(changed,2));
+  assert.notEqual(two.derivedSourceHash,one.derivedSourceHash);assert.notEqual(two.report.controls.redComponentesProductionProjection.effectiveConfigHash,effectiveHash);
+  assert.deepEqual(costs(two),[7.5,2.5]);
+  const audit=plain(versions);audit[0].payload.actorId=7;audit[0].hash=sourceHash(audit[0].payload);
+  // Production intentionally seals the latest append-only head as well as the
+  // effective policy. Audit/version/future edits may re-seal identity, never economics.
+  for(const v of [[{...versions[0],version:18}],audit,[...versions,...history({...config(),effectiveFrom:'2027-01'},19)]]){
+    const result=await project(v);
+    assert.notEqual(result.derivedSourceHash,one.derivedSourceHash);assert.deepEqual(costs(result),[5,5]);
+    assert.equal(result.report.controls.redComponentesProductionProjection.effectiveConfigHash,effectiveHash);
+    assert.deepEqual(plain(result.report.products),plain(one.report.products));assert.deepEqual(plain(result.report.clients),plain(one.report.clients));
+    assert.equal(result.baseReportHash,context(base).reportHash);assert.deepEqual(plain(result.report.summary),before.summary);
+  }
+  for(const result of [one,two]){
+    assert.equal(result.baseReportHash,context(base).reportHash);assert.equal(result.sourcePin,pin);
+    assert.equal(result.report.controls.sourceHash,result.derivedSourceHash);assert.equal(result.reportHash,sourceHash(plain(result.report)));assert.equal(result.parityHash,result.reportHash);
+    assert.deepEqual(plain(result.report.summary),before.summary);assert.deepEqual(plain(result.report.businessBlocks),before.businessBlocks);
+  }
+  assert.deepEqual(base,before);assert.equal(a.reads,0);assert.equal(a.basisReads,0);assert.equal(a.modeCalls,0);assert.equal(a.calls.length,0);
+});
+test('real Production overlay retains exact Templus weights, directLineId/aliases, signed amounts and contradictory documentary residuals',async()=>{
+  const a=harness();
+  for(const amount of [10,-10])for(const documentary of [null,{identificadorLineaOperador:'linea-1'},{operatorIdentifier:'linea-1'},{directLineId:'linea-1'}]){
+    const base=componentBase(documentary?'XOC':'TEMPLUS',amount,documentary??{}),before=plain(base);
+    const result=await a.projection.projectProductionRedComponentesFromTransaction(a.tx,base,context(base),history());
+    const rows=result.report.clients.flatMap((c:any)=>c.contracts),product=result.report.products.find((p:any)=>p.product==='Red propia'),part=product.redComponentes.sourceParts[0];
+    assert.deepEqual(plain(rows.map((r:any)=>r.cost)),documentary?[amount,0]:[amount/2,amount/2]);
+    assert.deepEqual(plain(rows.map((r:any)=>r.rawCost)),documentary?[amount,0]:[amount/2,amount/2]);
+    assert.equal(part.amount,amount);assert.equal(part.allocated,amount);assert.equal(part.unallocated,0);
+    assert.equal(part.component,documentary?'XOC':'TEMPLUS');assert.equal(part.weightBasis,documentary?'documentaryIdentity':'templusWeight');
+    assert.equal(rows[0].costSources[0].component,part.component);assert.equal(rows[0].costSources[0].weightBasis,part.weightBasis);
+    if(documentary)for(const [alias,value]of Object.entries(documentary))assert.equal(rows[0].costSources[0][alias],value);
+    for(const field of ['income','rawIncome','cost','rawCost','estimatedCost','rawEstimatedCost'])assert.equal(product[field],base.products[0][field]);
+    assert.deepEqual(plain(product.sources),before.products[0].sources);assert.deepEqual(plain(rows.map((r:any)=>r.income)),[100,100]);
+    assert.deepEqual(plain(result.report.summary),before.summary);assert.deepEqual(plain(result.report.businessBlocks),before.businessBlocks);assert.deepEqual(base,before);
+    if(documentary)for(const patch of [{lineId:'otra'},{operatorLineIdConflict:true},{directContract:'2'}]){
+      const conflict=componentBase('XOC',amount,{...documentary,...patch});
+      const rejected=await a.projection.projectProductionRedComponentesFromTransaction(a.tx,conflict,context(conflict),history());
+      const p=rejected.report.products.find((p:any)=>p.product==='Red propia');
+      assert.deepEqual(plain(rejected.report.clients.flatMap((c:any)=>c.contracts).map((r:any)=>r.cost)),[0,0]);
+      assert.equal(p.cost,amount);assert.equal(p.redComponentes.allocatedReal,0);assert.equal(p.redComponentes.unallocatedReal,amount);assert.equal(p.unallocatedCost,amount);
+      assert.deepEqual(plain(rejected.report.summary),plain(conflict.summary));
+    }
+  }
+  assert.equal(a.reads,0);assert.equal(a.basisReads,0);assert.equal(a.modeCalls,0);assert.equal(a.calls.length,0);
 });
 test('absent, future, malformed and hash-invalid policies, wrong base/mode/head fail closed without defaults',async()=>{
   for(const versions of [[],history({...config(),effectiveFrom:'2027-01'}),[{...history()[0],hash:'f'.repeat(64)}],history({...config(),rows:[{bad:true}]} as any)]){
@@ -151,8 +218,7 @@ function pureAnnualModel(){
  function load(file:string):any{
    assert(['app/admin/rentabilidad/published-period-model.ts','app/admin/rentabilidad/view-model.ts',
      'app/admin/rentabilidad/product-cost-attribution.ts','app/admin/rentabilidad/contract-selection.ts',
-     'app/admin/rentabilidad/io-model.ts','lib/subida-precios/calc.ts',
-     'lib/rentabilidad/red-network-classification.ts'].includes(file),'PURE_MODEL_MODULE '+file);
+     'app/admin/rentabilidad/io-model.ts','lib/subida-precios/calc.ts','lib/rentabilidad/red-network-classification.ts'].includes(file),'PURE_MODEL_MODULE '+file);
    if(cache.has(file))return cache.get(file).exports;const module={exports:{} as any};cache.set(file,module);
    const code=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
    vm.runInNewContext(code,{module,exports:module.exports,require(name:string){

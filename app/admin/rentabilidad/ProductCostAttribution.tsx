@@ -3,6 +3,10 @@ import { PROPORTIONAL_COST_LABEL, type ProductAttribution } from './product-cost
 
 /** Explanatory rows only: never included in the product/client totals. */
 export default function ProductCostAttribution({ attribution: a }: { attribution: ProductAttribution }) {
+  if (a.redCensus) return <tr className="sub"><td colSpan={8} style={{ whiteSpace: 'normal' }}><p className="small" role="status">
+    Red propia · censo al {a.redCensus.cutoff}: <b>{a.redCensus.active} activos</b> · {a.redCensus.pending} por verificar en ISP · {a.redCensus.noIncome} sin ingreso en el mes.
+    {' '}Los avisos se superponen y están dentro de activos; no se suman. Saldo proveedor sin contrato fuera del contador.
+    {' '}Decisión {a.redCensus.decision}.</p></td></tr>;
   return <>
     <tr className="sub"><td colSpan={8} style={{ whiteSpace: 'normal' }}>
       {a.proportional && <p className="small" role="note"><b>{PROPORTIONAL_COST_LABEL}</b>. El mismo margen % entre clientes viene del peso del ingreso, no de su consumo ni de su factura individual. Que la factura de proveedor sea real no convierte su reparto en coste real del cliente.</p>}

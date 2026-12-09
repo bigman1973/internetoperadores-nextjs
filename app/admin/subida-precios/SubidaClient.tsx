@@ -113,12 +113,13 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
   };
   const exportCsv = () => {
     const sep = ';', qt = (v: unknown) => `"${String(v).replace(/"/g, '""')}"`, n = (v: number) => v.toFixed(2).replace('.', ',');
-    const lines = [['Cliente', 'Tipo', 'Nº contrato', 'Tarifa', 'Producto', 'Periodicidad', 'Precio mensual hoy', 'Subida %', 'Precio mensual nuevo', 'Subida €/mes', 'Coste mensual asignado', 'Margen % hoy', 'Margen % nuevo'].map(qt).join(sep)];
+    const lines = [['Cliente', 'Tipo', 'Nº contrato', 'Tarifa', 'Producto', 'Periodicidad', 'Precio mensual hoy', 'Subida %', 'Precio mensual nuevo', 'Subida €/mes', 'Coste mensual asignado', 'Margen % hoy', 'Margen % nuevo', 'Aviso de censo Red propia', 'Decisión de censo'].map(qt).join(sep)];
     indices.forEach(i => {
       const c = ds.contratos[i];
       const x = res.con[i]; const m0 = mg(c.ingreso, c.coste), m1 = mg(x.i1, x.c1);
       lines.push([qt(ds.clientes[c.cliente].nombre), qt(TIPO_LABEL[ds.clientes[c.cliente].tipo]), qt(c.codigo), qt(c.tarifa), qt(ds.grupos[c.grupo].nombre), qt(PER_LABEL[c.periodicidad]),
-        n(c.ingreso), n(x.p), n(x.i1), n(x.dI), n(c.coste), c.ingreso && m0 != null ? n(m0 * 100) : '', x.i1 && m1 != null ? n(m1 * 100) : ''].join(sep));
+        n(c.ingreso), n(x.p), n(x.i1), n(x.dI), n(c.coste), c.ingreso && m0 != null ? n(m0 * 100) : '', x.i1 && m1 != null ? n(m1 * 100) : '',
+        qt([c.redCensusPending ? 'por verificar en ISP' : '', c.redCensusNoIncome ? 'sin ingreso en el mes' : ''].filter(Boolean).join(' · ')), qt(c.redCensusDecision ?? '')].join(sep));
     });
     const blob = new Blob(['\ufeff' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8' });
     const fn = 'Subida_2027_' + st.nombre.replace(/[^\wÀ-ÿ]+/g, '_').slice(0, 40) + '.csv';
@@ -166,6 +167,7 @@ export default function SubidaClient({ puedeAprobar, rol, migracionLista, client
             <button className="btn ghost" type="button" disabled={!st.scope} onClick={() => { setSt(sinScope(st)); setAviso('Ámbito restablecido: escenario íntegro, ajustes conservados'); }}>Restablecer ámbito</button>
           </div>
           <p className="help">{num(indices.length)} de {num(ds.contratos.length)} contratos. La subida de precio, el cambio de coste y las bajas se aplican solo a este ámbito, también al guardar, exportar y aprobar. Los demás contratos y todos los ajustes se conservan. El coste se reparte antes del filtro, sobre el censo y divisor originales.</p>
+          {ds.meta.redCensus && <p className="help" role="status">Red propia · censo al {ds.meta.redCensus.cutoff}: {ds.meta.redCensus.active} activos · {ds.meta.redCensus.pending} por verificar en ISP · {ds.meta.redCensus.noIncome} sin ingreso en el mes. Avisos superpuestos, incluidos en activos; saldo sin contrato fuera del contador.</p>}
         </div>
         {(!migracionLista || error || nAvisos > 0 || ds.meta.tendencias?.length > 0) && <div style={{ display: 'grid', gap: 10, marginBottom: 14 }}>
           {!migracionLista && <Note>Falta aplicar la migración de Subida de precios en esta base de datos: se puede simular, pero no guardar escenarios.</Note>}
@@ -430,6 +432,7 @@ function Clientes({ ds, st, set, res, porCli, q, setQ, setDs, onMsg, onError }: 
               {isOpen && ks.map(ki => { const kk = ds.contratos[ki]; const x = res.con[ki]; const co = st.con[kk.clave] ?? null; const g = ds.grupos[kk.grupo];
                 return <tr className="sub" key={kk.clave + ki}><td></td>
                   <td colSpan={3}><span className="muted">{kk.sinContrato || !kk.codigo ? 'Partida sin contrato' : `Nº ${kk.codigo}`}</span> · {kk.tarifa || '—'} <span className="muted">· {g.nombre}{kk.redNetworkGroup ? ` · ${kk.redNetworkGroup}` : ''}{kk.redNetworkReview ? ' · clasificación pendiente de revisión' : ''}{kk.periodicidad !== 'M' ? ` · ${PER_LABEL[kk.periodicidad].toLowerCase()}` : ''}</span>
+                    {kk.redCensusPending && <div className="small">por verificar en ISP</div>}{kk.redCensusNoIncome && <div className="small">sin ingreso en el mes</div>}
                     {kk.componentesRed && Object.entries(kk.componentesRed).length > 0 && <div className="small muted">{Object.entries(kk.componentesRed).map(([name, part]) => `${name}: ${eur(part.real + part.estimado, 2)}${part.estimado ? ` (estimado ${eur(part.estimado, 2)})` : ''}`).join(' · ')}</div>}
                   </td>
                   <td className="n">{eur(kk.ingreso, 2)}<div className="small muted">Coste: {eur(kk.coste, 2)}</div></td><td className="n">{mTag(mg(kk.ingreso, kk.coste))}</td>
