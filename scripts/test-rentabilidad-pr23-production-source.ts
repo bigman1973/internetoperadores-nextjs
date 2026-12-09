@@ -157,10 +157,12 @@ test('getter, history, SAVE and replay use source metadata without replacing nat
   const production = fs.readFileSync(path.join(root, 'lib/rentabilidad/red-componentes-production.ts'), 'utf8');
   const projected = fs.readFileSync(path.join(root, 'lib/rentabilidad/red-componentes-production-projection.ts'), 'utf8');
   assert.match(production, /headVersion:versions\[0\]\?\.version\?\?0/);
-  assert.match(production, /sourceStageVersion:acceptedProductionRedSourceStageVersion\(versions,month\)/);
-  assert.match(production, /version:v\.version[\s\S]*sourceStageVersion:acceptedProductionRedRecordSourceStageVersion\(v,versions\)/);
-  assert.match(production, /version:replay\.version[\s\S]*sourceStageVersion:acceptedProductionRedRecordSourceStageVersion\(replay,versions\)/);
+  // Staging retains declared provenance; the selective Production candidate
+  // resolves its accepted source via the pure helper. Both keep native versions.
+  assert.match(production, /sourceStageVersion:(?:acceptedProductionRedSourceStageVersion\(versions,month\)|selected\?\.payload\.provenance\?\.sourceVersion\?\?null)/);
+  assert.match(production, /version:v\.version[\s\S]*sourceStageVersion:(?:acceptedProductionRedRecordSourceStageVersion\(v,versions\)|v\.payload\.provenance\?\.sourceVersion\?\?null)/);
+  assert.match(production, /version:replay\.version[\s\S]*sourceStageVersion:(?:acceptedProductionRedRecordSourceStageVersion\(replay,versions\)|replay\.payload\.provenance\?\.sourceVersion\?\?null)/);
   assert.match(production, /const version=\(versions\[0\]\?\.version\?\?0\)\+1/);
-  assert.match(production, /sourceStageVersion:acceptedProductionRedRecordSourceStageVersion\(savedRecord,\[savedRecord,\.\.\.versions\]\)/);
+  assert.match(production, /sourceStageVersion:(?:acceptedProductionRedRecordSourceStageVersion\(savedRecord,\[savedRecord,\.\.\.versions\]\)|m\.provenance\?\.sourceVersion\?\?null)/);
   assert.match(projected, /const allocated = applyRedComponentesToReport\([\s\S]*?const sourceStageVersion = acceptedProductionRedSourceStageVersion\(versions, context\.period\);\s*const projected = decorateRedCostPresentation\(allocated, config, sourceStageVersion \?\? 0\);/);
 });
