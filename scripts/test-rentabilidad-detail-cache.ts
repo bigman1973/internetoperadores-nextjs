@@ -88,13 +88,16 @@ const load=loader({...modules(),'../prisma':{prisma:{$transaction:async(fn:any)=
  dirty=true;assert.equal(await s.readDetailCache('2026-11'),null);dirty=false;row={...row,reportHash:'f'.repeat(64)};await assert.rejects(()=>s.readDetailCache('2026-11'));
 });
 test('viewReport authenticates EVERY HIT before cache, preserved no-store headers and private fallback',async()=>{
- let allowed=true,calls=0,legacy=0,authCalls=0;const mocks:any={...modules(),
+ let allowed=true,calls=0,legacy=0,authCalls=0,overlayCalls=0,redCalls=0;const mocks:any={...modules(),
   'next/server':{NextResponse:{json:(d:any)=>d}},'@/lib/rentabilidad/report':{checkedMonth:(m:any)=>m??'2026-11',getRentabilidadReport:async()=>{legacy++;return fixture();}},
   '@/lib/rentabilidad/detail-cache-store':{readDetailCache:async()=>{calls++;return {report:seal().report};}},
+  '@/lib/rentabilidad/reconciliation-report':{readReconciliationReport:async(r:any)=>{assert.ok(allowed);assert.equal(authCalls,calls);overlayCalls++;return r;}},
+  '@/lib/rentabilidad/red-cost-presentation-reader':{readRedCostPresentation:async(r:any)=>{assert.ok(allowed);assert.equal(overlayCalls,calls);redCalls++;return r;}},
   '@/lib/rentabilidad/status':{rentabilidadAutomationStatus:()=>({})},'@/lib/rentabilidad/detail-cache-live':{readDetailLivePresentation:async()=>({runs:[]}),publicDetailLivePresentation:(v:any)=>v},
   '@/lib/rentabilidad/auth':{requireRentabilidadAdmin:async()=>{authCalls++;return allowed?{userId:3,session:{}}:{error:{status:403}};}}};
  const s=loader(mocks)('app/api/admin/rentabilidad/_shared.ts');await s.viewReport('2026-11');await s.viewReport('2026-11');assert.equal(authCalls,2);assert.equal(calls,2);assert.equal(legacy,0);
  allowed=false;await assert.rejects(()=>s.viewReport('2026-11'));assert.equal(calls,2);assert.match(s.headers['Cache-Control'],/private, no-store/);
+ assert.equal(authCalls,3);assert.equal(overlayCalls,2);assert.equal(redCalls,2);
 });
 test('DDL never extends fast cache/schema or historical source graph; append-only and source CAS precede inserts',()=>{
  const sql=fs.readFileSync(path.join(root,'prisma/migrations/20261206_160000_area3_rentabilidad_detail_cache/migration.sql'),'utf8');

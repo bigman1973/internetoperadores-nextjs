@@ -31,7 +31,7 @@ export async function readFastSummary(period: string): Promise<FastSummary | nul
   if (!/^20\d{2}-(0[1-9]|1[0-2])$/.test(period)) throw Error('FAST_SUMMARY_PERIOD_INVALID');
   if (!businessBlocksStageConfigured() || process.env.RENTABILIDAD_ENABLED !== '1') return null;
   const prisma = await db();
-  return prisma.$transaction(async tx => {
+  const summary = await prisma.$transaction(async tx => {
     await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY'); await identity(tx, true);
     const installed: any[] = await tx.$queryRawUnsafe(`SELECT to_regclass('public.rentabilidad_public_month_summaries') IS NOT NULL
       AND to_regclass('public.rentabilidad_get_revisions') IS NOT NULL AS installed LIMIT 1`);
@@ -55,6 +55,9 @@ export async function readFastSummary(period: string): Promise<FastSummary | nul
       || dto.snapshot.version !== h.version || dto.snapshot.sourceHash !== h.hash || dto.projectionHash !== rows[0].hash) throw Error('FAST_SUMMARY_HEAD_MISMATCH');
     return dto;
   }, { isolationLevel: 'RepeatableRead', timeout: 15_000, maxWait: 10_000 });
+  if (!summary) return null;
+  const { readReconciliationFastSummary } = await import('./reconciliation-report');
+  return readReconciliationFastSummary(summary);
 }
 async function actor(tx: any, actorId: number) {
   if (actorId !== 3) throw Error('FAST_SUMMARY_OWNER_REQUIRED');

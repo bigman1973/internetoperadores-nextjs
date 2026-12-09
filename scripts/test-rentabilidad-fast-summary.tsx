@@ -20,6 +20,11 @@ const snapshot={id:'00000000-0000-4000-8000-000000000001',version:1,sourceHash:'
 const fixture=()=>buildBusinessBlocks({report:{period:'2026-11',mode:'real',monthly:Array.from({length:12},(_,i)=>({month:`2026-${String(i+1).padStart(2,'0')}`,products:[]}))},incomeBasis:'INVOICE_LEDGER_PROVISIONAL',sales:[],purchases:[],links:[],contractsByMonth:{},draxtonIds:[],source:{environment:'STAGING',database:'io_staging_finanzas',readOnly:true,bookCount:0,bookDateMax:null,relationshipCount:0}});
 const seal=(b:any)=>prepareFastSummary(b,snapshot,'1','2026-12-05T14:00:00.000Z');
 function loader(mocks:Record<string,any>={}) {
+ // PR25 post-read integration is covered separately, including its live ACL.
+ // Identity-only doubles keep page/store tests offline without bypassing their
+ // existing page gate, transactional RO identity or financial validation.
+ const reconciliation={readReconciliationReport:async(report:any)=>report,readReconciliationFastSummary:async(summary:any)=>summary};
+ mocks={'@/lib/rentabilidad/reconciliation-report':reconciliation,'./reconciliation-report':reconciliation,...mocks};
  const cache=new Map<string,any>();
  function load(file:string):any {const abs=path.resolve(root,file);if(cache.has(abs))return cache.get(abs).exports;
  const module={exports:{} as any};cache.set(abs,module);

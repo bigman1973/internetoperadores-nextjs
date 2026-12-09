@@ -11,6 +11,7 @@ import { notFound } from 'next/navigation';
 import { parsePublishedPeriodQuery } from './published-period-query';
 import PublishedPeriodClient from './PublishedPeriodClient';
 import { readRedCostPresentation } from '@/lib/rentabilidad/red-cost-presentation-reader';
+import { readReconciliationReport } from '@/lib/rentabilidad/reconciliation-report';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export default async function RentabilidadPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -36,5 +37,5 @@ export default async function RentabilidadPage({ searchParams }: { searchParams:
   const initialReport = { ...report, productCatalog: report.productCatalog ?? INITIAL_PRODUCTS,
     syncStatus: report.syncStatus ?? rentabilidadAutomationStatus(report.runs ?? []),
   };
-  return <RentabilidadClient initialReport={await readRedCostPresentation(initialReport)} costReview={costReview} />;
+  return <RentabilidadClient initialReport={await readRedCostPresentation(await readReconciliationReport(initialReport))} costReview={costReview} />;
 }

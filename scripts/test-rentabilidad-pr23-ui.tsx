@@ -34,6 +34,9 @@ function harness(component: 'ProductContracts' | 'Clientes', props: Row, seed: u
         if (name === 'next/dynamic') return { __esModule: true, default: () => () => null };
         if (name.endsWith('.css')) return {};
         if (name === './fonts') return { ioFontClasses: '' };
+        // PR25 Red child has dedicated real SSR/unit coverage; this manual
+        // dispatcher still exercises the actual ProductContracts/Clientes tables.
+        if (name === './RedProviderTable') return { __esModule: true, default: () => null };
         const candidate = name.startsWith('@/') ? path.join(root, name.slice(2)) : name.startsWith('.') ? path.resolve(path.dirname(absolute), name) : null;
         if (candidate) { const target = [candidate, candidate + '.ts', candidate + '.tsx'].find(f => fs.existsSync(f) && fs.statSync(f).isFile()); assert.ok(target, name); return load(target); }
         return native(name);

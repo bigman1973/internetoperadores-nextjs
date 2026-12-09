@@ -1,0 +1,26 @@
+.io-ui .reconciliation{min-width:0}
+.io-ui .reconciliation-stack{display:grid;gap:16px;padding:20px 0;min-width:0}
+.io-ui .reconciliation h1{font-family:var(--f-display);font-size:25px;line-height:1.2;margin:0 0 8px}
+.io-ui .reconciliation p{margin:8px 0;overflow-wrap:anywhere}
+.io-ui .reconciliation .panel{min-width:0}
+.io-ui .reconciliation-table{table-layout:fixed;width:100%;min-width:0}
+.io-ui .reconciliation-table th,.io-ui .reconciliation-table td{padding:7px 6px;font-size:12px;white-space:normal;overflow-wrap:anywhere;word-break:normal;vertical-align:top;position:static}
+.io-ui .reconciliation-table tbody th{font-weight:500;background:transparent;color:inherit}
+.io-ui .reconciliation-table code{overflow-wrap:anywhere;word-break:break-all}
+.io-ui .reconciliation-table .btn{padding:4px 6px;font-size:11px;white-space:normal;max-width:100%;min-width:0}
+.io-ui .reconciliation-meta{display:block;color:var(--muted);font-size:11px;line-height:1.35;margin-top:3px;overflow-wrap:anywhere}
+.io-ui .reconciliation-money{font-variant-numeric:tabular-nums;text-align:right}
+.io-ui .reconciliation-filters{align-items:end;margin-bottom:12px;gap:12px}
+.io-ui .reconciliation-filters input.search{flex:0 0 auto;height:34px;width:100%}
+.io-ui .reconciliation label{display:flex;flex-direction:column;gap:4px;font-size:12px;min-width:0;margin-bottom:10px}
+.io-ui .reconciliation input,.io-ui .reconciliation select,.io-ui .reconciliation textarea{font:inherit;max-width:100%;min-width:0;border:1px solid var(--line);border-radius:4px;padding:7px 9px;background:var(--surface);color:inherit}
+.io-ui .reconciliation input[type=checkbox]{align-self:flex-start}
+.io-ui .reconciliation textarea{width:100%;min-height:72px;resize:vertical}
+.io-ui .reconciliation fieldset{min-width:0;border:1px solid var(--line);border-radius:6px;padding:12px;margin:12px 0}
+.io-ui .reconciliation legend{font-size:13px;font-weight:500;padding:0 5px}
+.io-ui .reconciliation-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:12px}
+.io-ui .reconciliation-coverage{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr));gap:8px;padding-left:20px}
+.io-ui .reconciliation :focus-visible{outline:2px solid var(--accent-fg);outline-offset:3px}
+.io-ui .reconciliation [disabled]{cursor:not-allowed;opacity:.65}
+.io-ui .reconciliation #alertas{scroll-margin-top:80px;min-width:0}
+@media(max-width:700px){.io-ui .reconciliation-table th,.io-ui .reconciliation-table td{font-size:10px;padding:5px 3px}.io-ui .reconciliation-table .btn{font-size:10px;padding:3px 2px}.io-ui .reconciliation-meta{font-size:10px}.io-ui .reconciliation .panel{padding:10px}.io-ui .reconciliation-filters label{flex:1 1 130px}}

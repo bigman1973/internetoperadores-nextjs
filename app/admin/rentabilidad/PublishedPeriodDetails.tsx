@@ -5,6 +5,7 @@ import { PERSONAL_SCOPE_NOTE } from './CompactBusinessSummary';
 import { summaryValue, summaryPercentTone } from './summary-format';
 import { resolvePublishedContractDetails, resolvePublishedProductSources } from './published-period-model';
 import type { PublishedPeriodModel, PublishedMetrics, PublishedProduct, PublishedClient, PublishedMonthAmounts, PublishedContract, PublishedCostComponent } from './published-period-model';
+import RedProviderTable from './RedProviderTable';
 
 const money = (value: number | null | undefined) => eur(value, 2);
 const cents = (n: number) => Math.sign(n) * Math.round((Math.abs(n) + Number.EPSILON) * 100);
@@ -131,6 +132,7 @@ export function ProductDetail({ model, product }: { model: PublishedPeriodModel;
   // Reconcile its exact public locator against the entire assigned census, not only visible clients.
   const residual = publishedUnallocated(model, product, model.clients.flatMap(c => c.contracts), provider);
   return <div data-annual-product={product.product}><h3>{product.product} · clientes del acumulado</h3>
+    {product.product === 'Red propia' && <RedProviderTable model={model} />}
     <label>Proveedor de coste <select className="f" aria-label={`Proveedor de coste · ${product.product}`} value={provider} onChange={e => setProvider(e.target.value)}><option value="">Todos los proveedores de coste</option>{providers.map(p => <option key={p}>{p}</option>)}</select></label>
     <p className="help">Sólo contratos de {product.product}. {provider ? 'Coste parcial de las fuentes del proveedor seleccionado. Margen oculto: no es el margen completo del contrato.' : 'Subtotales de los contratos visibles; el coste sin repartir no se asigna a clientes.'}</p>
     {!provider && <Attribution product={product} />}

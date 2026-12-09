@@ -13,7 +13,8 @@ import type { PublishedPeriodModel } from '../app/admin/rentabilidad/published-p
 
 // SYNTHETIC_FIXTURE_ONLY. Real TSX -> transpileModule -> closed VM -> React SSR.
 // No private corpus, HTTP, DB, credentials, users, sessions, engine or browser.
-// Only CSS/font side effects and next/dynamic's transport are replaced. The kit,
+// CSS/font side effects, next/dynamic transport and the new PR25 Red child are replaced.
+// The Red child has its own real SSR/unit coverage. The kit,
 // FilterTable, annual client/details, selector and compact summary are REAL.
 const root = path.resolve(__dirname, '..');
 const app = 'app/admin/rentabilidad/';
@@ -54,6 +55,7 @@ export function loadPublishedPeriodUi(react: object = React) {
         if (name === './published-period-model') return { resolvePublishedContractDetails, resolvePublishedProductSources };
         if (name === 'react/jsx-runtime') return jsx;
         if (name === './io-ui.css' || name === './compact-summary.css') return {};
+        if (name === './RedProviderTable') return { __esModule: true, default: () => null };
         if (normalized === 'components/io-ui/kit.tsx' && name === './fonts') return { ioFontClasses: '' };
         if (name === 'next/dynamic') return { __esModule: true, default: () => normalized === app + 'PublishedPeriodClient.tsx'
           ? (props: object) => React.createElement(load(app + 'PublishedPeriodDetails.tsx').default, props)

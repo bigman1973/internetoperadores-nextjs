@@ -34,6 +34,8 @@ function harness() {
       if (name === 'react/jsx-runtime') return jsx;
       if (/\.css$/.test(name)) return {};
       if (name === './fonts') return { ioFontClasses: '' };
+      // PR25 Red child is verified by its own real SSR/unit suite, not this legacy harness.
+      if (name === './RedProviderTable') return { __esModule: true, default: () => null };
       if (name === '@/components/io-ui/kit') return load('components/io-ui/kit.tsx');
       if (name === 'next/dynamic') return { __esModule: true, default: () => () => { throw Error('LEGACY_DETAIL_FORBIDDEN'); } };
       const base = path.posix.join(path.posix.dirname(file), name);

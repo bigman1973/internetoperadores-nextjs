@@ -2208,6 +2208,19 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersRow: {"key":"rentabilidad","label":"Rentabilidad","order":14},
     surfaces: [
       {
+        path: "/admin/rentabilidad/conciliacion",
+        kind: "page",
+        actions: ["V"],
+        availability: { stagingOnly: true },
+      },
+      {
+        path: "/api/admin/rentabilidad/reconciliation",
+        kind: "api",
+        actions: ["V","E","C"],
+        availability: { stagingOnly: true },
+        request: { commandBodyLimit: 65536, requiredActions: { GET: ["V"], POST: ["V","E"] } },
+      },
+      {
         path: "/api/admin/rentabilidad/imputaciones",
         kind: "api",
         actions: ["V","E","C"],

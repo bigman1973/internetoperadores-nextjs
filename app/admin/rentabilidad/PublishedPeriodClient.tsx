@@ -59,7 +59,7 @@ export default function PublishedPeriodClient({ initialSummary, initialModel, in
       <label>Mes <input type="month" aria-label="Volver a un mes publicado" defaultValue={through} min={`${year}-01`} max={`${year}-12`} onChange={event => { if (/^20\d{2}-(0[1-9]|1[0-2])$/.test(event.target.value)) window.location.assign(`/admin/rentabilidad?${new URLSearchParams({ month: event.target.value, mode: 'real' })}${window.location.hash}`); }} /></label>
       <PeriodModeSelector month={through} annual />
       <span className="pill mod">Acumulado publicado · solo consulta</span>
-    </>} tabs={<nav className="tabs" aria-label="Vistas del año">{views.map(key => <a href={`#${key}`} key={key} aria-current={view === key ? 'page' : undefined} onClick={event => { event.preventDefault(); go(key); }}>{labels[key]}</a>)}</nav>}>
+    </>} tabs={<nav className="tabs" aria-label="Vistas del año">{views.map(key => <a href={`#${key}`} key={key} aria-current={view === key ? 'page' : undefined} onClick={event => { event.preventDefault(); go(key); }}>{labels[key]}</a>)}<a href={`/admin/rentabilidad/conciliacion?year=${year}`}>Conciliación por proveedor</a></nav>}>
       <div className="summary-kpis"><Kpis items={[
         { label: 'Facturación', value: summaryValue(total.income), sub: `enero–${monthLabel(through)} · incluye residual` },
         { label: 'Coste', value: summaryValue(total.cost), sub: 'Suma de los meses cerrados publicados' },

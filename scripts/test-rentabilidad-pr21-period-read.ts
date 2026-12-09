@@ -161,6 +161,10 @@ function periodHarness() {
         calls.push('details'); detailArgs.push([plain(periods), revision]); if (detailError) throw detailError;
         return periods.map(report);
       } },
+    './reconciliation-report': { async readReconciliationReports(reports: any[]) {
+      calls.push('reconciliation'); assert.equal(environment, 'STAGING'); assert.ok(allowed);
+      assert.deepEqual(plain(reports.map(r => r.period)), detailArgs.at(-1)[0]); return reports;
+    } },
     './fast-summary-store': { async readFastSummary(period: string) { calls.push(`stage:${period}`); if (error) throw error; return data; } },
     './fast-summary-production': { async readProductionFastSummary(period: string) { calls.push(`production:${period}`); return productionEnabled ? data : null; } },
     '../../app/admin/rentabilidad/published-period-model': { buildPublishedPeriodModel(input: any) { calls.push('builder'); built.push(input); if (builderError) throw builderError; return { year: input.year, syntheticOnly: true }; } },
@@ -386,7 +390,7 @@ test('fully closed December includes twelve months, partial closed October exclu
 
 test('published period delegates typed public reports to pure builder only after fresh ACL and revision-checked read', async () => {
   const h = periodHarness(), result = await h.reader.readPublishedPeriod('2026');
-  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details', 'builder']);
+  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details', 'environment', 'reconciliation', 'builder']);
   assert.deepEqual(h.detailArgs, [[months(), '12']]);
   assert.equal(h.built[0].summary, result.summary); assert.equal(h.built[0].year, '2026');
   assert.deepEqual(plain(h.built[0].reports.map((r: any) => r.period)), months());
@@ -418,7 +422,7 @@ test('Production branch uses ONLY accepted Production reader under existing envi
 test('builder incoherence becomes sanitized MISS 503 and never exposes raw reports or retries', async () => {
   const h = periodHarness(); h.builderError = Error('PUBLISHED_PERIOD_YTD_SUM_MISMATCH_PRIVATE_PAYLOAD');
   await assert.rejects(() => h.reader.readPublishedPeriod('2026'), typedError('PUBLISHED_PERIOD_MODEL_MISS'));
-  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details', 'builder']);
+  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details', 'environment', 'reconciliation', 'builder']);
 });
 
 test('existing live gate still rejects impersonation/inactive/non-superadmin; reader never adds privileged roles', () => {

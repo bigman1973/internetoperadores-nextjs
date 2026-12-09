@@ -24,6 +24,7 @@ import { summaryPercentTone } from './summary-format';
 import PeriodModeSelector from './PeriodModeSelector';
 import { categoryOptions, contractMbps, contractPresentation, costProvider, costSources, matchesProduct, productClients, selectionPresentation, sourceTotal, sumNullable, unallocatedSources, visibleContracts } from './contract-selection';
 import { clientMoney, contractMoney, ContractCost, ContractIdentity, ContractIncomeNote, ContractInfo, ContractPercent, ContractRedCostNote, ContractSortHeader, ContractSourceList, ContractTable, displayedContractCost, PartialMarginNote, ProvisionalCost, sortedContracts, sortContractRows } from './ContractTable';
+import RedProviderTable from './RedProviderTable';
 
 // The public static telecom evidence is split away from the initial client shell
 // and loaded only for the explicitly selected STAGING product detail view.
@@ -192,6 +193,7 @@ export default function RentabilidadClient({ initialReport, initialView = 'resum
       </div>
     </TopBar>
     <main className="wrap">
+      <p className="small"><a href={`/admin/rentabilidad/conciliacion?month=${period}`}>Conciliación por proveedor · asignar líneas y consultar el historial</a>{view === 'alertas' && <> · <a className="btn small" href={`/admin/rentabilidad/conciliacion?year=${period.slice(0, 4)}#alertas`}>Resolver / reabrir alertas con motivo</a></>}</p>
       {costReview && <CostReviewPanel review={costReview} />}
       {busy && <Note>{busy}</Note>}
       {error && <Note tone="bad"><b>No se ha podido completar.</b> {error}</Note>}
@@ -346,6 +348,7 @@ function ProductContracts({ report, product, mode }: { report: Report; product: 
   const header = (field: string, label: string, n = true, disabled = false) => <ContractSortHeader sort={sort} field={field} numeric={n} disabled={disabled} onSort={onSort}>{label}</ContractSortHeader>;
   const pending = selectedProvider ? <span className="contract-pending">Margen pendiente · coste parcial</span> : null;
   return <div>
+    {name === 'Red propia' && <RedProviderTable report={report} mode={mode} />}
     {real && <div className="row" style={{ marginBottom: 10 }}><label>Proveedor de coste <select className="f" aria-label={`Proveedor de coste · ${name}`} value={provider} onChange={e => setProvider(e.target.value)}><option value="">Todos los proveedores de coste</option>{providers.map(p => <option key={p}>{p}</option>)}</select></label></div>}
     <p className="help">Sólo contratos de {name}. {selectedProvider ? 'Ingreso de los contratos con fuentes del proveedor seleccionado y coste parcial de esas fuentes. Margen oculto: faltan los demás proveedores.' : 'Subtotales de contratos visibles; el coste sin repartir se muestra aparte y no se asigna a clientes.'}</p>
     <ContractTable label={`Clientes y contratos · ${name}`}><thead><tr>{header('name', 'Cliente / contrato', false)}<th scope="col">Tarifa</th><th scope="col" className="n">Mb</th>{header('i', 'Ingreso')}{header('c', selectedProvider ? 'Coste parcial seleccionado' : 'Coste')}{header('m', 'Margen €', true, !!selectedProvider)}{header('mp', 'Margen %', true, !!selectedProvider)}</tr></thead><tbody>

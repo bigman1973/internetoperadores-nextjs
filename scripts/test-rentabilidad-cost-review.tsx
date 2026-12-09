@@ -38,7 +38,10 @@ const source = (path: string) => readFileSync(`${root}/${path}`, 'utf8');
 const panelSource = source('app/admin/rentabilidad/CostReviewPanel.tsx');
 const serverSource = source('lib/rentabilidad/cost-review.ts');
 const fastSource = source('app/admin/rentabilidad/FastSummaryClient.tsx');
-const clientSource = source('app/admin/rentabilidad/RentabilidadClient.tsx');
+// PR25 adds a navigation sibling before the historic panel. Project only that
+// unrelated link out of the old source-layout harness, not the real Fast/client UI.
+const clientSource = source('app/admin/rentabilidad/RentabilidadClient.tsx')
+  .replace(/(<main className="wrap">)\s*<p className="small"><a href=\{`\/admin\/rentabilidad\/conciliacion\?month=\$\{period\}`\}>[^\n]*<\/p>/, '$1');
 const pageSource = source('app/admin/rentabilidad/page.tsx');
 function freeze<T>(value: T): T {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }

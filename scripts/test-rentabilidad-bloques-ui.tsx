@@ -31,6 +31,8 @@ function loadUi(react: typeof React | object = React) {
         if (name === 'next/dynamic') return { __esModule: true, default: () => () => null };
         if (name.endsWith('.css')) return {};
         if (name === './fonts') return { ioFontClasses: 'SYNTHETIC_FIXTURE_FONT' };
+        // PR25 child has its own real SSR/unit suite; keep this legacy blocks harness closed.
+        if (name === './RedProviderTable') return empty;
         if (['./Desglose', './PersonalLibro', './ReglasImputacion', './EscenarioPlantilla', './DraxtonGrupo'].includes(name)) return empty;
         if (name === './Editors') return { AlertAction: () => null, ExternalCostsEditor: () => null, RulesEditor: () => null };
         if (name === './Legacy') return { Comparison: () => null, SystemState: () => null };

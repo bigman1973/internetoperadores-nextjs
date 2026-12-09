@@ -73,7 +73,7 @@ export function FastSummaryTables({ summary, annualOnly = false }: { summary: Fa
   ] as const).filter((_, index) => !annualOnly || index === 1).map(([title, period, material]) => <section className="panel" key={title}>
     <h2>{title}</h2>
     {period.periodState?.state === 'ABIERTO' && <p role="status"><strong>Mes ABIERTO</strong> · {period.periodState.reason} Costes observados informativos; margen y resultado pendientes, no pérdida cerrada.</p>}
-    <CompactBusinessSummary label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => row?.summaryCostPart && field !== 'cost' ? '—' : compactFormat(row?.[field], field)} classForValue={summaryMetricClass} zero={summaryZeroMetric} />
+    <CompactBusinessSummary<SummaryMetric> label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => row?.summaryCostPart && field !== 'cost' ? '—' : compactFormat(row?.[field], field)} classForValue={summaryMetricClass} zero={summaryZeroMetric} />
     <details className="fold"><summary>Detalles · material y conciliación</summary><div className="foldbody">
       <Material value={material} />
       <p className="small">Conciliación fiscal: no acreditada. Solapamiento: {period.reconciliation.overlap === 'VERIFIED_DISJOINT' ? 'disjunto verificado' : 'pendiente'}. Diferencia libro/analítica {format(period.reconciliation.ledgerToAnalyticalDifference)}. El ingreso con coste pendiente permanece visible y excluido del margen; null nunca significa cero.</p>
@@ -112,6 +112,7 @@ export default function FastSummaryClient({ initialSummary, costReview }: { init
         ['alertas', 'Alertas · cargar'], ['excel', 'Comparar con Excel'], ['imputaciones', 'Reglas de imputación'],
         ['draxton', 'Draxton (grupo)'], ['estado', 'Estado'],
       ].map(([view, label]) => <a key={view} href={`#${view}`} aria-disabled={busy || undefined} onClick={e => { e.preventDefault(); if (!busy) void open(view); }}>{label}</a>)}
+      <a href={`/admin/rentabilidad/conciliacion?month=${period}`}>Conciliación por proveedor</a>
       {costReview && <CostReviewLink />}
     </nav>}>
       <div className="summary-kpis"><Kpis items={[
