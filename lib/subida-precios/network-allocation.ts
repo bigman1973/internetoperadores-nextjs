@@ -17,6 +17,7 @@ export interface SubidaNetworkResult {
   allocations: Map<string, SubidaNetworkAmount>;
   unallocated: SubidaNetworkAmount;
   notices: string[];
+  components?: Map<string, Record<string, SubidaNetworkAmount>>;
 }
 const cents = (amount: number) => Math.round((amount + Number.EPSILON) * 100);
 const supplierIdentity = (source: Record<string, unknown>) => [
@@ -27,6 +28,24 @@ const sameSource = (a: Record<string, unknown>, b: Record<string, unknown>) =>
   !!a.source && !!b.source && a.source === b.source && String(a.sourceId ?? '') === String(b.sourceId ?? '')
   && a.status === b.status && String(a.payer ?? 'IO') === String(b.payer ?? 'IO')
   && JSON.stringify(supplierIdentity(a)) === JSON.stringify(supplierIdentity(b));
+
+/** Desglose documental del importe ya asignado. Reconcilia céntimos con el total
+ * canónico, no vuelve a repartir el pool entre contratos ni altera sus costes. */
+export function averageSubidaComponents(parts: Record<string, SubidaNetworkAmount>, divisor: number, target: SubidaNetworkAmount) {
+  const keys = Object.keys(parts).sort();
+  if (!keys.length) return {};
+  const round = (estimated: boolean) => {
+    const exact = keys.map(key => (estimated ? parts[key].est : parts[key].real + parts[key].est) * 100 / divisor);
+    const values = exact.map(Math.floor);
+    const goal = cents(estimated ? target.est : target.real + target.est);
+    const ranked = exact.map((v, i) => ({ i, rest: v - values[i] })).sort((a, b) => b.rest - a.rest || a.i - b.i);
+    const difference = goal - values.reduce((sum, v) => sum + v, 0);
+    for (let i = 0; i < Math.abs(difference); i++) values[ranked[i % ranked.length].i] += Math.sign(difference);
+    return values;
+  };
+  const total = round(false), est = round(true);
+  return Object.fromEntries(keys.map((key, i) => [key, { real: (total[i] - est[i]) / 100, est: est[i] / 100 }]));
+}
 
 /** Round actual monthly assignments only after averaging. No last-month substitution,
  * income/speed inference or second allocation of an unidentified supplier pool.
@@ -39,9 +58,11 @@ export function asignarRedPropiaPeriodo(
 ): SubidaNetworkResult {
   if (!Number.isInteger(divisor) || divisor < 1) throw new Error('Divisor mensual inválido');
   const totals = new Map<string, SubidaNetworkAmount>();
+  const components = new Map<string, Record<string, SubidaNetworkAmount>>();
   for (const row of candidates) {
     if (!row.key || totals.has(row.key)) throw new Error('Identidad de contrato ausente o duplicada');
     totals.set(row.key, { real: 0, est: 0 });
+    components.set(row.key, {});
   }
   const balance = { real: 0, est: 0 }, notices: string[] = [];
   const seenMonths = new Set<string>();
@@ -93,6 +114,9 @@ export function asignarRedPropiaPeriodo(
         const target = totals.get(allocation.key);
         if (!target) throw new Error('Contrato de red fuera del censo');
         target[field] += allocation.amount; balance[field] -= allocation.amount;
+        const parts = components.get(allocation.key)!;
+        const part = parts[component!] ?? { real: 0, est: 0 };
+        part[field] += allocation.amount; parts[component!] = part;
       }
       if (!allocations.length) notices.push(`Red propia ${month.month}: ${component ?? 'proveedor no configurado'} sin reparto acreditado; se conserva en el saldo sin repartir.`);
     }
@@ -114,5 +138,6 @@ export function asignarRedPropiaPeriodo(
   };
   const total = average('total'), estimated = average('est');
   const amounts = total.map((v, i) => ({ real: (v - estimated[i]) / 100, est: estimated[i] / 100 }));
-  return { allocations: new Map(keys.map((key, i) => [key, amounts[i]])), unallocated: amounts[amounts.length - 1], notices };
+  return { allocations: new Map(keys.map((key, i) => [key, amounts[i]])), unallocated: amounts[amounts.length - 1], notices,
+    components: new Map(keys.map((key, i) => [key, averageSubidaComponents(components.get(key)!, divisor, amounts[i])])) };
 }

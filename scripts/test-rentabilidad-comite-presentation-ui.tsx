@@ -22,6 +22,7 @@ function loadUi(react: typeof React | object = React, fetch?: Function) {
       require(name: string) {
         if (name === 'react') return react;
         if (name === 'react/jsx-runtime') return jsxRuntime;
+        if (name === 'next/dynamic') return { __esModule: true, default: () => () => null };
         if (name.endsWith('.css')) return {};
         if (name === './fonts') return { ioFontClasses: 'synthetic-font' };
         if (['./Desglose', './PersonalLibro', './ReglasImputacion', './EscenarioPlantilla', '@/app/admin/clientes/ggcc/draxton/PlazasPendientes'].includes(name)) return empty;

@@ -33,6 +33,17 @@ export async function readJson(req: NextRequest, max = 262_144): Promise<unknown
 
 const pct = z.number().min(-100).max(300);
 const key = z.string().min(1).max(200);
+export const subidaScopeSchema = z.object({
+  version: z.literal(1),
+  category: z.enum(['Red propia', 'INTERNET', 'TELEFONÍA MÓVIL', 'TELEFONÍA FIJA', 'HOSTING', 'BACKUP Y CLOUD', 'COMUNICACIONES UNIFICADAS', 'EQUIPOS Y HARDWARE', 'Sin categoría de catálogo']).optional(),
+  product: z.string().trim().min(1).max(160).optional(),
+  networkGroup: z.string().trim().min(1).max(160).optional(),
+}).strict().superRefine((scope, ctx) => {
+  if (scope.category === 'Red propia' && scope.product && scope.product !== 'Red propia')
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['product'], message: 'Producto fuera de Red propia' });
+  if (scope.networkGroup && scope.category !== 'Red propia' && scope.product !== 'Red propia')
+    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['networkGroup'], message: 'El grupo requiere Red propia' });
+});
 export const estadoSchema = z.object({
   nombre: z.string().trim().min(1).max(120), nota: z.string().max(2000).default(''),
   ing: z.record(key, pct), cost: z.record(key, pct), pub: pct, capR: pct, inclAnual: z.boolean(),
@@ -40,6 +51,7 @@ export const estadoSchema = z.object({
   cli: z.record(key, pct), con: z.record(key, pct),
   aviso: z.object({ E: z.number().int().min(0).max(12), R: z.number().int().min(0).max(12), P: z.number().int().min(0).max(12) }),
   fechaEfecto: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/),
+  scope: subidaScopeSchema.optional(),
 }).strict();
 export const periodoSchema = z.object({ desde: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/), hasta: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/) });
 

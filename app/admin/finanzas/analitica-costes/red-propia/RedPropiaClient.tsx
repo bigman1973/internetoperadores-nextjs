@@ -77,7 +77,7 @@ function readData(value: any): Data {
   return { month: monthValid(value?.month) ? value.month : '', currentConfig: readConfig(value?.currentConfig),
     headVersion: Number.isSafeInteger(value?.headVersion) ? value.headVersion : 0,
     environment: value?.environment === 'PRODUCTION' ? 'PRODUCTION' : undefined,
-    sourceStageVersion: value?.sourceStageVersion === 3 ? 3 : null,
+    sourceStageVersion: value?.sourceStageVersion === 3 || value?.sourceStageVersion === 4 ? value.sourceStageVersion : null,
     history: Array.isArray(value?.history) ? value.history.filter((item: any) => record(item) && Number.isSafeInteger(item.version)
       && typeof item.effectiveFrom === 'string' && (typeof item.actorId === 'string' || typeof item.actorId === 'number')
       && typeof item.createdAt === 'string' && Array.isArray(item.changes) && item.changes.every((field: unknown) => typeof field === 'string'))

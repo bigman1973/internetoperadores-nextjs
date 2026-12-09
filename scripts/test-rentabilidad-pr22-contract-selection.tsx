@@ -61,7 +61,7 @@ test('selección única por producto/categoría sin fuzzy, DECT ni cambios canó
   assert.equal(productCategory('Desconocido', [{ nombre: 'Desconocido', categoria: 'Categoría inventada' }]), NO_CATEGORY);
   const dect = contract('dect', 'Servicios IO sin coste de proveedor', { tariff: 'DECT RED PROPIA' });
   assert.equal(visibleContracts([dect], { category: 'INTERNET' }).length, 0);
-  assert.deepEqual(categoryOptions(['Red propia', 'Adamo', 'Zoom']), ['COMUNICACIONES UNIFICADAS', 'INTERNET']);
+  assert.deepEqual(categoryOptions(['Red propia', 'Adamo', 'Zoom']), ['COMUNICACIONES UNIFICADAS', 'INTERNET', 'Red propia']);
   assert.equal(JSON.stringify(r), before);
 });
 
@@ -147,7 +147,7 @@ test('SSR categoría sola y fuentes de componentes conservan nulos/estimados/leg
 });
 
 function dataset(): Dataset {
-  return { grupos: [{ nombre: 'Zoom', fijoCoste: false, sinPrecio: false, propuesta: 10 }, { nombre: 'Red propia', fijoCoste: true, sinPrecio: false, propuesta: 5 }],
+  return { grupos: [{ nombre: 'Zoom', categoria: 'COMUNICACIONES UNIFICADAS', fijoCoste: false, sinPrecio: false, propuesta: 10 }, { nombre: 'Red propia', categoria: 'INTERNET', fijoCoste: true, sinPrecio: false, propuesta: 5 }],
     clientes: [{ id: 'client-1', nombre: 'Homónimo', cif: null, tipo: 'E', tipoOrigen: 'CRM' }, { id: 'client-2', nombre: 'Homónimo', cif: null, tipo: 'E', tipoOrigen: 'CRM' }],
     contratos: [
       { clave: 'hidden-override', cliente: 0, grupo: 0, codigo: 'hidden-code', tarifa: 'Zoom', periodicidad: 'A', ingreso: 1000, coste: 300, costeEstimado: 0 },
@@ -168,20 +168,26 @@ test('simulador conserva índices y overrides del dataset completo, reglas y rie
   assert.equal(res.con[0].p, 20); assert.equal(JSON.stringify([ds, st, res]), before);
 });
 
-test('SSR simulador aplica producto/categoría antes de ks.map y advierte ajuste cliente completo', () => {
-  const ds = dataset(), st = estadoBase(ds), res = calcular(ds, st), porCli = new Map([[0, [0, 1]], [1, [2]]]);
+test('SSR simulador aplica el ámbito guardable antes de ks.map y conserva ajustes excluidos', () => {
+  const ds = dataset(), st = estadoBase(ds), porCli = new Map([[0, [0, 1]], [1, [2]]]);
+  st.scope = { version: 1, product: 'Red propia', category: 'INTERNET' };
+  st.con['hidden-override'] = 20;
+  const res = calcular(ds, st);
   const before = JSON.stringify([ds, st, res]); frozen(ds); frozen(st); frozen(res);
-  const { subida } = ui(['', '', 'Red propia', '', 'INTERNET', { k: 'i0', dir: 'desc' }, 0, new Set([0, 1])]);
+  const { subida } = ui(['', '', '', { k: 'i0', dir: 'desc' }, 0, new Set([0, 1])]);
   const html = renderToStaticMarkup(<subida.Clientes ds={{ ...ds, meta: {} }} st={st} res={res} porCli={porCli} q="" setQ={noop} setDs={noop} set={noop} onMsg={noop} onError={noop} />);
   assert.match(html, /visible-code/); assert.match(html, /visible-second/); assert.doesNotMatch(html, /hidden-code|Subida contrato hidden-code/);
   assert.match(html, /Subida contrato visible-code/); assert.match(html, /Subtotal ámbito visible/); assert.match(html, /2 contratos/);
-  assert.match(html, /también a los ocultos por los filtros/); assert.match(html, /client-1/); assert.match(html, /client-2/);
+  assert.match(html, /solo a los contratos del ámbito de simulación/); assert.match(html, /client-1/); assert.match(html, /client-2/);
+  assert.equal(res.con[0].p, 0); assert.equal(res.con[0].dI, 0); assert.equal(st.con['hidden-override'], 20);
   assert.equal(JSON.stringify([ds, st, res]), before);
 });
 
 test('SSR simulador categoría sola conserva subtotal y contratos de producto distinto ocultos', () => {
-  const ds = dataset(), st = estadoBase(ds), res = calcular(ds, st), porCli = new Map([[0, [0, 1]], [1, [2]]]);
-  const { subida } = ui(['', '', '', '', 'INTERNET', { k: 'i0', dir: 'desc' }, 0, new Set([0, 1])]);
+  const ds = dataset(), st = estadoBase(ds), porCli = new Map([[0, [0, 1]], [1, [2]]]);
+  st.scope = { version: 1, category: 'INTERNET' };
+  const res = calcular(ds, st);
+  const { subida } = ui(['', '', '', { k: 'i0', dir: 'desc' }, 0, new Set([0, 1])]);
   const html = renderToStaticMarkup(<subida.Clientes ds={{ ...ds, meta: {} }} st={st} res={res} porCli={porCli} q="" setQ={noop} setDs={noop} set={noop} onMsg={noop} onError={noop} />);
   assert.match(html, /visible-code/); assert.match(html, /visible-second/); assert.doesNotMatch(html, /hidden-code/); assert.match(html, /2 contratos/);
 });
