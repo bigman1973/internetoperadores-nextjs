@@ -112,7 +112,9 @@ test('scope changes, empty scope, missing metadata and reset preserve scenario a
   assert.equal(JSON.stringify(calc.sinScope(dedicated)), saved);
   assert.equal(calc.calcular(ds, { ...st, scope: scope('Absent') }).tot.n, 0);
   assert.equal(calc.calcular(ds, { ...st, scope: { version: 1 } }).tot.n, ds.contratos.length);
-  assert.equal(calc.calcular(ds, { ...st, scope: scope() }).tot.n, 4);
+  assert.equal(calc.calcular(ds, { ...st, scope: scope() }).tot.n, 3);
+  assert.deepEqual(calc.scopeIndices(ds, scope()), [1, 3, 4]);
+  assert.deepEqual(calc.calcular(ds, { ...st, scope: scope() }).con[5], { p: 0, i1: 0, c1: 70, iE: 0, cE: 70, dI: 0 });
   assert.throws(() => calc.calcular(ds, { ...st, scope: { version: 2 } as any }), /Versión/);
 });
 
@@ -189,8 +191,9 @@ test('external provider bridge never enters Red category, even with matrix membe
   const ds = fixture(); ds.contratos[0].tieneRedpropia = true; ds.contratos[0].redNetworkGroup = RED_NETWORK_GROUPS[0];
   assert(!calc.scopeIndices(ds, scope()).includes(0));
   assert(!calc.scopeIndices(ds, scope(RED_NETWORK_GROUPS[0])).includes(0));
-  assert(calc.scopeIndices(ds, scope()).includes(5)); // Documentary unallocated balance, not redistributed.
+  assert(!calc.scopeIndices(ds, scope()).includes(5)); // Documentary balance is preserved, never a Red contract.
   assert(!calc.scopeIndices(ds, scope(RED_NETWORK_GROUPS[0])).includes(5));
+  assert.equal(ds.contratos[5].coste, 70);
 });
 
 test('signed monthly allocation and component cents retain original divisor and no selection reallocation', () => {
