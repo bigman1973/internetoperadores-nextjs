@@ -32,14 +32,15 @@ export const ISP_ADVANCED_OPERATIONS: readonly IspAdvancedOperation[] = Object.f
 export const ISP_COMPARISON_OPERATIONS = ['clientes', 'contratos_todos', 'facturas_avanzadas', 'facturacion', 'efectos'] as const
 export type IspComparisonOperation = typeof ISP_COMPARISON_OPERATIONS[number]
 export type IspComparisonPage = Readonly<{ pagina: number; periodo?: '2026-10' | '2026-11' }>
-export type IspBookPreset = 'detalle-v1' | 'material-v1' | 'billed-lines-v1'
-export type IspBookPage = Readonly<{ pagina: number; periodo?: string; campos?: IspBookPreset; mostrar?: 10 | 20 }>
+export type IspBookPreset = 'detalle-v1' | 'material-v1' | 'billed-lines-v1' | 'billed-match-v2'
+export type IspBookPage = Readonly<{ pagina: number; periodo?: string; campos?: IspBookPreset; mostrar?: 1 | 10 | 20 | 25 }>
 // 05/12: proyecciones cerradas. Nunca campos/filtros/IDs de factura del caller.
 // material-v1 conserva la cabecera anterior (sin campos_cabecera explícito).
 const bookDetailPresets: Readonly<Record<IspBookPreset, string>> = Object.freeze({
   'detalle-v1': 'id,id_factura,id_linea,contrato,id_contrato,conm_id,concepto,concepto_facturacion,descripcion,fecha_inicio,fecha_fin,periodo,unidades,cantidad,precio,precio_unitario,base_imponible,base,iva,total,total_linea,descuento',
   'material-v1': 'product_name,id_articulo,cantidad,precio_producto,total_linea,precio_costo,iva',
   'billed-lines-v1': 'precio_costo',
+  'billed-match-v2': 'precio_costo',
 })
 
  export const ISP_MATERIAL_TARGET_VARIANTS = ['pagina-original', 'numero-minimo', 'numero-cabecera',
@@ -501,25 +502,30 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
     readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: IspBookPage) {
       if (!['clientes','contratos_todos','facturas_avanzadas'].includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       exactKeys(page,['pagina','periodo','campos','mostrar'])
-      if (!Number.isSafeInteger(page.pagina)||page.pagina<0||page.pagina>200) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      if (!Number.isSafeInteger(page.pagina)||page.pagina<0||page.pagina>(page.campos==='billed-match-v2'&&page.mostrar===1?999:200)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       if (operation==='facturas_avanzadas' ? !/^2026-(0[1-9]|1[0-2])$/.test(page.periodo||'') : page.periodo!==undefined) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       if(page.campos!==undefined&&(operation!=='facturas_avanzadas'||typeof page.campos!=='string'||!Object.hasOwn(bookDetailPresets,page.campos)))fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
-      if(page.mostrar!==undefined&&(operation!=='facturas_avanzadas'||page.campos!=='billed-lines-v1'||![10,20].includes(page.mostrar)))fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
-      const query:Record<string,string|number>={mostrar:100,pagina:page.pagina,orden:'ASC'}
+      if(page.mostrar!==undefined&&(operation!=='facturas_avanzadas'||(page.campos==='billed-match-v2'?![1,10,25].includes(page.mostrar):page.campos!=='billed-lines-v1'||![10,20].includes(page.mostrar))))fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      if(page.campos==='billed-match-v2'&&page.mostrar===undefined)fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      const individual=page.campos==='billed-match-v2'&&page.mostrar===1
+      const query:Record<string,string|number>={mostrar:100,pagina:individual&&page.pagina>200?0:page.pagina,orden:'ASC'}
       if(operation==='facturas_avanzadas') {
         const [year,month]=page.periodo!.split('-').map(Number)
         query.fecha_inicio=`${page.periodo}-01`
         query.fecha_fin=`${page.periodo}-${new Date(Date.UTC(year,month,0)).getUTCDate()}`
       }
       const url=target(operation,{query},100,true)
+      // Qualified 1-document v2 only; generic comparison pagination remains <=200.
+      if(individual)url.searchParams.set('pagina',String(page.pagina))
       // PR25 10/12: sólo lotes cerrados del billed autorizado; target() y todos
       // los filtros/campos se validan primero. No mostrar libre ni otros presets.
       if(page.mostrar!==undefined)url.searchParams.set('mostrar',String(page.mostrar))
       // Parámetro GET documentado: preset literal, nunca nombre/campo del caller.
       // El formato CSV aún requiere acreditar el shape real antes del adaptador.
       if(page.campos!==undefined)url.searchParams.set('campos_detalle',bookDetailPresets[page.campos])
-      // 09/12: mismo precedente pagina-solo-costo; proyección cerrada, no filtros.
-      if(page.campos==='billed-lines-v1')url.searchParams.set('campos_cabecera','factura,fecha,base_imponible,base_imponible_operacion')
+      // Ambos presets de cantidades usan la proyección ya acreditada, sin filtros.
+      const billed=page.campos==='billed-lines-v1'||page.campos==='billed-match-v2'
+      if(billed)url.searchParams.set('campos_cabecera','factura,fecha,base_imponible,base_imponible_operacion')
       return execute(url,undefined,(text,type,attempts,httpStatus)=>{
         try {
           if(type!=='application/json'&&!/^application\/[a-z0-9.+_-]+\+json$/.test(type)&&type!=='text/html') fail('ISP_ADVANCED_RESPONSE_INVALID')
@@ -534,7 +540,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
         } catch(error) {
           throw new IspAdvancedError(error instanceof IspAdvancedError?error.code:'ISP_ADVANCED_RESPONSE_INVALID',responseEvidence(text,type,httpStatus))
         }
-      },page.campos==='billed-lines-v1'?0:retries,page.campos==='billed-lines-v1')
+      },billed?0:retries,billed)
     },
     readComparisonPage(operation: IspComparisonOperation, page: IspComparisonPage) {
       if (!(ISP_COMPARISON_OPERATIONS as readonly unknown[]).includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')

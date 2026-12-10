@@ -18,6 +18,7 @@ const lineSchema = z.object({
 }).strict();
 export interface Pr25IncomeCensus {
   month: string; complete: boolean; sourceHash: string;
+  matchingPolicy?: 'SAFE_ONLY_V2';
   invoices: Array<BilledInvoiceIncomeInput & { clientCode?: string; number?: string }>;
 }
 export interface Pr25PanelContext {

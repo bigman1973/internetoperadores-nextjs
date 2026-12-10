@@ -8,6 +8,8 @@
 export const BILLED_LINE_INCOME_SCHEMA = 'billed-line-income-20261209-v1' as const;
 export type BilledLineDiscountKind = 'NONE' | 'AMOUNT' | 'PERCENT' | 'UNKNOWN';
 export type BilledLineIncomeStatus = 'KNOWN' | 'PENDING' | 'CONFLICT';
+export type BilledLineNetAuthority = 'ISP_DOCUMENT_NET' | 'ISP_QUANTITY_PRICE_TAX_CORROBORATED';
+export type BilledLineMatchConfidence = 'SEGURO' | 'PROBABLE' | 'DUDOSO';
 export type BilledLineIncomeReason =
   | 'MISSING_QUANTITY' | 'INVALID_QUANTITY' | 'MISSING_UNIT_PRICE' | 'INVALID_UNIT_PRICE'
   | 'UNKNOWN_DISCOUNT_KIND' | 'MISSING_DISCOUNT_AMOUNT' | 'INVALID_DISCOUNT_AMOUNT'
@@ -26,6 +28,14 @@ export interface BilledLineIncomeInput {
   discountPercent?: string | null;
   /** Accredited exact net excluding VAT. Never copy a generic amount/collection total here. */
   explicitNet?: string | null;
+  /** Explicit opt-in: caller validates the source/authority, including tax corroboration.
+   * This pure function does not query ISP/DB or certify a provider. A valid authority
+   * makes valid explicitNet authoritative even with unknown discount or formula mismatch;
+   * formula/reasons remain audit information. Never allocate header discounts here. */
+  netAuthority?: BilledLineNetAuthority;
+  /** Caller-owned evidence; SAFE_ONLY_V2 requires SEGURO, never upgrades confidence. */
+  matchConfidence?: BilledLineMatchConfidence;
+  candidateContractCodes?: string[];
   invoiceDate?: string | null;
   contractCode?: string | null;
   clientId?: string | null;
@@ -43,6 +53,10 @@ export interface NormalizedBilledLineIncome {
   discountAmount: string | null;
   discountPercent: string | null;
   explicitNet: string | null;
+  /** Absent on legacy normalized content, preserving its exact contentKey. */
+  netAuthority?: BilledLineNetAuthority;
+  matchConfidence?: BilledLineMatchConfidence;
+  candidateContractCodes?: string[];
   invoiceDate: string | null;
   contractCode: string | null;
   clientId: string | null;
@@ -59,7 +73,7 @@ export interface BilledLineIncome {
   status: BilledLineIncomeStatus;
   reasons: BilledLineIncomeReason[];
   formulaNetDecimalExact: string | null;
-  /** Explicit-only net remains known but PENDING until the formula can be checked. */
+  /** Legacy explicit-only net is PENDING; validated netAuthority opts into KNOWN. */
   netDecimalExact: string | null;
   netCents: string | null;
   netSource: 'FORMULA' | 'EXPLICIT_NET' | null;
@@ -200,6 +214,11 @@ export function computeBilledLineIncome(input: BilledLineIncomeInput): BilledLin
     contractCode: textOrNull(input.contractCode), clientId: textOrNull(input.clientId), productId: textOrNull(input.productId),
     description: textOrNull(input.description), sourceLocator: textOrNull(input.sourceLocator),
   };
+  // Do not add absent opt-in fields (not even null) to legacy content signatures.
+  if (input.netAuthority !== undefined) normalized.netAuthority = input.netAuthority;
+  if (input.matchConfidence !== undefined) normalized.matchConfidence = input.matchConfidence;
+  if (input.candidateContractCodes !== undefined) normalized.candidateContractCodes = Array.isArray(input.candidateContractCodes)
+    ? [...new Set(input.candidateContractCodes.filter(c => typeof c === 'string').map(c => c.trim()).filter(Boolean))].sort() : [];
   const reasons: BilledLineIncomeReason[] = [];
   const quantity = parseDecimal(input.quantity), unitPrice = parseDecimal(input.unitPrice);
   if (!quantity) reasons.push(missing(input.quantity) ? 'MISSING_QUANTITY' : 'INVALID_QUANTITY');
@@ -238,7 +257,8 @@ export function computeBilledLineIncome(input: BilledLineIncomeInput): BilledLin
   if (explicitNetValidation === 'MISMATCH') reasons.push('EXPLICIT_NET_MISMATCH');
   const conflict = reasons.includes('DISCOUNT_KIND_CONFLICT') || reasons.includes('EXPLICIT_NET_MISMATCH');
   // Invalid/missing formula inputs keep a valid accredited explicit net known, but PENDING.
-  const net = conflict || reasons.includes('INVALID_EXPLICIT_NET') ? null : formula ?? explicitNet;
+  const authoritative = (input.netAuthority === 'ISP_DOCUMENT_NET' || input.netAuthority === 'ISP_QUANTITY_PRICE_TAX_CORROBORATED') && explicitNet !== null;
+  const net = authoritative ? explicitNet : conflict || reasons.includes('INVALID_EXPLICIT_NET') ? null : formula ?? explicitNet;
   // Do not let an invalid JS number alias valid decimal text in a first-wins dedupe.
   const invalidDecimalInputs = (['quantity', 'unitPrice', 'discountAmount', 'discountPercent', 'explicitNet'] as const)
     .filter(field => !missing(input[field]) && !parseDecimal(input[field]))
@@ -247,10 +267,10 @@ export function computeBilledLineIncome(input: BilledLineIncomeInput): BilledLin
     unsupportedDiscountKind: input.discountKind === discountKind ? null : [typeof input.discountKind, String(input.discountKind)] });
   return {
     identityKey: billedLineIncomeIdentity(invoiceId, lineId), contentKey, normalized,
-    status: conflict ? 'CONFLICT' : reasons.length ? 'PENDING' : 'KNOWN', reasons,
+    status: authoritative ? 'KNOWN' : conflict ? 'CONFLICT' : reasons.length ? 'PENDING' : 'KNOWN', reasons,
     formulaNetDecimalExact: formula ? decimalText(formula) : null,
     netDecimalExact: net ? decimalText(net) : null, netCents: net ? roundedCents(net) : null,
-    netSource: net ? formula ? 'FORMULA' : 'EXPLICIT_NET' : null, explicitNetValidation,
+    netSource: net ? authoritative ? 'EXPLICIT_NET' : formula ? 'FORMULA' : 'EXPLICIT_NET' : null, explicitNetValidation,
   };
 }
 

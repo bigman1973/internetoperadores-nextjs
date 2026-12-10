@@ -1,10 +1,14 @@
-import { reconcileBilledInvoiceIncome, billedIncomeCentsToSafeNumber, type BilledInvoiceIncomeInput, type BilledLineIncome, type ReconciledBilledInvoiceIncome } from './billed-line-income';
+import { reconcileBilledInvoiceIncome, billedIncomeCentsToSafeNumber, type BilledInvoiceIncomeInput, type BilledLineIncomeInput, type BilledLineIncome, type ReconciledBilledInvoiceIncome } from './billed-line-income';
 
 /** No IO/annual policy. Caller supplies a sealed, normalized OWN-month census after identity/policy filtering. */
 export const BILLED_INCOME_PROJECTION_VERSION = 'PR25_BILLED_INCOME_V1' as const;
 type Row = Record<string, any>;
 export interface BilledIncomeProjectionCensus {
   month: string; complete: boolean; sourceHash: string;
+  /** Optional additive context field: absent keeps the atomic legacy path intact.
+   * Caller seals the census/hash and validates authority, source and SEGURO matches.
+   * A complete census read does not assert that every document detail is valid. */
+  matchingPolicy?: 'SAFE_ONLY_V2';
   invoices: readonly (BilledInvoiceIncomeInput & { clientCode?: string | null; number?: string | null })[];
 }
 export interface ContractBilledIncome {
@@ -103,6 +107,7 @@ function adjust(row: Row, next: bigint | null, delta: bigint, contract = false, 
  * Run before outer annual/licence hooks; this function neither changes nor reapplies their rules. */
 export function projectBilledIncomeReport<T extends Row>(report: T, census: BilledIncomeProjectionCensus | null): T {
   if (!census || census.complete !== true || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(census.month) || census.month !== report.period || report.mode !== 'real' || !/^[a-f0-9]{64}$/.test(census.sourceHash) || !Array.isArray(census.invoices)) return report;
+  if (census.matchingPolicy === 'SAFE_ONLY_V2') return projectSafeBilledIncomeReport(report, census);
   try {
     const invoices = new Map<string, { source: BilledIncomeProjectionCensus['invoices'][number]; detail: ReconciledBilledInvoiceIncome; signature: string }>();
     let duplicateInvoiceCount = 0;
@@ -160,6 +165,188 @@ export function projectBilledIncomeReport<T extends Row>(report: T, census: Bill
     differences.sort((a, b) => { const x = BigInt(a.deltaCents), y = BigInt(b.deltaCents), d = (y < ZERO ? -y : y) - (x < ZERO ? -x : x); return d > ZERO ? 1 : d < ZERO ? -1 : a.contractCode.localeCompare(b.contractCode); });
     const productTotal = products.every(p => numeric(p.income)) ? products.reduce((n, p) => n + cents(p.income), ZERO) : null;
     set(result.controls, { billedIncome: { version: BILLED_INCOME_PROJECTION_VERSION, month: census.month, sourceHash: census.sourceHash, complete: true, applied: true, scope: 'OWN_MONTH_EXISTING_CONTRACT_ANALYTICS_ONLY', censusCount: invoices.size, lineCount: [...invoices.values()].reduce((n, i) => n + i.detail.lines.length, 0), duplicateInvoiceCount, duplicateLineCount: [...invoices.values()].reduce((n, i) => n + i.detail.duplicateCount, 0), linkedNetCents: linked.toString(), unlinkedNetCents: unlinked.toString(), policyExcludedNetCents: excluded.toString(), headerNetCents: header.toString(), roundingResidualCents: (header - linked - unlinked - excluded).toString(), unallocated, policyExcludedLines: policyLines, differences, productNetCents: productTotal?.toString() ?? null, productResidualCents: productTotal === null ? null : (header - productTotal).toString(), residualLabel: 'Ingreso facturado sin contrato', residualProductCreated: false, ledgerIncomeUnchanged: true, personalUnchanged: true, unknownScope: ['Unscoped product references/native policies retained', 'Residual row requires caller identity/policy decision', 'Source hash syntax checked; source freshness and census exhaustiveness are caller responsibilities', 'Income nature retained; no annual/licence/project classification inferred'] } });
+    return result;
+  } catch { return report; }
+}
+
+/** SAFE_ONLY_V2 is deliberately separate from the legacy atomic path above.
+ * complete seals the census READ, not document-detail validity. The caller validates
+ * source authority and matching evidence; this function has no IO/provider lookup.
+ * A doubtful candidate blocks ONLY that existing contract, never unrelated safe ones.
+ * Header minus detail remains a non-additive rounding/unallocated document control. */
+function projectSafeBilledIncomeReport<T extends Row>(report: T, census: BilledIncomeProjectionCensus): T {
+  try {
+    const result = restoreBilledIncomeProjection(report), clients = rows(result.clients), products = rows(result.products);
+    if (!Array.isArray(result.clients) || !Array.isArray(result.products) || !result.controls || typeof result.controls !== 'object' || Array.isArray(result.controls)) return report;
+    const targets = clients.flatMap(client => rows(client.contracts).map(contract => ({ client, contract, code: String(contract.contractCode ?? '').trim(), lines: [] as BilledLineIncome[] })));
+    const byCode = new Map(targets.map(t => [t.code, t])), blocked = new Map<string, Set<string>>();
+    const log: Row[] = [], unallocated: Row[] = [], policyLines: BilledLineIncome[] = [];
+    const block = (code: string, reason: string): void => {
+      if (!code || !byCode.has(code)) return;
+      const reasons = blocked.get(code) ?? new Set<string>(); reasons.add(reason); blocked.set(code, reasons);
+    };
+    for (const t of targets) if (!t.code || targets.filter(other => other.code === t.code).length !== 1
+      || !normalizeBilledIncomeClientCode(t.client.clientCode)
+      || normalizeBilledIncomeClientCode(t.contract.clientCode || t.client.clientCode) !== normalizeBilledIncomeClientCode(t.client.clientCode)) {
+      block(t.code, 'TARGET_IDENTITY_INVALID'); log.push({ reason: 'TARGET_IDENTITY_INVALID', contractCode: t.code });
+    }
+    type Source = BilledIncomeProjectionCensus['invoices'][number];
+    type Invoice = { source: Source; detail: ReconciledBilledInvoiceIncome; signature: string };
+    const invoices = new Map<string, Invoice>(), conflictingInvoices = new Set<string>();
+    let duplicateInvoiceCount = 0, invalidInvoiceCount = 0;
+    const rawCodes = (line: BilledLineIncomeInput): string[] => {
+      const value = line as unknown as Row;
+      return [value?.contractCode, ...Array.isArray(value?.candidateContractCodes) ? value.candidateContractCodes : []]
+        .filter(c => typeof c === 'string').map(c => c.trim()).filter(Boolean);
+    };
+    const blockSource = (source: Source, reason: string): void => {
+      for (const line of Array.isArray(source?.lines) ? source.lines : []) for (const code of rawCodes(line)) block(code, reason);
+    };
+    for (const source of [...census.invoices].sort((a, b) => String(a?.invoiceId).trim().localeCompare(String(b?.invoiceId).trim()))) {
+      try {
+        const detail = reconcileBilledInvoiceIncome(source);
+        const signature = JSON.stringify([detail.baseNetDecimalExact, normalizeBilledIncomeClientCode(source.clientCode), source.number ?? null,
+          source.detailExhaustive === true, source.lines === null, detail.lines.map(l => l.contentKey), detail.conflicts, detail.rejectedLineKeys]);
+        const prior = invoices.get(detail.invoiceId);
+        if (prior && prior.signature !== signature) {
+          conflictingInvoices.add(detail.invoiceId); blockSource(prior.source, 'DUPLICATE_INVOICE_CONFLICT'); blockSource(source, 'DUPLICATE_INVOICE_CONFLICT');
+          log.push({ reason: 'DUPLICATE_INVOICE_CONFLICT', invoiceId: detail.invoiceId });
+        } else if (prior) duplicateInvoiceCount++;
+        else invoices.set(detail.invoiceId, { source, detail, signature });
+      } catch {
+        invalidInvoiceCount++; blockSource(source, 'INVALID_INVOICE'); log.push({ reason: 'INVALID_INVOICE', invoiceId: source?.invoiceId ?? null });
+      }
+    }
+    // Block every attribution variant of a conflicting identity, not just the
+    // deterministic representative returned by the line deduper.
+    for (const { source, detail } of invoices.values()) {
+      const conflicts = new Set(detail.conflicts.map(c => c.identityKey));
+      for (const input of source.lines ?? []) {
+        const key = JSON.stringify([String(input.invoiceId).trim(), String(input.lineId).trim()]);
+        if (conflicts.has(key)) for (const code of rawCodes(input)) block(code, 'DUPLICATE_IDENTITY_CONFLICT');
+        if (detail.rejectedLineKeys.includes(key)) {
+          for (const code of rawCodes(input)) block(code, 'LINE_INVOICE_MISMATCH');
+          log.push({ reason: 'LINE_INVOICE_MISMATCH', invoiceId: detail.invoiceId, lineKey: key });
+        }
+      }
+      for (const line of detail.lines) {
+        const n = line.normalized, code = String(n.contractCode ?? '').trim();
+        const candidates = n.candidateContractCodes ?? [];
+        // No confidence inference: a probable/doubtful line can be the missing part
+        // of a safe contract total, so explicitly listed candidates must be blocked.
+        if (n.matchConfidence !== 'SEGURO') for (const candidate of [code, ...candidates]) block(candidate, 'AMBIGUOUS_MATCH_CANDIDATE');
+        if (line.status !== 'KNOWN' || line.netDecimalExact === null || line.netSource !== 'EXPLICIT_NET'
+          || !['ISP_DOCUMENT_NET', 'ISP_QUANTITY_PRICE_TAX_CORROBORATED'].includes(n.netAuthority ?? '')) block(code, 'NET_AUTHORITY_NOT_KNOWN');
+        if (n.invoiceDate !== null && n.invoiceDate.slice(0, 7) !== census.month) {
+          for (const candidate of [code, ...candidates]) block(candidate, 'LINE_MONTH_MISMATCH');
+        }
+      }
+    }
+    const recordUnallocated = (source: Source, line: BilledLineIncome, reason: string): void => {
+      unallocated.push({ namespace: 'BILLED_INCOME_UNALLOCATED', reason, clientCode: source.clientCode ?? null, line });
+      log.push({ reason, invoiceId: line.normalized.invoiceId, lineKey: line.identityKey, contractCode: line.normalized.contractCode });
+    };
+    for (const { source, detail } of invoices.values()) for (const line of detail.lines) {
+      const n = line.normalized, t = byCode.get(String(n.contractCode ?? '').trim());
+      const identities = [source.clientCode, n.clientId].filter(v => v != null && String(v).trim()).map(normalizeBilledIncomeClientCode);
+      const zoom = n.productId?.toUpperCase() === 'ZOOM' || /^ZOOM\d*\//i.test(source.number ?? '') || t && protectedContract(t.contract);
+      if (zoom) { policyLines.push(line); continue; }
+      let reason: string | null = null;
+      if (conflictingInvoices.has(detail.invoiceId)) reason = 'DUPLICATE_INVOICE_CONFLICT';
+      else if (n.matchConfidence !== 'SEGURO') reason = 'MATCH_NOT_SAFE';
+      else if (n.invoiceDate !== null && n.invoiceDate.slice(0, 7) !== census.month) reason = 'LINE_MONTH_MISMATCH';
+      else if (!t) reason = n.contractCode ? 'UNKNOWN_CONTRACT' : 'NO_CONTRACT';
+      else if (!identities.length || identities.some(c => c !== normalizeBilledIncomeClientCode(t.client.clientCode))) {
+        reason = !identities.length ? 'CLIENT_IDENTITY_MISSING' : 'CLIENT_IDENTITY_MISMATCH'; block(t.code, reason);
+      } else if (line.status !== 'KNOWN' || line.netDecimalExact === null || line.netSource !== 'EXPLICIT_NET'
+        || !['ISP_DOCUMENT_NET', 'ISP_QUANTITY_PRICE_TAX_CORROBORATED'].includes(n.netAuthority ?? '')) reason = 'NET_AUTHORITY_NOT_KNOWN';
+      if (reason) recordUnallocated(source, line, reason);
+      else t!.lines.push(line);
+    }
+    for (const t of targets) if (blocked.has(t.code)) {
+      for (const line of t.lines) recordUnallocated(invoices.get(line.normalized.invoiceId)!.source, line,
+        blocked.get(t.code)!.has('AMBIGUOUS_MATCH_CANDIDATE') ? 'CONTRACT_AMBIGUOUS_CANDIDATE' : 'CONTRACT_IDENTITY_OR_NET_CONFLICT');
+      t.lines = [];
+    }
+    const selectedMonths = rows(result.monthly).filter(m => m.month === census.month);
+    if (selectedMonths.length > 1) return report;
+    const productDeltas = new Map<Row, bigint>(), clientDeltas = new Map<Row, bigint>(), categoryDeltas = new Map<Row, bigint[]>(), differences: Row[] = [];
+    let linked = ZERO, appliedContractCount = 0, appliedLineCount = 0;
+    for (const t of targets) {
+      if (protectedContract(t.contract) || !t.lines.length) continue;
+      const matching = products.filter(p => p.product === t.contract.product), prior = baselineIncome(t.contract);
+      const roots = Array.isArray(result.contracts) ? rows(result.contracts).filter(k => String(k.contractCode).trim() === t.code) : [];
+      let reason = prior === null ? 'PREVIOUS_INCOME_UNKNOWN' : matching.length !== 1 ? 'PRODUCT_IDENTITY_INVALID' : null;
+      if (!reason && Array.isArray(result.contracts) && (roots.length !== 1 || baselineIncome(roots[0]) === null
+        || cents(baselineIncome(roots[0])) !== cents(prior) || roots[0].product !== t.contract.product
+        || normalizeBilledIncomeClientCode(roots[0].clientCode) !== normalizeBilledIncomeClientCode(t.client.clientCode))) reason = 'ROOT_CONTRACT_MISMATCH';
+      if (!reason) for (const m of selectedMonths) if (Array.isArray(m.products)) {
+        const mirrors = rows(m.products).filter(p => p.product === matching[0].product);
+        if (mirrors.length !== 1) { reason = 'MONTH_PRODUCT_MISMATCH'; break; }
+        const a = baselineIncome(mirrors[0]), b = baselineIncome(matching[0]);
+        if ((a !== null || b !== null) && (a === null || b === null || cents(a) !== cents(b))) { reason = 'MONTH_PRODUCT_MISMATCH'; break; }
+      }
+      if (reason) {
+        for (const line of t.lines) recordUnallocated(invoices.get(line.normalized.invoiceId)!.source, line, reason);
+        t.lines = []; continue;
+      }
+      const original = cents(prior), net = rounded(sumExact(t.lines.map(l => l.netDecimalExact!))), delta = net - original;
+      // Validate the presentation boundary before touching this target or any mirror.
+      euro(net); euro(delta);
+      const evidence: ContractBilledIncome = { ...(t.lines.length === 1 && t.lines[0].normalized.quantity !== null ? { quantity: t.lines[0].normalized.quantity } : {}),
+        lines: t.lines, originalIncomeCents: original.toString(), netCents: net.toString(), deltaCents: delta.toString(), sourceHash: census.sourceHash };
+      set(t.contract, { billedIncome: evidence }); adjust(t.contract, net, delta, true);
+      if (roots.length && roots[0] !== t.contract) { set(roots[0], { billedIncome: evidence }); adjust(roots[0], net, delta, true); }
+      linked += net; appliedContractCount++; appliedLineCount += t.lines.length;
+      productDeltas.set(matching[0], (productDeltas.get(matching[0]) ?? ZERO) + delta);
+      clientDeltas.set(t.client, (clientDeltas.get(t.client) ?? ZERO) + delta);
+      const base = restoreBilledIncomeProjection(t.contract), categories = ['incomeRecurring', 'incomeIT', 'incomeOneOff'].map(k => numeric(base[k]) && numeric(t.contract[k]) ? cents(t.contract[k]) - cents(base[k]) : ZERO);
+      for (const row of [matching[0], t.client]) categoryDeltas.set(row, categories.map((n, i) => n + (categoryDeltas.get(row)?.[i] ?? ZERO)));
+      if (delta > BigInt(500) || delta < -BigInt(500)) differences.push({ contractCode: t.code, clientCode: t.client.clientCode, originalIncomeCents: original.toString(), netCents: net.toString(), deltaCents: delta.toString() });
+    }
+    for (const [row, delta] of [...productDeltas, ...clientDeltas]) adjust(row, numeric(row.income) ? cents(row.income) + delta : null, delta, false, categoryDeltas.get(row));
+    for (const m of selectedMonths) if (Array.isArray(m.products)) {
+      for (const [p, delta] of productDeltas) {
+        const old = rows(m.products).find(v => v.product === p.product)!;
+        if (old !== p) adjust(old, numeric(old.income) ? cents(old.income) + delta : null, delta, false, categoryDeltas.get(p));
+      }
+      if (productDeltas.size && (Array.isArray(m.clients) || Array.isArray(m.contracts))) set(m, {
+        ...(Array.isArray(m.clients) ? { clients: structuredClone(clients) } : {}),
+        ...(Array.isArray(m.contracts) && Array.isArray(result.contracts) ? { contracts: structuredClone(result.contracts) } : {}),
+      });
+    }
+    const docs = [...invoices.values()].filter(i => !conflictingInvoices.has(i.detail.invoiceId));
+    const knownDocs = docs.filter(i => i.detail.baseNetCents !== null), headerKnown = invalidInvoiceCount === 0 && conflictingInvoices.size === 0 && knownDocs.length === docs.length;
+    const knownHeader = knownDocs.reduce((n, i) => n + BigInt(i.detail.baseNetCents!), ZERO), header = headerKnown ? knownHeader : null;
+    const unlinked = rounded(sumExact(unallocated.flatMap(u => u.line.netDecimalExact === null ? [] : [u.line.netDecimalExact])));
+    const excluded = rounded(sumExact(policyLines.flatMap(l => l.netDecimalExact === null ? [] : [l.netDecimalExact])));
+    const documentResiduals = docs.map(({ detail }) => ({ namespace: 'BILLED_INCOME_DOCUMENT_UNALLOCATED', invoiceId: detail.invoiceId,
+      detailValid: detail.detailComplete, reasons: detail.reasons, headerNetCents: detail.baseNetCents, knownLineNetDecimalExact: detail.knownNetDecimalExact,
+      knownLineNetCents: detail.knownNetCents, unallocatedDecimalExact: detail.pendingResidueDecimalExact, roundingUnallocatedCents: detail.pendingResidueCents }));
+    const detailValid = invalidInvoiceCount === 0 && conflictingInvoices.size === 0 && docs.every(i => i.detail.detailComplete);
+    const partial = !detailValid || unallocated.length > 0 || policyLines.length > 0 || log.length > 0;
+    differences.sort((a, b) => { const x = BigInt(a.deltaCents), y = BigInt(b.deltaCents), d = (y < ZERO ? -y : y) - (x < ZERO ? -x : x); return d > ZERO ? 1 : d < ZERO ? -1 : a.contractCode.localeCompare(b.contractCode); });
+    const productTotal = products.every(p => numeric(p.income)) ? products.reduce((n, p) => n + cents(p.income), ZERO) : null;
+    set(result.controls, { billedIncome: {
+      version: BILLED_INCOME_PROJECTION_VERSION, matchingPolicy: 'SAFE_ONLY_V2', safeOnly: true, month: census.month, sourceHash: census.sourceHash,
+      censusComplete: true, detailValid, complete: !partial, partial, applied: appliedContractCount > 0,
+      scope: 'OWN_MONTH_EXISTING_CONTRACT_ANALYTICS_ONLY', censusCount: invoices.size, sourceInvoiceCount: census.invoices.length,
+      lineCount: [...invoices.values()].reduce((n, i) => n + i.detail.lines.length, 0), duplicateInvoiceCount,
+      duplicateLineCount: [...invoices.values()].reduce((n, i) => n + i.detail.duplicateCount, 0), invalidInvoiceCount,
+      conflictingInvoiceCount: conflictingInvoices.size, detailValidInvoiceCount: docs.filter(i => i.detail.detailComplete).length,
+      detailInvalidInvoiceCount: docs.filter(i => !i.detail.detailComplete).length, appliedContractCount, appliedLineCount,
+      skippedLineCount: unallocated.length, policyExcludedLineCount: policyLines.length, blockedContractCount: blocked.size, logCount: log.length,
+      blockedContracts: [...blocked].sort(([a], [b]) => a.localeCompare(b)).map(([contractCode, reasons]) => ({ contractCode, reasons: [...reasons].sort() })),
+      linkedNetCents: linked.toString(), unlinkedNetCents: unlinked.toString(), policyExcludedNetCents: excluded.toString(),
+      headerNetCents: header?.toString() ?? null, knownHeaderNetCents: knownHeader.toString(),
+      roundingResidualCents: header === null ? null : (header - linked - unlinked - excluded).toString(), documentResiduals,
+      unallocated, policyExcludedLines: policyLines, differences, log, productNetCents: productTotal?.toString() ?? null,
+      productResidualCents: header === null || productTotal === null ? null : (header - productTotal).toString(),
+      residualLabel: 'Ingreso facturado sin contrato', residualProductCreated: false, ledgerIncomeUnchanged: true, personalUnchanged: true,
+      unknownScope: ['Census read completeness is independent of document detail validity', 'Caller validates authority, source, safe matching and census hash/freshness',
+        'Only SEGURO authoritative KNOWN line totals replace numeric prior contract income', 'Header residuals remain unallocated; no header discount distribution',
+        'Unscoped references, income nature and outer annual/licence/personal policies remain unchanged'],
+    } });
     return result;
   } catch { return report; }
 }

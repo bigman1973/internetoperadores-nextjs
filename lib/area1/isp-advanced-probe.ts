@@ -21,9 +21,10 @@ export function probeRequestGate(request: Request, env: Env = process.env): { st
   if ([...u.searchParams.keys()].some(k => !['diagnostico', 'modo', 'operacion', 'pagina', 'periodo','campos','objetivo','variante','mostrar'].includes(k)) || [...u.searchParams.keys()].some(k => u.searchParams.getAll(k).length !== 1)) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   const mode = u.searchParams.get('modo') || 'puente'
   const materialMode = mode === 'material-objetivo' || mode === 'material-descubrimiento' || mode === 'material-lineas'
-  if(u.searchParams.has('mostrar')&&(mode!=='libro'||u.searchParams.get('operacion')!=='facturas_avanzadas'||u.searchParams.get('campos')!=='billed-lines-v1'||!['10','20'].includes(u.searchParams.get('mostrar')||'')))return {status:400,code:'INVALID_DIAGNOSTIC'}
+  if(u.searchParams.has('mostrar')&&(mode!=='libro'||u.searchParams.get('operacion')!=='facturas_avanzadas'||(u.searchParams.get('campos')==='billed-match-v2'?!['1','10','25'].includes(u.searchParams.get('mostrar')||''):u.searchParams.get('campos')!=='billed-lines-v1'||!['10','20'].includes(u.searchParams.get('mostrar')||''))))return {status:400,code:'INVALID_DIAGNOSTIC'}
+  if(u.searchParams.get('campos')==='billed-match-v2'&&!u.searchParams.has('mostrar'))return {status:400,code:'INVALID_DIAGNOSTIC'}
   if (!materialMode && (u.searchParams.has('objetivo') || u.searchParams.has('variante'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
-  if(u.searchParams.has('campos')&&(mode!=='libro'||u.searchParams.get('operacion')!=='facturas_avanzadas'||!['detalle-v1','material-v1','billed-lines-v1'].includes(u.searchParams.get('campos')||'')))return {status:400,code:'INVALID_DIAGNOSTIC'}
+  if(u.searchParams.has('campos')&&(mode!=='libro'||u.searchParams.get('operacion')!=='facturas_avanzadas'||!['detalle-v1','material-v1','billed-lines-v1','billed-match-v2'].includes(u.searchParams.get('campos')||'')))return {status:400,code:'INVALID_DIAGNOSTIC'}
   if (mode === 'material-lineas') {
     if (u.searchParams.get('operacion') !== 'facturas_avanzadas' || !/^(?:[1-9]|1[0-5])$/.test(u.searchParams.get('objetivo') || '')
       || (u.searchParams.has('variante') && u.searchParams.get('variante') !== 'pagina-minima')
@@ -37,7 +38,7 @@ export function probeRequestGate(request: Request, env: Env = process.env): { st
       || (variant.startsWith('pagina-') ? u.searchParams.has('pagina') : !['0', '1'].includes(u.searchParams.get('pagina') || '0'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   } else if (mode === 'libro') {
     const operation=u.searchParams.get('operacion')||'',page=u.searchParams.get('pagina')||'0',period=u.searchParams.get('periodo')
-    if(!['clientes','contratos_todos','facturas_avanzadas'].includes(operation)||!/^(0|[1-9]\d{0,2})$/.test(page)||Number(page)>200
+    if(!['clientes','contratos_todos','facturas_avanzadas'].includes(operation)||!/^(0|[1-9]\d{0,2})$/.test(page)||Number(page)>(u.searchParams.get('campos')==='billed-match-v2'&&u.searchParams.get('mostrar')==='1'?999:200)
       ||(operation==='facturas_avanzadas'?!/^2026-(0[1-9]|1[0-2])$/.test(period||''):period!==null))return {status:400,code:'INVALID_DIAGNOSTIC'}
   } else if (mode === 'contraste') {
     const operation = u.searchParams.get('operacion') || '', page = u.searchParams.get('pagina') || '0', period = u.searchParams.get('periodo')
@@ -153,7 +154,20 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
     if(!book)return {status:503,body:{codigo:'BOOK_READER_REQUIRED'}}
     const operation=u.searchParams.get('operacion') as 'clientes'|'contratos_todos'|'facturas_avanzadas'
     const page:IspBookPage={pagina:Number(u.searchParams.get('pagina')||'0'),...(u.searchParams.has('periodo')?{periodo:u.searchParams.get('periodo')!}:{}),...(u.searchParams.has('campos')?{campos:u.searchParams.get('campos') as IspBookPreset}:{})}
-    if(u.searchParams.has('mostrar'))Object.assign(page,{mostrar:Number(u.searchParams.get('mostrar')) as 10|20})
+    if(u.searchParams.has('mostrar'))Object.assign(page,{mostrar:Number(u.searchParams.get('mostrar')) as 1|10|20|25})
+    if(page.campos==='billed-match-v2') {
+      const {projectBilledDocuments}=await import('./isp-billed-document-probe')
+      const {IspBilledLinesError}=await import('./isp-billed-lines-probe')
+      const {IspAdvancedError}=await import('./isp-advanced-client')
+      try {
+        const result=await book(operation,page)
+        if(!Array.isArray(result.records)||result.records.length>(page.mostrar??0)||(result.receivedRecords??result.records.length)!==result.records.length)throw Error('BILLED_BOOK_INVALID')
+        const projection=projectBilledDocuments(result.records)
+        return {status:200,body:{diagnostico:ISP_ADVANCED_DIAGNOSTIC,modo:'libro',operacion:operation,pagina:page.pagina,periodo:page.periodo,camposSolicitados:page.campos,mostrar:page.mostrar,recibidos:result.records.length,...projection,formato:result.envelope??'UNVERIFIED',cobertura:'PAGINA_NO_TOTAL',escriturasISP:0,importaciones:0,recalculos:0}}
+      } catch(error) {
+        return {status:502,body:{codigo:error instanceof IspBilledLinesError?error.code:error instanceof IspAdvancedError?error.code:'BILLED_LINES_READ_FAILED',httpISP:error instanceof IspAdvancedError?error.responseEvidence?.http??null:null,evidenciaRespuesta:error instanceof IspAdvancedError?error.responseEvidence:undefined,escriturasISP:0,importaciones:0,recalculos:0}}
+      }
+    }
     if(page.campos==='billed-lines-v1') {
       const {projectBilledLineInspection,IspBilledLinesError}=await import('./isp-billed-lines-probe')
       try {
