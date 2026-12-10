@@ -4,6 +4,8 @@ import { numeric, type Mode, type Row } from './view-model';
 import { contractPresentation, costProvider, costSources, type RedCostBasis } from './contract-selection';
 import { PROPORTIONAL_COST_LABEL } from './product-cost-attribution';
 import { summaryMoney } from './summary-format';
+import { ReconciliationSourceNote, reconciliationCents } from './ReconciliationDetails';
+import BilledIncomeNote from './BilledIncomeNote';
 import './contract-table.css';
 
 export type ContractSort = { k: string; dir: 'asc' | 'desc' };
@@ -65,10 +67,11 @@ export function ContractTable({ label, children }: { label: string; children: Re
 export function ContractSourceList({ contract, provider = '' }: { contract: Row; provider?: string }) {
   const sources = costSources(contract, provider);
   return sources.length ? <ul className="clean small contract-source-list">{sources.map((s, i) => <li key={`${s.source ?? 'legacy'}-${i}`}>
-    <b>{s.component ? String(s.component) : costProvider(s)}</b>{s.component && costProvider(s) !== s.component ? ` · ${costProvider(s)}` : ''}: {eur(numeric(s.amount), 2)} · {String(s.status ?? 'estado pendiente')}
+    <b>{s.component ? String(s.component) : costProvider(s)}</b>{s.component && costProvider(s) !== s.component ? ` · ${costProvider(s)}` : ''}: {typeof s.amountCents === 'string' ? reconciliationCents(s.amountCents) : eur(numeric(s.amount), 2)} · {String(s.status ?? 'estado pendiente')}
     {s.method && <div className="muted">{String(s.method)}{s.method === 'peso en ingreso del producto' ? ` · ${PROPORTIONAL_COST_LABEL}` : s.method === 'Mb contratados' ? ' · coste repartido por Mb, no coste individual documentado' : String(s.method).startsWith('red componentes ') ? ' · reparto analítico del componente, no coste individual documentado' : ''}</div>}
     <div className="muted">{String(s.description ?? s.source ?? 'Fuente legacy sin localizador')}</div>
     {s.source && s.description && <div className="muted">Fuente: <code>{String(s.source)}</code></div>}
+    <ReconciliationSourceNote row={s} contractCode={String(contract.contractCode ?? '')} />
   </li>)}</ul> : <span className="small muted">Sin fuentes de coste disponibles</span>;
 }
 const COMPONENTS = [{ code: 'TEMPLUS', short: 'T', name: 'Templus' }, { code: 'XOC', short: 'X', name: 'XOC' }, { code: 'COGENT', short: 'C', name: 'Cogent' }, { code: 'RIPE', short: 'R', name: 'RIPE' }];
@@ -84,7 +87,7 @@ export function ContractIdentity({ contract: k, real, provider = '', children }:
     {k.redCensusNoIncome === true && <div>sin ingreso en el mes</div>}
     {k.redCensusDecision && <div>Decisión de censo: {String(k.redCensusDecision)}</div>}
     <div>Cuota mensual: {eur(k.contractedIncomePending ? null : numeric(k.rawContractedIncome ?? k.contractedIncome), 2)}</div>{children}
-  </ContractInfo></>;
+  </ContractInfo>{real && <><ReconciliationSourceNote row={k} contractCode={code} /><BilledIncomeNote row={k} /></>}</>;
 }
 export function ProvisionalCost({ estimated }: { estimated: boolean }) {
   return estimated ? <span className="contract-provisional" title="Incluye coste estimado; no acredita cierre">Provisional</span> : null;

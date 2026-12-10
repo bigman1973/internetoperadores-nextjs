@@ -12,6 +12,7 @@ import { pr18DetailsEnabled, pr18DraxtonTelecomSubgroups, zoomCustomerInvoicesFo
 import { array, numeric, type Report } from '../app/admin/rentabilidad/view-model';
 import { allocateZoomInvoiceMonthCosts, type ZoomCustomerAllocation } from '../lib/rentabilidad/pr18-zoom';
 import { getPr18DraxtonTelecomMonth } from '../lib/rentabilidad/pr18-draxton-telecom-data';
+import { BilledIncomeCoverageNote } from '../app/admin/rentabilidad/BilledIncomeNote';
 
 // Public financial DTOs + synthetic invoice fixtures ONLY. No environment,
 // credentials, DB, users, sessions, private files, external URLs or HTTP.
@@ -60,7 +61,7 @@ assert.equal(extracted.diagnostics?.length, 0);
 const sandbox = { exports: {}, module: { exports: {} }, require: (name: string) => {
   assert.equal(name, 'react/jsx-runtime'); return jsxRuntime;
 }, Fragment: React.Fragment, pr18DetailsEnabled, pr18DraxtonTelecomSubgroups, zoomCustomerInvoicesForMonth, array, numeric,
-  rowTotals, totalsOf, monthProducts, productMonthMargin, Pr18Details, StructureGroupPanel,
+  rowTotals, totalsOf, monthProducts, productMonthMargin, Pr18Details, StructureGroupPanel, BilledIncomeCoverageNote,
   shiftMonth: () => '2026-03', f100: (n: number | null) => n == null ? null : n / 100,
   MESES_LARGO: ['enero', 'febrero', 'marzo', 'abril'], eur: money,
   Chip: () => null, Spark: () => null, Dot: () => null,

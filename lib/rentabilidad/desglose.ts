@@ -36,6 +36,65 @@ const num = (v: unknown): number | null => { if (v === null || v === undefined |
 const txt = (v: unknown): string | null => { const s = v === null || v === undefined ? '' : String(v).trim(); return s ? s : null }
 const dia = (v: unknown): string | null => { const s = txt(v); return s ? s.slice(0, 10) : null }
 
+/** Metadata documental ya normalizada por el backend. No copia objetos abiertos,
+ * importes raw ni datos individuales de personal; tampoco crea una segunda suma. */
+const esObjeto = (v: unknown): v is Fila => !!v && typeof v === 'object' && !Array.isArray(v)
+const camposTexto = (v: Fila, campos: readonly string[], nullable = false): Fila => Object.fromEntries(campos.filter(k => Object.hasOwn(v, k) && (typeof v[k] === 'string' || nullable && v[k] === null)).map(k => [k, v[k]]))
+const textos = (v: unknown): v is string[] => Array.isArray(v) && v.every(x => typeof x === 'string')
+const DESTINO_TEXTOS = ['recipientKey', 'logicalKey', 'contractCode', 'groupKey', 'groupName', 'amountCents', 'residualCents', 'adjustmentCents', 'role'] as const
+const DESTINO_LISTAS = ['clientCodes', 'provenanceContractCodes', 'lineKeys'] as const
+function metadataDestinos(v: unknown): Fila[] | undefined {
+  if (!Array.isArray(v)) return undefined
+  return v.filter(esObjeto).map(d => {
+    const r = camposTexto(d, DESTINO_TEXTOS)
+    for (const k of DESTINO_LISTAS) if (textos(d[k])) r[k] = [...d[k]]
+    if (typeof d.nonAdditive === 'boolean') r.nonAdditive = d.nonAdditive
+    return r
+  })
+}
+function metadataFuente(s: any): Fila {
+  if (!esObjeto(s)) return {}
+  const r = camposTexto(s, ['logicalKey'])
+  for (const k of ['shares', 'provenance']) { const destinos = metadataDestinos(s[k]); if (destinos !== undefined) r[k] = destinos }
+  for (const k of ['clientCodes', 'provenanceContractCodes']) if (textos(s[k])) r[k] = [...s[k]]
+  if (esObjeto(s.testContext)) {
+    r.testContext = camposTexto(s.testContext, ['schema', 'declaredBy', 'authorizedAt'])
+    if (textos(s.testContext.sourceLineKeys)) r.testContext.sourceLineKeys = [...s.testContext.sourceLineKeys]
+  }
+  return r
+}
+function metadataIngreso(k: any): Fila {
+  const b = k?.billedIncome
+  if (!esObjeto(b) || !Array.isArray(b.lines)) return {}
+  const r = camposTexto(b, ['quantity', 'originalIncomeCents', 'netCents', 'deltaCents', 'sourceHash'])
+  r.lines = b.lines.filter(esObjeto).map(l => {
+    const linea = camposTexto(l, ['identityKey', 'contentKey', 'status', 'formulaNetDecimalExact', 'netDecimalExact', 'netCents', 'netSource', 'explicitNetValidation'], true)
+    if (textos(l.reasons)) linea.reasons = [...l.reasons]
+    if (esObjeto(l.normalized)) linea.normalized = camposTexto(l.normalized, ['invoiceId', 'lineId', 'quantity', 'unitPrice', 'discountKind', 'discountAmount', 'discountPercent', 'explicitNet', 'invoiceDate', 'contractCode', 'clientId', 'productId', 'description', 'sourceLocator'], true)
+    return linea
+  })
+  return { billedIncome: r }
+}
+function metadataContrato(k: any): Fila {
+  const r = metadataIngreso(k)
+  const destinos = metadataDestinos(k?.reconciliation?.destinations)
+  if (destinos !== undefined) r.reconciliation = { destinations: destinos }
+  // Fallback documental para contratos principales; sólo metadata, nunca amount.
+  const fuentes = (Array.isArray(k?.costSources) ? k.costSources : []).map(metadataFuente).filter((s: Fila) => Object.keys(s).length > 0)
+  if (fuentes.length) r.costSources = fuentes
+  return r
+}
+/** Una fuente agrupada conserva todas sus referencias sin duplicar su coste. */
+function unirMetadataFuentes(a: any, b: any): Fila {
+  const next = metadataFuente(b), r = { ...next, ...metadataFuente(a) }
+  for (const k of ['shares', 'provenance', 'clientCodes', 'provenanceContractCodes']) {
+    if (!Array.isArray(next[k])) continue
+    const unicos = new Map((Array.isArray(r[k]) ? r[k] : []).concat(next[k]).map((v: any) => [JSON.stringify(v), v]))
+    r[k] = [...unicos.values()]
+  }
+  return r
+}
+
 /** Contratos y datos de la fila que la pantalla enseña (misma foto, mismos contratos). */
 export function ambito(payload: any, tipo: DesgloseTipo, clave: string) {
   const clientes: any[] = Array.isArray(payload?.clients) ? payload.clients : []
@@ -83,7 +142,7 @@ export function construirFacturado(payload: any, tipo: DesgloseTipo, clave: stri
     if (cands.length === 1) { factura = cands[0].numero; exacta = true; exactas++ }
     else if (cands.length > 1) { variasEseDia++; nota = `Una de ${cands.length} facturas de ese día: ${cands.map(x => x.numero).join(', ')}` }
     else sinFactura++
-    filas.push({ fecha: dia(l.fecha), factura, facturaExacta: exacta, facturaNota: nota, concepto: l.concepto || null, contrato: String(l.contrato), cliente: String(c.clientName ?? ''), tarifa: l.tarifa || c.tariff || null, producto: c.product ?? null, periodicidad: PERIODO[meses] ?? `${meses} meses`, importeFactura: r2(l.base), importe: r2(parte) })
+    filas.push({ fecha: dia(l.fecha), factura, facturaExacta: exacta, facturaNota: nota, concepto: l.concepto || null, contrato: String(l.contrato), cliente: String(c.clientName ?? ''), tarifa: l.tarifa || c.tariff || null, producto: c.product ?? null, periodicidad: PERIODO[meses] ?? `${meses} meses`, importeFactura: r2(l.base), importe: r2(parte), ...metadataIngreso(c) })
   }
   // Ingreso por serie de factura (Zoom, Hotspot, comisiones): no pasa por contratos.
   if (tipo === 'producto') {
@@ -133,6 +192,7 @@ export function construirCoste(payload: any, tipo: DesgloseTipo, clave: string, 
       totalLinea: esFactura ? num(lp?.amount ?? s.amount) : null, totalFactura: esFactura ? num(f?.base) : null,
       regla: nombreMetodo(s.method) ?? (tipo === 'producto' ? Array.from(reglas.get(clave2(s)) ?? []).join(' / ') || null : null),
       importe: r2(num(s.amount) ?? 0), estado, origen,
+      ...metadataFuente(s),
     }
   }
   if (tipo === 'cliente') {
@@ -144,7 +204,7 @@ export function construirCoste(payload: any, tipo: DesgloseTipo, clave: string, 
     const conocidas = new Set(delProducto.map(clave2)); const extra = new Map<string, any>()
     for (const k of contratos) for (const s of (k.costSources ?? []) as any[]) {
       const id = clave2(s); if (conocidas.has(id)) continue
-      const x = extra.get(id); if (x) { x.amount = r2((num(x.amount) ?? 0) + (num(s.amount) ?? 0)); x.contratos++ } else extra.set(id, { ...s, amount: num(s.amount) ?? 0, contratos: 1 })
+      const x = extra.get(id); if (x) { Object.assign(x, unirMetadataFuentes(x, s)); x.amount = r2((num(x.amount) ?? 0) + (num(s.amount) ?? 0)); x.contratos++ } else extra.set(id, { ...s, amount: num(s.amount) ?? 0, contratos: 1 })
     }
     for (const s of extra.values()) filas.push({ ...describe(s), contrato: null, tarifa: null, producto: clave, cliente: null, concepto: txt(s.description) ?? (s.contratos > 1 ? `Repartido entre ${s.contratos} contratos` : null) })
   }
@@ -177,7 +237,7 @@ export function construirContratos(payload: any, tipo: DesgloseTipo, clave: stri
     const cuota = num(p.contractedMonthlyAmount) ?? (precio !== null && periodo ? r2(precio / periodo) : null)
     const alta = dia(p.fechaAlta ?? p.startDate ?? p.fechaInicio), baja = dia(p.fechaBaja ?? p.endDate ?? p.fechaFin), estado = txt(p.estado ?? p.state ?? p.status)
     if (cuota !== null) conCuota++; if (alta) conAlta++; if (baja) conBaja++; if (estado) conEstado++
-    return { contrato: String(k.contractCode), cliente: txt(k.clientName), tarifa: txt(k.tariff), producto: txt(k.product), descripcion: txt(k.description), cuota: cuota === null ? null : r2(cuota), periodicidad: periodo ? (PERIODO[periodo] ?? `${periodo} meses`) : null, alta, baja, estadoIsp: estado, facturadoMes: r2(num(k.income) ?? 0) }
+    return { contrato: String(k.contractCode), cliente: txt(k.clientName), tarifa: txt(k.tariff), producto: txt(k.product), descripcion: txt(k.description), cuota: cuota === null ? null : r2(cuota), periodicidad: periodo ? (PERIODO[periodo] ?? `${periodo} meses`) : null, alta, baja, estadoIsp: estado, facturadoMes: r2(num(k.income) ?? 0), ...metadataContrato(k) }
   }).sort((a, b) => String(a.cliente ?? '').localeCompare(String(b.cliente ?? ''), 'es') || a.contrato.localeCompare(b.contrato, undefined, { numeric: true }))
   const cifraTabla = tipo === 'producto' ? num(fila?.contracts) : contratos.length
   const notas = ['El estado, el alta y la baja son los que se importaron de la hoja de contratos de ISP: no se consultan en vivo.']

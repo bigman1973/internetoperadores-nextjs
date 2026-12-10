@@ -1,12 +1,14 @@
 import { applyReconciliationOverlay } from './reconciliation';
+import { assertReconciliationSharedTarget, reconciliationLogicalDestinations, splitReconciliationTarget } from './reconciliation-destinations';
 import { buildStructureReport, hasCurrentAssignment, type StructureBudgetPool } from './structure-report';
 import { PROVIDERS, type ReconciliationLine, type ReconciliationResponse, type ReconciliationProvider } from './reconciliation-types';
 import { restoreAnnualServicesProjection } from './annual-services-projection';
+import { projectBilledIncomeReport, restoreBilledIncomeProjection } from './billed-income-projection';
 import { RentabilidadError, sourceHash } from './types';
 import type { FastSummary } from './fast-summary';
 
 /** Post-read only. Never changes a snapshot, a native source, income or staff weights. */
-export const RECONCILIATION_REPORT_VERSION = 'PR25_LFGD_STRUCTURE_V3';
+export const RECONCILIATION_REPORT_VERSION = 'PR25_LFGD_STRUCTURE_V4';
 type Row = Record<string, any>;
 const list = (v: any): Row[] => Array.isArray(v) ? v : [];
 const product: Record<ReconciliationProvider, string> = { ZOOM: 'Zoom', CLOUD_101: 'Cloud 101', ACENS: 'Acens', GOOGLE_WORKSPACE: 'Google Workspace' };
@@ -20,7 +22,30 @@ const numeric = (n: any) => typeof n === 'number' && Number.isFinite(n);
 const amount = (r: Row, field: string) => numeric(r[`raw${field[0].toUpperCase()}${field.slice(1)}`]) ? cents(r[`raw${field[0].toUpperCase()}${field.slice(1)}`]) : numeric(r[field]) ? cents(r[field]) : ZERO;
 const protectedProduct = (p: any) => p === 'Dominios' || String(p).startsWith('Draxton') || p === 'Servicios IT';
 const active = hasCurrentAssignment;
-const manual = (l: ReconciliationLine) => !l.nonAdditive && l.invoice.table === 'manual_google' && l.state === 'REAL' && l.nativeState === 'PANEL_DOCUMENT_CONFIRMED' && l.assignable && l.amountCents !== null;
+const manual = (l: ReconciliationLine) => !l.nonAdditive && l.provider === 'GOOGLE_WORKSPACE' && (l.invoice.table === 'manual_google' || l.invoice.table === 'test_context') && l.state === 'REAL' && (l.nativeState === 'PANEL_DOCUMENT_CONFIRMED' || l.nativeState === 'VICTOR_STAGING_TEST_DOCUMENT' && l.testContext?.schema === 'PR25_PANEL_CONTEXT_V1' && l.testContext.declaredBy === 'Víctor' && /^20\d{2}-\d{2}-\d{2}T/.test(l.testContext.authorizedAt) && Array.isArray(l.testContext.sourceLineKeys)) && l.assignable && l.amountCents !== null;
+
+/** Presentation replaces member rows with one logical row; NEVER add both. */
+function logicalGrouping(clients: Row[], responses: ReconciliationResponse[]) {
+  const groups = new Map<string, { key: string; name: string; clientCodes: string[] }>(), members = new Map<string,string>();
+  for (const group of responses.flatMap(r=>r.groups??[])) {
+    const sorted = {...group,clientCodes:[...group.clientCodes].sort()};
+    if (new Set(sorted.clientCodes).size!==sorted.clientCodes.length || !sorted.clientCodes.length) throw new RentabilidadError('RECONCILIATION_DUPLICATE_CLIENT',409);
+    const old=groups.get(group.key);
+    if(old&&sourceHash(old)!==sourceHash(sorted))throw new RentabilidadError('RECONCILIATION_GROUP_CONFLICT',409);
+    for(const code of sorted.clientCodes){if(members.has(code)&&members.get(code)!==group.key)throw new RentabilidadError('RECONCILIATION_DUPLICATE_CLIENT',409);members.set(code,group.key);}
+    groups.set(group.key,sorted);
+  }
+  return { nonAdditive:true, noSumWithMembers:true, groups:[...groups.values()].map(group=>{
+    const own=clients.filter(c=>group.clientCodes.includes(c.clientCode));
+    const complete=(field:string)=>own.length===group.clientCodes.length&&own.every(c=>numeric(raw(c,field)));
+    const income=complete('income')?euro(own.reduce((sum,c)=>sum+cents(raw(c,'income')),ZERO)):null;
+    const cost=complete('cost')?euro(own.reduce((sum,c)=>sum+cents(raw(c,'cost')),ZERO)):null;
+    const estimatedCost=complete('estimatedCost')?euro(own.reduce((sum,c)=>sum+cents(raw(c,'estimatedCost')),ZERO)):null;
+    const knownCost=euro(own.reduce((sum,c)=>sum+(numeric(c.knownCost)?cents(c.knownCost):amount(c,'cost')),ZERO));
+    return {...group,logicalKey:`group:${group.key}`,income,cost,knownCost,estimatedCost,margin:income===null||cost===null||estimatedCost===null?null:income-cost-estimatedCost,
+      missingClientCodes:group.clientCodes.filter(code=>!own.some(c=>c.clientCode===code)),memberClientCodes:own.map(c=>c.clientCode),nonAdditive:true};
+  }), ungroupedClientCodes:clients.filter(c=>!members.has(c.clientCode)).map(c=>c.clientCode) };
+}
 
 /** Inverse field patches make a serialized overlay reversible, not a second financial base. */
 function set(row: Row, values: Row) {
@@ -178,12 +203,13 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
   // Every additive line participates, including unknown pending amounts. Only a
   // validated contract/native-sale assignment may enter a client or product.
   const lines = responses.flatMap(r => r.lines).filter(l => !l.nonAdditive);
-  if (!responses.length) return report.controls?.reconciliation ? restore(restoreAnnualServicesProjection(report)) : report;
-  const fingerprint = sourceHash({ providers: responses.map(r => r.provider).sort(), lines: lines.map(l => ({ key: l.key, month: l.month, amountCents: l.amountCents, state: l.state, sourceHash: l.sourceHash, sourceVersion: l.sourceVersion, assignment: l.assignment, manual: manual(l) })).sort((a, b) => a.key.localeCompare(b.key)), closedThrough: report.businessBlocks?.ytd && Object.hasOwn(report.businessBlocks.ytd, 'closedThrough') ? report.businessBlocks.ytd.closedThrough : report.period });
+  if (new Set(lines.map(l=>l.key)).size!==lines.length) throw new RentabilidadError('RECONCILIATION_DUPLICATE_LINE',409);
+  if (!responses.length) return report.controls?.reconciliation ? restore(restoreBilledIncomeProjection(restoreAnnualServicesProjection(report))) : report;
+  const fingerprint = sourceHash({ providers: responses.map(r => r.provider).sort(), contexts: responses.map(r => ({ provider: r.provider, hash: r.testContextHash ?? null, groups: r.groups ?? [] })).sort((a,b)=>a.provider.localeCompare(b.provider)), lines: lines.map(l => ({ key: l.key, month: l.month, amountCents: l.amountCents, state: l.state, sourceHash: l.sourceHash, sourceVersion: l.sourceVersion, assignment: l.assignment, manual: manual(l) })).sort((a, b) => a.key.localeCompare(b.key)), closedThrough: report.businessBlocks?.ytd && Object.hasOwn(report.businessBlocks.ytd, 'closedThrough') ? report.businessBlocks.ytd.closedThrough : report.period });
   if (report.controls?.reconciliation?.version === RECONCILIATION_REPORT_VERSION && report.controls.reconciliation.fingerprint === fingerprint) return report;
-  // Annual services is the outer financial overlay. Its inverses may contain
-  // reconciliation patches: unwind it FIRST, then restore the sealed inner base.
-  const result: Row = restore(restoreAnnualServicesProjection(report));
+  // Outer annual services, then billed income, then inner cost reconciliation.
+  // Their inverse patches may contain each other; never restore in reverse order.
+  const result: Row = restore(restoreBilledIncomeProjection(restoreAnnualServicesProjection(report)));
   const monthly = list(result.monthly);
   const months = [...new Set([...monthly.map(m => m.month), result.period])].sort();
   const deltas = new Map<string, { cost: bigint; known: bigint; groupCost: bigint; groupKnown: bigint }>();
@@ -229,7 +255,7 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
     const pools = new Map<string, ReconciliationLine[]>();
     // Confirmed Google documents consume the same-month native estimate once.
     // Group their signed detail before projecting clients and structure.
-    for (const l of own) { const k = l.invoice.table === 'manual_google' ? `${l.provider}:manual:${month}` : `${l.provider}:${l.invoice.id}`; pools.set(k, [...(pools.get(k) ?? []), l]); }
+    for (const l of own) { const k = l.invoice.table === 'manual_google' || manual(l) ? `${l.provider}:manual:${month}` : `${l.provider}:${l.invoice.id}`; pools.set(k, [...(pools.get(k) ?? []), l]); }
     let monthCost = ZERO, monthKnown = ZERO, groupCost = ZERO, groupKnown = ZERO;
     const consumed = new Map<string, Set<string>>();
     const nativeSources = new Map(ps.map(p => [p.product, sourcesFor(p, services.find(s => s.product === p.product)).filter(s => p.product !== 'Zoom' || !movedZoomSources.has(`${month}:${s.sourceId}`))]));
@@ -243,7 +269,7 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
     for (const [key, assigned] of pools) {
       const first = assigned[0], p = ps.find(p => p.product === product[first.provider]);
       if (!p) { if (assigned.some(active)) throw new RentabilidadError('RECONCILIATION_PRODUCT_MISSING', 409); continue; }
-      const isManual = first.invoice.table === 'manual_google';
+      const isManual = manual(first);
       const all = responses.flatMap(r => r.lines).filter(l => !l.nonAdditive && l.provider === first.provider && l.month === month
         && (isManual ? manual(l) : l.invoice.table === first.invoice.table && l.invoice.id === first.invoice.id));
       if (new Set(all.map(l => l.key)).size !== all.length) throw new RentabilidadError('RECONCILIATION_DUPLICATE_LINE', 409);
@@ -257,11 +283,21 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
       const estimateIdentities = new Set(estimateRows.map(s => s.source).filter(Boolean));
       const oldSources = (k: Row) => list(k.costSources).filter(s => identities.has(s.source) || isManual && estimateIdentities.has(s.source) || all.some(l => sourceMatches(s, l)));
       const effective = assigned.filter(active);
-      const clientEffective = effective.filter(l => l.assignment!.target.kind === 'contract' || l.assignment!.target.kind === 'native_sale');
+      const clientEffective = effective.filter(l => l.assignment!.target.kind === 'contract' || l.assignment!.target.kind === 'native_sale' || l.assignment!.target.kind === 'shared');
       for (const l of effective) if (l.assignment!.target.kind === 'contract') {
         const target = contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode);
         const candidate = responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode && k.activeMonths.includes(month));
         if ((!target && selected) || !candidate || protectedProduct(target?.product ?? candidate.product)) throw new RentabilidadError('RECONCILIATION_TARGET_NOT_VALID', 409);
+      }
+      for (const l of effective) if (l.assignment!.target.kind === 'shared') {
+        if (l.provider === 'ZOOM' || l.sale) throw new RentabilidadError('RECONCILIATION_SHARED_NATIVE_SALE_UNSUPPORTED',409);
+        const target = l.assignment!.target;
+        const candidates = responses.filter(r=>r.provider===l.provider).flatMap(r=>r.contracts);
+        assertReconciliationSharedTarget(target,candidates,month);
+        for (const recipient of target.recipients) {
+          const row = contracts.find(k=>k.contractCode===recipient.contractCode), candidate = candidates.find(k=>k.contractCode===recipient.contractCode)!;
+          if ((!row && selected) || row && row.clientCode && row.clientCode!==candidate.clientCode || protectedProduct(row?.product??candidate.product)) throw new RentabilidadError('RECONCILIATION_TARGET_NOT_VALID',409);
+        }
       }
       for (const l of effective) if (l.assignment!.target.kind === 'native_sale') {
         const saleId = l.assignment!.target.saleId;
@@ -286,26 +322,34 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
       const removedEstimate = isManual ? estimateRows.reduce((s, r) => s + cents(r.amount), ZERO) || amount(p, 'estimatedCost') : ZERO;
       const oldReal = matched.filter(s => s.status === 'REAL').reduce((s, r) => s + cents(r.amount), ZERO);
       const oldEstimate = matched.filter(s => s.status !== 'REAL').reduce((s, r) => s + cents(r.amount), ZERO) + removedEstimate;
-      const transferred = clientEffective.filter(l => l.assignment!.target.kind === 'contract').filter(l => {
-        const code = (l.assignment!.target as any).contractCode;
-        return (contracts.find(k => k.contractCode === code)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === code)?.product) !== p.product;
-      }).reduce((s, l) => s + BigInt(l.amountCents!), ZERO);
-      const actualSources = clientEffective.filter(l => l.amountCents !== null).map(l => ({ source: l.key, sourceId: l.invoice.id, provider: p.product, amount: euro(BigInt(l.amountCents!)), status: l.state, method: 'conciliación PR25 · documento una vez', reconciliation: true }));
+      // Expand attribution ONLY after the source budget above consumed each original line once.
+      const attributions = clientEffective.flatMap(l => {
+        const target=l.assignment!.target;
+        return target.kind==='shared' ? splitReconciliationTarget(target,l.amountCents!).map(share=>({line:l,contractCode:share.contractCode,amountCents:share.amountCents,share}))
+          : target.kind==='contract' ? [{line:l,contractCode:target.contractCode,amountCents:l.amountCents!,share:undefined}] : [];
+      });
+      const targetProductOf=(a:typeof attributions[number])=>contracts.find(k=>k.contractCode===a.contractCode)?.product ?? responses.filter(r=>r.provider===a.line.provider).flatMap(r=>r.contracts).find(k=>k.contractCode===a.contractCode)?.product;
+      const transferred=attributions.filter(a=>targetProductOf(a)!==p.product).reduce((sum,a)=>sum+BigInt(a.amountCents),ZERO);
+      const sourceFor=(l:ReconciliationLine,value:bigint,shares:Row[]=[])=>({source:l.key,sourceId:l.invoice.id,provider:p.product,amount:euro(value),status:l.state,method:'conciliación PR25 · documento una vez',reconciliation:true,
+        ...(shares.length?{shares,provenance:shares.map(s=>({logicalKey:s.logicalKey,clientCodes:s.clientCodes,contractCode:s.contractCode,provenanceContractCodes:s.provenanceContractCodes}))}:{}),...(l.testContext?{testContext:l.testContext}:{})});
+      const sourcesForProduct=(name:string)=>clientEffective.flatMap(l=>{
+        if(l.assignment!.target.kind==='native_sale')return name===p.product?[sourceFor(l,BigInt(l.amountCents!))]:[];
+        const own=attributions.filter(a=>a.line===l&&targetProductOf(a)===name);
+        return own.length?[sourceFor(l,own.reduce((sum,a)=>sum+BigInt(a.amountCents),ZERO),own.flatMap(a=>a.share?[a.share]:[]))]:[];
+      });
       const baseReal = numeric(p.rawCost ?? p.cost) ? amount(p, 'cost') : sourceRows.filter(s => s.status === 'REAL' && numeric(s.amount)).reduce((s, r) => s + cents(r.amount), ZERO);
       const baseEstimate = numeric(p.rawEstimatedCost ?? p.estimatedCost) && !(amount(p, 'estimatedCost') === ZERO && !numeric(p.cost)) ? amount(p, 'estimatedCost') : sourceRows.filter(s => s.status !== 'REAL' && numeric(s.amount)).reduce((s, r) => s + cents(r.amount), ZERO);
-
-      const transferredKeys = new Set(effective.filter(l => l.assignment!.target.kind === 'contract' && (contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product) !== p.product).map(l => l.key));
       const clientTotal = clientEffective.reduce((s, l) => s + BigInt(l.amountCents!), ZERO);
       set(p, { ...costFields(p, baseReal - oldReal + clientTotal - transferred, baseEstimate - oldEstimate, true),
         ...(all.some(l => l.amountCents === null) && !matched.length && !clientEffective.length ? { cost: null, rawCost: null, estimatedCost: null, rawEstimatedCost: null, margin: null, marginPct: null } : {}),
-        sources: [...sourceRows.filter(s => !matched.includes(s) && !estimateRows.includes(s)), ...actualSources.filter(s => !transferredKeys.has(s.source))],
+        sources: [...sourceRows.filter(s => !matched.includes(s) && !estimateRows.includes(s)), ...sourcesForProduct(p.product)],
         reconciliation: { version: RECONCILIATION_REPORT_VERSION, provider: first.provider, pools: [...list(p.reconciliation?.pools), ...projectedPools], realAssignedCents: (overlay.contracts.reduce((s, r) => s + BigInt(r.realCents), ZERO) + nativeSaleCents).toString(), proportional: false, noClientProductAllocation: true } });
-      for (const targetProduct of new Set(clientEffective.filter(l => l.assignment!.target.kind === 'contract').map(l => contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product))) {
+      for (const targetProduct of new Set(attributions.map(targetProductOf))) {
         if (targetProduct === p.product) continue;
         const tp = ps.find(p => p.product === targetProduct); if (!tp) throw new RentabilidadError('RECONCILIATION_PRODUCT_MISSING', 409);
-        const ownTargets = clientEffective.filter(l => l.assignment!.target.kind === 'contract' && (contracts.find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product ?? responses.flatMap(r => r.contracts).find(k => k.contractCode === (l.assignment!.target as any).contractCode)?.product) === targetProduct);
-        set(tp, { ...costFields(tp, amount(tp, 'cost') + ownTargets.reduce((s, l) => s + BigInt(l.amountCents!), ZERO), amount(tp, 'estimatedCost'), !!tp.pending),
-          sources: [...list(tp.sources), ...actualSources.filter(s => ownTargets.some(l => l.key === s.source))] });
+        const ownTargets = attributions.filter(a=>targetProductOf(a)===targetProduct);
+        set(tp, { ...costFields(tp, amount(tp, 'cost') + ownTargets.reduce((s, a) => s + BigInt(a.amountCents), ZERO), amount(tp, 'estimatedCost'), !!tp.pending),
+          sources: [...list(tp.sources), ...sourcesForProduct(targetProduct)] });
       }
       for (const k of contracts) {
         const old = oldSources(k), next = overlay.contracts.find(r => r.contractCode === k.contractCode);
@@ -313,7 +357,7 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
         const real = amount(k, 'cost') - old.filter(s => s.status === 'REAL').reduce((s, r) => s + cents(r.amount), ZERO) + BigInt(next?.realCents ?? '0');
         const estimated = amount(k, 'estimatedCost') - old.filter(s => s.status !== 'REAL').reduce((s, r) => s + cents(r.amount), ZERO) + BigInt(next?.proportionalResidualCents ?? '0');
         const pending = estimated !== ZERO || !!k.incomePending || !!k.personalPending || !!k.pendingProvider;
-        const newSources = clientEffective.filter(l => l.assignment!.target.kind === 'contract' && (l.assignment!.target as any).contractCode === k.contractCode).map(l => ({ source: l.key, sourceId: l.invoice.id, amount: euro(BigInt(l.amountCents!)), status: 'REAL', provider: p.product, method: 'directo documental único', reconciliation: true }));
+        const newSources = attributions.filter(a=>a.contractCode===k.contractCode).map(a=>({...sourceFor(a.line,BigInt(a.amountCents),a.share?[a.share]:[]),status:'REAL',method:'directo documental único · principal',...(a.share?{logicalKey:a.share.logicalKey,clientCodes:a.share.clientCodes,provenanceContractCodes:a.share.provenanceContractCodes}:{} )}));
         set(k, { ...costFields(k, real, estimated, pending), costSources: [...list(k.costSources).filter(s => !old.includes(s)), ...newSources], reconciliation: { version: RECONCILIATION_REPORT_VERSION, realCents: next?.realCents ?? '0', proportionalResidualCents: next?.proportionalResidualCents ?? '0', costCents: next?.costCents ?? '0' } });
       }
       monthCost += clientTotal - oldReal - oldEstimate;
@@ -388,12 +432,13 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
   for (const [key, d] of [['month', selectedDelta], ['ioTelecom', selectedDelta], ['ytd', ytdDelta], ['annual', ytdDelta]] as const) adjustMetric(result.consolidated?.[key], key === 'ioTelecom' ? d.cost : d.groupCost, key === 'ioTelecom' ? d.known : d.groupKnown);
   for (const [month, r] of Object.entries(result.consolidated?.byMonth ?? {})) { const d = deltas.get(month); if (d) adjustMetric(r as Row, d.groupCost, d.groupKnown); }
   result.controls ??= {};
-  set(result.controls, { reconciliation: { version: RECONCILIATION_REPORT_VERSION, fingerprint, sourceHash: sourceHash(responses.map(r => r.history)), readOnly: true }, structure: buildStructureReport(responses, String(result.period).slice(0, 4), { closedThrough: through, pools: structurePools }) });
+  if(responses.some(r=>r.groups?.length))set(result.controls,{grouping:logicalGrouping(list(result.clients),responses)});
+  set(result.controls, { reconciliation: { version: RECONCILIATION_REPORT_VERSION, fingerprint, sourceHash: sourceHash(responses.map(r => r.history)), readOnly: true, logicalDestinations: reconciliationLogicalDestinations(lines.map(l=>({...l,allocationStatus:active(l)&&['contract','shared','native_sale'].includes(l.assignment!.target.kind)?'CLIENT_ASSIGNED':'STRUCTURE_PENDING'}))), logicalDestinationsNonAdditive: true }, structure: buildStructureReport(responses, String(result.period).slice(0, 4), { closedThrough: through, pools: structurePools }) });
   return result as T;
 }
 
 /** Same existing admin gate on every hook, even an empty ledger/cache HIT. */
-async function runtimeLedger() {
+async function runtimeLedger(year: string) {
   const { requireRentabilidadAdmin } = await import('./auth');
   const auth = await requireRentabilidadAdmin();
   if ('error' in auth) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', auth.error.status);
@@ -406,7 +451,11 @@ async function runtimeLedger() {
     await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
     const identity = await tx.$queryRawUnsafe<Row[]>("SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation,current_setting('session_replication_role') AS replication LIMIT 1");
     if (identity.length !== 1 || identity[0].db !== 'io_staging_finanzas' || identity[0].usr !== 'io_staging_finanzas' || identity[0].ro !== 'on' || identity[0].isolation !== 'repeatable read' || identity[0].replication !== 'origin') throw new RentabilidadError('RENTABILIDAD_STAGING_REQUIRED', 404);
-    return readReconciliation((sql, args = []) => tx.$queryRawUnsafe(sql, ...args), auth.userId);
+    const query = (sql: string, args: unknown[] = []) => tx.$queryRawUnsafe<Row[]>(sql, ...args);
+    const { readPr25PanelContext } = await import('./pr25-panel-context');
+    const reconciliation = await readReconciliation(query, auth.userId);
+    const context = await readPr25PanelContext(query, year);
+    return { ...reconciliation, context };
   }, { isolationLevel: 'RepeatableRead', timeout: 30_000, maxWait: 10_000 });
   return { ...ledger, actorId: auth.userId };
 }
@@ -416,10 +465,12 @@ async function runtimeResponses(year: string, ledger: NonNullable<Awaited<Return
   const responses = await Promise.all(providers.map(provider => getReconciliation({ provider, year }, ledger.actorId)));
   if (responses.some((response, index) => response.provider !== providers[index])) throw new RentabilidadError('RECONCILIATION_REVISION_CHANGED', 409);
   for (const r of responses) if (sourceHash(r.history) !== sourceHash(ledger.history.filter(h => h.payload.provider === r.provider))) throw new RentabilidadError('RECONCILIATION_REVISION_CHANGED', 409);
+  const contextHash = ledger.context ? sourceHash(ledger.context) : null;
+  if (responses.some(r => (r.testContextHash ?? null) !== contextHash)) throw new RentabilidadError('RECONCILIATION_CONTEXT_REVISION_CHANGED', 409);
   return responses;
 }
 export async function readReconciliationReport<T extends Row>(report: T): Promise<T> {
-  const ledger = await runtimeLedger();
+  const ledger = await runtimeLedger(String(report.period).slice(0,4));
   if (!ledger || report.mode !== 'real') return report;
   const responses = await runtimeResponses(String(report.period).slice(0, 4), ledger);
   const { readDetailCache, readPublishedDetailReports } = await import('./detail-cache-store');
@@ -434,7 +485,8 @@ export async function readReconciliationReport<T extends Row>(report: T): Promis
   const live = Object.fromEntries(['runs', 'syncStatus', 'ruleHistory', 'externalCostHistory', 'resolvedExceptions', 'readOnly'].filter(k => Object.hasOwn(report, k)).map(k => [k, report[k]]));
   const base = { ...sealed.report, ...live };
   const projected = compactMonthlyContext(projectReconciliationReport(monthlyBases(base, reports), responses), base);
-  return sealRead(projected, sealed.revision, sealed.period ?? report.period) as T;
+  const income = projectBilledIncomeReport(projected, ledger.context?.income ?? null);
+  return sealRead(income, sealed.revision, sealed.period ?? report.period) as T;
 }
 
 function sealRead(report: Row, revision: string, period: string): Row {
@@ -459,17 +511,18 @@ function monthlyBases(base: Row, reports: Row[]): Row {
 /** Caller supplies only the same-revision sealed closed-month batch. One live gate
  * and one history/source census; each annual matrix uses its actual monthly rows. */
 export async function readReconciliationReports<T extends Row>(reports: T[], current?: { revision: string }): Promise<T[]> {
-  const ledger = await runtimeLedger();
+  const ledger = await runtimeLedger(String(reports[0]?.period ?? '').slice(0,4));
   if (!ledger || !reports.length || reports.every(report => report.mode !== 'real')) return reports;
   const responses = await runtimeResponses(String(reports[0].period).slice(0, 4), ledger);
   return reports.map(report => {
     const projected = compactMonthlyContext(projectReconciliationReport(monthlyBases(report, reports), responses), report);
-    return (current ? sealRead(projected, current.revision, report.period) : projected) as T;
+    const income = projectBilledIncomeReport(projected, ledger.context?.income ?? null);
+    return (current ? sealRead(income, current.revision, report.period) : income) as T;
   });
 }
 /** No refresh/rebuild. Use the same revision-checked sealed annual base as the published detail. */
 export async function readReconciliationFastSummary(summary: FastSummary): Promise<FastSummary> {
-  const ledger = await runtimeLedger();
+  const ledger = await runtimeLedger(summary.period.slice(0,4));
   if (!ledger) return summary;
   const responses = await runtimeResponses(summary.period.slice(0, 4), ledger);
   const year = summary.period.slice(0, 4), through = Object.hasOwn(summary.ytd, 'closedThrough') ? summary.ytd.closedThrough : summary.period;

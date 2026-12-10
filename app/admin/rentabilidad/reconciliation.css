@@ -24,3 +24,9 @@
 .io-ui .reconciliation [disabled]{cursor:not-allowed;opacity:.65}
 .io-ui .reconciliation #alertas{scroll-margin-top:80px;min-width:0}
 @media(max-width:700px){.io-ui .reconciliation-table th,.io-ui .reconciliation-table td{font-size:10px;padding:5px 3px}.io-ui .reconciliation-table .btn{font-size:10px;padding:3px 2px}.io-ui .reconciliation-meta{font-size:10px}.io-ui .reconciliation .panel{padding:10px}.io-ui .reconciliation-filters label{flex:1 1 130px}}
+.io-ui .reconciliation-recipient{background:var(--surface);border-left:3px solid var(--accent-fg)}
+.io-ui .reconciliation-member-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:8px}
+.io-ui .reconciliation label.reconciliation-check{display:flex;flex-direction:row;align-items:flex-start;gap:8px;line-height:1.4;margin:0}
+.io-ui .reconciliation .reconciliation-check input{flex:none;margin-top:2px}
+.io-ui .reconciliation [aria-label="Preview exacto de reparto"]{margin-top:12px;border-top:1px solid var(--line);padding-top:12px}
+.io-ui .reconciliation [aria-label="Destinatarios del coste compartido"]{min-width:0}

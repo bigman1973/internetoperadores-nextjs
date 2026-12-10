@@ -79,8 +79,11 @@ function scalar(field: string, value: unknown): Scalar {
   if (field === 'fecha') {
     if (!/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}:\d{2})?$/.test(value)) fail('BILLED_FIELD_INVALID')
   } else if (field === 'factura' || idFields.has(field)) {
+    // Facturas reales F2602985964/21 y /22: el patrón telefónico no puede
+    // reinterpretar una subcadena de esta gramática documental acreditada.
+    const accreditedInvoice = field === 'factura' && /^F\d{6,16}\/\d{1,12}$/.test(value)
     if (!/^[A-Za-z0-9][A-Za-z0-9_.\/-]*$/.test(value)
-      || !/^\d+$/.test(value) && PRIVATE_TEXT.test(value)) fail('BILLED_FIELD_INVALID')
+      || !accreditedInvoice && !/^\d+$/.test(value) && PRIVATE_TEXT.test(value)) fail('BILLED_FIELD_INVALID')
   } else if (!/^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(value)) fail('BILLED_FIELD_INVALID')
   return value
 }

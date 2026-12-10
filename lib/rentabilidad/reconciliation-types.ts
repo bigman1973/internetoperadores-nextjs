@@ -5,7 +5,10 @@ const monthSchema = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
 export const RECONCILIATION_SCHEMA = 'PR25_RECONCILIATION_V1' as const;
 export const PROVIDERS = ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'] as const;
 export type ReconciliationProvider = typeof PROVIDERS[number];
-export type ReconciliationTarget = { kind: 'contract'; contractCode: string } | { kind: 'native_sale'; saleId: string } | { kind: 'internal' } | { kind: 'no_sale' };
+export type ReconciliationRecipient = { clientCodes: string[]; contractCode: string; provenanceContractCodes: string[]; groupKey?: string; groupName?: string };
+export type ReconciliationSharedTarget = { kind: 'shared'; recipients: ReconciliationRecipient[] };
+export type ReconciliationShare = ReconciliationRecipient & { logicalKey: string; amountCents: string; residualCents: string };
+export type ReconciliationTarget = { kind: 'contract'; contractCode: string } | { kind: 'native_sale'; saleId: string } | { kind: 'internal' } | { kind: 'no_sale' } | ReconciliationSharedTarget;
 export type ReconciliationNativeSale = { id: string; number: string; month: string; clientCode: string; clientName?: string; sourceHash?: string };
 export type ReconciliationSignature = { provider: ReconciliationProvider; reference: string | null; domain: string | null };
 export type ReconciliationAssignment = { lineKey: string; sourceHash: string; sourceVersion: string; amountCents: string; target: ReconciliationTarget; origin: 'manual' | 'rule'; ruleKey?: string; version: number; hash: string | null; stale?: boolean };
@@ -15,11 +18,14 @@ export type ReconciliationLine = {
   originalMonth?: string; sale?: ReconciliationNativeSale | null;
   placement?: 'PR18' | 'MANUAL_NATIVE_SALE' | 'INVOICE_MONTH';
   nonAdditive?: boolean;
-  invoice: { table: 'facturas_recibidas' | 'manual_google'; id: string; number: string | null; detailOrigin: 'native' | 'ocr' | 'header' | 'manual'; index: number | null };
+  invoice: { table: 'facturas_recibidas' | 'manual_google' | 'test_context'; id: string; number: string | null; detailOrigin: 'native' | 'ocr' | 'header' | 'manual'; index: number | null };
   description: string; reference: string | null; domain: string | null; state: DataState;
   nativeState: string; reasons: string[]; sourceHash: string; sourceVersion: string;
   assignable: boolean; signature: ReconciliationSignature | null; assignment: ReconciliationAssignment | null;
   allocationStatus?: ReconciliationAllocationStatus;
+  /** Non-additive attribution metadata; the original line remains the budget identity. */
+  shares?: ReconciliationShare[];
+  testContext?: { schema: 'PR25_PANEL_CONTEXT_V1'; declaredBy: 'Víctor'; authorizedAt: string; sourceLineKeys: string[] };
 };
 export type ReconciliationContract = {
   contractCode: string; clientCode: string; clientName: string; provider: string | null; product: string;
@@ -43,11 +49,39 @@ export type ReconciliationResponse = {
   googleCoverage: Array<{ month: string; invoiceIds: string[]; state: 'observed' | 'missing'; explanation: string }>;
   totals: { observedCents: string; assignedCents: string; residualCents: string; unknownLines: number; structureCents?: string; structurePendingCents?: string };
   persistenceAvailable: boolean; notes: string[];
+  logicalDestinations?: Array<ReconciliationRecipient & { logicalKey: string; amountCents: string; lineKeys: string[]; nonAdditive: true }>;
+  groups?: Array<{ key: string; name: string; clientCodes: string[] }>;
+  testContextHash?: string;
 };
 const text = z.string().trim().min(1).max(240);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const date = z.string().regex(/^20\d{2}-\d{2}-\d{2}$/).refine(v => { const d = new Date(`${v}T00:00:00Z`); return Number.isFinite(d.getTime()) && d.toISOString().slice(0,10) === v; });
-export const targetSchema = z.discriminatedUnion('kind', [z.object({kind:z.literal('contract'),contractCode:text}).strict(), z.object({kind:z.literal('native_sale'),saleId:text}).strict(), z.object({kind:z.literal('internal')}).strict(), z.object({kind:z.literal('no_sale')}).strict()]);
+const recipientSchema = z.object({clientCodes:z.array(text).min(1).max(200),contractCode:text,provenanceContractCodes:z.array(text).max(200),groupKey:text.optional(),groupName:text.optional()}).strict();
+const recipientsSchema = z.array(recipientSchema).min(1).max(200).superRefine((recipients,ctx)=>{
+  const clients=new Set<string>(),groups=new Set<string>(),contracts=new Set<string>();
+  const invalid=(message:string)=>ctx.addIssue({code:z.ZodIssueCode.custom,message});
+  for(const r of recipients){
+    if(!r.groupKey&&(r.clientCodes.length!==1||r.groupName!==undefined))invalid('RECONCILIATION_EXPLICIT_GROUP_REQUIRED');
+    if(r.groupKey){if(groups.has(r.groupKey))invalid('RECONCILIATION_DUPLICATE_GROUP');groups.add(r.groupKey);}
+    for(const code of r.clientCodes){if(clients.has(code))invalid('RECONCILIATION_DUPLICATE_CLIENT');clients.add(code);}
+    if(new Set(r.provenanceContractCodes).size!==r.provenanceContractCodes.length)invalid('RECONCILIATION_DUPLICATE_PROVENANCE');
+    for(const code of new Set([r.contractCode,...r.provenanceContractCodes])){if(contracts.has(code))invalid('RECONCILIATION_DUPLICATE_CONTRACT');contracts.add(code);}
+  }
+});
+export const targetSchema = z.discriminatedUnion('kind', [z.object({kind:z.literal('contract'),contractCode:text}).strict(), z.object({kind:z.literal('native_sale'),saleId:text}).strict(), z.object({kind:z.literal('internal')}).strict(), z.object({kind:z.literal('no_sale')}).strict(),z.object({kind:z.literal('shared'),recipients:recipientsSchema}).strict()]);
+/** Browser-safe preview only. Server validates source budget, actor and candidates;
+ * no preview amount, residue or recipient weight is accepted by a mutation. */
+export function reconciliationSharedShares(amountCents: string, value: ReconciliationSharedTarget): ReconciliationShare[] {
+  if (amountCents.length > 1000 || !/^-?\d+$/.test(amountCents)) throw new Error('RECONCILIATION_AMOUNT_INVALID');
+  const parsed = targetSchema.parse(value) as ReconciliationSharedTarget;
+  if (parsed.kind !== 'shared') throw new Error('RECONCILIATION_SHARED_REQUIRED');
+  const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
+  const key = (r: ReconciliationRecipient) => r.groupKey === undefined ? `client:${r.clientCodes[0]}` : `group:${r.groupKey}`;
+  const recipients = parsed.recipients.map(r => ({ ...r, clientCodes: [...r.clientCodes].sort(compare), provenanceContractCodes: [...r.provenanceContractCodes].sort(compare) })).sort((a,b)=>compare(key(a),key(b)));
+  const amount = BigInt(amountCents), divisor = BigInt(recipients.length), quotient = amount / divisor, remainder = amount % divisor;
+  const step = remainder < BigInt(0) ? -BigInt(1) : BigInt(1), count = Number(remainder < BigInt(0) ? -remainder : remainder);
+  return recipients.map((r,index) => ({ ...r, logicalKey: key(r), amountCents: (quotient + (index < count ? step : BigInt(0))).toString(), residualCents: (index < count ? step : BigInt(0)).toString() }));
+}
 const signatureSchema = z.object({provider:z.enum(PROVIDERS),reference:text.nullable(),domain:text.nullable()}).strict().refine(v => !!(v.reference || v.domain));
 const mutation = { provider: z.enum(PROVIDERS), requestId: z.string().uuid(), expectedVersion: z.number().int().min(0), expectedHash: hash.nullable(), reason: z.string().trim().min(3).max(1000) };
 export const reconciliationMutationSchema = z.discriminatedUnion('action', [

@@ -33,7 +33,7 @@ export const ISP_COMPARISON_OPERATIONS = ['clientes', 'contratos_todos', 'factur
 export type IspComparisonOperation = typeof ISP_COMPARISON_OPERATIONS[number]
 export type IspComparisonPage = Readonly<{ pagina: number; periodo?: '2026-10' | '2026-11' }>
 export type IspBookPreset = 'detalle-v1' | 'material-v1' | 'billed-lines-v1'
-export type IspBookPage = Readonly<{ pagina: number; periodo?: string; campos?: IspBookPreset }>
+export type IspBookPage = Readonly<{ pagina: number; periodo?: string; campos?: IspBookPreset; mostrar?: 10 | 20 }>
 // 05/12: proyecciones cerradas. Nunca campos/filtros/IDs de factura del caller.
 // material-v1 conserva la cabecera anterior (sin campos_cabecera explícito).
 const bookDetailPresets: Readonly<Record<IspBookPreset, string>> = Object.freeze({
@@ -356,7 +356,7 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
     || !Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > ISP_ADVANCED_LIMITS.responseBytes
     || !Number.isInteger(retries) || retries < 0 || retries > 2 || ![3, 5].includes(sampleLimit)
     || !Number.isSafeInteger(delay) || delay < 0 || delay > 1000) fail('ISP_ADVANCED_OPTIONS_INVALID')
-  async function execute<T>(url: URL, callerSignal: AbortSignal | undefined, decode: (text: string, type: string, attempts: number, httpStatus: number, responseBytes: number) => T, retryLimit = retries): Promise<T> {
+  async function execute<T>(url: URL, callerSignal: AbortSignal | undefined, decode: (text: string, type: string, attempts: number, httpStatus: number, responseBytes: number) => T, retryLimit = retries, captureHttp = false): Promise<T> {
     configuration(env) // reject before queue/fetch, rechecked after waiting and EACH retry
     const controller = new AbortController()
     const signal = controller.signal
@@ -412,7 +412,10 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
           if (after && /^\d+$/.test(after)) retryAfter = Math.min(Number(after) * 1000, 1000)
           else if (after) { const date = Date.parse(after); if (Number.isFinite(date)) retryAfter = Math.max(0, Math.min(date - Date.now(), 1000)) }
           cancelBody(response)
-          if (attempt > retryLimit) fail('ISP_ADVANCED_HTTP_ERROR')
+          if (attempt > retryLimit) {
+            if(captureHttp)throw new IspAdvancedError('ISP_ADVANCED_HTTP_ERROR',responseEvidence('',(response.headers.get('content-type')??'').split(';')[0],response.status))
+            fail('ISP_ADVANCED_HTTP_ERROR')
+          }
         }
         await abortable(new Promise<void>(resolve => {
           const wait = setTimeout(resolve, Math.max(retryAfter, Math.min(delay * attempt, 1000)))
@@ -493,10 +496,11 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
     },
     readBookPage(operation: 'clientes' | 'contratos_todos' | 'facturas_avanzadas', page: IspBookPage) {
       if (!['clientes','contratos_todos','facturas_avanzadas'].includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
-      exactKeys(page,['pagina','periodo','campos'])
+      exactKeys(page,['pagina','periodo','campos','mostrar'])
       if (!Number.isSafeInteger(page.pagina)||page.pagina<0||page.pagina>200) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       if (operation==='facturas_avanzadas' ? !/^2026-(0[1-9]|1[0-2])$/.test(page.periodo||'') : page.periodo!==undefined) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       if(page.campos!==undefined&&(operation!=='facturas_avanzadas'||typeof page.campos!=='string'||!Object.hasOwn(bookDetailPresets,page.campos)))fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
+      if(page.mostrar!==undefined&&(operation!=='facturas_avanzadas'||page.campos!=='billed-lines-v1'||![10,20].includes(page.mostrar)))fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')
       const query:Record<string,string|number>={mostrar:100,pagina:page.pagina,orden:'ASC'}
       if(operation==='facturas_avanzadas') {
         const [year,month]=page.periodo!.split('-').map(Number)
@@ -504,6 +508,9 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
         query.fecha_fin=`${page.periodo}-${new Date(Date.UTC(year,month,0)).getUTCDate()}`
       }
       const url=target(operation,{query},100,true)
+      // PR25 10/12: sólo lotes cerrados del billed autorizado; target() y todos
+      // los filtros/campos se validan primero. No mostrar libre ni otros presets.
+      if(page.mostrar!==undefined)url.searchParams.set('mostrar',String(page.mostrar))
       // Parámetro GET documentado: preset literal, nunca nombre/campo del caller.
       // El formato CSV aún requiere acreditar el shape real antes del adaptador.
       if(page.campos!==undefined)url.searchParams.set('campos_detalle',bookDetailPresets[page.campos])
@@ -518,12 +525,12 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
           const empty=terminalText.normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase()
           if (/^(?:no (?:hay|existen|se han encontrado|se encontraron) (?:datos|resultados|registros)(?: (?:que mostrar|para mostrar)| (?:para|con) (?:los |la |el )?(?:parametros|criterios|busqueda|consulta)(?: (?:de busqueda|especificados|indicados|realizada))?| para el (?:filtro|listado|rango|periodo) (?:solicitado|seleccionado|indicado|actual|aplicado))?|la consulta no ha devuelto (?:ningun )?resultado)[.!]?$/.test(empty)) return result(operation,[],'TERMINAL_MESSAGE',attempts,100)
           const extracted=extract(JSON.parse(text),operation)
-          if(extracted.records.length>100) fail('ISP_ADVANCED_RESPONSE_INVALID')
-          return result(operation,extracted.records,extracted.envelope,attempts,100)
+          if(extracted.records.length>(page.mostrar??100)) fail('ISP_ADVANCED_RESPONSE_INVALID')
+          return result(operation,extracted.records,extracted.envelope,attempts,page.mostrar??100)
         } catch(error) {
           throw new IspAdvancedError(error instanceof IspAdvancedError?error.code:'ISP_ADVANCED_RESPONSE_INVALID',responseEvidence(text,type,httpStatus))
         }
-      },page.campos==='billed-lines-v1'?0:retries)
+      },page.campos==='billed-lines-v1'?0:retries,page.campos==='billed-lines-v1')
     },
     readComparisonPage(operation: IspComparisonOperation, page: IspComparisonPage) {
       if (!(ISP_COMPARISON_OPERATIONS as readonly unknown[]).includes(operation)) fail('ISP_ADVANCED_REQUEST_NOT_ALLOWED')

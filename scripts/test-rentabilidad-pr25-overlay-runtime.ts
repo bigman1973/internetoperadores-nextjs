@@ -10,19 +10,43 @@ import { projectReconciliationReport, projectReconciliationFastSummary } from '.
 import { applyReconciliationOverlay } from '../lib/rentabilidad/reconciliation';
 import { buildStructureReport, hasCurrentAssignment } from '../lib/rentabilidad/structure-report';
 import { restoreAnnualServicesProjection } from '../lib/rentabilidad/annual-services-projection';
+import * as destinations from '../lib/rentabilidad/reconciliation-destinations';
+import * as billedIncome from '../lib/rentabilidad/billed-income-projection';
+import * as dto from '../lib/rentabilidad/reconciliation-types';
 
 const root = path.resolve(__dirname, '..'), native = createRequire(path.join(root, 'package.json'));
 function harness() {
-  const calls: string[] = []; let allowed = true, stage = true, identity = true;
+  const calls: string[] = [], imports: string[] = []; let allowed = true, stage = true, identity = true;
   let history: any[] = [], response: any = { lines: [], history: [], provider: 'CLOUD_101' };
   let sealed: any, reports: any[] = [];
+  let context: any = null, responseContextHash: string | null = null;
+  let inTransaction = false, readonly = false;
   const tx = {
-    async $executeRawUnsafe(sql: string) { assert.equal(sql, 'SET TRANSACTION READ ONLY'); calls.push('ro'); },
-    async $queryRawUnsafe(sql: string) { assert.match(sql, /^SELECT/); assert.match(sql, /LIMIT 1$/); calls.push('identity'); return [{ db: identity ? 'io_staging_finanzas' : 'wrong', usr: 'io_staging_finanzas', ro: 'on', isolation: 'repeatable read', replication: 'origin' }]; },
+    async $executeRawUnsafe(sql: string) { assert(inTransaction); assert(!readonly); assert.equal(sql, 'SET TRANSACTION READ ONLY'); calls.push('ro'); readonly = true; },
+    async $queryRawUnsafe(sql: string, ...args: any[]) {
+      assert(inTransaction && readonly); assert.match(sql, /^SELECT/); assert.match(sql, /LIMIT 1$/);
+      assert.doesNotMatch(sql, /SELECT\s+\*|;|\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE)\b/i);
+      if (sql === "SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation,current_setting('session_replication_role') AS replication LIMIT 1") {
+        assert.deepEqual(args, []); calls.push('identity'); return [{ db: identity ? 'io_staging_finanzas' : 'wrong', usr: 'io_staging_finanzas', ro: 'on', isolation: 'repeatable read', replication: 'origin' }];
+      }
+      assert(allowed && stage && identity);
+      if (sql === "SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro LIMIT 1") {
+        assert.deepEqual(args, []); calls.push('context:identity'); return [{ db: 'io_staging_finanzas', usr: 'io_staging_finanzas', ro: 'on' }];
+      }
+      if (sql === "SELECT to_regclass('public.rentabilidad_pr25_panel_context') IS NOT NULL AS available LIMIT 1") {
+        assert.deepEqual(args, []); calls.push('context:table'); return [{ available: context !== null }];
+      }
+      if (sql === 'SELECT payload,source_hash AS hash FROM public.rentabilidad_pr25_panel_context WHERE year=$1 ORDER BY version DESC LIMIT 1') {
+        assert.deepEqual(args, ['2026']); calls.push('context:row'); return [{ payload: context, hash: sourceHash(context) }];
+      }
+      assert.fail(`Unexpected SQL: ${sql}`);
+    },
   };
   const mocks: any = {
     './structure-report': { buildStructureReport: (r: any, year: any, options: any) => buildStructureReport(JSON.parse(JSON.stringify(r)), year, JSON.parse(JSON.stringify(options))), hasCurrentAssignment },
     './reconciliation': { applyReconciliationOverlay: (v: any) => applyReconciliationOverlay(JSON.parse(JSON.stringify(v))) },
+    './reconciliation-destinations': destinations,
+    './billed-income-projection': billedIncome,
     './annual-services-projection': { restoreAnnualServicesProjection },
     './reconciliation-types': { PROVIDERS: ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'] },
     './types': { RentabilidadError, sourceHash: (v: any) => sourceHash(JSON.parse(JSON.stringify(v))) },
@@ -30,14 +54,28 @@ function harness() {
     './annual-services-store': {async readAnnualServicesRuntime(report:any,current:any){assert(allowed&&stage&&identity);assert(report.controls?.structure);assert.equal(typeof current.revision,'string');assert(report.monthly.every((m:any)=>!Object.hasOwn(m,'clients')));calls.push('annual');return report;}},
     './detail-cache-store': { detailCacheEnvironment() { calls.push('environment'); return stage ? 'STAGING' : 'PRODUCTION'; },
       readDetailCache() { calls.push('detail'); return sealed; }, readPublishedDetailReports() { calls.push('details'); return reports; } },
-    './reconciliation-store': { assertReconciliationRuntime() { calls.push('runtime'); }, async readReconciliation(query: any, actor: number) { calls.push('ledger'); assert.equal(actor, 3); assert.equal(typeof query, 'function'); return { available: false, history }; },
-      async getReconciliation(q: any, actor: number) { calls.push(`sources:${q.provider}`); assert.equal(q.year, '2026'); assert.equal(actor, 3); return q.provider === response.provider ? response : { provider: q.provider, lines: [], history: history.filter(h => h.payload.provider === q.provider), contracts: [] }; } },
-    '../prisma': { prisma: { async $transaction(fn: any, options: any) { calls.push('transaction'); assert.deepEqual(JSON.parse(JSON.stringify(options)), { isolationLevel: 'RepeatableRead', timeout: 30000, maxWait: 10000 }); return fn(tx); } } },
+    './reconciliation-store': { assertReconciliationRuntime() { calls.push('runtime'); }, async readReconciliation(query: any, actor: number) { assert(inTransaction && readonly && allowed && stage && identity); calls.push('ledger'); assert.equal(actor, 3); assert.equal(typeof query, 'function'); return { available: false, history }; },
+      async getReconciliation(q: any, actor: number) { assert(!inTransaction); assert(allowed && stage && identity); calls.push(`sources:${q.provider}`); assert.equal(q.year, '2026'); assert.equal(actor, 3); return { testContextHash: responseContextHash, ...(q.provider === response.provider ? response : { provider: q.provider, lines: [], history: history.filter(h => h.payload.provider === q.provider), contracts: [] }) }; } },
+    '../prisma': { prisma: { async $transaction(fn: any, options: any) { calls.push('transaction'); assert.deepEqual(JSON.parse(JSON.stringify(options)), { isolationLevel: 'RepeatableRead', timeout: 30000, maxWait: 10000 }); assert(!inTransaction); inTransaction = true; readonly = false; try { return await fn(tx); } finally { inTransaction = false; } } } },
   };
+  let panelModule: any;
+  function loadPanelContext() {
+    assert(allowed && stage && identity && inTransaction && readonly);
+    if (panelModule) return panelModule;
+    const module = { exports: {} as any }, source = fs.readFileSync(path.join(root, 'lib/rentabilidad/pr25-panel-context.ts'), 'utf8');
+    const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+    vm.runInNewContext(code, { module, exports: module.exports, Buffer, require(name: string) {
+      if (name === 'zod') return native(name);
+      if (name === './reconciliation-types') return dto;
+      if (name === './types') return mocks[name];
+      assert.fail(`Unmocked context import ${name}`);
+    } });
+    return panelModule = module.exports;
+  }
   const module = { exports: {} as any }, source = fs.readFileSync(path.join(root, 'lib/rentabilidad/reconciliation-report.ts'), 'utf8');
   const code = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
-  vm.runInNewContext(code, { module, exports: module.exports, structuredClone, Buffer, require(name: string) { if (mocks[name]) return mocks[name]; assert.fail(`Unmocked import ${name}`); }, process: { env: {} }, console, fetch() { assert.fail('HTTP forbidden'); } });
-  return { api: module.exports, calls, set allowed(v: boolean) { allowed = v; }, set stage(v: boolean) { stage = v; }, set identity(v: boolean) { identity = v; }, set history(v: any[]) { history = v; response.history = v; }, set response(v: any) { response = v; }, set sealed(v: any) { sealed = v; }, set reports(v: any[]) { reports = v; } };
+  vm.runInNewContext(code, { module, exports: module.exports, structuredClone, Buffer, require(name: string) { imports.push(name); if (name === './pr25-panel-context') return loadPanelContext(); if (mocks[name]) return mocks[name]; assert.fail(`Unmocked import ${name}`); }, process: { env: {} }, console, fetch() { assert.fail('HTTP forbidden'); } });
+  return { api: module.exports, calls, imports, set context(v: any) { context = v; }, set responseContextHash(v: string | null) { responseContextHash = v; }, set allowed(v: boolean) { allowed = v; }, set stage(v: boolean) { stage = v; }, set identity(v: boolean) { identity = v; }, set history(v: any[]) { history = v; response.history = v; }, set response(v: any) { response = v; }, set sealed(v: any) { sealed = v; }, set reports(v: any[]) { reports = v; } };
 }
 test('empty ledger still reads four providers per request and sealed base; metadata is projected read-only', async () => {
   const h = harness(), f = activeFixture(); h.sealed = { revision: '12', report: f.report }; h.reports = [f.report];
@@ -49,6 +87,20 @@ test('empty ledger still reads four providers per request and sealed base; metad
   for (const provider of ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE']) assert.equal(h.calls.filter(c => c === `sources:${provider}`).length, 2);
   assert.equal(h.calls.filter(c => c === 'acl').length, 2); assert.equal(h.calls.filter(c => c === 'ro').length, 2);
   assert.equal(noBase.calls.filter(c => c.startsWith('sources:')).length, 4);
+  assert.equal(h.calls.filter(c => c === 'context:table').length, 2);
+  assert(!h.calls.includes('context:row'));
+  assert(h.calls.indexOf('identity') < h.calls.indexOf('ledger'));
+  assert(h.calls.indexOf('ledger') < h.calls.indexOf('context:identity'));
+  assert(h.calls.indexOf('context:table') < h.calls.indexOf('sources:ZOOM'));
+  const context = { schema: 'PR25_PANEL_CONTEXT_V1', year: '2026', authorizedAt: '2026-12-10T21:00:00Z', declaredBy: 'Víctor', executor: 'SYNTHETIC_TEST', sourceManifest: [], groups: [], lines: [], income: null };
+  const declared = harness(); declared.context = context; declared.responseContextHash = sourceHash(context);
+  declared.sealed = { revision: '12', report: f.report }; declared.reports = [f.report];
+  const next = await declared.api.readReconciliationReport(report);
+  assert.equal(next.products[0].cost, a.products[0].cost);
+  assert.equal(next.controls.structure.monthly['2026-11'].amountCents, '1000');
+  assert.notEqual(next.controls.reconciliation.fingerprint, a.controls.reconciliation.fingerprint);
+  assert.equal(declared.calls.filter(c => c === 'context:row').length, 1);
+  assert(declared.calls.indexOf('context:row') < declared.calls.indexOf('sources:ZOOM'));
 });
 test('alert-only ledger is not a source shortcut and still projects native budget to Structure', async () => {
   const h = harness(), f = activeFixture(); h.history = [{ kind: 'alert', payload: { provider: 'CLOUD_101' } }]; h.sealed = { revision: '12', report: f.report }; h.reports = [f.report];
@@ -59,6 +111,10 @@ test('SUPER_ADMIN gate/DB identity fail before ledger source reads; Production n
   await assert.rejects(() => h.api.readReconciliationReport(r), /RENTABILIDAD_ACCESS_REQUIRED/); assert.deepEqual(h.calls, ['acl']);
   const bad = harness(); bad.identity = false; await assert.rejects(() => bad.api.readReconciliationReport(r), /RENTABILIDAD_STAGING_REQUIRED/); assert.ok(!bad.calls.includes('ledger'));
   const production = harness(); production.stage = false; assert.equal(await production.api.readReconciliationReport(r), r); assert.deepEqual(production.calls, ['acl', 'environment']);
+  for (const blocked of [h, bad, production]) {
+    assert(!blocked.imports.includes('./pr25-panel-context')); assert(!blocked.calls.some(c => c.startsWith('context:')));
+  }
+  assert(!production.imports.includes('../prisma')); assert(!production.imports.includes('./reconciliation-store'));
 });
 test('no current assignments still requires sealed base and four source reads', async () => {
   const h = harness(); h.history = [{ kind: 'assignment', payload: { provider: 'CLOUD_101' } }];
@@ -94,6 +150,13 @@ test('financial ledger overlays current sealed base, never arbitrary legacy snap
 test('source-history revision race fails closed before sealed base lookup', async () => {
   const f = activeFixture(), h = harness(); h.history = f.history; h.response = { ...f.response, history: [] };
   await assert.rejects(() => h.api.readReconciliationReport(f.report), /RECONCILIATION_REVISION_CHANGED/); assert.ok(!h.calls.includes('detail'));
+  const context = { schema: 'PR25_PANEL_CONTEXT_V1', year: '2026', authorizedAt: '2026-12-10T21:00:00Z', declaredBy: 'Víctor', executor: 'SYNTHETIC_TEST', sourceManifest: [], groups: [], lines: [], income: null };
+  for (const [ledgerContext, responseHash] of [[null, sourceHash(context)], [context, null], [context, 'b'.repeat(64)]] as const) {
+    const changed = harness(); changed.context = ledgerContext; changed.responseContextHash = responseHash;
+    await assert.rejects(() => changed.api.readReconciliationReport(f.report), (error: any) => error.code === 'RECONCILIATION_CONTEXT_REVISION_CHANGED' && error.status === 409);
+    assert.equal(changed.calls.filter(c => c.startsWith('sources:')).length, 4);
+    assert(!changed.calls.includes('detail')); assert(!changed.calls.includes('details')); assert(!changed.calls.includes('annual'));
+  }
 });
 
 test('individual and batch reads seal the exact revision without mutating or amplifying monthly client censuses', async () => {

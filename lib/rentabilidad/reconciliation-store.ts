@@ -7,6 +7,7 @@ import { RECONCILIATION_SCHEMA, reconciliationQuerySchema } from './reconciliati
 import { placeReconciliationZoom } from './reconciliation-zoom';
 import { readZoomInvoiceMonthCosts } from './meeting-reader';
 import type { NativeSale } from './bloques';
+import { reconciliationSharedTargetValid } from './reconciliation-destinations';
 import type { ReconciliationHistory, ReconciliationMutationResult, ReconciliationProvider, ReconciliationQuery, ReconciliationResponse } from './reconciliation-types';
 
 export type ReconciliationReadQuery = (sql:string,args?:unknown[])=>Promise<any[]>;
@@ -48,7 +49,7 @@ export async function readReconciliation(query:ReconciliationReadQuery,actorId:n
 async function pages(query:ReconciliationReadQuery,sql:string,args:unknown[]=[]):Promise<any[]> {
   const all:any[]=[];for(let offset=0;offset<100000;offset+=500){const page=await query(`${sql} LIMIT 500 OFFSET ${offset}`,args);all.push(...page);if(page.length<500)return all;}throw new RentabilidadError('RECONCILIATION_SOURCE_COVERAGE_PENDING',409);
 }
-async function readSources(query:ReconciliationReadQuery,q:ReconciliationQuery,history:ReconciliationHistory[],available:boolean):Promise<ReconciliationResponse> {
+async function readSources(query:ReconciliationReadQuery,q:ReconciliationQuery,history:ReconciliationHistory[],available:boolean,writerActorId?:number):Promise<ReconciliationResponse> {
   const months=reconciliationMonths(q),year=q.year??q.month!.slice(0,4);
   // One native purchase namespace, never header+detail, OCR+native or emitted mirrors twice.
   const invoices=await pages(query,`SELECT id,proveedor AS provider,num_factura AS number,fecha::date::text AS date,base::text AS base,concepto AS concept,
@@ -78,7 +79,13 @@ async function readSources(query:ReconciliationReadQuery,q:ReconciliationQuery,h
     const enriched=rows.map(i=>{const p=captured.find(p=>p.id===i.id);return {...i,originalFilename:p?.original_filename,customerHints:p?.customer_hints};});
     lines=placeReconciliationZoom(lines,enriched,nativeZoom,candidates,year);
   }
+  // Context is a declared test source, not an assignment event or a native invoice.
+  // Reads occur only after assertReader; writerActorId is supplied solely by the gated mutation transaction.
+  const { readPr25PanelContext, mergePr25PanelLines } = await import('./pr25-panel-context');
+  const context = await readPr25PanelContext(query,year,writerActorId===undefined?undefined:{writerActorId});
+  lines = mergePr25PanelLines(lines,context,q.provider);
   const result=buildReconciliationResponse(q,lines,candidates,history,available,nativeZoom);
+  if(context){result.testContextHash=sourceHash(context);result.groups=context.groups;result.notes.push('Datos de prueba staging declarados por Víctor: no son facturas nuevas, ni decisiones auditadas de un usuario, ni una sesión autenticada.');}
   result.nativeSales=nativeZoom.filter(s=>!s.identityConflict&&!['ANULADA','BORRADOR','RECHAZADA','CANCELADA'].includes(s.state??'')).map(s=>({...reconciliationNativeSaleEvidence(s),clientName:s.clientName,amountCents:s.base==null?null:importCents(s.base)}));
   // Client margins are global, not four provider-local alerts. ZOOM is their sole channel.
   const negatives=q.provider==='ZOOM'?await pages(query,`SELECT s.month,c->>'clientCode' AS "clientCode",c->>'clientName' AS "clientName",c->>'margin' AS margin,
@@ -124,9 +131,9 @@ export async function mutateReconciliation(raw:unknown,actorId:number):Promise<R
     if(replay)return {ok:true,idempotent:true,key:replay.key,version:replay.version,hash:replay.hash,requiresRecalculation:replay.kind!=='alert'};
     const history=ledger.history.filter(h=>(h.payload as any).provider===input.provider);
     const q:ReconciliationQuery=input.action==='manual_google'?{provider:input.provider,month:input.invoiceDate.slice(0,7)}:input.action==='rule'?{provider:input.provider,month:input.effectiveFrom}:{provider:input.provider,month:input.month};
-    const view=await readSources(query,input.action==='assign'&&input.provider==='ZOOM'?{provider:input.provider,year:input.month.slice(0,4)}:q,history,true);
+    const view=await readSources(query,input.action==='assign'&&input.provider==='ZOOM'?{provider:input.provider,year:input.month.slice(0,4)}:q,history,true,actorId);
     let kind:ReconciliationHistory['kind'],key:string,payload:Record<string,unknown>;
-    const targetValid=(target:any,month:string)=>target.kind!=='contract'||view.contracts.some(c=>c.contractCode===target.contractCode&&c.activeMonths.includes(month));
+    const targetValid=(target:any,month:string)=>target.kind==='shared'?input.provider!=='ZOOM'&&reconciliationSharedTargetValid(target,view.contracts,month):target.kind!=='contract'||view.contracts.some(c=>c.contractCode===target.contractCode&&c.activeMonths.includes(month)&&!!c.clientCode.trim());
     if(input.action==='assign'){
       kind='assignment';key=input.lineKey;const line=view.lines.find(l=>l.key===key);
       if(!line||!line.assignable||line.amountCents===null)throw new RentabilidadError('RECONCILIATION_SOURCE_NOT_ASSIGNABLE',409);
@@ -146,11 +153,12 @@ export async function mutateReconciliation(raw:unknown,actorId:number):Promise<R
       kind='rule';key=input.key;
       if(input.active&&!targetValid(input.target,input.effectiveFrom))throw new RentabilidadError('RECONCILIATION_TARGET_NOT_VALID',409);
       // Existing source signature is mandatory; no arbitrary name/amount/pattern can create matches.
-      const yearView=await readSources(query,{provider:input.provider,year:input.effectiveFrom.slice(0,4)},history,true);
+      const yearView=await readSources(query,{provider:input.provider,year:input.effectiveFrom.slice(0,4)},history,true,actorId);
       const matches=yearView.lines.filter(l=>l.assignable&&l.signature&&sourceHash(l.signature)===sourceHash(input.signature));
       if(input.active&&!matches.length)throw new RentabilidadError('RECONCILIATION_RULE_SIGNATURE_NOT_OBSERVED',409);
       if(input.active&&matches.some(l=>matches.filter(m=>(m.originalMonth??m.month)===(l.originalMonth??l.month)).length>1))throw new RentabilidadError('RECONCILIATION_RULE_SIGNATURE_AMBIGUOUS',409);
       let nativeClient;
+      if(input.active&&input.target.kind==='shared'&&matches.filter(l=>l.month>=input.effectiveFrom&&(!input.effectiveTo||l.month<=input.effectiveTo)).some(l=>!reconciliationSharedTargetValid(input.target as any,yearView.contracts,l.month)))throw new RentabilidadError('RECONCILIATION_TARGET_NOT_VALID',409);
       if(input.target.kind==='native_sale'){
         const id=input.target.saleId,sale=yearView.nativeSales?.find(s=>s.id===id);
         if(input.active&&(!sale?.clientCode||!sale.clientName||!matches.some(l=>l.sale?.id===id)))throw new RentabilidadError('RECONCILIATION_RULE_NATIVE_SALE_NOT_OBSERVED',409);
