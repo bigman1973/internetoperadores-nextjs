@@ -99,3 +99,22 @@ test('small billed returns upstreamHTTP only safe metadata, no response body or 
  const local=await probe.runIspAdvancedProbe(request('&mostrar=20'),forbidden,env,forbidden as typeof fetch,undefined,async()=>({records:[{...row(300),lineas_facturas:[{precio:'UNKNOWN'}]}],envelope:'ARRAY'}))
  assert.equal((local.body as any).httpISP,null);assert.equal((local.body as any).codigo,'BILLED_FIELD_INVALID')
 })
+
+test('explicit checkpoint320 resumes page16 without repeating page15', async () => {
+  const saved = [...initial(), ...projectBilledLineInspection(page(300, 20).records).billedInvoices], pages: number[] = []
+  const r = await readIspBilledResume({ initial: saved, resumePage: 16, pause, readPage: async p => { pages.push(p); return p === 16 ? page(320, 20) : p === 17 ? page(340, 6) : page(0, 0) } })
+  assert.deepEqual(pages, [16, 17, 18]); assert.equal(r.complete, true); assert.equal(r.uniqueInvoices, 346); assert.equal(r.previousInvoices, 320)
+})
+test('checkpoint after short page requires the next empty terminal, no data accepted', async () => {
+  const saved = [...initial(), ...projectBilledLineInspection(page(300, 46).records).billedInvoices]
+  const r = await readIspBilledResume({ initial: saved, resumePage: 18, pause, readPage: async p => { assert.equal(p, 18); return page(0, 0) } })
+  assert.equal(r.complete, true); assert.equal(r.uniqueInvoices, 346)
+  const changed = await readIspBilledResume({ initial: saved, resumePage: 18, pause, readPage: async () => page(346, 1) })
+  assert.equal(changed.failure, 'RESUME_DATA_AFTER_SHORT_PAGE'); assert.equal(changed.uniqueInvoices, 346)
+})
+test('checkpoint page must exactly match saved count and default remains300-only', async () => {
+  const forbidden = async () => { throw Error('NO_READ_BEFORE_VALIDATION') }
+  await assert.rejects(readIspBilledResume({ initial: initial(), resumePage: 16, pause, readPage: forbidden }), /RESUME_CHECKPOINT_PAGE_MISMATCH/)
+  const saved = [...initial(), ...projectBilledLineInspection(page(300, 20).records).billedInvoices]
+  await assert.rejects(readIspBilledResume({ initial: saved, pause, readPage: forbidden }), /RESUME_INITIAL_300_REQUIRED/)
+})

@@ -143,6 +143,15 @@ test('economic description stays literal and length 1000 is not cut', () => {
   assert.equal(output.billedInvoices[0].lineas_facturas![0].description, '')
 })
 
+for (const length of [1001, 100000]) test('long description is full digest only, financial fields intact: ' + length, () => {
+  const text = 'Servicio fibra PRIVATE_PERSON private@example.invalid '.repeat(length).slice(0, length)
+  const result = projectBilledLineInspection([invoice({ lineas_facturas: [{ descripcion: text, cantidad: '45', precio: '8.10' }] })])
+  assert.deepEqual(result.billedInvoices[0].lineas_facturas, [{ descripcion_hash: digest(text), cantidad: '45', precio: '8.10' }])
+  assert.equal(result.truncado, false)
+  assert.equal(result.billedInvoices[0].lineasRecibidas, 1)
+  assert.equal(JSON.stringify(result).includes('PRIVATE_PERSON'), false)
+})
+
 for (const [name, value, error] of [
   ['page over limit', Array.from({ length: 101 }, () => invoice()), 'BILLED_PAGE_TOO_LARGE'],
   ['page not array', {}, 'BILLED_PAGE_INVALID'],
@@ -153,7 +162,6 @@ for (const [name, value, error] of [
   ['line null', [invoice({ lineas_facturas: [{ id_linea: 1 }, null] })], 'BILLED_OBJECT_INVALID'],
   ['line array', [invoice({ lineas_facturas: [[]] })], 'BILLED_OBJECT_INVALID'],
   ['lines over limit', [invoice({ lineas_facturas: Array.from({ length: 1001 }, () => ({ id: 1 })) })], 'BILLED_LINES_TOO_LARGE'],
-  ['long description', [invoice({ lineas_facturas: [{ description: 'a'.repeat(1001) }] })], 'BILLED_DESCRIPTION_TOO_LARGE'],
   ['numeric malformed', [invoice({ lineas_facturas: [{ precio: 'credential@example.invalid' }] })], 'BILLED_FIELD_INVALID'],
   ['numeric nonfinite', [invoice({ lineas_facturas: [{ cantidad: Infinity }] })], 'BILLED_FIELD_INVALID'],
   ['scalar object', [invoice({ lineas_facturas: [{ precio: { secret: 'PRIVATE' } }] })], 'BILLED_FIELD_INVALID'],

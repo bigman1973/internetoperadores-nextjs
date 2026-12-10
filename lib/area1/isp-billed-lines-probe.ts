@@ -90,7 +90,9 @@ function scalar(field: string, value: unknown): Scalar {
 function description(field: string, value: unknown, output: Record<string, Scalar>) {
   if (value === null) { output[field] = null; return }
   if (typeof value !== 'string') fail('BILLED_FIELD_INVALID')
-  if (value.length > ISP_BILLED_PROBE_LIMITS.descriptionCharacters) fail('BILLED_DESCRIPTION_TOO_LARGE')
+  // El límite regula sólo el texto publicable. El transporte ya limita el RAW;
+  // un texto largo se conserva íntegro como digest, nunca cortado ni expuesto.
+  if (value.length > ISP_BILLED_PROBE_LIMITS.descriptionCharacters) { output[`${field}_hash`] = hash(value); return }
   if (value === '' || !PRIVATE_TEXT.test(value) && !PHONE_TEXT.test(value) && !/[<>\x00-\x1f\x7f]/.test(value) && economicText(value)) output[field] = value
   else output[`${field}_hash`] = hash(value)
 }

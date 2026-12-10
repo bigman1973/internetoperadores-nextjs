@@ -21,7 +21,7 @@ function signature(row: IspBilledInvoiceInspection): string {
   return JSON.stringify([row.cabecera, row.estadoLineasFacturas, row.lineas_facturas ?? null, row.lineFields])
 }
 function validateInspections(rows: readonly IspBilledInvoiceInspection[]): IspBilledInvoiceInspection[] {
-  if (!Array.isArray(rows) || rows.length > 300) return fail('RESUME_INITIAL_INVALID')
+  if (!Array.isArray(rows) || rows.length > 300 + ISP_BILLED_RESUME_LIMITS.batch * ISP_BILLED_RESUME_LIMITS.maxNewPages) return fail('RESUME_INITIAL_INVALID')
   const output: IspBilledInvoiceInspection[] = []
   for (let start = 0; start < rows.length; start += 100) {
     const original = rows.slice(start, start + 100)
@@ -45,11 +45,17 @@ function validateInspections(rows: readonly IspBilledInvoiceInspection[]): IspBi
 }
 export async function readIspBilledResume(options: Readonly<{
   initial: readonly IspBilledInvoiceInspection[];
+  /** Explicit trusted checkpoint; default retains the original 300-only gate. */
+  resumePage?: number;
   readPage: (page: number) => Promise<BilledResumePage>;
   pause?: (milliseconds: number) => Promise<void>;
   checkpoint?: (invoices: readonly IspBilledInvoiceInspection[], receipts: readonly BilledResumeReceipt[]) => Promise<void>;
 }>) {
-  if (!Array.isArray(options.initial) || options.initial.length !== 300) return fail('RESUME_INITIAL_300_REQUIRED')
+  if (!Array.isArray(options.initial)) return fail('RESUME_INITIAL_300_REQUIRED')
+  const firstPage = options.resumePage ?? 15
+  if (options.resumePage === undefined && options.initial.length !== 300) return fail('RESUME_INITIAL_300_REQUIRED')
+  if (!Number.isInteger(firstPage) || firstPage < 15 || firstPage > 40 || options.initial.length < 300
+    || Math.ceil(options.initial.length / ISP_BILLED_RESUME_LIMITS.batch) !== firstPage) return fail('RESUME_CHECKPOINT_PAGE_MISMATCH')
   const invoices = validateInspections(options.initial), receipts: BilledResumeReceipt[] = []
   const keys = new Map<string, string>()
   for (const row of invoices) {
@@ -58,8 +64,8 @@ export async function readIspBilledResume(options: Readonly<{
     keys.set(identity, signature(row))
   }
   const pause = options.pause ?? (ms => new Promise(resolve => setTimeout(resolve, ms)))
-  let complete = false, duplicates = 0, failure: string | null = null, shortPage = false
-  for (let page = 15; page < 15 + ISP_BILLED_RESUME_LIMITS.maxNewPages; page++) {
+  let complete = false, duplicates = 0, failure: string | null = null, shortPage = invoices.length % ISP_BILLED_RESUME_LIMITS.batch !== 0
+  for (let page = firstPage; page < 15 + ISP_BILLED_RESUME_LIMITS.maxNewPages; page++) {
     let received: BilledResumePage | undefined
     for (let attempt = 1; attempt <= 1 + ISP_BILLED_RESUME_LIMITS.retries502; attempt++) {
       await pause(ISP_BILLED_RESUME_LIMITS.pauseMs)
@@ -106,7 +112,7 @@ export async function readIspBilledResume(options: Readonly<{
     }
   }
   if (!complete && !failure) failure = 'RESUME_FINITE_PAGE_LIMIT'
-  return { invoices, receipts, complete, duplicates, failure, previousInvoices: 300,
+  return { invoices, receipts, complete, duplicates, failure, previousInvoices: options.initial.length,
     uniqueInvoices: invoices.length, knownCensus: 346, differenceFromKnown: invoices.length - 346,
     coverage: complete ? 'RESUMED_TERMINAL_NOT_SNAPSHOT_ATOMIC' as const : 'PARTIAL' as const,
     batch: ISP_BILLED_RESUME_LIMITS.batch, pauseMs: ISP_BILLED_RESUME_LIMITS.pauseMs, retries502: ISP_BILLED_RESUME_LIMITS.retries502 }
