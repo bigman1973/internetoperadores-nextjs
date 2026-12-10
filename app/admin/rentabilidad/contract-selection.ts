@@ -89,10 +89,25 @@ export type SelectionPresentation = RowTotals & {
 /** Presentation subtotal only: all income/cost remains numeric for reconciliation. Missing Red
  * contracts contribute neither canonical margin nor its denominator. Unknown legacy costs stay explicit. */
 export function selectionPresentation(contracts: Row[], mode: Mode): SelectionPresentation {
-  const legacy = selectionTotals(contracts, mode), rows = contracts.map(k => contractPresentation(k, mode));
+  const legacy = selectionTotals(contracts, mode);
+  // A provider's principal already consumes the budget once. Its explicit
+  // provenance contributes income to this subtotal, not another cost allocation.
+  // Keep child pending/matrix state and every canonical metric unchanged.
+  const covered = contracts.map(k => mode === 'real' && rowTotals(k, mode).cost === 0
+    && contracts.some(main => String(main.contractCode) !== String(k.contractCode)
+      && array(main.costSources).some(s => s.reconciliation === true && s.status === 'REAL'
+        && [...array(s.provenance), ...array(s.shares)].some(p => String(p.contractCode) === String(main.contractCode)
+          && Array.isArray(p.provenanceContractCodes) && p.provenanceContractCodes.includes(String(k.contractCode))))));
+  const rows = contracts.map((k, i) => {
+    const t = contractPresentation(k, mode);
+    if (!covered[i] || t.cost !== 0 || t.costEst !== 0) return t;
+    const basis = numeric(k.rawIncome) ?? t.income;
+    return { ...t, marginBasis: basis, margin: basis === null ? null : r2(basis) };
+  });
   const missingMatrix = rows.filter(t => t.costBasis === 'NO_MATRIX').length;
   const pendingCosts = rows.filter(t => t.costBasis === 'PENDING').length;
-  const included = rows.filter(t => t.costBasis !== 'NO_MATRIX' && t.costBasis !== 'PENDING');
+  const included = rows.filter((t, i) => t.costBasis !== 'NO_MATRIX' && t.costBasis !== 'PENDING'
+    || covered[i] && t.cost === 0 && t.costEst === 0);
   const hasRed = rows.some(t => t.costBasis !== null);
   // Do not round raw denominator fragments before summing; annual rows use their native base.
   const basis = !included.length ? 0 : included.some(t => t.marginBasis === null) ? null : included.reduce((s, t) => s + t.marginBasis!, 0);

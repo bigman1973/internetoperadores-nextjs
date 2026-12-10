@@ -118,3 +118,10 @@ test('checkpoint page must exactly match saved count and default remains300-only
   const saved = [...initial(), ...projectBilledLineInspection(page(300, 20).records).billedInvoices]
   await assert.rejects(readIspBilledResume({ initial: saved, pause, readPage: forbidden }), /RESUME_INITIAL_300_REQUIRED/)
 })
+
+for (const http of [400, 413, 500]) test('small book preserves non-retryable upstream HTTP without raw body: ' + http, async () => {
+  let calls = 0
+  const client = api.createIspAdvancedClient({ env, fetch: (async () => { calls++; return new Response('PRIVATE_UPSTREAM_BODY', { status: http }) }) as typeof fetch })
+  await assert.rejects(client.readBookPage('facturas_avanzadas', { pagina: 16, periodo: '2026-11', campos: 'billed-lines-v1', mostrar: 10 }), (error: unknown) => error instanceof api.IspAdvancedError && error.responseEvidence?.http === http && !JSON.stringify(error).includes('PRIVATE_UPSTREAM_BODY'))
+  assert.equal(calls, 1)
+})

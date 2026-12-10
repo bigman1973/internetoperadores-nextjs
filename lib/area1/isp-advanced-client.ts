@@ -394,7 +394,11 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
           if (response.redirected || response.status >= 300 && response.status < 400) { cancelBody(response); fail('ISP_ADVANCED_REDIRECT') }
           if ([401, 403].includes(response.status)) { cancelBody(response); fail('ISP_ADVANCED_ACCESS_DENIED') }
           if (![429, 502, 503, 504].includes(response.status)) {
-            if (!response.ok) { cancelBody(response); fail('ISP_ADVANCED_HTTP_ERROR') }
+            if (!response.ok) {
+              cancelBody(response)
+              if(captureHttp)throw new IspAdvancedError('ISP_ADVANCED_HTTP_ERROR',responseEvidence('',(response.headers.get('content-type')??'').split(';')[0],response.status))
+              fail('ISP_ADVANCED_HTTP_ERROR')
+            }
             const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
             try {
               const { text, bytes } = await boundedText(response, signal, maxBytes)
