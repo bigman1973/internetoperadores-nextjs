@@ -13,7 +13,7 @@ export const clientMoney = (value: number | null | undefined) => value == null |
 export const contractMoney = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? '—' : summaryMoney(value, 2);
 /** Presentation only: an unresolved zero with no known cost is not an accredited zero. */
 export const displayedContractCost = (cost: number | null, contracts: Row[], mode: Mode) => mode === 'real' && contracts.length
-  && (contracts.every(k => contractPresentation(k, mode).costBasis === 'NO_MATRIX') || cost === 0 && contracts.some(k => contractPresentation(k, mode).displayedCost === null)) ? null : cost;
+  && cost === 0 && contracts.some(k => contractPresentation(k, mode).displayedCost === null) ? null : cost;
 export const contractPercentTone = (value: number | null | undefined) => value == null || !Number.isFinite(value) ? 'na' : value < 0 ? 'bad' : value <= 25 ? 'low' : 'good';
 export function ContractPercent({ value }: { value: number | null | undefined }) {
   const valid = value != null && Number.isFinite(value);
@@ -28,8 +28,8 @@ export function ContractRedCostNote({ note }: { note: string | null }) {
 export function ContractIncomeNote({ noIncome }: { noIncome: boolean }) {
   return noIncome ? <span className="contract-pending">sin ingreso en el mes</span> : null;
 }
-export function PartialMarginNote({ missingMatrix, pendingCosts = 0 }: { missingMatrix: number; pendingCosts?: number }) {
-  return <>{missingMatrix > 0 && <span className="contract-pending">parcial: {missingMatrix} contratos sin matriz</span>}{pendingCosts > 0 && <span className="contract-pending">parcial: {pendingCosts} contratos con coste pendiente</span>}</>;
+export function PartialMarginNote({ missingMatrix, pendingCosts = 0, incomePending = 0 }: { missingMatrix: number; pendingCosts?: number; incomePending?: number }) {
+  return <>{missingMatrix > 0 && <span className="contract-pending">parcial: {missingMatrix} contratos sin matriz</span>}{pendingCosts > 0 && <span className="contract-pending">parcial: {pendingCosts} contratos con coste pendiente</span>}{incomePending > 0 && <span className="contract-pending">parcial: {incomePending} contratos con ingreso pendiente · ingreso conocido, no total definitivo</span>}</>;
 }
 
 /** Only sorts existing canonical metrics. Missing metrics remain last in either direction. */

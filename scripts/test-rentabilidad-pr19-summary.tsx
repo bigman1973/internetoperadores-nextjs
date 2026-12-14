@@ -192,7 +192,7 @@ test('diciembre ABIERTO visible, no se sustituye YTD cerrado ni null por cero', 
 
 test('fetch de legacy sólo tras click explícito (también teclado nativo del enlace), no por render ni hash Resumen', async () => {
   const states: any[] = [], effects: Array<() => void> = []; let index = 0, calls = 0;
-  const mockReact = { ...React, useState(initial: any) { const i = index++; if (!(i in states)) states[i] = initial; return [states[i], (value: any) => { states[i] = value; }]; }, useEffect(effect: () => void) { effects.push(effect); } };
+  const mockReact = { ...React, useState(initial: any) { const i = index++; if (!(i in states)) states[i] = initial; return [states[i], (value: any) => { states[i] = value; }]; }, useRef(initial: any) { const i = index++; if (!(i in states)) states[i] = { current: initial }; return states[i]; }, useEffect(effect: () => void) { effects.push(effect); } };
   const loaded = loadSummaryUi(mockReact, (async (url: string, options: any) => { calls++; assert.equal(url, '/api/admin/rentabilidad?month=2026-11&mode=real'); assert.equal(options.cache, 'no-store'); return { ok: true, json: async () => ({ period: '2026-11' }) }; }) as typeof fetch);
   const Component = loaded.load('app/admin/rentabilidad/FastSummaryClient.tsx').default;
   const tree = Component({ initialSummary: fixture() });

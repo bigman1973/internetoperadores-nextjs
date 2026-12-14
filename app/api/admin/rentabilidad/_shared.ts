@@ -90,11 +90,23 @@ export const externalSchema = z.union([
 export async function viewReport(month?: string, mode = 'real') {
   // Keep the route/page gate AND prove current permission here, including HITs.
   // A cached financial row is never an authentication/session/impersonation cache.
+  const started = Date.now();
   const { requireRentabilidadAdmin } = await import('@/lib/rentabilidad/auth');
   const auth = await requireRentabilidadAdmin();
   if ('error' in auth) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', auth.error.status);
   if (mode !== 'real' && mode !== 'contratado') throw new RentabilidadError('INVALID_MODE');
-  const period = checkedMonth(month), cached = await readDetailCache(period, mode);
+  const period = checkedMonth(month);
+  if (mode === 'real' && detailCacheEnvironment() === 'STAGING' && /^2026-/.test(period)) {
+    const { readRuntimePresentation } = await import('@/lib/rentabilidad/runtime-presentation-store');
+    const presentation = await readRuntimePresentation(period, 'report');
+    if (presentation) {
+      const live = publicDetailLivePresentation(await readDetailLivePresentation());
+      const result = decorateReport({ ...presentation, ...live });
+      console.info('[rentabilidad-runtime]', JSON.stringify({ phase: 'api-report-hit', period, elapsedMs: Date.now() - started, bytes: Buffer.byteLength(JSON.stringify(result)) }));
+      return result;
+    }
+  }
+  const cached = await readDetailCache(period, mode);
   if (cached) {
     const live = publicDetailLivePresentation(await readDetailLivePresentation());
     return decorateReport(await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport({ ...cached.report, ...live }))));

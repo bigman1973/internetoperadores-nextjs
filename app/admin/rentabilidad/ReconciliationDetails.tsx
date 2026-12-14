@@ -76,7 +76,10 @@ export function reconciliationDisplayClients(report: Report, clients: Row[], mod
     });
     const totals = selectionPresentation(contracts, mode);
     logical.push({ ...group, income: totals.income, rawIncome: totals.income, cost: totals.costReal, rawCost: totals.costReal,
+      knownIncome: totals.knownIncome, knownCost: totals.knownCost, costReal: totals.costReal,
       estimatedCost: totals.costEst, rawEstimatedCost: totals.costEst, margin: totals.margin, marginPct: totals.marginPct,
+      incomePending: totals.incomePending > 0, costPending: totals.pendingCosts > 0,
+      pendingCost: totals.pendingCosts > 0, marginIncome: totals.marginBasis,
       clientCode: `reconciliation-group:${group.groupKey}`, clientName: group.groupName,
       contracts: displayContracts, reconciliationMembers: members, reconciliationLogicalGroup: true });
   }

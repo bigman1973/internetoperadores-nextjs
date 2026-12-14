@@ -219,6 +219,9 @@ function harness() {
       saveSnapshot() { assert.fail('Snapshot write forbidden'); }, appendRun() { assert.fail('Run write forbidden'); },
       readInputs() { assert.fail('Rebuild forbidden'); },
     }],
+    // Table-absent path only: the dedicated PR25e suite executes the real reader.
+    // Existing sealed-base assertions still exercise the previous complete path.
+    [absolute('lib/rentabilidad/runtime-presentation-store'), { async readRuntimePresentation() { return null; } }],
     [absolute('lib/rentabilidad/cost-review'), { async getStagingCostReview() { calls.push('cost-review'); return null; } }],
     [absolute('lib/rentabilidad/status'), { rentabilidadAutomationStatus() { return {}; } }],
     [absolute('lib/rentabilidad/detail-cache-live'), {

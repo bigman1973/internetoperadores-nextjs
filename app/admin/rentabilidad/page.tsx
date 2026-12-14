@@ -19,7 +19,9 @@ import { RentabilidadError } from '@/lib/rentabilidad/types';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export default async function RentabilidadPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
+  const started = Date.now();
   await requireRentabilidadPage();
+  const accessMs = Date.now() - started;
   const params = await searchParams;
   if (params.period !== undefined) {
     const query = new URLSearchParams();
@@ -34,6 +36,15 @@ export default async function RentabilidadPage({ searchParams }: { searchParams:
   const month = typeof params.month === 'string' && /^20\d{2}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : undefined;
   const mode = params.mode === 'contratado' ? 'contratado' : 'real';
   if (mode === 'real') {
+    const period = checkedMonth(month);
+    if (detailCacheEnvironment() === 'STAGING' && /^2026-/.test(period)) {
+      const { readRuntimePresentation } = await import('@/lib/rentabilidad/runtime-presentation-store');
+      const summary = await readRuntimePresentation(period, 'summary');
+      if (summary) {
+        console.info('[rentabilidad-runtime]', JSON.stringify({ phase: 'ssr-summary-hit', period, accessMs, elapsedMs: Date.now() - started, bytes: Buffer.byteLength(JSON.stringify(summary)) }));
+        return <FastSummaryClient initialSummary={summary} costReview={costReview} />;
+      }
+    }
     const summary = await readFastSummary(checkedMonth(month));
     if (summary) return <FastSummaryClient initialSummary={summary} costReview={costReview} />;
     // PR25 needs a current sealed base. A MISS cannot become valid by scanning

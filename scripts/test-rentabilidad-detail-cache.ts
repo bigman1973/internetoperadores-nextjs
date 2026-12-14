@@ -90,7 +90,7 @@ const load=loader({...modules(),'../prisma':{prisma:{$transaction:async(fn:any)=
 test('viewReport authenticates EVERY HIT before cache, preserved no-store headers and private fallback',async()=>{
  let allowed=true,calls=0,legacy=0,authCalls=0,overlayCalls=0,redCalls=0,annualCalls=0;const mocks:any={...modules(),
   'next/server':{NextResponse:{json:(d:any)=>d}},'@/lib/rentabilidad/report':{checkedMonth:(m:any)=>m??'2026-11',getRentabilidadReport:async()=>{legacy++;return fixture();}},
-  '@/lib/rentabilidad/detail-cache-store':{readDetailCache:async()=>{calls++;return {report:seal().report};}},
+  '@/lib/rentabilidad/detail-cache-store':{detailCacheEnvironment:()=>null,readDetailCache:async()=>{calls++;return {report:seal().report};}},
   '@/lib/rentabilidad/reconciliation-report':{readReconciliationReport:async(r:any)=>{assert.ok(allowed);assert.equal(authCalls,calls);overlayCalls++;return r;}},
   '@/lib/rentabilidad/red-cost-presentation-reader':{readRedCostPresentation:async(r:any)=>{assert.ok(allowed);assert.equal(overlayCalls,calls);redCalls++;return r;}},
   // This cache/auth test has no annual-service evidence. Do not load its real DB reader.

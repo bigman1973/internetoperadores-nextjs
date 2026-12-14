@@ -19,12 +19,12 @@ const root=path.resolve(__dirname,'..'), native=createRequire(path.join(root,'pa
 const snapshot={id:'00000000-0000-4000-8000-000000000001',version:1,sourceHash:'a'.repeat(64)};
 const fixture=()=>buildBusinessBlocks({report:{period:'2026-11',mode:'real',monthly:Array.from({length:12},(_,i)=>({month:`2026-${String(i+1).padStart(2,'0')}`,products:[]}))},incomeBasis:'INVOICE_LEDGER_PROVISIONAL',sales:[],purchases:[],links:[],contractsByMonth:{},draxtonIds:[],source:{environment:'STAGING',database:'io_staging_finanzas',readOnly:true,bookCount:0,bookDateMax:null,relationshipCount:0}});
 const seal=(b:any)=>prepareFastSummary(b,snapshot,'1','2026-12-05T14:00:00.000Z');
-function loader(mocks:Record<string,any>={}) {
+function loader(mocks:Record<string,any>={},globals:Record<string,any>={}) {
  // PR25 post-read integration is covered separately, including its live ACL.
  // Identity-only doubles keep page/store tests offline without bypassing their
  // existing page gate, transactional RO identity or financial validation.
  const reconciliation={readReconciliationReport:async(report:any)=>report,readReconciliationFastSummary:async(summary:any)=>summary};
- mocks={'@/lib/rentabilidad/reconciliation-report':reconciliation,'./reconciliation-report':reconciliation,'@/lib/rentabilidad/annual-services-store':{readAnnualServicesRuntime:async(report:any)=>report},...mocks};
+ mocks={'@/lib/rentabilidad/runtime-presentation-store':{readRuntimePresentation:async()=>null},'@/lib/rentabilidad/reconciliation-report':reconciliation,'./reconciliation-report':reconciliation,'@/lib/rentabilidad/annual-services-store':{readAnnualServicesRuntime:async(report:any)=>report},...mocks};
  const cache=new Map<string,any>();
  function load(file:string):any {const abs=path.resolve(root,file);if(cache.has(abs))return cache.get(abs).exports;
  const module={exports:{} as any};cache.set(abs,module);
@@ -36,7 +36,7 @@ function loader(mocks:Record<string,any>={}) {
  const f=name.startsWith('@/')?path.join(root,name.slice(2)):name.startsWith('.')?path.resolve(path.dirname(abs),name):null;
  if(f){const target=[f,f+'.ts',f+'.tsx'].find(x=>fs.existsSync(x)&&fs.statSync(x).isFile());assert.ok(target,name);return load(target!);}
  return native(name);},URLSearchParams,setTimeout,clearTimeout,process,console,
- fetch(){throw Error('OFFLINE_NO_HTTP');}});return module.exports; }return load;
+ fetch(){throw Error('OFFLINE_NO_HTTP');},...globals});return module.exports; }return load;
 }
 test('monthly transport strict, exact projection, no unexpected data, no financial arithmetic',()=>{
  const b=fixture(),r=seal(b),p=projectPublicSummary(b,true);assert.deepEqual(r.selected,p.selected);assert.deepEqual(r.ytd,p.ytd);
@@ -115,4 +115,61 @@ test('publisher uses common revision barrier before CAS, no source LOCK/DML or I
   dirty=true;stored.clear();events.length=0;await assert.rejects(()=>store.publishFastSummaryYear(prepared,3),/SOURCE_CHANGED/);assert.equal(stored.size,0);
   assert.doesNotMatch(fs.readFileSync(path.join(root,'lib/rentabilidad/fast-summary-store.ts'),'utf8'),/runWithIspSourceWrite|new PrismaClient|LOCK TABLE[^\n]*facturas/);
  }finally{for(const k of Object.keys(process.env))if(!(k in previous))delete process.env[k];Object.assign(process.env,previous);}
+});
+
+// Stateful offline hook dispatcher: preserve actual FastSummaryClient event logic
+// across rerenders without a DOM, React internals, timers, network or backend.
+function clientHarness(initialHash = '#resumen') {
+ const slots: any[] = [], effects: Array<() => unknown> = [], requests: Array<{ url: string; options: any; resolve: (value: any) => void }> = [];
+ let hook = 0, mounted = false;
+ const react = { ...React,
+  useState(initial: any) { const i=hook++;if(!(i in slots))slots[i]=typeof initial==='function'?initial():initial;return [slots[i],(next:any)=>{slots[i]=typeof next==='function'?next(slots[i]):next;}]; },
+  useRef(initial:any) { const i=hook++;if(!(i in slots))slots[i]={current:initial};return slots[i]; },
+  useEffect(effect:()=>unknown) { if(!mounted)effects.push(effect); },
+ };
+ const location={pathname:'/admin/rentabilidad',search:'?month=2026-11',hash:initialHash,assign(){assert.fail('Unexpected full navigation');}};
+ const history:string[]=[];
+ function Legacy() { return <span>OFFLINE LEGACY</span>; }
+ const pass=({children}:any)=><>{children}</>;
+ const kit={IoShell:pass,Note:pass,TopBar:({controls,tabs,children}:any)=><header>{controls}{tabs}{children}</header>,Kpis:()=>null,monthLabel:(p:string)=>p};
+ // loader already owns a closed import graph; expose only browser/fetch globals
+ // through its explicit optional parameter (never globalThis fetch).
+ const browser={location,history:{replaceState(_state:any,_unused:string,url:string){history.push(url);location.hash=new URL(url,'https://offline.invalid').hash;}}};
+ const fetchDouble=(url:string,options:any)=>new Promise(resolve=>{requests.push({url,options,resolve});});
+ const actual=loader({'react':react,'next/dynamic':{__esModule:true,default:()=>Legacy},'@/components/io-ui/kit':kit,
+  './CostReviewPanel':{__esModule:true,default:()=>null,CostReviewLink:()=>null},'./StructureGroupPanel':{__esModule:true,default:()=>null},
+  './PeriodModeSelector':{__esModule:true,default:()=>null}}, {window:browser,fetch:fetchDouble});
+ const Client=actual('app/admin/rentabilidad/FastSummaryClient.tsx').default;
+ const summary=seal(fixture()), before=JSON.stringify(summary);
+ function render(){hook=0;const tree=Client({initialSummary:summary});mounted=true;return tree;}
+ function nodes(tree:any):any[]{if(Array.isArray(tree))return tree.flatMap(nodes);if(!React.isValidElement<any>(tree))return [];return [tree,...nodes(tree.props.children),...nodes(tree.props.tabs),...nodes(tree.props.controls)];}
+ function click(view:string){const link=nodes(render()).find(node=>node.type==='a'&&node.props.href===`#${view}`);assert(link,view);assert.notEqual(link.props.disabled,true);assert.notEqual(link.props['aria-disabled'],true);link.props.onClick({preventDefault(){}});}
+ return {render,click,requests,effects,Legacy,history,location,summary,before,
+  html:()=>renderToStaticMarkup(render()),assertImmutable:()=>assert.equal(JSON.stringify(summary),before),
+  async settle(ok=true){const request=requests.at(-1);assert(request);request.resolve({ok,json:async()=>({SYNTH:true,period:'2026-11'})});for(let i=0;i<8;i++)await Promise.resolve();},
+ };
+}
+
+test('client singlefetch: rapid tabs keep latest desired view while summary remains usable; loaded result reused',async()=>{
+ const h=clientHarness();assert.match(h.html(),/Resumen de rentabilidad/);assert.equal(h.requests.length,0);
+ h.click('clientes');h.click('meses');h.click('alertas');
+ assert.equal(h.requests.length,1);assert.equal(h.requests[0].url,'/api/admin/rentabilidad?month=2026-11&mode=real');
+ assert.deepEqual(JSON.parse(JSON.stringify(h.requests[0].options)),{cache:'no-store',credentials:'same-origin'});
+ const pending=h.html();assert.match(pending,/Resumen de rentabilidad/);assert.match(pending,/El resumen sigue disponible/);assert.doesNotMatch(pending,/disabled=""|aria-disabled="true"/);
+ assert.equal(h.location.hash,'#alertas');await h.settle();const legacy=h.render();assert.equal(legacy.type,h.Legacy);assert.equal(legacy.props.initialView,'alertas');assert.equal(legacy.props.initialReport.SYNTH,true);h.assertImmutable();
+});
+
+test('client Resumen during pending fetch cancels auto-navigation, keeps exact summary, and reuses loaded detail later',async()=>{
+ const h=clientHarness();const before=h.html();h.click('productos');h.click('resumen');assert.equal(h.location.hash,'#resumen');
+ assert.match(h.html(),/Resumen de rentabilidad/);await h.settle();assert.notEqual(h.render().type,h.Legacy);
+ // Busy note is gone; the unchanged aggregate tables and summary remain usable.
+ assert.equal(h.html(),before);assert.equal(h.requests.length,1);h.click('meses');assert.equal(h.requests.length,1);
+ const loaded=h.render();assert.equal(loaded.type,h.Legacy);assert.equal(loaded.props.initialView,'meses');h.assertImmutable();
+});
+
+test('client initial detail hash and repeated intent deduplicate; rejected fetch keeps summary and permits retry',async()=>{
+ const h=clientHarness('#clientes');h.render();assert.equal(h.requests.length,0);assert.equal(h.effects.length,1);
+ h.effects[0]();h.click('estado');assert.equal(h.requests.length,1);await h.settle(false);
+ assert.match(h.html(),/No se pudo cargar el detalle/);assert.match(h.html(),/Resumen de rentabilidad/);assert.notEqual(h.render().type,h.Legacy);
+ h.click('meses');assert.equal(h.requests.length,2);await h.settle();assert.equal(h.render().props.initialView,'meses');h.assertImmutable();
 });

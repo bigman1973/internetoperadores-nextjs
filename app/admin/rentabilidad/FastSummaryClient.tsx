@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { IoShell, Kpis, Note, TopBar, monthLabel } from '@/components/io-ui/kit';
 import type { FastSummary, FastMaterial } from '@/lib/rentabilidad/fast-summary';
@@ -90,13 +90,26 @@ export default function FastSummaryClient({ initialSummary, costReview }: { init
   const [legacyView, setLegacyView] = useState<any>('resumen');
   const [legacy, setLegacy] = useState<any>(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const period = initialSummary.period;
+  const pending = useRef<Promise<void> | null>(null), loaded = useRef<any>(null), desiredView = useRef<string | null>('resumen');
+  function showSummary() {
+    desiredView.current = null; setLegacy(null); setLegacyView('resumen');
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#resumen`);
+  }
   async function open(view: string) {
-    if (busy) return; setBusy(true); setError('');
-    try {
-      const response = await fetch(`/api/admin/rentabilidad?${new URLSearchParams({ month: period, mode: 'real' })}`, { cache: 'no-store', credentials: 'same-origin' });
-      const data = await response.json(); if (!response.ok) throw Error('No se pudo cargar el detalle. Comprueba el acceso y vuelve a intentarlo.');
-      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${view}`); setLegacyView(view); setLegacy(data);
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    desiredView.current = view; setLegacyView(view); setError('');
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${view}`);
+    if (loaded.current) { setLegacy(loaded.current); return; }
+    if (pending.current) return pending.current;
+    setBusy(true);
+    pending.current = (async () => {
+      try {
+        const response = await fetch(`/api/admin/rentabilidad?${new URLSearchParams({ month: period, mode: 'real' })}`, { cache: 'no-store', credentials: 'same-origin' });
+        const data = await response.json(); if (!response.ok) throw Error('No se pudo cargar el detalle. Comprueba el acceso y vuelve a intentarlo.');
+        loaded.current = data;
+        if (desiredView.current !== null) { setLegacyView(desiredView.current); setLegacy(data); }
+      } catch (e) { setError((e as Error).message); } finally { pending.current = null; setBusy(false); }
+    })();
+    return pending.current;
   }
   useEffect(() => { const hash = window.location.hash.slice(1); if (['productos', 'clientes', 'meses', 'alertas', 'excel', 'imputaciones', 'draxton', 'reglas', 'estado'].includes(hash)) void open(hash); }, []);
   if (legacy) return <LegacyClient initialReport={legacy} initialView={legacyView} costReview={costReview} />;
@@ -106,14 +119,14 @@ export default function FastSummaryClient({ initialSummary, costReview }: { init
       <label>Mes <input type="month" aria-label="Mes del resumen" defaultValue={period} min={`${period.slice(0, 4)}-01`} max={`${period.slice(0, 4)}-12`} onChange={e => { if (/^20\d{2}-(0[1-9]|1[0-2])$/.test(e.target.value)) window.location.assign(`/admin/rentabilidad?${new URLSearchParams({ month: e.target.value, mode: 'real' })}`); }} /></label>
       <PeriodModeSelector month={period} />
       <a className="btn" href={`/admin/rentabilidad?month=${period}&mode=contratado`}>Contratado</a>
-      <button type="button" className="btn" disabled={busy} onClick={() => void open('resumen')}>Acciones / Excel / Recalcular</button>
+      <button type="button" className="btn" onClick={() => void open('resumen')}>Acciones / Excel / Recalcular</button>
     </>} tabs={<nav className="tabs" aria-label="Vistas">
-      <a href="#resumen" aria-current="page" onClick={e => e.preventDefault()}>Resumen</a>
+      <a href="#resumen" aria-current={legacyView === 'resumen' ? 'page' : undefined} onClick={e => { e.preventDefault(); showSummary(); }}>Resumen</a>
       {[
         ['productos', 'Por producto · contraste anterior'], ['clientes', 'Por cliente'], ['meses', 'Mes a mes'],
         ['alertas', 'Alertas · cargar'], ['excel', 'Comparar con Excel'], ['imputaciones', 'Reglas de imputación'],
         ['draxton', 'Draxton (grupo)'], ['estado', 'Estado'],
-      ].map(([view, label]) => <a key={view} href={`#${view}`} aria-disabled={busy || undefined} onClick={e => { e.preventDefault(); if (!busy) void open(view); }}>{label}</a>)}
+      ].map(([view, label]) => <a key={view} href={`#${view}`} aria-current={legacyView === view ? 'page' : undefined} onClick={e => { e.preventDefault(); void open(view); }}>{label}</a>)}
       <a href={`/admin/rentabilidad/conciliacion?month=${period}`}>Conciliación por proveedor</a>
       {costReview && <CostReviewLink />}
     </nav>}>
@@ -129,12 +142,12 @@ export default function FastSummaryClient({ initialSummary, costReview }: { init
     </TopBar>
     <main className="wrap"><section className="view" aria-label="Resumen de rentabilidad">
       {costReview && <CostReviewPanel review={costReview} />}
-      {busy && <Note>Cargando informe completo…</Note>}{error && <Note tone="bad">{error}</Note>}
+      {busy && <Note>Preparando la vista solicitada… El resumen sigue disponible y puedes cambiar de pestaña sin esperar.</Note>}{error && <Note tone="bad">{error}</Note>}
       <div className="row" style={{ justifyContent: 'space-between' }}><h1>Rentabilidad · {monthLabel(period)}</h1><span className="pill mod">Provisional · incluye estimaciones</span></div>
       <FastSummaryTables summary={initialSummary} />
       <details className="fold"><summary>Detalles · publicación, documentos y fuentes</summary><div className="foldbody">
         <p className="small">Foto / Publicación v{initialSummary.snapshot.version} · preparada {initialSummary.preparedAt} · revisión vigente del grafo comprobada al cargar. Sólo agregados; documentos, fuentes de servicios, alertas e historial se cargan bajo demanda con permisos actuales.</p>
-        <button type="button" className="btn" disabled={busy} onClick={() => void open('resumen')}>Documentos / material / fuentes de servicios / resumen anterior</button>
+        <button type="button" className="btn" onClick={() => void open('resumen')}>Documentos / material / fuentes de servicios / resumen anterior</button>
       </div></details>
     </section></main>
   </IoShell>;
