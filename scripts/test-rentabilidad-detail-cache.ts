@@ -90,7 +90,12 @@ const load=loader({...modules(),'../prisma':{prisma:{$transaction:async(fn:any)=
 test('viewReport authenticates EVERY HIT before cache, preserved no-store headers and private fallback',async()=>{
  let allowed=true,calls=0,legacy=0,authCalls=0;const mocks:any={...modules(),
   'next/server':{NextResponse:{json:(d:any)=>d}},'@/lib/rentabilidad/report':{checkedMonth:(m:any)=>m??'2026-11',getRentabilidadReport:async()=>{legacy++;return fixture();}},
-  '@/lib/rentabilidad/detail-cache-store':{readDetailCache:async()=>{calls++;return {report:seal().report};}},
+  '@/lib/rentabilidad/detail-cache-store':{detailCacheEnvironment:()=> 'STAGING',readDetailCache:async()=>{calls++;return {report:seal().report};}},
+  '@/lib/rentabilidad/runtime-presentation-production':{productionRuntimePresentationConfigured:()=>false,readProductionRuntimePresentation:async()=>{throw Error('UNEXPECTED_PRODUCTION_RUNTIME');}},
+  '@/lib/rentabilidad/runtime-presentation-store':{readRuntimePresentation:async()=>null},
+  '@/lib/rentabilidad/reconciliation-report':{readReconciliationReport:async(r:any)=>r},
+  '@/lib/rentabilidad/red-cost-presentation-reader':{readRedCostPresentation:async(r:any)=>r},
+  '@/lib/rentabilidad/annual-services-store':{readAnnualServicesRuntime:async(r:any)=>r},
   '@/lib/rentabilidad/status':{rentabilidadAutomationStatus:()=>({})},'@/lib/rentabilidad/detail-cache-live':{readDetailLivePresentation:async()=>({runs:[]}),publicDetailLivePresentation:(v:any)=>v},
   '@/lib/rentabilidad/auth':{requireRentabilidadAdmin:async()=>{authCalls++;return allowed?{userId:3,session:{}}:{error:{status:403}};}}};
  const s=loader(mocks)('app/api/admin/rentabilidad/_shared.ts');await s.viewReport('2026-11');await s.viewReport('2026-11');assert.equal(authCalls,2);assert.equal(calls,2);assert.equal(legacy,0);
@@ -103,7 +108,8 @@ test('DDL never extends fast cache/schema or historical source graph; append-onl
  const store=fs.readFileSync(path.join(root,'lib/rentabilidad/detail-cache-store.ts'),'utf8');const pub=store.slice(store.indexOf('export async function publishDetailCacheYear'));
  assert.ok(pub.indexOf('DETAIL_CACHE_SOURCE_CHANGED')<pub.indexOf('INSERT INTO'));assert.match(pub,/pg_advisory_xact_lock/);assert.match(pub,/ReadCommitted/);assert.doesNotMatch(store,/new PrismaClient|globalThis|process\.env\.[A-Z_]+\s*=/);
 });
-test('optional REAL full report corpus: exact accepted public serialization, no fabricated fixture parity', {skip:!process.env.RENTABILIDAD_DETAIL_CACHE_CORPUS},()=>{
+test('REAL full report corpus: exact accepted public serialization, no fabricated fixture parity',()=>{
+ assert.ok(process.env.RENTABILIDAD_DETAIL_CACHE_CORPUS?.startsWith('/'),'EXPLICIT_PRIVATE_CORPUS_REQUIRED');
  const raw=JSON.parse(fs.readFileSync(process.env.RENTABILIDAD_DETAIL_CACHE_CORPUS!,'utf8')),reports=Array.isArray(raw)?raw:raw.reports;
  assert.ok(Array.isArray(reports)&&reports.length>=12,'Real twelve-full-report corpus required');
  for(const report of reports){const r=seal(report);assert.deepEqual(detailCacheReport(r),projectPublicDetailReport(report));}

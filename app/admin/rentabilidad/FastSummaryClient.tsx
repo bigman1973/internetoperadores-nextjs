@@ -1,11 +1,12 @@
 'use client';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { IoShell, Kpis, Note, TopBar, monthLabel } from '@/components/io-ui/kit';
 import type { FastSummary, FastMaterial } from '@/lib/rentabilidad/fast-summary';
 import CompactBusinessSummary, { COMPACT_SUMMARY_COLUMNS, type CompactSummaryRow } from './CompactBusinessSummary';
 import { summaryValue, summaryMetricClass, summaryPercentTone, summaryZeroMetric } from './summary-format';
 import PeriodModeSelector from './PeriodModeSelector';
+import StructureGroupPanel from './StructureGroupPanel';
 
 const LegacyClient = dynamic(() => import('./RentabilidadClient'), { loading: () => <p>Cargando vistas de detalle…</p> });
 const labels: Record<string, string> = {
@@ -71,7 +72,7 @@ export function FastSummaryTables({ summary, annualOnly = false }: { summary: Fa
   ] as const).filter((_, index) => !annualOnly || index === 1).map(([title, period, material]) => <section className="panel" key={title}>
     <h2>{title}</h2>
     {period.periodState?.state === 'ABIERTO' && <p role="status"><strong>Mes ABIERTO</strong> · {period.periodState.reason} Costes observados informativos; margen y resultado pendientes, no pérdida cerrada.</p>}
-    <CompactBusinessSummary label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => row?.summaryCostPart && field !== 'cost' ? '—' : compactFormat(row?.[field], field)} classForValue={summaryMetricClass} zero={summaryZeroMetric} />
+    <CompactBusinessSummary<SummaryMetric> label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => row?.summaryCostPart && field !== 'cost' ? '—' : compactFormat(row?.[field], field)} classForValue={summaryMetricClass} zero={summaryZeroMetric} />
     <details className="fold"><summary>Detalles · material y conciliación</summary><div className="foldbody">
       {material && <Material value={material} />}
       <p className="small">Conciliación fiscal: no acreditada. Solapamiento: {period.reconciliation.overlap === 'VERIFIED_DISJOINT' ? 'disjunto verificado' : 'pendiente'}. Diferencia libro/analítica {format(period.reconciliation.ledgerToAnalyticalDifference)}. El ingreso con coste pendiente permanece visible y excluido del margen; null nunca significa cero.</p>
@@ -79,6 +80,7 @@ export function FastSummaryTables({ summary, annualOnly = false }: { summary: Fa
       {period.periodState && <p className="small">Estado del periodo: {period.periodState.state} · {period.periodState.reason} · corte {period.periodState.asOf}</p>}
       {period.bridge && <><h3>Puente de conciliación · no aditivo</h3><MetricDetail row={period.bridge} /><dl>{COMPACT_SUMMARY_COLUMNS.map(([field, label]) => <div key={field}><dt>{label}</dt><dd>{format(period.bridge?.[field], field)}</dd></div>)}</dl></>}
     </div></details>
+    <StructureGroupPanel report={summary.structure} period={period.month ?? summary.period} annual={annualOnly || title.startsWith('Acumulado')} />
   </section>)}</>;
 }
 /** The first SSR contains only this public DTO. No legacy fetch until an explicit view/action/hash. */
@@ -86,15 +88,36 @@ export default function FastSummaryClient({ initialSummary, readOnly = true }: {
   const [legacyView, setLegacyView] = useState<any>('resumen');
   const [legacy, setLegacy] = useState<any>(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const period = initialSummary.period;
-  async function open(view: string) {
-    if (busy) return; setBusy(true); setError('');
-    try {
-      const response = await fetch(`/api/admin/rentabilidad?${new URLSearchParams({ month: period, mode: 'real' })}`, { cache: 'no-store', credentials: 'same-origin' });
-      const data = await response.json(); if (!response.ok) throw Error('No se pudo cargar el detalle. Comprueba el acceso y vuelve a intentarlo.');
-      window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${view}`); setLegacyView(view); setLegacy({...data,readOnly:readOnly||data.readOnly===true});
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+  const pending = useRef<Promise<void> | null>(null), loaded = useRef<any>(null), desiredView = useRef<string | null>('resumen');
+  const mounted = useRef(true), controller = useRef<AbortController | null>(null);
+  function showSummary() {
+    desiredView.current = null; setLegacy(null); setLegacyView('resumen');
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#resumen`);
   }
-  useEffect(() => { const hash = window.location.hash.slice(1); if (['productos', 'clientes', 'meses', 'alertas', 'excel', 'imputaciones', 'draxton', 'reglas', 'estado'].includes(hash)) void open(hash); }, []);
+  async function open(view: string) {
+    desiredView.current = view; setLegacyView(view); setError('');
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}#${view}`);
+    if (loaded.current) { setLegacy(loaded.current); return; }
+    if (pending.current) return pending.current;
+    setBusy(true); const abort = new AbortController(); controller.current = abort;
+    pending.current = (async () => {
+      try {
+        const response = await fetch(`/api/admin/rentabilidad?${new URLSearchParams({ month: period, mode: 'real' })}`, { cache: 'no-store', credentials: 'same-origin', signal: abort.signal });
+        const data = await response.json(); if (!response.ok) throw Error('No se pudo cargar el detalle. Comprueba el acceso y vuelve a intentarlo.');
+        if (!mounted.current || abort.signal.aborted) return;
+        loaded.current = { ...data, readOnly: readOnly || data.readOnly === true };
+        if (desiredView.current !== null) { setLegacyView(desiredView.current); setLegacy(loaded.current); }
+      } catch (e) { if (mounted.current && !abort.signal.aborted) setError((e as Error).message); }
+      finally { pending.current = null; if (mounted.current) setBusy(false); }
+    })();
+    return pending.current;
+  }
+  useEffect(() => {
+    mounted.current = true;
+    const hash = window.location.hash.slice(1);
+    if (['productos', 'clientes', 'meses', 'alertas', 'excel', 'imputaciones', 'draxton', 'reglas', 'estado'].includes(hash)) void open(hash);
+    return () => { mounted.current = false; desiredView.current = null; controller.current?.abort(); };
+  }, []);
   if (legacy) return <LegacyClient initialReport={legacy} initialView={legacyView} />;
   const total = initialSummary.selected.total;
   return <IoShell>
@@ -102,14 +125,15 @@ export default function FastSummaryClient({ initialSummary, readOnly = true }: {
       <label>Mes <input type="month" aria-label="Mes del resumen" defaultValue={period} min={`${period.slice(0, 4)}-01`} max={`${period.slice(0, 4)}-12`} onChange={e => { if (/^20\d{2}-(0[1-9]|1[0-2])$/.test(e.target.value)) window.location.assign(`/admin/rentabilidad?${new URLSearchParams({ month: e.target.value, mode: 'real' })}`); }} /></label>
       <PeriodModeSelector month={period} />
       <a className="btn" href={`/admin/rentabilidad?month=${period}&mode=contratado`}>Contratado</a>
-      <button type="button" className="btn" disabled={busy} onClick={() => void open('resumen')}>Detalles / Excel</button>
+      <button type="button" className="btn" onClick={() => void open('resumen')}>Detalles / Excel</button>
     </>} tabs={<nav className="tabs" aria-label="Vistas">
-      <a href="#resumen" aria-current="page" onClick={e => e.preventDefault()}>Resumen</a>
+      <a href="#resumen" aria-current={legacyView === 'resumen' ? 'page' : undefined} onClick={e => { e.preventDefault(); showSummary(); }}>Resumen</a>
       {[
         ['productos', 'Por producto · contraste anterior'], ['clientes', 'Por cliente'], ['meses', 'Mes a mes'],
         ['alertas', 'Alertas · cargar'], ['excel', 'Comparar con Excel'], ['imputaciones', 'Reglas de imputación'],
         ['draxton', 'Draxton (grupo)'], ['estado', 'Estado'],
-      ].map(([view, label]) => <a key={view} href={`#${view}`} aria-disabled={busy || undefined} onClick={e => { e.preventDefault(); if (!busy) void open(view); }}>{label}</a>)}
+      ].map(([view, label]) => <a key={view} href={`#${view}`} aria-current={legacyView === view ? 'page' : undefined} onClick={e => { e.preventDefault(); void open(view); }}>{label}</a>)}
+      <a href={`/admin/rentabilidad/conciliacion?month=${period}`}>Conciliación por proveedor</a>
     </nav>}>
       <div className="summary-kpis"><Kpis items={[
         { label: 'Facturación', value: compactFormat(total.income), sub: `${monthLabel(period)} · incluye residual` },
@@ -122,12 +146,12 @@ export default function FastSummaryClient({ initialSummary, readOnly = true }: {
       ]} /></div>
     </TopBar>
     <main className="wrap"><section className="view" aria-label="Resumen de rentabilidad">
-      {busy && <Note>Cargando informe completo…</Note>}{error && <Note tone="bad">{error}</Note>}
+      {busy && <Note>Preparando la vista solicitada… El resumen sigue disponible y puedes cambiar de pestaña sin esperar.</Note>}{error && <Note tone="bad">{error}</Note>}
       <div className="row" style={{ justifyContent: 'space-between' }}><h1>Rentabilidad · {monthLabel(period)}</h1><span className="pill mod">Provisional · incluye estimaciones</span></div>
       <FastSummaryTables summary={initialSummary} />
       <details className="fold"><summary>Detalles · publicación, documentos y fuentes</summary><div className="foldbody">
         <p className="small">Foto / Publicación v{initialSummary.snapshot.version} · preparada {initialSummary.preparedAt} · revisión vigente del grafo comprobada al cargar. Sólo agregados; documentos, fuentes de servicios, alertas e historial se cargan bajo demanda con permisos actuales.</p>
-        <button type="button" className="btn" disabled={busy} onClick={() => void open('resumen')}>Documentos / fuentes de servicios / resumen anterior</button>
+        <button type="button" className="btn" onClick={() => void open('resumen')}>Documentos / fuentes de servicios / resumen anterior</button>
       </div></details>
     </section></main>
   </IoShell>;

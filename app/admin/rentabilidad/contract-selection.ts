@@ -33,6 +33,19 @@ const r2 = (n: number) => Math.sign(n) * Math.round((Math.abs(n) + Number.EPSILO
 export function sumNullable(values: (number | null)[]): number | null {
   return !values.length || values.some(v => v === null) ? null : r2(values.reduce<number>((s, v) => s + v!, 0));
 }
+/** UI monthly known subtotal, not a replacement for strict canonical sumNullable. */
+export function sumKnownAmounts(values: (number | null)[]): number | null {
+  const known = values.filter((v): v is number => v !== null && Number.isFinite(v));
+  return known.length ? r2(known.reduce((s, v) => s + v, 0)) : null;
+}
+/** Monthly cost/knownCost is the real fragment; estimates are added exactly once.
+ * Native annual cost is already total and must keep its existing projection. */
+function knownRowAmounts(row: Row) {
+  const income = numeric(row.income) ?? numeric(row.knownIncome);
+  const costReal = numeric(row.rawCost) ?? numeric(row.costReal) ?? numeric(row.cost) ?? numeric(row.knownCost);
+  const estimate = numeric(row.rawEstimatedCost) ?? numeric(row.estimatedCost);
+  return { income, costReal, estimate };
+}
 /** Agrega los importes canónicos de cada fila; una ausencia no se transforma en cero. */
 export function selectionTotals(contracts: Row[], mode: Mode): RowTotals {
   const totals = contracts.map(k => rowTotals(k, mode));
@@ -51,6 +64,17 @@ const finiteComponent = (source: Row) => typeof source.component === 'string' &&
 /** Optional public metadata is authoritative. No tariff catalogue or new allocation here. */
 export function redCostBasis(contract: Row, mode: Mode): RedCostBasis | null {
   if (mode !== 'real' || contract.product !== 'Red propia') return null;
+  // PR25 can assign a documentary provider outside the native Red matrix (4744).
+  // That exact real source supersedes only the earlier PENDING presentation flag;
+  // no bare zero, partial/estimated cost or NO_MATRIX is accredited here.
+  if (!nativeAmounts(contract) && contract.redCostBasis === 'PENDING'
+    && contract.costPending !== true && contract.pendingCost !== true && contract.pendingProvider !== true) {
+    const t = rowTotals(contract, mode), sources = array(contract.costSources);
+    if (t.costReal !== null && t.costReal !== 0 && t.cost === t.costReal && t.costEst === 0 && t.margin !== null
+      && sources.some(s => s.reconciliation === true && s.status === 'REAL')
+      && sources.every(s => s.status === 'REAL' && numeric(s.amount) !== null)
+      && r2(sources.reduce((sum, s) => sum + s.amount, 0)) === r2(t.costReal)) return 'ALLOCATED';
+  }
   if (['ALLOCATED', 'VALIDATED_ZERO', 'NO_MATRIX', 'PENDING'].includes(contract.redCostBasis)) return contract.redCostBasis;
   const t = rowTotals(contract, mode);
   if (nativeAmounts(contract)) return t.cost !== null && t.margin !== null ? 'ALLOCATED' : 'PENDING';
@@ -84,26 +108,85 @@ export function contractPresentation(contract: Row, mode: Mode): ContractPresent
     costBasis, displayedCost, marginBasis: unresolved ? null : basis, noIncome, redCostNote: note };
 }
 export type SelectionPresentation = RowTotals & {
-  missingMatrix: number; pendingCosts: number; knownContracts: number; noIncome: boolean; marginBasis: number | null;
+  missingMatrix: number; pendingCosts: number; incomePending: number; knownContracts: number; noIncome: boolean; marginBasis: number | null;
+  knownIncome: number | null; knownCost: number | null;
 };
-/** Presentation subtotal only: all income/cost remains numeric for reconciliation. Missing Red
- * contracts contribute neither canonical margin nor its denominator. Unknown legacy costs stay explicit. */
+/** Monthly presentation only: known income/cost and accredited margin are different scopes.
+ * Child metrics, canonical sums, and the native annual projection remain unchanged. */
 export function selectionPresentation(contracts: Row[], mode: Mode): SelectionPresentation {
-  const legacy = selectionTotals(contracts, mode), rows = contracts.map(k => contractPresentation(k, mode));
+  const legacy = selectionTotals(contracts, mode);
+  // A provider's principal already consumes the budget once. Its explicit
+  // provenance contributes income to this subtotal, not another cost allocation.
+  // Keep child pending/matrix state and every canonical metric unchanged.
+  const covered = contracts.map(k => mode === 'real' && rowTotals(k, mode).cost === 0
+    && contracts.some(main => String(main.contractCode) !== String(k.contractCode)
+      && array(main.costSources).some(s => s.reconciliation === true && s.status === 'REAL'
+        && [...array(s.provenance), ...array(s.shares)].some(p => String(p.contractCode) === String(main.contractCode)
+          && Array.isArray(p.provenanceContractCodes) && p.provenanceContractCodes.includes(String(k.contractCode))))));
+  const rows = contracts.map((k, i) => {
+    const t = contractPresentation(k, mode);
+    if (!covered[i] || t.cost !== 0 || t.costEst !== 0) return t;
+    const basis = numeric(k.rawIncome) ?? t.income;
+    return { ...t, marginBasis: basis, margin: basis === null ? null : r2(basis) };
+  });
   const missingMatrix = rows.filter(t => t.costBasis === 'NO_MATRIX').length;
   const pendingCosts = rows.filter(t => t.costBasis === 'PENDING').length;
-  const included = rows.filter(t => t.costBasis !== 'NO_MATRIX' && t.costBasis !== 'PENDING');
+  const included = rows.filter((t, i) => t.costBasis !== 'NO_MATRIX' && t.costBasis !== 'PENDING'
+    || covered[i] && t.cost === 0 && t.costEst === 0);
   const hasRed = rows.some(t => t.costBasis !== null);
   // Do not round raw denominator fragments before summing; annual rows use their native base.
   const basis = !included.length ? 0 : included.some(t => t.marginBasis === null) ? null : included.reduce((s, t) => s + t.marginBasis!, 0);
   const margin = included.length ? sumNullable(included.map(t => t.margin)) : missingMatrix ? 0 : null;
   const includedIncome = sumNullable(included.map(t => t.income));
   const noIncome = hasRed && legacy.income === 0;
-  return { ...legacy,
+  const historical = { ...legacy,
     ...(hasRed ? { cost: sumNullable(rows.map(t => t.cost)), costReal: sumNullable(rows.map(t => t.costReal)),
       costEst: r2(rows.reduce((s, t) => s + t.costEst, 0)), estimated: rows.some(t => t.estimated || t.costEst !== 0),
       margin, marginPct: noIncome || includedIncome === 0 || margin === null || !basis ? null : r2(100 * margin / basis) } : {}),
-    missingMatrix, pendingCosts, knownContracts: included.length, noIncome, marginBasis: basis };
+    missingMatrix, pendingCosts, incomePending: 0, knownContracts: included.length, noIncome, marginBasis: basis,
+    knownIncome: legacy.income, knownCost: legacy.costReal };
+  // PR25e is monthly only. Do not reinterpret signed or native annual metrics.
+  if (mode !== 'real' || contracts.some(nativeAmounts)) return historical;
+  const amounts = contracts.map(knownRowAmounts);
+  const income = sumKnownAmounts(amounts.map(t => t.income));
+  const costReal = sumKnownAmounts(amounts.map(t => t.costReal));
+  const costEst = r2(amounts.reduce((s, t) => s + (t.estimate ?? 0), 0));
+  const cost = sumKnownAmounts(amounts.map(t => t.costReal === null && !t.estimate ? null : (t.costReal ?? 0) + (t.estimate ?? 0)));
+  const unknownIncome = contracts.map((k, i) => k.incomePending === true || rows[i].income === null);
+  const pending = rows.map((t, i) => t.costBasis !== 'NO_MATRIX' && (t.costBasis === 'PENDING'
+    || t.cost === null || t.costBasis === null && (contracts[i].costPending === true || contracts[i].pendingCost === true || noKnownCost(contracts[i]))));
+  const eligible = rows.filter((t, i) => !unknownIncome[i] && t.margin !== null && t.marginBasis !== null
+    && (t.costBasis !== 'NO_MATRIX' && t.costBasis !== 'PENDING' || covered[i] && t.cost === 0 && t.costEst === 0));
+  // Legacy costPending may coexist with an accredited (real + estimated) margin.
+  // Keep the warning, but only missing canonical metrics / Red basis exclude it.
+  // Sum canonical margins, never total known income minus total known cost.
+  // Keep raw denominator precision and the PR23 all-NO_MATRIX empty-margin convention.
+  const marginBasis = eligible.reduce((s, t) => s + t.marginBasis!, 0);
+  const partialMargin = eligible.length ? sumNullable(eligible.map(t => t.margin)) : missingMatrix ? 0 : null;
+  const noMonthlyIncome = hasRed && income === 0;
+  return { income, knownIncome: income, cost, costReal, knownCost: costReal, costEst,
+    margin: partialMargin, marginBasis,
+    marginPct: noMonthlyIncome || partialMargin === null || !marginBasis ? null : r2(100 * partialMargin / marginBasis),
+    quality: costReal !== null && cost !== null && cost > 0 ? r2(100 * costReal / cost) : null,
+    estimated: rows.some(t => t.estimated) || amounts.some(t => t.estimate !== null && t.estimate !== 0),
+    missingMatrix, pendingCosts: pending.filter(Boolean).length, incomePending: unknownIncome.filter(Boolean).length,
+    knownContracts: eligible.length, noIncome: noMonthlyIncome };
+}
+/** An unfiltered client keeps its aggregate (including non-contractual income).
+ * Only when absent do current contracts supply known fragments. Margin always uses accreditation. */
+export function clientPresentation(client: Row, mode: Mode): SelectionPresentation {
+  const contracts = array(client.contracts), selection = selectionPresentation(contracts, mode);
+  if (mode !== 'real' || contracts.some(nativeAmounts)) return { ...selection, ...rowTotals(client, mode) };
+  const amounts = knownRowAmounts(client);
+  const income = amounts.income ?? selection.income;
+  const costReal = amounts.costReal ?? selection.costReal;
+  const costEst = r2(amounts.estimate ?? selection.costEst);
+  const cost = costReal === null && costEst === 0 ? null : r2((costReal ?? 0) + costEst);
+  return { ...selection, income, knownIncome: income, cost, costReal, knownCost: costReal, costEst,
+    quality: costReal !== null && cost !== null && cost > 0 ? r2(100 * costReal / cost) : null,
+    estimated: selection.estimated || costEst !== 0,
+    incomePending: Math.max(selection.incomePending, client.incomePending === true || numeric(client.income) === null && income === null ? 1 : 0),
+    noIncome: contracts.some(k => k.product === 'Red propia') && income === 0 };
 }
 /** Mb belongs to an access contract, not a service's reused speed field. Metadata supports future tariffs. */
 export function contractMbps(contract: Row): number | null {

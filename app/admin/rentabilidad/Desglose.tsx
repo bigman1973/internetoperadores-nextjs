@@ -2,6 +2,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { eur, monthLabel } from '@/components/io-ui/kit';
 import type { Column } from './view-model';
+import { ReconciliationSourceNote, reconciliationCents, reconciliationDestinations } from './ReconciliationDetails';
+import BilledIncomeNote from './BilledIncomeNote';
 import './desglose.css';
 
 export type DesgloseSel = { tipo: 'cliente' | 'producto'; clave: string; nombre: string; vista: 'facturado' | 'coste' | 'contratos'; cifraTabla?: number | null };
@@ -31,10 +33,12 @@ export const DESGLOSE_COLUMNAS: Record<DesgloseSel['vista'], Column[]> = {
   ],
 };
 
-export default function Desglose({ month, sel, snapshotId, onClose }: { month: string; sel: DesgloseSel; snapshotId?: string; onClose: () => void }) {
-  const [data, setData] = useState<Resp | null>(null); const [err, setErr] = useState(''); const [exportErr, setExportErr] = useState(''); const [exp, setExp] = useState(false);
+/** Optional native DTO supports local offline review; it never synthesizes a snapshot. */
+export default function Desglose({ month, sel, snapshotId, onClose, initialData }: { month: string; sel: DesgloseSel; snapshotId?: string; onClose: () => void; initialData?: Resp }) {
+  const [data, setData] = useState<Resp | null>(initialData ?? null); const [err, setErr] = useState(''); const [exportErr, setExportErr] = useState(''); const [exp, setExp] = useState(false);
   const closeRef = useRef<HTMLButtonElement>(null); const panelRef = useRef<HTMLElement>(null); const onCloseRef = useRef(onClose); onCloseRef.current = onClose;
   useEffect(() => {
+    if (initialData) return;
     const controller = new AbortController(); setData(null); setErr(''); setExportErr('');
     if (!snapshotId) { setErr('No hay una foto guardada para esta tabla. Vuelve a cargar el mes; no se ha recalculado nada.'); return; }
     const q = new URLSearchParams({ month, detalle: sel.tipo, clave: sel.clave, vista: sel.vista, snapshot: snapshotId });
@@ -66,7 +70,13 @@ export default function Desglose({ month, sel, snapshotId, onClose }: { month: s
     if (!data || exp) return; setExp(true); setExportErr('');
     try {
       const { exportTable } = await import('./export-table');
-      await exportTable(`${TITULO[vista]} ${sel.nombre}`, DESGLOSE_COLUMNAS[vista], filas, month, {
+      const reconciliationColumns: Column[] = filas.some(f => reconciliationDestinations(f).length) ? [
+        { key: 'principal', label: 'Contrato principal', value: f => reconciliationDestinations(f).map(d => d.contractCode).join(' / ') },
+        { key: 'procedencia', label: 'Contratos de procedencia (no aditivos)', value: f => reconciliationDestinations(f).map(d => d.provenanceContractCodes.join(', ')).join(' / ') },
+        { key: 'grupo', label: 'Grupo explícito / miembros', value: f => reconciliationDestinations(f).map(d => `${d.groupName ?? d.groupKey ?? 'Cliente'}: ${d.clientCodes.join(', ')}`).join(' / ') },
+        { key: 'centimos', label: 'Coste exacto en céntimos', value: f => typeof f.amountCents === 'string' ? f.amountCents : null },
+      ] : [];
+      await exportTable(`${TITULO[vista]} ${sel.nombre}`, [...DESGLOSE_COLUMNAS[vista], ...reconciliationColumns], filas, month, {
         missingText: 'sin dato',
         source: `Rentabilidad ${month}; foto ${data.snapshot?.id}; versión ${data.snapshot?.version}; ${vista}; ${sel.tipo} ${sel.clave}`,
         metadata: [{ label: 'Foto', value: data.snapshot?.id ?? 'sin dato' }, { label: 'Versión', value: data.snapshot?.version ?? 'sin dato' }, { label: 'Tipo de foto', value: data.snapshot?.kind ?? 'sin dato' }, { label: 'Mes', value: month }, { label: 'Vista', value: TITULO[vista] }, { label: 'Ámbito', value: sel.nombre }, { label: 'Cifra de la tabla', value: tabla ?? 'sin dato' }, { label: 'Suma del detalle', value: data.sumaDetalle ?? 'sin dato' }, { label: 'Cuadra con la tabla', value: cuadra ? 'Sí' : 'No / sin dato' }, ...data.notas.map(value => ({ label: 'Nota', value }))],
@@ -94,9 +104,9 @@ export default function Desglose({ month, sel, snapshotId, onClose }: { month: s
           {vista === 'contratos' && <><th>Nº</th>{sel.tipo === 'producto' && <th>Cliente</th>}<th>Tarifa</th><th className="n">Cuota</th><th>Periodicidad</th><th>Alta</th><th>Baja</th><th>Estado ISP</th><th className="n">Facturado</th></>}
         </tr></thead><tbody>
           {!filas.length && <tr><td colSpan={10} className="empty">No hay líneas para esta cifra. Sin dato documental; no se ha inventado ningún importe.</td></tr>}
-          {vista === 'facturado' && filas.map((f, i) => <tr key={i} className={f.ajuste ? 'sub' : undefined}><td>{f.ajuste ? '' : dato(fechaEs(f.fecha))}</td><td>{f.factura ? dato(f.factura) : f.facturaNota ? <span className="muted small" title={f.facturaNota}>sin dato único</span> : f.ajuste ? '' : SD}</td><td className="concepto" title={f.concepto ?? ''}>{dato(f.concepto)}</td><td>{dato(f.contrato)}</td>{sel.tipo === 'producto' && <td>{dato(f.cliente)}</td>}<td className="n">{dinero(f.importeFactura)}{f.periodicidad && f.periodicidad !== 'Mensual' && <span className="muted small"> · {String(f.periodicidad).toLowerCase()}</span>}</td><td className="n">{dinero(f.importe)}</td></tr>)}
-          {vista === 'coste' && filas.map((f, i) => <tr key={i}><td>{dato(f.proveedor)}</td><td>{dato(f.factura)}{!f.factura && f.origen && f.origen !== 'Factura de proveedor' && <span className="muted small rentab-origen">{f.origen}</span>}</td><td>{dato(fechaEs(f.fechaFactura))}</td><td className="concepto" title={f.concepto ?? ''}>{dato(f.concepto)}</td>{sel.tipo === 'cliente' && <td>{dato(f.contrato)}</td>}<td className="n">{dinero(f.totalFactura)}</td><td className="small">{dato(f.regla)}</td><td>{dato(DESGLOSE_COLUMNAS.coste.find(c => c.key === 'estado')?.value?.(f))}</td><td className="n">{dinero(f.importe)}{f.estado === 'ESTIMADO' && <Dot />}</td></tr>)}
-          {vista === 'contratos' && filas.map((f, i) => <tr key={i}><td>{dato(f.contrato)}</td>{sel.tipo === 'producto' && <td>{dato(f.cliente)}</td>}<td>{dato(f.tarifa)}</td><td className="n">{dinero(f.cuota)}</td><td>{dato(f.periodicidad)}</td><td>{dato(fechaEs(f.alta))}</td><td>{dato(fechaEs(f.baja))}</td><td>{dato(f.estadoIsp)}</td><td className="n">{dinero(f.facturadoMes)}</td></tr>)}
+          {vista === 'facturado' && filas.map((f, i) => <tr key={i} className={f.ajuste ? 'sub' : undefined}><td>{f.ajuste ? '' : dato(fechaEs(f.fecha))}</td><td>{f.factura ? dato(f.factura) : f.facturaNota ? <span className="muted small" title={f.facturaNota}>sin dato único</span> : f.ajuste ? '' : SD}</td><td className="concepto" title={f.concepto ?? ''}>{dato(f.concepto)}<BilledIncomeNote row={f} /></td><td>{dato(f.contrato)}</td>{sel.tipo === 'producto' && <td>{dato(f.cliente)}</td>}<td className="n">{dinero(f.importeFactura)}{f.periodicidad && f.periodicidad !== 'Mensual' && <span className="muted small"> · {String(f.periodicidad).toLowerCase()}</span>}</td><td className="n">{dinero(f.importe)}</td></tr>)}
+          {vista === 'coste' && filas.map((f, i) => <tr key={i}><td>{dato(f.proveedor)}</td><td>{dato(f.factura)}{!f.factura && f.origen && f.origen !== 'Factura de proveedor' && <span className="muted small rentab-origen">{f.origen}</span>}</td><td>{dato(fechaEs(f.fechaFactura))}</td><td className="concepto" title={f.concepto ?? ''}>{dato(f.concepto)}<ReconciliationSourceNote row={f} contractCode={f.contrato == null ? undefined : String(f.contrato)} /></td>{sel.tipo === 'cliente' && <td>{dato(f.contrato)}</td>}<td className="n">{dinero(f.totalFactura)}</td><td className="small">{dato(f.regla)}</td><td>{dato(DESGLOSE_COLUMNAS.coste.find(c => c.key === 'estado')?.value?.(f))}</td><td className="n">{typeof f.amountCents === 'string' ? reconciliationCents(f.amountCents) : dinero(f.importe)}{f.estado === 'ESTIMADO' && <Dot />}</td></tr>)}
+          {vista === 'contratos' && filas.map((f, i) => <tr key={i}><td>{dato(f.contrato)}<ReconciliationSourceNote row={f} contractCode={f.contrato == null ? undefined : String(f.contrato)} /><BilledIncomeNote row={f} /></td>{sel.tipo === 'producto' && <td>{dato(f.cliente)}</td>}<td>{dato(f.tarifa)}</td><td className="n">{dinero(f.cuota)}</td><td>{dato(f.periodicidad)}</td><td>{dato(fechaEs(f.alta))}</td><td>{dato(fechaEs(f.baja))}</td><td>{dato(f.estadoIsp)}</td><td className="n">{dinero(f.facturadoMes)}</td></tr>)}
           {vista === 'facturado' && !!filas.length && <tr className="tot"><td colSpan={sel.tipo === 'producto' ? 6 : 5}>Total</td><td className="n">{dinero(data.sumaDetalle)}</td></tr>}
           {vista === 'coste' && !!filas.length && <tr className="tot"><td colSpan={sel.tipo === 'cliente' ? 8 : 7}>Total</td><td className="n">{dinero(data.sumaDetalle)}</td></tr>}
         </tbody></table></div>

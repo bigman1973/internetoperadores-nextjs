@@ -1,5 +1,8 @@
 'use client';
 import { useState } from 'react';
+import RedProviderTable from './RedProviderTable';
+import StructureGroupPanel from './StructureGroupPanel';
+import AnnualServicesPanel from './AnnualServicesPanel';
 import { FilterTable, eur, monthLabel, type TCol } from '@/components/io-ui/kit';
 import { PERSONAL_SCOPE_NOTE } from './CompactBusinessSummary';
 import { summaryValue, summaryPercentTone } from './summary-format';
@@ -183,5 +186,5 @@ function Draxton({ model }: { model: PublishedPeriodModel }) {
 }
 
 export default function PublishedPeriodDetails({ model, view }: { model: PublishedPeriodModel; view: 'productos' | 'clientes' | 'draxton' }) {
-  return view === 'productos' ? <Products model={model} /> : view === 'clientes' ? <Clients model={model} /> : <Draxton model={model} />;
+  return <>{view === 'productos' && <RedProviderTable model={model} />}{view === 'productos' ? <Products model={model} /> : view === 'clientes' ? <Clients model={model} /> : <Draxton model={model} />}<StructureGroupPanel report={model.structure} period={`${model.year}-12`} annual />{view === 'clientes' && model.annualServices && <AnnualServicesPanel services={model.annualServices} />}</>;
 }

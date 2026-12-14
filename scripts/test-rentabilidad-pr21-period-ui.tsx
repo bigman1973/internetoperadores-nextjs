@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
 import * as React from 'react';
@@ -9,6 +10,7 @@ import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { FastSummary } from '../lib/rentabilidad/fast-summary';
 import { PUBLISHED_PERIOD_VERSION, resolvePublishedContractDetails, resolvePublishedProductSources } from '../app/admin/rentabilidad/published-period-model';
+import { rowTotals } from '../app/admin/rentabilidad/io-model';
 import type { PublishedPeriodModel } from '../app/admin/rentabilidad/published-period-model';
 
 // SYNTHETIC_FIXTURE_ONLY. Real TSX -> transpileModule -> closed VM -> React SSR.
@@ -17,11 +19,15 @@ import type { PublishedPeriodModel } from '../app/admin/rentabilidad/published-p
 // FilterTable, annual client/details, selector and compact summary are REAL.
 const root = path.resolve(__dirname, '..');
 const app = 'app/admin/rentabilidad/';
+const nativeRequire = createRequire(path.join(root, 'package.json'));
 const files = [
   'PublishedPeriodClient.tsx', 'PublishedPeriodDetails.tsx', 'PeriodModeSelector.tsx',
   'published-period-query.ts', 'FastSummaryClient.tsx', 'CompactBusinessSummary.tsx',
   'summary-format.ts', 'CostReviewPanel.tsx',
-].map(file => app + file).concat('components/io-ui/kit.tsx');
+  'RedProviderTable.tsx', 'red-provider-table.ts', 'ContractTable.tsx',
+  'contract-selection.ts', 'product-cost-attribution.ts', 'view-model.ts',
+  'ReconciliationDetails.tsx', 'BilledIncomeNote.tsx', 'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx',
+].map(file => app + file).concat('components/io-ui/kit.tsx', 'lib/rentabilidad/red-componentes.ts');
 let networkCalls = 0;
 const originalFetch = globalThis.fetch;
 const offlineFetch = (() => { networkCalls++; throw Error('PR21_UI_OFFLINE_NO_HTTP'); }) as typeof fetch;
@@ -52,8 +58,11 @@ export function loadPublishedPeriodUi(react: object = React) {
         if (name === 'react') return react;
         // Real pure decoders only; do not widen the closed VM's module graph.
         if (name === './published-period-model') return { resolvePublishedContractDetails, resolvePublishedProductSources };
+        if (name === './io-model' && normalized === app + 'contract-selection.ts') return { rowTotals };
         if (name === 'react/jsx-runtime') return jsx;
-        if (name === './io-ui.css' || name === './compact-summary.css') return {};
+        if (name === 'zod' && normalized === 'lib/rentabilidad/red-componentes.ts') return nativeRequire(name);
+        if (name === '@/lib/rentabilidad/red-componentes') return load('lib/rentabilidad/red-componentes.ts');
+        if (['./io-ui.css', './compact-summary.css', './contract-table.css'].includes(name)) return {};
         if (normalized === 'components/io-ui/kit.tsx' && name === './fonts') return { ioFontClasses: '' };
         if (name === 'next/dynamic') return { __esModule: true, default: () => normalized === app + 'PublishedPeriodClient.tsx'
           ? (props: object) => React.createElement(load(app + 'PublishedPeriodDetails.tsx').default, props)
@@ -144,13 +153,17 @@ function viewTable(model: PublishedPeriodModel, view: string, label: string) {
   if (view === 'clientes') {
     const harness = hooksHarness(), DetailsWithHooks = harness.load(app + 'PublishedPeriodDetails.tsx').default;
     const panel = DetailsWithHooks({ model, view });
-    const tree = harness.render(panel.type, panel.props);
+    const clientPanel = elements(panel).find(node => typeof node.type === 'function' && node.type.name === 'Clients');
+    assert.ok(clientPanel, 'PR25 Fragment conserva el panel real de clientes');
+    const tree = harness.render(clientPanel.type, clientPanel.props);
     const RealTable = harness.load('components/io-ui/kit.tsx').FilterTable;
     const node = elements(tree).find(node => node.type === RealTable && node.props.ariaLabel === label);
     assert.ok(node, label); return node;
   }
   const panel = Details({ model, view });
-  const tree = panel.type(panel.props);
+  const productPanel = elements(panel).find(node => typeof node.type === 'function' && node.type.name === 'Products');
+  assert.ok(productPanel, 'PR25 Fragment conserva el panel real de productos');
+  const tree = (productPanel.type as React.FunctionComponent<any>)(productPanel.props);
   const node = elements(tree).find(node => node.type === kit.FilterTable && node.props.ariaLabel === label);
   assert.ok(node, label); return node;
 }
@@ -163,6 +176,7 @@ function hooksHarness() {
       return [states[i], (next: any) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
     },
     useRef(initial: any) { if (!active) return React.useRef(initial); const i = index++; if (!(i in states)) states[i] = { current: initial }; return states[i]; },
+    useId() { if (!active) return React.useId(); const i = index++; return states[i] ?? (states[i] = `pr21-synthetic-${i}`); },
     useMemo(compute: any, deps: any) { return active ? compute() : React.useMemo(compute, deps); },
     useEffect(effect: any, deps: any) { if (!active) React.useEffect(effect, deps); },
   };
@@ -388,7 +402,9 @@ test('PR21 17 arquitectura offline: resumen sin carga diferida, tabs con modelo 
     assert.equal(harness.history.at(-1), `/admin/rentabilidad?period=2026#${view}`);
   }
   assert.throws(() => harness.load('lib/rentabilidad/report.ts'), /PR21_UI_UNEXPECTED_MODULE/);
-  assert.doesNotMatch(harness.loaded.join('\n'), /lib\/rentabilidad\/|RentabilidadClient\.tsx|published-period-read/);
+  // The only library module in PR25's UI graph is the browser-safe provider policy.
+  assert.deepEqual(harness.loaded.filter(file => file.startsWith('lib/')), ['lib/rentabilidad/red-componentes.ts']);
+  assert.doesNotMatch(harness.loaded.join('\n'), /RentabilidadClient\.tsx|published-period-read|report\.ts/);
   const detailsSource = fs.readFileSync(path.join(root, app + 'PublishedPeriodDetails.tsx'), 'utf8');
   const selectorSource = fs.readFileSync(path.join(root, app + 'PeriodModeSelector.tsx'), 'utf8');
   assert.doesNotMatch(detailsSource + selectorSource, /\bfetch\s*\(|process\.env|prisma|next\/headers|localStorage|sessionStorage|document\.cookie|dangerouslySetInnerHTML/);

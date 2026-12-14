@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
 import vm from 'node:vm';
 import ts from 'typescript';
@@ -10,6 +11,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 // Componentes reales y DTO ficticios. Nunca HTTP, DB, navegador, salarios o sesiones reales.
 const root = path.resolve(__dirname, '..');
+const nativeRequire = createRequire(path.join(root, 'package.json'));
 const empty = { __esModule: true, default: () => null };
 function loadUi(react: typeof React | object = React, fetch?: Function) {
   const cache = new Map<string, any>();
@@ -22,6 +24,8 @@ function loadUi(react: typeof React | object = React, fetch?: Function) {
       require(name: string) {
         if (name === 'react') return react;
         if (name === 'react/jsx-runtime') return jsxRuntime;
+        // Real browser-safe provider policy; no general native require fallback.
+        if (name === 'zod' && absolute === path.join(root, 'lib/rentabilidad/red-componentes.ts')) return nativeRequire(name);
         if (name === 'next/dynamic') return { __esModule: true, default: () => () => null };
         if (name.endsWith('.css')) return {};
         if (name === './fonts') return { ioFontClasses: 'synthetic-font' };

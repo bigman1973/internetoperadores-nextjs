@@ -26,6 +26,14 @@ type FotoRow = FotoMetadata & { payload: any }
 export async function leerFoto(month: string, snapshotId?: string): Promise<{ payload: any; snapshot: FotoMetadata } | null> {
   monthSchema.parse(month)
   if (snapshotId !== undefined) z.string().uuid().parse(snapshotId)
+  const { productionRuntimePresentationConfigured, readProductionRuntimePresentation } = await import('./runtime-presentation-production')
+  if (productionRuntimePresentationConfigured()) {
+    const payload = await readProductionRuntimePresentation(month, 'report')
+    if (!payload) throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING', 503)
+    const snap = payload.snapshot
+    if (!snap?.id || snapshotId !== undefined && snap.id !== snapshotId) throw new RentabilidadError('FOTO_DESGLOSE_NO_DISPONIBLE', 404)
+    return { payload, snapshot: metadataFoto({ ...snap, month, kind: snap.kind ?? 'PROYECCION' }) }
+  }
   const prisma = await db()
   if (assertRentabilidadReadConfiguration() === 'production-read-only') {
     const published=await prisma.$transaction(async tx => {
@@ -36,6 +44,9 @@ export async function leerFoto(month: string, snapshotId?: string): Promise<{ pa
       return envelope?.snapshots.find(s=>s.month===month && (snapshotId===undefined || s.id===snapshotId)) ?? null
     },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:60000})
     if (published) return {payload:published.payload,snapshot:metadataFoto(published)}
+    // Production never falls from its effective publication to a different native snapshot.
+    if (snapshotId !== undefined) throw new RentabilidadError('FOTO_DESGLOSE_NO_DISPONIBLE',404)
+    return null
   }
   const rows = snapshotId !== undefined
     ? await prisma.$queryRaw<FotoRow[]>(Prisma.sql`

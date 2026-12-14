@@ -1,3 +1,4 @@
+import { Prisma } from '@prisma/client';
 import type { FastSummary } from './fast-summary';
 import type { PublishedPeriodModel } from '../../app/admin/rentabilidad/published-period-model';
 import { RentabilidadError } from './types';
@@ -42,7 +43,17 @@ export async function readPublishedPeriodSummary(year: string): Promise<FastSumm
   if (!environment) throw new RentabilidadError('PUBLISHED_PERIOD_SUMMARY_MISS', 503);
   try {
     let summary: FastSummary | null;
+    const { productionRuntimePresentationConfigured, readProductionRuntimePresentation } = await import('./runtime-presentation-production');
+    if (productionRuntimePresentationConfigured()) {
+      summary = await readProductionRuntimePresentation(`${year}-12`, 'summary');
+      if (!summary) throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING', 503);
+      closedMonths(year, summary);
+      return summary;
+    }
     if (environment === 'STAGING') {
+      const { readRuntimePresentation } = await import('./runtime-presentation-store');
+      summary = await readRuntimePresentation(`${year}-12`, 'summary');
+      if (summary) { closedMonths(year, summary); return summary; }
       // The staging adapter is absent from this Production candidate. A missing
       // module is a sanitized MISS, never a shim or a fallback to another reader.
       const stagingReader = './fast-summary-store';
@@ -65,9 +76,55 @@ export async function readPublishedPeriodSummary(year: string): Promise<FastSumm
 /** Only sealed, public, REAL cache rows at the FastSummary revision reach the
  * pure model builder. Separate transactions fail closed across a revision race. */
 export async function readPublishedPeriod(year: string): Promise<{ summary: FastSummary; model: PublishedPeriodModel }> {
-  const summary = await readPublishedPeriodSummary(year);
+  checkedYear(year);
+  const { requireRentabilidadAdmin } = await import('./auth');
+  const auth = await requireRentabilidadAdmin();
+  if ('error' in auth) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', auth.error.status);
+  const actorId = auth.userId;
+  const { productionRuntimePresentationConfigured, readProductionRuntimePresentation, readProductionRuntimeSource } = await import('./runtime-presentation-production');
+  const production = productionRuntimePresentationConfigured();
+  // Each pin is an existing private RR/RO read with current identity/actor proof.
+  // Append-only source versions make a changed source fail closed; no DTO field
+  // or unchanged financial revision can conceal an event/context race.
+  async function pin(): Promise<string> {
+    const { withPrivateRentabilidadRead, assertPrivateSelect } = await import('./private-read');
+    return withPrivateRentabilidadRead(actorId, async tx => {
+      const q = (sql: string, args: unknown[] = []) => {
+        assertPrivateSelect(sql);
+        const strings: string[] = [], values: unknown[] = []; let start = 0;
+        for (const match of sql.matchAll(/\$(\d+)/g)) {
+          const index = Number(match[1]) - 1;
+          if (index < 0 || index >= args.length) throw new RentabilidadError('RENTABILIDAD_INVALID_BIND');
+          strings.push(sql.slice(start, match.index)); values.push(args[index]); start = match.index! + match[0].length;
+        }
+        strings.push(sql.slice(start));
+        return tx.$queryRaw<any[]>(Prisma.sql(strings as unknown as TemplateStringsArray, ...values));
+      };
+      return (await readProductionRuntimeSource(q)).sourceHash;
+    });
+  }
   try {
-    const reports = await readPublishedDetailReports(closedMonths(year, summary), summary.revision);
+    const before = production ? await pin() : null;
+    const summary = await readPublishedPeriodSummary(year);
+    let reports: any[];
+    if (production) {
+      reports = await Promise.all(closedMonths(year, summary).map(async period => {
+        const report = await readProductionRuntimePresentation(period, 'report');
+        if (!report || report.period !== period || report.mode !== 'real') throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING', 503);
+        return report;
+      }));
+      // A context/event/source race must not create a mixed-year result even when
+      // financial revision stays unchanged. The December transport pins the package.
+      const current = await readProductionRuntimePresentation(`${year}-12`, 'summary');
+      if (await pin() !== before || JSON.stringify(current) !== JSON.stringify(summary)) throw new RentabilidadError('PUBLISHED_PERIOD_MODEL_MISS', 503);
+    } else {
+      reports = await readPublishedDetailReports(closedMonths(year, summary), summary.revision);
+      if (detailCacheEnvironment() === 'STAGING') {
+        const { readReconciliationReports } = await import('./reconciliation-report');
+        const { readAnnualServicesReports } = await import('./annual-services-store');
+        reports = await readAnnualServicesReports(await readReconciliationReports(reports,{revision:summary.revision}),{revision:summary.revision});
+      }
+    }
     const { buildPublishedPeriodModel } = await import('../../app/admin/rentabilidad/published-period-model');
     return { summary, model: buildPublishedPeriodModel({ year, summary, reports }) };
   } catch (error) {
