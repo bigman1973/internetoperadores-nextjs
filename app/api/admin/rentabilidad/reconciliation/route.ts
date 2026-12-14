@@ -6,6 +6,9 @@ import { assertReconciliationRuntime, getReconciliation, mutateReconciliation } 
 import { failure, readJson, reply } from '../_shared';
 export const dynamic = 'force-dynamic';
 export const runtime = 'nodejs';
+// Refresh is explicit and follows the confirmed decision; keep its bounded
+// twelve-month preparation within the route budget measured on the restored copy.
+export const maxDuration = 300;
 function gate(req: NextRequest) {
   for (const name of ['x-io-acting-session','x-io-impersonation-context','x-io-actor-id','x-io-target-id','x-io-admin-id','x-io-effective-role','x-io-user-id']) {
     if (req.headers.has(name)) throw new RentabilidadError('RENTABILIDAD_SUPERADMIN_REQUIRED',403);
