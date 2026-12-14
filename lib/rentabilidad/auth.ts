@@ -32,3 +32,30 @@ export async function requireRentabilidadPage() {
   if ('error' in auth) redirect(auth.error.status === 401 ? '/login' : '/admin');
   return auth;
 }
+
+/** PR25 is a separate native command. Never relax requireRentabilidadAdmin({write:true})
+ * or the staging/source-store writer guard to admit this endpoint. */
+export async function requireRentabilidadReconciliationAdmin(options: { write?: boolean } = {}) {
+  const denied = (error: string, status = 403) => ({ error: NextResponse.json({ error }, { status, headers: { 'Cache-Control': 'private, no-store' } }) });
+  if (options.write && (process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || process.env.IO_PRODUCTION_READ_ONLY === '1')) {
+    return denied('Conciliación en modo solo lectura. No se guardan decisiones ni se actualizan presentaciones.');
+  }
+  const auth = await requireRentabilidadAdmin();
+  if ('error' in auth) return auth;
+  // Identity is necessary, never sufficient: SUPER_ADMIN/active and real session
+  // were just checked, and live registered capabilities must also hold.
+  if (auth.userId !== 3) return denied('Solo el actor real autorizado puede acceder a conciliación.');
+  const { requireArea4Capability } = await import('@/lib/area4/live-admin');
+  const capabilities = options.write ? ['lectura', 'escritura', 'confirmar'] as const : ['lectura'] as const;
+  for (const capability of capabilities) {
+    const access = await requireArea4Capability(prisma, 'admin.rentabilidad', capability, '/api/admin/rentabilidad/reconciliation');
+    if (!access.ok || access.session.impersonation || access.principal.id !== auth.userId || access.principal.rol !== 'SUPER_ADMIN' || !access.principal.activo) {
+      return 'response' in access ? { error: access.response } : denied('No tienes permiso para esta acción.');
+    }
+  }
+  const reconciliationPrincipal = {
+    actorId: 3 as const, principalId: 3 as const, isImpersonating: false as const,
+    globalReadOnly: process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || process.env.IO_PRODUCTION_READ_ONLY === '1',
+  };
+  return { ...auth, reconciliationPrincipal };
+}

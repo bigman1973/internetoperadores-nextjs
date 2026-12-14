@@ -41,7 +41,9 @@ export function loadSummaryUi(react: object = React, request: typeof fetch = (()
           const target = [candidate, candidate + '.ts', candidate + '.tsx'].find(file => fs.existsSync(file) && fs.statSync(file).isFile());
           assert.ok(target, name); return load(target);
         }
-        return native(name);
+        if (name === 'xlsx') return native(name);
+        if (name === 'zod' && absolute === path.join(root, 'lib/rentabilidad/red-componentes.ts')) return native(name);
+        throw Error(`PR19_UI_UNEXPECTED_IMPORT: ${name}`);
       },
     }, { filename: absolute });
     return module.exports;
@@ -194,8 +196,12 @@ test('diciembre ABIERTO visible, no se sustituye YTD cerrado ni null por cero', 
 });
 
 test('fetch de legacy sólo tras click explícito (también teclado nativo del enlace), no por render ni hash Resumen', async () => {
-  const states: any[] = [], effects: Array<() => void> = []; let index = 0, calls = 0;
-  const mockReact = { ...React, useState(initial: any) { const i = index++; if (!(i in states)) states[i] = initial; return [states[i], (value: any) => { states[i] = value; }]; }, useEffect(effect: () => void) { effects.push(effect); } };
+  const states: any[] = [], refs: any[] = [], effects: Array<() => void> = []; let index = 0, refIndex = 0, calls = 0;
+  const mockReact = { ...React,
+    useState(initial: any) { const i = index++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial; return [states[i], (value: any) => { states[i] = typeof value === 'function' ? value(states[i]) : value; }]; },
+    useRef(initial: any) { const i = refIndex++; return refs[i] ?? (refs[i] = { current: initial }); },
+    useEffect(effect: () => void) { effects.push(effect); },
+  };
   const loaded = loadSummaryUi(mockReact, (async (url: string, options: any) => { calls++; assert.equal(url, '/api/admin/rentabilidad?month=2026-11&mode=real'); assert.equal(options.cache, 'no-store'); return { ok: true, json: async () => ({ period: '2026-11' }) }; }) as typeof fetch);
   const Component = loaded.load('app/admin/rentabilidad/FastSummaryClient.tsx').default;
   const tree = Component({ initialSummary: fixture() });

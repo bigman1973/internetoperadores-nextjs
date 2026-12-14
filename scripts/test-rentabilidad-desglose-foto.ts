@@ -12,6 +12,37 @@ import { getRentabilidadReport } from '../lib/rentabilidad/report'
 import { failure, parseQuery, querySchema } from '../app/api/admin/rentabilidad/_shared'
 import { RentabilidadError } from '../lib/rentabilidad/types'
 
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import { z } from 'zod'
+import * as types from '../lib/rentabilidad/types'
+import * as engine from '../lib/rentabilidad/engine'
+import * as store from '../lib/rentabilidad/store'
+import * as drilldown from '../lib/rentabilidad/desglose'
+import * as fotoHelpers from '../lib/rentabilidad/desglose-foto'
+
+function productionDetail(publication: any | null) {
+  const module = { exports: {} as any }
+  const imports: Record<string, any> = {
+    '@prisma/client': { Prisma }, zod: { z }, './types': types, './engine': engine,
+    './store': store, './desglose': drilldown, './desglose-foto': fotoHelpers, '../prisma': { prisma },
+    './runtime-presentation-production': { productionRuntimePresentationConfigured: () => false,
+      readProductionRuntimePresentation: async () => { throw new Error('TEST_NATIVE_RUNTIME_FORBIDDEN') } },
+    './production-publication-read': { readProductionAnalyticalEnvelope: async (tx: any) => {
+      const rows = await tx.$queryRaw(Prisma.sql`SELECT to_regclass('public.rentabilidad_publicaciones_analiticas') IS NOT NULL AS available LIMIT 1`)
+      assert.equal(rows[0].available, false)
+      // Explicit publication adapter; this never reads a different native snapshot.
+      return publication
+    } },
+  }
+  const js = ts.transpileModule(readFileSync('lib/rentabilidad/desglose-datos.ts', 'utf8'), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText
+  runInNewContext(js, { module, exports: module.exports, Date, process: { env: { ...process.env } },
+    require: (name: string) => { assert.ok(name in imports, `TEST_UNEXPECTED_IMPORT:${name}`); return imports[name] } })
+  return module.exports as { leerFoto: typeof leerFoto; desglose: typeof desglose }
+}
+
 // Reemplazo en memoria del método Prisma nativo: ninguna consulta puede alcanzar BD/red.
 const noNetwork = mock.method(Socket.prototype, 'connect', () => { throw new Error('TEST_NETWORK_FORBIDDEN') })
 const noFetch = mock.method(globalThis, 'fetch', async () => { throw new Error('TEST_NETWORK_FORBIDDEN') })
@@ -70,8 +101,10 @@ function useDb(t: any, options: Parameters<typeof fixture>[0] = {}) {
   t.mock.method(prisma, '$executeRawUnsafe', () => { throw new Error('TEST_WRITE_FORBIDDEN') })
   t.mock.method(prisma, '$transaction', async (callback: (tx: Pick<Prisma.TransactionClient, '$queryRaw' | '$executeRaw' | '$queryRawUnsafe' | '$executeRawUnsafe'>) => Promise<unknown>, options: typeof transactions[number]['options']) => {
     assert.equal(typeof callback, 'function', 'solo transacciones callback en memoria')
-    assert.deepEqual(options, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000 })
-    const transaction = { options, statements: [] as Prisma.Sql[] }
+    // VM literals have another prototype; compare all option values with native prototypes.
+    const nativeOptions = JSON.parse(JSON.stringify(options)) as typeof options
+    assert.deepEqual(nativeOptions, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000 })
+    const transaction = { options: nativeOptions, statements: [] as Prisma.Sql[] }
     transactions.push(transaction)
     const tx = {
       $queryRaw: async (sql: Prisma.Sql) => {
@@ -267,11 +300,12 @@ test('Production readonly admite UUID viejo exacto, deniega mes ajeno y excluye 
       { codigo: 'K1', version: 1, createdAt: CUT, payload: { price: 90, periodMonths: 1, estado: 'Activo' } },
       { codigo: 'K1', version: 2, createdAt: '2026-11-02T00:00:00Z', payload: { price: 999, periodMonths: 1, estado: 'Posterior' } },
     ] })
-    const result = await desglose(MONTH, 'cliente', 'C1', 'contratos', OLD)
+    const detail = productionDetail({ snapshots: [row()] })
+    const result = await detail.desglose(MONTH, 'cliente', 'C1', 'contratos', OLD)
     assert.equal(result?.snapshot.id, OLD)
     assert.equal(result?.filas[0].cuota, 90)
-    await assert.rejects(() => leerFoto('2026-09', OLD), { code: 'FOTO_DESGLOSE_NO_DISPONIBLE', status: 404 })
-    assert.ok(snapshotCalls(db).every(q => /WHERE id =/.test(q.text) && !/ORDER BY/.test(q.text)))
+    await assert.rejects(() => detail.leerFoto('2026-09', OLD), { code: 'FOTO_DESGLOSE_NO_DISPONIBLE', status: 404 })
+    assert.equal(snapshotCalls(db).length, 0, 'Production usa publicación efectiva, nunca snapshot nativo')
     const report = await getRentabilidadReport(MONTH)
     assert.equal(report.readOnly, true)
     assert.equal(report.snapshot.id, NEW)
@@ -281,7 +315,7 @@ test('Production readonly admite UUID viejo exacto, deniega mes ajeno y excluye 
     }
   }
 })
-test('Production usa callback RepeatableRead/60000 y SET readonly primero; tabla no disponible usa foto exacta sin BD', async t => {
+test('Production usa callback RepeatableRead/60000 y SET readonly primero; publicación ausente deniega foto exacta sin fallback', async t => {
   const env = {
     VERCEL_ENV: 'production', FINANCE_STAGING_SANDBOX: '0',
     DATABASE_URL: 'postgresql://postgres@127.0.0.1:9/railway',
@@ -291,9 +325,9 @@ test('Production usa callback RepeatableRead/60000 y SET readonly primero; tabla
   Object.assign(process.env, env)
   try {
     const db = useDb(t, { profile: [{ db: 'railway', usuario: 'postgres' }] })
-    const foto = await leerFoto(MONTH, OLD)
-    assert.equal(foto?.snapshot.id, OLD)
-    assert.equal(foto?.payload.clients[0].income, 100)
+    const detail = productionDetail(null)
+    await assert.rejects(() => detail.leerFoto(MONTH, OLD), { code: 'FOTO_DESGLOSE_NO_DISPONIBLE', status: 404 })
+    assert.equal(db.calls.filter(sql => /FROM rentabilidad_snapshots/.test(sql.text)).length, 0)
     assert.equal(db.transactions.length, 1)
     const transaction = db.transactions[0]
     assert.deepEqual(transaction.options, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, timeout: 60000 })
@@ -303,9 +337,9 @@ test('Production usa callback RepeatableRead/60000 y SET readonly primero; tabla
     assert.match(transaction.statements[1].text, /SELECT current_database\(\) AS db, current_user AS usuario LIMIT 1/)
     assert.equal(transaction.statements[2].text, "SELECT to_regclass('public.rentabilidad_publicaciones_analiticas') IS NOT NULL AS available LIMIT 1")
     assert.ok(transaction.statements.slice(1).every(sql => classifyPrisma5RawSqlStatement([sql]) === 'read_only'))
-    assert.equal(snapshotCalls(db).length, 1)
-    assert.deepEqual(snapshotCalls(db)[0].values, [OLD, MONTH])
-    assert.doesNotMatch(snapshotCalls(db)[0].text, /ORDER BY/)
+    assert.equal(snapshotCalls(db).length, 0)
+    assert.deepEqual(db.calls.flatMap(sql => sql.values), [])
+    assert.ok(db.calls.every(sql => !/ORDER BY/.test(sql.text)))
     assert.ok(!db.calls.some(sql => /FROM rentabilidad_publicaciones_analiticas/.test(sql.text)))
   } finally {
     for (const [key, value] of Object.entries(previous)) {

@@ -5,6 +5,9 @@ import { rentabilidadAutomationStatus } from '@/lib/rentabilidad/status';
 import RentabilidadClient from './RentabilidadClient';
 import FastSummaryClient from './FastSummaryClient';
 import { readProductionFastSummary } from '@/lib/rentabilidad/fast-summary-production';
+import { detailCacheEnvironment, readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
+import { RentabilidadError } from '@/lib/rentabilidad/types';
+import { readProductionRuntimePresentation, productionRuntimePresentationConfigured } from '@/lib/rentabilidad/runtime-presentation-production';
 import { checkedMonth } from '@/lib/rentabilidad/report';
 import { notFound } from 'next/navigation';
 import { parsePublishedPeriodQuery } from './published-period-query';
@@ -26,7 +29,26 @@ export default async function RentabilidadPage({ searchParams }: { searchParams:
   const month = typeof params.month === 'string' && /^20\d{2}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : undefined;
   const mode = params.mode === 'contratado' ? 'contratado' : 'real';
   if (mode === 'real') {
-    const summary = await readProductionFastSummary(checkedMonth(month));
+    const period = checkedMonth(month);
+    if (productionRuntimePresentationConfigured()) {
+      const summary = await readProductionRuntimePresentation(period, 'summary');
+      if (!summary) throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING', 503);
+      return <FastSummaryClient initialSummary={summary} readOnly={true} />;
+    }
+    if (detailCacheEnvironment() === 'STAGING') {
+      const { readRuntimePresentation } = await import('@/lib/rentabilidad/runtime-presentation-store');
+      const runtime = await readRuntimePresentation(period, 'summary');
+      if (runtime) return <FastSummaryClient initialSummary={runtime} readOnly={auth.readOnly} />;
+      const cached = await readDetailCache(period, 'real');
+      if (!cached) throw new RentabilidadError('RECONCILIATION_SEALED_BASE_MISSING', 503);
+      const { readDetailLivePresentation, publicDetailLivePresentation } = await import('@/lib/rentabilidad/detail-cache-live');
+      const { readReconciliationReport } = await import('@/lib/rentabilidad/reconciliation-report');
+      const { readRedCostPresentation } = await import('@/lib/rentabilidad/red-cost-presentation-reader');
+      const { readAnnualServicesRuntime } = await import('@/lib/rentabilidad/annual-services-store');
+      const report = { ...cached.report, ...publicDetailLivePresentation(await readDetailLivePresentation()) };
+      return <RentabilidadClient initialReport={await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport(report)))} />;
+    }
+    const summary = await readProductionFastSummary(period);
     if (summary) return <FastSummaryClient initialSummary={summary} readOnly={true} />;
   }
   const report = await getRentabilidadReport(month, mode);

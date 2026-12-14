@@ -197,11 +197,22 @@ test('Atxondo puntual+ledger no duplica ingreso ni mete el proyecto en recurrent
   assert.equal(b(r, 'DRAXTON_RECURRENTE').income, 90); assert.equal(r.selected.total.income, 1110); assertPartition(r);
 });
 
-test('lector consulta columnas mínimas y respeta vigencia proveedor; no trae personal/OCR/usuarios', async () => {
+test('lector consulta columnas mínimas y respeta vigencia proveedor; OCR sólo hints aprobados, nunca crudo ni personal/usuarios', async () => {
   const input = fixture(), queries: string[] = [];
   const r = await readBusinessBlocksSource(async sql => {
     queries.push(sql); assertBusinessBlocksSelect(sql);
-    assert.doesNotMatch(sql, /FROM (nominas|personal_contratos|usuarios)|datos_ocr|SELECT\s+\*/i);
+    assert.doesNotMatch(sql, /FROM (nominas|personal_contratos|usuarios)|SELECT\s+\*/i);
+    if (/datos_ocr/i.test(sql)) {
+      assert.match(sql, /AS customer_hints/);
+      assert.match(sql, /WHERE lower\(regexp_replace\(field.key,'\[ _-\]\+','','g'\)\) IN \('cliente','client','customer','clientefinal','referencia','reference'\)/);
+      assert.match(sql, /jsonb_typeof\(field.value\)='string'.*LIMIT 100/);
+      assert.match(sql, /CASE WHEN datos_ocr_raw IS JSON OBJECT THEN CASE WHEN jsonb_typeof\(datos_ocr_raw::jsonb->'lineas'\)='array'/);
+      assert.match(sql, /FROM facturas_recibidas[\s\S]*'west telco','westelco','west telco europe','west telco europa s l'/);
+      // Every OCR mention must be exactly the guarded line-array projection, never raw SELECT/alias.
+      const closed = sql.replace(/datos_ocr_raw IS JSON OBJECT|datos_ocr_raw::jsonb->'lineas'/g, 'APPROVED_LINE_HINT');
+      assert.doesNotMatch(closed, /datos_ocr/i);
+      assert.doesNotMatch(sql, /(?:SELECT|,)\s*(?:\w+\.)?datos_ocr_raw\s*(?:,|AS|FROM)|datos_ocr_raw\s*->>/i);
+    }
     // Lexical balance catches malformed nested aggregate projections without a SQL server.
     let depth = 0, quoted = false;
     for (let i = 0; i < sql.length; i++) {
@@ -220,6 +231,7 @@ test('lector consulta columnas mínimas y respeta vigencia proveedor; no trae pe
   }, { ...input.report, contracts: input.contractsByMonth['2026-11'] });
   assert.equal(b(r, 'DRAXTON_RECURRENTE').cost, 55);
   assert.ok(queries.some(q => q.includes('comparison_products'))); assert.ok(queries.some(q => q.includes('l.factura_isp_id AS native_id')));
+  assert.ok(queries.some(q => q.includes('AS customer_hints')), 'El lector Zoom conserva sólo identidad cliente aprobada');
 });
 
 test('candidata pública excluye overlay/piloto material sin alterar el motor financiero', () => {

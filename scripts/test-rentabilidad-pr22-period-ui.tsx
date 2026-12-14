@@ -2,26 +2,37 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
+import { createRequire } from 'node:module';
 import test from 'node:test';
 import ts from 'typescript';
 import * as React from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { buildPublishedPeriodModel, resolvePublishedContractDetails, resolvePublishedCost, resolvePublishedProductSources } from '../app/admin/rentabilidad/published-period-model';
+import { rowTotals } from '../app/admin/rentabilidad/io-model';
 import type { FastSummary } from '../lib/rentabilidad/fast-summary';
 import type { Report } from '../app/admin/rentabilidad/view-model';
 
 // SYNTHETIC_FIXTURE_ONLY: real DTO + real TSX/FilterTable in a closed VM. No DB/env/browser/HTTP.
 const root = path.resolve(__dirname, '..'), app = 'app/admin/rentabilidad/';
-const allowed = ['PublishedPeriodDetails.tsx', 'CompactBusinessSummary.tsx', 'summary-format.ts', 'CostReviewPanel.tsx']
-  .map(p => app + p).concat('components/io-ui/kit.tsx');
+const nativeRequire = createRequire(path.join(root, 'package.json'));
+const allowed = ['PublishedPeriodDetails.tsx', 'CompactBusinessSummary.tsx', 'summary-format.ts', 'CostReviewPanel.tsx',
+  'RedProviderTable.tsx', 'red-provider-table.ts', 'ContractTable.tsx', 'contract-selection.ts',
+  'product-cost-attribution.ts', 'view-model.ts', 'ReconciliationDetails.tsx', 'BilledIncomeNote.tsx',
+  'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx']
+  .map(p => app + p).concat('components/io-ui/kit.tsx', 'lib/rentabilidad/red-componentes.ts');
 function harness() {
   const modules = new Map<string, any>(), states: any[] = []; let active = false, index = 0;
   const react = { ...React, useState(initial: any) {
     if (!active) return React.useState(initial);
     const i = index++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial;
     return [states[i], (next: any) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
-  } };
+  },
+    useRef(initial: any) { if (!active) return React.useRef(initial); const i = index++; return states[i] ?? (states[i] = { current: initial }); },
+    useId() { if (!active) return React.useId(); const i = index++; return states[i] ?? (states[i] = `pr22-synthetic-${i}`); },
+    useMemo(compute: any, deps: any) { return active ? compute() : React.useMemo(compute, deps); },
+    useEffect(effect: any, deps: any) { if (!active) React.useEffect(effect, deps); },
+  };
   function load(file: string): any {
     assert.ok(allowed.includes(file), `UNEXPECTED_MODULE ${file}`);
     if (modules.has(file)) return modules.get(file).exports;
@@ -31,7 +42,10 @@ function harness() {
     vm.runInNewContext(output.outputText, { module, exports: module.exports, require(name: string) {
       if (name === 'react') return react;
       if (name === './published-period-model') return { resolvePublishedContractDetails, resolvePublishedProductSources };
+      if (name === './io-model' && file === app + 'contract-selection.ts') return { rowTotals };
       if (name === 'react/jsx-runtime') return jsx;
+      if (name === 'zod' && file === 'lib/rentabilidad/red-componentes.ts') return nativeRequire(name);
+      if (name === '@/lib/rentabilidad/red-componentes') return load('lib/rentabilidad/red-componentes.ts');
       if (/\.css$/.test(name)) return {};
       if (name === './fonts') return { ioFontClasses: '' };
       if (name === '@/components/io-ui/kit') return load('components/io-ui/kit.tsx');
@@ -176,10 +190,12 @@ test('PR22 clientes: filtros de categoría/producto actúan por contrato y subto
   assert.equal(cloud[0].contracts[0].proportionalCost, true);
   assert.equal(h.ui.selectedClients(model, 'INTERNET', 'Cloud 101').length, 0);
   const panel = h.ui.default({ model, view: 'clientes' });
-  let tree = h.render(panel.type, panel.props), table = findTable(tree, h.kit, 'Clientes del año');
+  const clientPanel = nodes(panel).find(node => typeof node.type === 'function' && node.type.name === 'Clients');
+  assert.ok(clientPanel, 'PR25 Fragment conserva el panel real de clientes');
+  let tree = h.render(clientPanel.type, clientPanel.props), table = findTable(tree, h.kit, 'Clientes del año');
   const selects = nodes(table.props.filters).filter(n => n.type === 'select');
   selects[0].props.onChange({ target: { value: 'BACKUP Y CLOUD' } });
-  tree = h.render(panel.type, panel.props); table = findTable(tree, h.kit, 'Clientes del año');
+  tree = h.render(clientPanel.type, clientPanel.props); table = findTable(tree, h.kit, 'Clientes del año');
   assert.equal(table.props.rows.length, 1); assert.equal(table.props.rows[0].income, 400);
   const detail = table.props.expand(table.props.rows[0]);
   const contractNode = nodes(detail).find(n => typeof n.type === 'function' && n.props.contracts)!;

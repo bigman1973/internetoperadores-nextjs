@@ -4,9 +4,10 @@ import { RentabilidadError, monthSchema, INITIAL_PRODUCTS } from '@/lib/rentabil
 import { checkedMonth, getRentabilidadReport } from '@/lib/rentabilidad/report';
 import { rentabilidadAutomationStatus } from '@/lib/rentabilidad/status';
 import { projectPublicDetailReport } from '@/lib/rentabilidad/detail-cache';
-import { readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
+import { detailCacheEnvironment, readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
 import { readDetailLivePresentation, publicDetailLivePresentation } from '@/lib/rentabilidad/detail-cache-live';
 import { readRedCostPresentation } from '@/lib/rentabilidad/red-cost-presentation-reader';
+import { readProductionRuntimePresentation, productionRuntimePresentationConfigured } from '@/lib/rentabilidad/runtime-presentation-production';
 
 export const headers = { 'Cache-Control': 'private, no-store, max-age=0', 'X-Content-Type-Options': 'nosniff' };
 export const reply = (data: unknown, status = 200) => NextResponse.json(data, { status, headers });
@@ -16,8 +17,9 @@ export function failure(error: unknown) {
       REOPEN_REVISION_CONFLICT:'Hay cambios posteriores a esta decisión. No se ha deshecho nada; revisa el historial antes de reabrir.',
       REOPEN_REVIEW_REQUIRED:'Esta decisión antigua no conserva la información necesaria para una reversión segura. No se ha modificado nada.',
       EXCEPTION_ALREADY_RESOLVED:'La excepción ya está resuelta. Reábrela antes de guardar una decisión diferente.',
-      ORIGIN_NOT_ALLOWED:'La operación debe iniciarse desde la misma página de staging.',
+      ORIGIN_NOT_ALLOWED:'La operación debe iniciarse desde la misma página.',
       ALIAS_CONFLICT:'La fila contiene valores contradictorios para el mismo campo. Revisa su origen antes de importarla.',
+      RUNTIME_PRESENTATION_MISSING:'Presentación publicada pendiente. Actualízala explícitamente desde Conciliación; una recarga no la prepara.',
       FOTO_DESGLOSE_NO_DISPONIBLE:'La foto del desglose ya no está disponible para este mes. Recarga la pantalla o revisa las fuentes.',
     };
     return reply({error:messages[error.code]??error.code,code:error.code},error.status);
@@ -92,11 +94,29 @@ export async function viewReport(month?: string, mode = 'real') {
   const auth = await requireRentabilidadAdmin();
   if ('error' in auth) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', auth.error.status);
   if (mode !== 'real' && mode !== 'contratado') throw new RentabilidadError('INVALID_MODE');
-  const period = checkedMonth(month), cached = await readDetailCache(period, mode);
+  const period = checkedMonth(month);
+  if (mode === 'real' && productionRuntimePresentationConfigured()) {
+    const presentation = await readProductionRuntimePresentation(period, 'report');
+    if (!presentation) throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING', 503);
+    const live = publicDetailLivePresentation(await readDetailLivePresentation());
+    return decorateReport({ ...presentation, ...live, readOnly: true });
+  }
+  if (mode === 'real' && detailCacheEnvironment() === 'STAGING') {
+    const { readRuntimePresentation } = await import('@/lib/rentabilidad/runtime-presentation-store');
+    const presentation = await readRuntimePresentation(period, 'report');
+    if (presentation) return decorateReport({ ...presentation, ...publicDetailLivePresentation(await readDetailLivePresentation()) });
+  }
+  const cached = await readDetailCache(period, mode);
   if (cached) {
     const live = publicDetailLivePresentation(await readDetailLivePresentation());
+    if (mode === 'real' && detailCacheEnvironment() === 'STAGING') {
+      const { readReconciliationReport } = await import('@/lib/rentabilidad/reconciliation-report');
+      const { readAnnualServicesRuntime } = await import('@/lib/rentabilidad/annual-services-store');
+      return decorateReport(await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport({ ...cached.report, ...live }))));
+    }
     return decorateReport(await readRedCostPresentation({ ...cached.report, ...live }));
   }
+  if (mode === 'real' && detailCacheEnvironment() === 'STAGING') throw new RentabilidadError('RECONCILIATION_SEALED_BASE_MISSING', 503);
   // Missing table/photo, dirty revision or different engine is a traced legacy
   // read, not a fabricated zero, stale acceptance, or an implicit cache writer.
   const report = await getRentabilidadReport(period, mode);

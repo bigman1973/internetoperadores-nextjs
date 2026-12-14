@@ -81,6 +81,7 @@ export function getSidebarNavigation(
     const match = area4RegisteredSurface(item.href, 'page')
     if (!match) return null
     const availability = match.surface.availability
+    if (item.href === '/admin/rentabilidad' && financeEnvironment !== 'staging' && !rentabilidadReadonlyEnabled) return null
     const rentabilidadReadonly = item.href === '/admin/rentabilidad' && rentabilidadReadonlyEnabled === true && financeEnvironment !== 'staging'
     if (availability?.stagingOnly && financeEnvironment !== 'staging' && !rentabilidadReadonly) return null
     if (availability?.conciliarOnly && !conciliarEnabled) return null

@@ -27,6 +27,8 @@ const productionEnv = { RENTABILIDAD_ENABLED: '1', VERCEL_ENV: 'production', REN
   DATABASE_URL: 'postgresql://postgres@yamanote.proxy.rlwy.net:34880/railway' };
 const isBatchHead = (sql: string) => sql.includes('FROM unnest($1::text[]) AS requested(period)');
 const isBatchPayload = (sql: string) => sql.startsWith('SELECT d.period,d.payload::text AS payload_text');
+const forbiddenLoads: string[] = [];
+test.afterEach(() => { assert.deepEqual(forbiddenLoads.splice(0), [], 'No forbidden import may be hidden by a sanitized MISS'); });
 const commonMocks = () => ({
   './types': { RentabilidadError, sourceHash: (v: any) => sourceHash(plain(v)) },
   './bloques': { BUSINESS_BLOCKS_ENGINE: ENGINE },
@@ -41,6 +43,7 @@ function loader(mocks: Record<string, any>, environment: Record<string, string> 
   const imports: string[] = [];
   function load(file: string): any {
     const relative = path.relative(root, path.resolve(root, file));
+    if (!allowed.has(relative)) forbiddenLoads.push(relative);
     assert.ok(allowed.has(relative), `Unmocked/forbidden local import ${relative}`);
     if (cache.has(relative)) return cache.get(relative).exports;
     const module = { exports: {} as any }; cache.set(relative, module);
@@ -52,6 +55,7 @@ function loader(mocks: Record<string, any>, environment: Record<string, string> 
         imports.push(name);
         if (Object.prototype.hasOwnProperty.call(mocks, name)) return mocks[name];
         if (name.startsWith('.')) return load(path.relative(root, path.resolve(root, path.dirname(relative), name)) + '.ts');
+        if (name !== 'zod') forbiddenLoads.push(name);
         assert.equal(name, 'zod', `Unmocked/forbidden dependency ${name}`);
         return native(name);
       } }, { filename: relative });
@@ -150,28 +154,75 @@ function summaryFixture() {
     ytd: { closedThrough: '2026-11', excludedOpenMonths: ['2026-12'], periodState: { state: 'ACUMULADO_CERRADO' } } };
 }
 function periodHarness() {
-  let allowed = true, deniedStatus = 403, data: any = summaryFixture(), environment: any = 'STAGING';
+  let allowed = true, deniedStatus = 403, data: any = summaryFixture(), environment: any = 'PRODUCTION';
   let error: unknown, detailError: unknown, builderError: unknown, productionEnabled = true;
+  let runtimeEnabled = false, runtimeError: unknown, runtimeSummary = (value: any, _read: number) => value;
+  let runtimeReport = (period: string): any => report(period), runtimeSummaryReads = 0, pins = 0;
+  let runtimePin = (_read: number) => 'a'.repeat(64);
   const calls: string[] = [], detailArgs: any[] = [], built: any[] = [];
+  const forbidden = () => { forbiddenLoads.push('UNEXPECTED_RUNTIME_BRANCH'); throw Error('UNEXPECTED_RUNTIME_BRANCH'); };
+  const pinSql = 'SELECT source_hash FROM synthetic_runtime_source WHERE year=$1 LIMIT 1';
   const isolated = loader({
     ...commonMocks(),
+    '@prisma/client': { Prisma: { sql(strings: TemplateStringsArray, ...values: unknown[]) {
+      assert.equal(runtimeEnabled, true); assert.deepEqual(plain(strings), [pinSql.split('$1')[0], pinSql.split('$1')[1]]);
+      assert.deepEqual(plain(values), ['2026']); return { strings: plain(strings), values: plain(values) };
+    } } },
     './auth': { async requireRentabilidadAdmin() { calls.push('acl'); return allowed ? { userId: 3, session: { user: { id: '3' } } } : { error: { status: deniedStatus } }; } },
     './detail-cache-store': { detailCacheEnvironment() { calls.push('environment'); return environment; },
       async readPublishedDetailReports(periods: string[], revision: string) {
+        assert.equal(runtimeEnabled, false);
         calls.push('details'); detailArgs.push([plain(periods), revision]); if (detailError) throw detailError;
         return periods.map(report);
       } },
+    './runtime-presentation-production': {
+      productionRuntimePresentationConfigured() { return runtimeEnabled; },
+      async readProductionRuntimePresentation(period: string, kind: string) {
+        assert.equal(runtimeEnabled, true); assert.equal(environment, 'PRODUCTION');
+        assert.ok(['summary', 'report'].includes(kind)); calls.push(`runtime-${kind}:${period}`);
+        if (runtimeError) throw runtimeError;
+        if (kind === 'summary') { assert.equal(period, '2026-12'); return runtimeSummary(data, ++runtimeSummaryReads); }
+        assert.ok(months(12).includes(period)); return runtimeReport(period);
+      },
+      async readProductionRuntimeSource(q: any) {
+        assert.equal(runtimeEnabled, true); const rows = await q(pinSql, ['2026']);
+        assert.equal(rows.length, 1); return { sourceHash: rows[0].sourceHash };
+      },
+    },
+    './private-read': {
+      assertPrivateSelect(sql: string) { assert.equal(sql, pinSql); },
+      async withPrivateRentabilidadRead(actorId: number, callback: any) {
+        assert.equal(runtimeEnabled, true); assert.equal(allowed, true); assert.equal(actorId, 3);
+        calls.push(`pin:${++pins}`);
+        return callback({ async $queryRaw(query: any) {
+          assert.deepEqual(plain(query), { strings: [pinSql.split('$1')[0], pinSql.split('$1')[1]], values: ['2026'] });
+          return [{ sourceHash: runtimePin(pins) }];
+        } });
+      },
+    },
+    './runtime-presentation-store': { async readRuntimePresentation(period: string, kind: string) {
+      assert.equal(runtimeEnabled, false); assert.equal(environment, 'STAGING');
+      assert.equal(period, '2026-12'); assert.equal(kind, 'summary'); return null;
+    } },
+    './reconciliation-report': { readReconciliationReports: forbidden },
+    './annual-services-store': { readAnnualServicesReports: forbidden },
     './fast-summary-store': { async readFastSummary(period: string) { calls.push(`stage:${period}`); if (error) throw error; return data; } },
-    './fast-summary-production': { async readProductionFastSummary(period: string) { calls.push(`production:${period}`); return productionEnabled ? data : null; } },
+    './fast-summary-production': { async readProductionFastSummary(period: string) {
+      assert.equal(runtimeEnabled, false); assert.equal(environment, 'PRODUCTION'); assert.equal(period, '2026-12');
+      calls.push(`production:${period}`); if (error) throw error; return productionEnabled ? data : null;
+    } },
     '../../app/admin/rentabilidad/published-period-model': { buildPublishedPeriodModel(input: any) { calls.push('builder'); built.push(input); if (builderError) throw builderError; return { year: input.year, syntheticOnly: true }; } },
-  });
+  }, productionEnv);
   const reader = isolated.load('lib/rentabilidad/published-period-read.ts');
   return { reader, calls, detailArgs, built, imports: isolated.imports,
     set allowed(v: boolean) { allowed = v; }, set deniedStatus(v: number) { deniedStatus = v; },
     set data(v: any) { data = v; }, set environment(v: any) { environment = v; },
     set error(v: unknown) { error = v; }, set detailError(v: unknown) { detailError = v; },
     set builderError(v: unknown) { builderError = v; },
-    set productionEnabled(v: boolean) { productionEnabled = v; } };
+    set productionEnabled(v: boolean) { productionEnabled = v; },
+    set runtimeEnabled(v: boolean) { runtimeEnabled = v; }, set runtimeError(v: unknown) { runtimeError = v; },
+    set runtimeSummary(v: typeof runtimeSummary) { runtimeSummary = v; }, set runtimeReport(v: typeof runtimeReport) { runtimeReport = v; },
+    set runtimePin(v: typeof runtimePin) { runtimePin = v; }, get pins() { return pins; } };
 }
 
 test('detail HIT: one RR/RO transaction, exact closed months/revision, sealed public real rows, detached reports', async () => {
@@ -332,13 +383,26 @@ test('detail rejects coherent-but-different source pins, column pins/hashes, sea
 test('published summary reads December carrier only, authenticates every HIT and preserves auth error status', async () => {
   const h = periodHarness();
   await h.reader.readPublishedPeriodSummary('2026'); await h.reader.readPublishedPeriodSummary('2026');
-  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'acl', 'environment', 'stage:2026-12']);
+  assert.deepEqual(h.calls, ['acl', 'environment', 'production:2026-12', 'acl', 'environment', 'production:2026-12']);
   for (const status of [401, 403, 404]) {
     h.allowed = false; h.deniedStatus = status;
     await assert.rejects(() => h.reader.readPublishedPeriodSummary('2026'), typedError('RENTABILIDAD_ACCESS_REQUIRED', status));
   }
-  assert.equal(h.calls.filter(x => x.startsWith('stage:')).length, 2);
-  assert.ok(!h.imports.includes('./fast-summary-production'));
+  assert.equal(h.calls.filter(x => x.startsWith('production:')).length, 2);
+  assert.ok(!h.imports.includes('./fast-summary-store'));
+  assert.ok(!h.imports.includes('./runtime-presentation-store')); assert.equal(h.pins, 0);
+});
+
+test('explicit STAGING summary keeps accepted main fallback when synthetic runtime is absent, never importing Production reader', async () => {
+  const h = periodHarness(); h.environment = 'STAGING';
+  assert.deepEqual(plain(await h.reader.readPublishedPeriodSummary('2026')), summaryFixture());
+  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12']);
+  assert.ok(h.imports.includes('./runtime-presentation-store')); assert.ok(h.imports.includes('./fast-summary-store'));
+  assert.ok(!h.imports.includes('./fast-summary-production')); assert.equal(h.pins, 0);
+  h.data = null;
+  await assert.rejects(() => h.reader.readPublishedPeriodSummary('2026'), typedError('PUBLISHED_PERIOD_SUMMARY_MISS'));
+  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'acl', 'environment', 'stage:2026-12']);
+  assert.deepEqual(h.detailArgs, []); assert.deepEqual(h.built, []);
 });
 
 test('published year validator accepts only four-character 20xx; invalid input never reaches cache', async () => {
@@ -386,7 +450,7 @@ test('fully closed December includes twelve months, partial closed October exclu
 
 test('published period delegates typed public reports to pure builder only after fresh ACL and revision-checked read', async () => {
   const h = periodHarness(), result = await h.reader.readPublishedPeriod('2026');
-  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details', 'builder']);
+  assert.deepEqual(h.calls, ['acl', 'acl', 'environment', 'production:2026-12', 'details', 'environment', 'builder']);
   assert.deepEqual(h.detailArgs, [[months(), '12']]);
   assert.equal(h.built[0].summary, result.summary); assert.equal(h.built[0].year, '2026');
   assert.deepEqual(plain(h.built[0].reports.map((r: any) => r.period)), months());
@@ -399,7 +463,7 @@ test('published period revision race or detail MISS never invokes builder or ret
   for (const code of ['PUBLISHED_PERIOD_DETAIL_MISS', 'PUBLISHED_PERIOD_REVISION_MISMATCH']) {
     const h = periodHarness(); h.detailError = new RentabilidadError(code, 503);
     await assert.rejects(() => h.reader.readPublishedPeriod('2026'), typedError(code));
-    assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details']);
+    assert.deepEqual(h.calls, ['acl', 'acl', 'environment', 'production:2026-12', 'details']);
   }
 });
 
@@ -418,7 +482,75 @@ test('Production branch uses ONLY accepted Production reader under existing envi
 test('builder incoherence becomes sanitized MISS 503 and never exposes raw reports or retries', async () => {
   const h = periodHarness(); h.builderError = Error('PUBLISHED_PERIOD_YTD_SUM_MISMATCH_PRIVATE_PAYLOAD');
   await assert.rejects(() => h.reader.readPublishedPeriod('2026'), typedError('PUBLISHED_PERIOD_MODEL_MISS'));
-  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details', 'builder']);
+  assert.deepEqual(h.calls, ['acl', 'acl', 'environment', 'production:2026-12', 'details', 'environment', 'builder']);
+});
+
+test('configured Production summary uses runtime December only and fresh ACL; MISS/corrupt runtime never falls back', async () => {
+  const h = periodHarness(); h.runtimeEnabled = true;
+  const first = await h.reader.readPublishedPeriodSummary('2026');
+  assert.deepEqual(plain(first), summaryFixture()); await h.reader.readPublishedPeriodSummary('2026');
+  assert.deepEqual(h.calls, ['acl', 'environment', 'runtime-summary:2026-12', 'acl', 'environment', 'runtime-summary:2026-12']);
+  h.allowed = false;
+  await assert.rejects(() => h.reader.readPublishedPeriodSummary('2026'), typedError('RENTABILIDAD_ACCESS_REQUIRED', 403));
+  assert.equal(h.calls.filter(c => c.startsWith('runtime-')).length, 2); assert.equal(h.pins, 0);
+  assert.ok(!h.imports.includes('./fast-summary-production')); assert.ok(!h.imports.includes('./fast-summary-store'));
+  for (const kind of ['missing', 'corrupt', 'wrong-period', 'typed-error']) {
+    const bad = periodHarness(); bad.runtimeEnabled = true;
+    if (kind === 'missing') bad.data = null;
+    if (kind === 'corrupt') bad.runtimeError = Error('RAW_PRIVATE_RUNTIME_ERROR');
+    if (kind === 'wrong-period') bad.data = { ...summaryFixture(), period: '2026-11' };
+    if (kind === 'typed-error') bad.runtimeError = new RentabilidadError('RUNTIME_PRESENTATION_HASH_MISMATCH', 409);
+    await assert.rejects(() => bad.reader.readPublishedPeriodSummary('2026'),
+      typedError(kind === 'missing' ? 'RUNTIME_PRESENTATION_MISSING' : kind === 'typed-error' ? 'RUNTIME_PRESENTATION_HASH_MISMATCH' : 'PUBLISHED_PERIOD_SUMMARY_MISS', kind === 'typed-error' ? 409 : 503));
+    assert.deepEqual(bad.calls, ['acl', 'environment', 'runtime-summary:2026-12']);
+    assert.deepEqual(bad.detailArgs, []); assert.deepEqual(bad.built, []);
+    assert.ok(!bad.imports.includes('./fast-summary-production')); assert.ok(!bad.imports.includes('./fast-summary-store'));
+  }
+});
+
+test('configured Production annual runtime uses exact closed REAL months between two private source pins', async () => {
+  for (const last of [10, 11, 12]) {
+    const h = periodHarness(); h.runtimeEnabled = true;
+    h.data = { ...summaryFixture(), selected: { month: '2026-12', periodState: { state: last === 12 ? 'CERRADO' : 'ABIERTO' } },
+      ytd: { closedThrough: `2026-${last}`, excludedOpenMonths: months(12).slice(last), periodState: { state: last === 12 ? 'CERRADO' : 'ACUMULADO_CERRADO' } } };
+    const result = await h.reader.readPublishedPeriod('2026');
+    assert.deepEqual(h.calls, ['acl', 'pin:1', 'acl', 'environment', 'runtime-summary:2026-12',
+      ...months(last).map(period => `runtime-report:${period}`), 'runtime-summary:2026-12', 'pin:2', 'builder']);
+    assert.equal(h.pins, 2); assert.equal(h.built.length, 1); assert.deepEqual(h.detailArgs, []);
+    assert.equal(result.summary, h.built[0].summary); assert.equal(h.built[0].year, '2026');
+    assert.deepEqual(plain(h.built[0].reports), months(last).map(report));
+    assert.ok(!h.imports.includes('./fast-summary-production')); assert.ok(!h.imports.includes('./fast-summary-store'));
+    assert.ok(!h.imports.includes('./reconciliation-report')); assert.ok(!h.imports.includes('./annual-services-store'));
+  }
+});
+
+test('configured annual runtime rejects source/context races and invalid reports before builder with no retries/fallback', async () => {
+  for (const kind of ['pin', 'summary', 'missing', 'wrong-period', 'wrong-mode']) {
+    const h = periodHarness(); h.runtimeEnabled = true;
+    if (kind === 'pin') h.runtimePin = read => (read === 1 ? 'a' : 'b').repeat(64);
+    if (kind === 'summary') h.runtimeSummary = (value, read) => read === 1 ? value : { ...value, revision: '13' };
+    if (['missing', 'wrong-period', 'wrong-mode'].includes(kind)) h.runtimeReport = period => period !== '2026-02' ? report(period)
+      : kind === 'missing' ? null : { ...report(period), ...(kind === 'wrong-period' ? { period: '2026-12' } : { mode: 'contratado' }) };
+    await assert.rejects(() => h.reader.readPublishedPeriod('2026'),
+      typedError(kind === 'pin' || kind === 'summary' ? 'PUBLISHED_PERIOD_MODEL_MISS' : 'RUNTIME_PRESENTATION_MISSING'));
+    assert.deepEqual(h.built, []); assert.deepEqual(h.detailArgs, []);
+    assert.deepEqual(h.calls.filter(c => c.startsWith('runtime-report:')), months().map(period => `runtime-report:${period}`));
+    assert.equal(h.pins, kind === 'pin' || kind === 'summary' ? 2 : 1);
+    assert.equal(h.calls.filter(c => c === 'runtime-summary:2026-12').length, kind === 'pin' || kind === 'summary' ? 2 : 1);
+    assert.ok(!h.imports.includes('./fast-summary-production')); assert.ok(!h.imports.includes('./fast-summary-store'));
+  }
+});
+
+test('annual Production runtime cannot pin/read after denied ACL and rechecks revocation before summary', async () => {
+  const denied = periodHarness(); denied.runtimeEnabled = true; denied.allowed = false;
+  await assert.rejects(() => denied.reader.readPublishedPeriod('2026'), typedError('RENTABILIDAD_ACCESS_REQUIRED', 403));
+  assert.deepEqual(denied.calls, ['acl']); assert.equal(denied.pins, 0); assert.deepEqual(denied.built, []);
+  assert.ok(!denied.imports.includes('./runtime-presentation-production')); assert.ok(!denied.imports.includes('./private-read'));
+  const revoked = periodHarness(); revoked.runtimeEnabled = true;
+  revoked.runtimePin = () => { revoked.allowed = false; return 'a'.repeat(64); };
+  await assert.rejects(() => revoked.reader.readPublishedPeriod('2026'), typedError('RENTABILIDAD_ACCESS_REQUIRED', 403));
+  assert.deepEqual(revoked.calls, ['acl', 'pin:1', 'acl']); assert.equal(revoked.pins, 1);
+  assert.deepEqual(revoked.detailArgs, []); assert.deepEqual(revoked.built, []);
 });
 
 test('existing live gate still rejects impersonation/inactive/non-superadmin; reader never adds privileged roles', () => {

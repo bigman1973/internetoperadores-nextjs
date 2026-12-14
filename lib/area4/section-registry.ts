@@ -2162,13 +2162,22 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
   {
     key: "rentabilidad",
     areaCode: "admin.rentabilidad",
-    label: "Rentabilidad · staging",
+    label: "Rentabilidad",
     group: "Finanzas",
     baselineIdentity: "[\"rentabilidad\",\"admin.rentabilidad\"]",
     usersRowKey: "rentabilidad",
     usersCodeOrder: 0,
     usersRow: {"key":"rentabilidad","label":"Rentabilidad","order":14},
     surfaces: [
+      {
+        path: "/admin/rentabilidad/conciliacion",
+        kind: "page", actions: ["V"],
+      },
+      {
+        path: "/api/admin/rentabilidad/reconciliation",
+        kind: "api", actions: ["V","E","C"],
+        request: { commandBodyLimit: 65536, confirmCommands: ["assign","rule","manual_google","resolve","reopen","refresh"], requiredActions: { GET: ["V"], POST: ["V","E","C"] } },
+      },
       {
         path: "/api/admin/rentabilidad/imputaciones/instalaciones",
         kind: "api", actions: ["V","E","C"],
@@ -2195,8 +2204,7 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         path: "/admin/rentabilidad",
         kind: "page",
         actions: ["V"],
-        availability: {"stagingOnly":true},
-        menu: [{"id":"rentabilidad:0:0","label":"Rentabilidad · staging","icon":"arrowTrendingUp","appearances":[{"presentation":"agrupado","order":2},{"presentation":"historico","order":11}]}],
+        menu: [{"id":"rentabilidad:0:0","label":"Rentabilidad","icon":"arrowTrendingUp","appearances":[{"presentation":"agrupado","order":2},{"presentation":"historico","order":11}]}],
         baselineDescriptor: "[1,\"rentabilidad\",\"admin.rentabilidad\",\"page\",\"/admin/rentabilidad\",[\"V\"],[[\"V\",\"lectura\"]],null,null]",
       },
       {

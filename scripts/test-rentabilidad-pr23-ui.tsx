@@ -15,10 +15,13 @@ import type { Report, Row } from '../app/admin/rentabilidad/view-model';
 // Synthetic DTOs and real UI only. No DB, HTTP, browser, credentials or deployment.
 const root = path.resolve(__dirname, '..'), native = createRequire(path.join(root, 'package.json'));
 function harness(component: 'ProductContracts' | 'Clientes', props: Row, seed: unknown[] = []) {
-  const cache = new Map<string, any>(), states = seed.slice(); let index = 0;
+  const cache = new Map<string, any>(), states = seed.slice(), refs: any[] = []; let index = 0, refIndex = 0, idIndex = 0;
   const react = { ...React,
     useState(initial: any) { const i = index++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial; return [states[i], (next: any) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }]; },
+    useRef(initial: any) { const i = refIndex++; return refs[i] ?? (refs[i] = { current: initial }); },
+    useId() { return `pr23-synthetic-${idIndex++}`; },
     useMemo(fn: () => any) { return fn(); },
+    useEffect() {}, // Direct offline render has SSR effect semantics, never transport.
   };
   function load(file: string): any {
     const absolute = path.resolve(root, file); if (cache.has(absolute)) return cache.get(absolute).exports;
@@ -36,13 +39,15 @@ function harness(component: 'ProductContracts' | 'Clientes', props: Row, seed: u
         if (name === './fonts') return { ioFontClasses: '' };
         const candidate = name.startsWith('@/') ? path.join(root, name.slice(2)) : name.startsWith('.') ? path.resolve(path.dirname(absolute), name) : null;
         if (candidate) { const target = [candidate, candidate + '.ts', candidate + '.tsx'].find(f => fs.existsSync(f) && fs.statSync(f).isFile()); assert.ok(target, name); return load(target); }
-        return native(name);
+        if (name === 'xlsx') return native(name);
+        if (name === 'zod' && absolute === path.join(root, 'lib/rentabilidad/red-componentes.ts')) return native(name);
+        throw Error(`PR23_UI_UNEXPECTED_IMPORT: ${name}`);
       },
     }, { filename: absolute });
     return module.exports;
   }
   const rent = load('app/admin/rentabilidad/RentabilidadClient.tsx'), helpers = load('app/admin/rentabilidad/ContractTable.tsx');
-  const render = () => { index = 0; return rent[component](props); };
+  const render = () => { index = 0; refIndex = 0; idIndex = 0; return rent[component](props); };
   return { render, html: () => renderToStaticMarkup(render()), helpers,
     click(label: string) { const node = labelled(render(), label); assert.notEqual(node.props.disabled, true, label); node.props.onClick(); },
     change(label: string, value: string) { labelled(render(), label).props.onChange({ target: { value } }); },
