@@ -36,6 +36,9 @@ export interface BilledLineIncomeInput {
   /** Caller-owned evidence; SAFE_ONLY_V2 requires SEGURO, never upgrades confidence. */
   matchConfidence?: BilledLineMatchConfidence;
   candidateContractCodes?: string[];
+  /** Opaque attributable-source references, distinct from invoice-line sourceLocator.
+   * Optional so legacy content signatures remain identical. Validated by coverage core. */
+  contractReferenceKeys?: readonly string[];
   invoiceDate?: string | null;
   contractCode?: string | null;
   clientId?: string | null;
@@ -57,6 +60,7 @@ export interface NormalizedBilledLineIncome {
   netAuthority?: BilledLineNetAuthority;
   matchConfidence?: BilledLineMatchConfidence;
   candidateContractCodes?: string[];
+  contractReferenceKeys?: readonly string[];
   invoiceDate: string | null;
   contractCode: string | null;
   clientId: string | null;
@@ -219,6 +223,10 @@ export function computeBilledLineIncome(input: BilledLineIncomeInput): BilledLin
   if (input.matchConfidence !== undefined) normalized.matchConfidence = input.matchConfidence;
   if (input.candidateContractCodes !== undefined) normalized.candidateContractCodes = Array.isArray(input.candidateContractCodes)
     ? [...new Set(input.candidateContractCodes.filter(c => typeof c === 'string').map(c => c.trim()).filter(Boolean))].sort() : [];
+  // Retain duplicates/invalid variants for conflict detection; never sanitize bad
+  // coverage into good evidence. The projection validates the original key arrays.
+  if (input.contractReferenceKeys !== undefined) normalized.contractReferenceKeys = Array.isArray(input.contractReferenceKeys)
+    ? [...input.contractReferenceKeys] : input.contractReferenceKeys;
   const reasons: BilledLineIncomeReason[] = [];
   const quantity = parseDecimal(input.quantity), unitPrice = parseDecimal(input.unitPrice);
   if (!quantity) reasons.push(missing(input.quantity) ? 'MISSING_QUANTITY' : 'INVALID_QUANTITY');

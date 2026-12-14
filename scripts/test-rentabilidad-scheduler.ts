@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { randomUUID } from 'node:crypto';
 import { rentabilidadAutomationStatus } from '../lib/rentabilidad/status';
 import { historicalDraxtonRows } from '../app/admin/rentabilidad/view-model';
 import { calculateReport } from '../lib/rentabilidad/report';
@@ -50,7 +51,7 @@ async function invoke(extra: Record<string, string | undefined> = {}, response: 
   const logs: string[] = [], calls: any[] = [];
   const process = { env: { RENTABILIDAD_SCHEDULER_TARGET: 'staging', RENTABILIDAD_STAGING_CRON_SECRET: 'SYNTHETIC-ONLY-TOKEN', ...extra }, exitCode: 0 };
   const data = { month: '2026-10', currentMonth: '2026-11', projection: { version: 1 }, currentProjection: { version: 1 }, isp: { estado: state, rows: 0 }, alerts: 3, ...response.data };
-  const context = { process, URL, Buffer, Date, AbortSignal, console: { log: (s: string) => logs.push(s), error: (s: string) => logs.push(s) }, fetch: async (url: any, options: any) => { calls.push({ url: String(url), options }); return { status: response.status ?? 200, headers: new Headers({ 'content-type': response.contentType ?? 'application/json' }), text: async () => response.text ?? JSON.stringify(data) }; } };
+  const context = { require: (name: string) => { assert.equal(name, 'node:crypto'); return { randomUUID }; }, process, URL, Buffer, Date, AbortSignal, console: { log: (s: string) => logs.push(s), error: (s: string) => logs.push(s) }, fetch: async (url: any, options: any) => { calls.push({ url: String(url), options }); return { status: response.status ?? 200, headers: new Headers({ 'content-type': response.contentType ?? 'application/json' }), text: async () => response.text ?? JSON.stringify(data) }; } };
   vm.runInNewContext(client, context);
   await new Promise(resolve => setImmediate(resolve));
   return { logs, calls, code: process.exitCode };
@@ -59,6 +60,9 @@ test('invocador usa solo HTTPS staging, GET Bearer y no sigue redirecciones', as
   const result = await invoke(); assert.equal(result.code, 2); assert.equal(result.calls.length, 1);
   assert.equal(result.calls[0].url, 'https://staging.internetoperadores.com/api/cron/rentabilidad-daily');
   assert.equal(result.calls[0].options.method, 'GET'); assert.equal(result.calls[0].options.redirect, 'manual');
+  assert.equal(result.calls[0].options.headers.Authorization, 'Bearer SYNTHETIC-ONLY-TOKEN');
+  assert.match(result.calls[0].options.headers['x-rentabilidad-correlation-id'], /^[a-f0-9-]{36}$/);
+  assert.equal(JSON.parse(result.logs[0]).correlationId, result.calls[0].options.headers['x-rentabilidad-correlation-id']);
   assert.equal(JSON.stringify(result.logs).includes('SYNTHETIC-ONLY-TOKEN'), false);
   assert.equal(JSON.parse(result.logs[0]).ispState, 'PARCIAL');
 });
@@ -69,7 +73,10 @@ test('sin target o sin secreto no se hace ninguna petición', async () => {
 });
 test('302 no se sigue ni se publica el cuerpo de upstream', async () => {
   const result = await invoke({}, { status: 302, text: 'SENSITIVE-UPSTREAM-CONTENT' });
-  assert.equal(result.code, 1); assert.deepEqual(result.logs, ['STAGING_DAILY_HTTP_302']);
+  assert.equal(result.code, 1); assert.equal(result.calls.length, 1); assert.equal(result.logs.length, 1);
+  assert.equal(JSON.parse(result.logs[0]).code, 'STAGING_DAILY_HTTP_302');
+  assert.equal(JSON.parse(result.logs[0]).phase, 'headers');
+  assert.equal(result.logs[0].includes('SENSITIVE-UPSTREAM-CONTENT'), false);
 });
 test('rechaza HTML, respuesta demasiado grande y proyección incompleta', async () => {
   for (const response of [{ contentType: 'text/html' }, { text: 'x'.repeat(65537) }, { data: { currentProjection: null } }]) assert.equal((await invoke({}, response)).code, 1);

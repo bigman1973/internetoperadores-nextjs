@@ -5,8 +5,9 @@ import { assertRentabilidadConfiguration } from './store'
 export type IspSourceAvailability = { estado: 'BLOQUEADO' | 'NO_VERIFICADO' | 'DISPONIBLE' | 'ERROR'; reason: string; configured: boolean }
 export type IspAvailability = { estado: 'BLOQUEADO' | 'PARCIAL' | 'DISPONIBLE'; reason: string; contracts: boolean; lines: boolean; sources: { contracts: IspSourceAvailability; lines: IspSourceAvailability } }
 export type IspTransport = (endpoint: 'contratos_todos', method: 'GET', params: Readonly<{ mostrar: number; pagina: number }>) => Promise<unknown>
-/** Last accredited instance result; configuration alone cannot overturn this blocker. */
+/** Compatibility integration gate, not a live claim about the supplier's licence. */
 export const ISP_ADVANCED_API_BLOCKER = 'ISP_ADVANCED_API_NOT_CONTRACTED'
+export const ISP_ADVANCED_API_BLOCKER_LABEL = 'Integración pendiente'
 const MAX_BYTES = 40 * 1024 * 1024
 function httpsUrl(value: string | undefined): URL | null {
   try { const url = new URL(value ?? ''); return url.protocol === 'https:' && !url.username && !url.password && !url.hash ? url : null } catch { return null }

@@ -2,10 +2,12 @@ import { z } from 'zod';
 import { PROVIDERS, targetSchema, type ReconciliationLine } from './reconciliation-types';
 import { RentabilidadError, sourceHash } from './types';
 import type { BilledInvoiceIncomeInput } from './billed-line-income';
+import type { ContractIncomeCoverage } from './billed-contract-coverage';
 
 export const PR25_PANEL_CONTEXT_SCHEMA = 'PR25_PANEL_CONTEXT_V1' as const;
 const text = z.string().min(1).max(240), hash = z.string().regex(/^[a-f0-9]{64}$/), money = z.string().regex(/^-?\d{1,16}$/);
 const pinSchema = z.object({ key: text, sourceHash: hash, sourceVersion: text, amountCents: money.nullable() }).strict();
+const coverageSchema = z.array(z.object({ contractCode: text, complete: z.boolean(), expectedReferenceKeys: z.array(hash).max(5000), coveredReferenceKeys: z.array(hash).max(5000) }).strict()).max(5000);
 const groupSchema = z.object({ key: text, name: text, clientCodes: z.array(text).min(1).max(50) }).strict();
 const lineSchema = z.object({
   key: text, provider: z.enum(PROVIDERS), amountCents: money.nullable(), invoiceDate: z.string().regex(/^20\d{2}-\d{2}(?:-\d{2})?$/), month: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/),
@@ -19,6 +21,7 @@ const lineSchema = z.object({
 export interface Pr25IncomeCensus {
   month: string; complete: boolean; sourceHash: string;
   matchingPolicy?: 'SAFE_ONLY_V2';
+  contractCoverage?: readonly ContractIncomeCoverage[];
   invoices: Array<BilledInvoiceIncomeInput & { clientCode?: string; number?: string }>;
 }
 export interface Pr25PanelContext {
@@ -41,6 +44,7 @@ export function validatePr25PanelContext(value: unknown): Pr25PanelContext {
   if (v.income != null) {
     const i = v.income as Pr25IncomeCensus;
     if (!i || typeof i !== 'object' || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(i.month) || !i.month.startsWith(v.year + '-') || typeof i.complete !== 'boolean' || !/^[a-f0-9]{64}$/.test(i.sourceHash) || !Array.isArray(i.invoices) || i.invoices.length > 1000 || Buffer.byteLength(JSON.stringify(i)) > 5_000_000) throw new RentabilidadError('PR25_CONTEXT_CENSUS_INVALID', 409);
+    if (i.contractCoverage !== undefined && !coverageSchema.safeParse(i.contractCoverage).success) throw new RentabilidadError('PR25_CONTEXT_COVERAGE_INVALID', 409);
   }
   return v as unknown as Pr25PanelContext;
 }

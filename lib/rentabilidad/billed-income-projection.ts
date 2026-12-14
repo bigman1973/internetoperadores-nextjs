@@ -1,4 +1,4 @@
-import { reconcileBilledInvoiceIncome, billedIncomeCentsToSafeNumber, type BilledInvoiceIncomeInput, type BilledLineIncomeInput, type BilledLineIncome, type ReconciledBilledInvoiceIncome } from './billed-line-income';
+import { reconcileBilledInvoiceIncome, computeBilledLineIncome, billedIncomeCentsToSafeNumber, type BilledInvoiceIncomeInput, type BilledLineIncomeInput, type BilledLineIncome, type ReconciledBilledInvoiceIncome } from './billed-line-income';
 
 /** No IO/annual policy. Caller supplies a sealed, normalized OWN-month census after identity/policy filtering. */
 export const BILLED_INCOME_PROJECTION_VERSION = 'PR25_BILLED_INCOME_V1' as const;
@@ -9,6 +9,19 @@ export interface BilledIncomeProjectionCensus {
    * Caller seals the census/hash and validates authority, source and SEGURO matches.
    * A complete census read does not assert that every document detail is valid. */
   matchingPolicy?: 'SAFE_ONLY_V2';
+  /** SAFE_ONLY_V2 opt-in, absent preserves old censuses. When present, every
+   * applied contract needs exactly one complete record. Keys are canonical,
+   * nonempty opaque source-reference identities in line.contractReferenceKeys
+   * (NOT sourceLocator, amounts/descriptions or invoice-line identityKey).
+   * References and lines are many-to-many, but every attributable line must be safe.
+   * Expected/covered sets must be nonempty, duplicate-free, equal, owned by one contract
+   * and exactly corroborated by accepted lines, including identity checks.
+   * Caller still certifies expected-reference exhaustiveness against its source;
+   * this pure core cannot discover references omitted from both census and metadata. */
+  contractCoverage?: readonly {
+    contractCode: string; complete: boolean;
+    expectedReferenceKeys: readonly string[]; coveredReferenceKeys: readonly string[];
+  }[];
   invoices: readonly (BilledInvoiceIncomeInput & { clientCode?: string | null; number?: string | null })[];
 }
 export interface ContractBilledIncome {
@@ -263,9 +276,77 @@ function projectSafeBilledIncomeReport<T extends Row>(report: T, census: BilledI
       if (reason) recordUnallocated(source, line, reason);
       else t!.lines.push(line);
     }
+    if (census.contractCoverage !== undefined) {
+      const reason = 'CONTRACT_COVERAGE_INCOMPLETE';
+      const fail = (code: string): void => {
+        if (!byCode.has(code) || blocked.get(code)?.has(reason)) return;
+        block(code, reason); log.push({ reason, contractCode: code });
+      };
+      const canonicalKey = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.trim() === v;
+      const keySet = (value: unknown): Set<string> | null => Array.isArray(value)
+        && value.every(canonicalKey) && new Set(value).size === value.length ? new Set(value) : null;
+      const sameSet = (a: Set<string>, b: Set<string>): boolean => a.size === b.size && [...a].every(key => b.has(key));
+      type Coverage = { valid: boolean; expected: Set<string> | null; covered: Set<string> | null };
+      const coverage = new Map<string, Coverage[]>(), owners = new Map<string, Set<string>>();
+      const entries: unknown[] = Array.isArray(census.contractCoverage) ? census.contractCoverage : [];
+      if (!Array.isArray(census.contractCoverage)) log.push({ reason, contractCode: null, invalidMetadata: true });
+      for (const value of entries) {
+        const entry = value && typeof value === 'object' && !Array.isArray(value) ? value as Row : {};
+        const code = typeof entry.contractCode === 'string' ? entry.contractCode.trim() : '';
+        const expected = keySet(entry.expectedReferenceKeys), covered = keySet(entry.coveredReferenceKeys);
+        const valid = canonicalKey(entry.contractCode) && entry.complete === true && expected !== null && expected.size > 0 && covered !== null && sameSet(expected, covered);
+        const records = coverage.get(code) ?? []; records.push({ valid, expected, covered }); coverage.set(code, records);
+        // Retain claims even from malformed/unknown records: they may conflict
+        // with otherwise valid contracts, but must never veto unrelated ones.
+        for (const keys of [entry.expectedReferenceKeys, entry.coveredReferenceKeys]) if (Array.isArray(keys)) for (const key of keys) {
+          if (typeof key !== 'string' || !key.trim()) continue;
+          const reference = key.trim(), codes = owners.get(reference) ?? new Set<string>(); codes.add(code); owners.set(reference, codes);
+        }
+        if (!byCode.has(code)) log.push({ reason, contractCode: code || null, unknownContract: true });
+      }
+      const accepted = new Map(targets.map(t => [t.code, new Map(t.lines.map(line => [line.identityKey, line.contentKey]))]));
+      for (const t of targets) {
+        const records = coverage.get(t.code), entry = records?.[0];
+        // No evidence and no declaration is not a replacement attempt. Raw
+        // implicated lines are still checked below, even when none was accepted.
+        if (!records && !t.lines.length) continue;
+        if (records?.length !== 1 || !entry?.valid || !entry.expected || !entry.covered || blocked.has(t.code)) { fail(t.code); continue; }
+        const actual = new Set<string>();
+        for (const line of t.lines) {
+          const keys = keySet(line.normalized.contractReferenceKeys);
+          if (!keys?.size) { fail(t.code); continue; }
+          for (const key of keys) actual.add(key);
+        }
+        if (!sameSet(actual, entry.covered) || [...entry.expected].some(key => owners.get(key)?.size !== 1 || !owners.get(key)?.has(t.code))) fail(t.code);
+      }
+      // A claimed reference is not covered merely because ONE safe line carries
+      // it. Inspect every raw occurrence, including unlinked/no-candidate lines,
+      // rejected invoices and conflicting variants discarded by reconciliation.
+      for (const source of census.invoices) for (const input of Array.isArray(source?.lines) ? source.lines : []) {
+        const rawKeys = input?.contractReferenceKeys, keys = keySet(rawKeys);
+        const claimed = Array.isArray(rawKeys) ? rawKeys.filter(key => typeof key === 'string').map(key => key.trim()).filter(Boolean) : [];
+        const implicated = new Set([...rawCodes(input), ...claimed.flatMap(key => [...owners.get(key) ?? []])]);
+        if (!implicated.size) continue;
+        let line: BilledLineIncome | null = null;
+        try { line = computeBilledLineIncome(input); } catch { /* Invalid evidence never covers a reference. */ }
+        for (const code of implicated) {
+          if (!byCode.has(code)) continue;
+          const records = coverage.get(code), entry = records?.[0];
+          const identities = [source.clientCode, line?.normalized.clientId].filter(v => v != null && String(v).trim()).map(normalizeBilledIncomeClientCode);
+          if (records?.length !== 1 || !entry?.valid || !keys?.size
+            || [...keys].some(key => !entry.expected?.has(key) || owners.get(key)?.size !== 1 || !owners.get(key)?.has(code))
+            || !line || line.normalized.contractCode?.trim() !== code || rawCodes(input).some(candidate => candidate !== code)
+            || !identities.length || identities.some(client => client !== normalizeBilledIncomeClientCode(byCode.get(code)!.client.clientCode))
+            || typeof source.invoiceId !== 'string' || source.invoiceId.trim() !== line.normalized.invoiceId
+            || conflictingInvoices.has(line.normalized.invoiceId) || !invoices.has(line.normalized.invoiceId)
+            || accepted.get(code)?.get(line.identityKey) !== line.contentKey) fail(code);
+        }
+      }
+    }
     for (const t of targets) if (blocked.has(t.code)) {
       for (const line of t.lines) recordUnallocated(invoices.get(line.normalized.invoiceId)!.source, line,
-        blocked.get(t.code)!.has('AMBIGUOUS_MATCH_CANDIDATE') ? 'CONTRACT_AMBIGUOUS_CANDIDATE' : 'CONTRACT_IDENTITY_OR_NET_CONFLICT');
+        blocked.get(t.code)!.has('CONTRACT_COVERAGE_INCOMPLETE') ? 'CONTRACT_COVERAGE_INCOMPLETE'
+          : blocked.get(t.code)!.has('AMBIGUOUS_MATCH_CANDIDATE') ? 'CONTRACT_AMBIGUOUS_CANDIDATE' : 'CONTRACT_IDENTITY_OR_NET_CONFLICT');
       t.lines = [];
     }
     const selectedMonths = rows(result.monthly).filter(m => m.month === census.month);

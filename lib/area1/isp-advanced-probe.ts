@@ -25,7 +25,13 @@ export function probeRequestGate(request: Request, env: Env = process.env): { st
   if(u.searchParams.get('campos')==='billed-match-v2'&&!u.searchParams.has('mostrar'))return {status:400,code:'INVALID_DIAGNOSTIC'}
   if (!materialMode && (u.searchParams.has('objetivo') || u.searchParams.has('variante'))) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
   if(u.searchParams.has('campos')&&(mode!=='libro'||u.searchParams.get('operacion')!=='facturas_avanzadas'||!['detalle-v1','material-v1','billed-lines-v1','billed-match-v2'].includes(u.searchParams.get('campos')||'')))return {status:400,code:'INVALID_DIAGNOSTIC'}
-  if (mode === 'material-lineas') {
+  if (mode === 'diario-seco') {
+    // Operación cerrada: una sola página PR25; no campos, mostrar, IDs ni URLs del caller.
+    if ([...u.searchParams.keys()].some(k => !['diagnostico', 'modo', 'periodo', 'pagina'].includes(k))
+      || !/^2026-(0[1-9]|1[0-2])$/.test(u.searchParams.get('periodo') || '')
+      || !/^(0|[1-9]\d{0,2})$/.test(u.searchParams.get('pagina') || '')
+      || Number(u.searchParams.get('pagina')) > 200) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
+  } else if (mode === 'material-lineas') {
     if (u.searchParams.get('operacion') !== 'facturas_avanzadas' || !/^(?:[1-9]|1[0-5])$/.test(u.searchParams.get('objetivo') || '')
       || (u.searchParams.has('variante') && u.searchParams.get('variante') !== 'pagina-minima')
       || u.searchParams.has('pagina') || u.searchParams.has('periodo')) return { status: 400, code: 'INVALID_DIAGNOSTIC' }
@@ -104,6 +110,8 @@ export async function runIspAdvancedProbe(request: Request, read: ProbeRead, env
   const gate = probeRequestGate(request, env)
   if (gate) return { status: gate.status, body: { codigo: gate.code } }
   const u = new URL(request.url)
+  // El handler ofrece el adapter sólo tras comprobar BD y actor vivos. No puente fallback.
+  if (u.searchParams.get('modo') === 'diario-seco') return { status: 400, body: { codigo: 'DAILY_PREFLIGHT_HANDLER_REQUIRED' } }
   if (u.searchParams.get('modo') === 'material-lineas') {
     if (!materialTarget) return { status: 503, body: { codigo: 'MATERIAL_TARGET_READER_REQUIRED' } }
     const params: IspMaterialTargetRequest = { objetivo: Number(u.searchParams.get('objetivo')), variante: 'pagina-minima' }

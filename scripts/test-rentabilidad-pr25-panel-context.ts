@@ -30,3 +30,20 @@ test('pin mismatch aborts whole fixture, and existing Google number requires rev
   assert.throws(()=>mergePr25PanelLines([],c,'CLOUD_101'));
   assert.throws(()=>mergePr25PanelLines([{...line,provider:'GOOGLE_WORKSPACE'}],{...c,lines:[{...replacement,provider:'GOOGLE_WORKSPACE',testContext:{sourceLineKeys:[]}}]},'GOOGLE_WORKSPACE'));
 });
+
+test('coverage metadata survives signed context round-trip without changing root cost authorization',()=>{
+  const c=context(), income={month:'2026-11',complete:true,sourceHash:'a'.repeat(64),matchingPolicy:'SAFE_ONLY_V2',invoices:[],contractCoverage:[{contractCode:'synthetic-1',complete:true,expectedReferenceKeys:['b'.repeat(64)],coveredReferenceKeys:['b'.repeat(64)]}]};
+  const value={...c,income}; assert.deepEqual(validatePr25PanelContext(JSON.parse(JSON.stringify(value))),value);
+  assert.deepEqual({...validatePr25PanelContext(value),income:null},c);
+});
+test('legacy income context without coverage remains unchanged',()=>{
+  const c={...context(),income:{month:'2026-11',complete:true,sourceHash:'a'.repeat(64),invoices:[]}};
+  assert.deepEqual(validatePr25PanelContext(c),c);
+});
+test('coverage context rejects prose, unknown fields, wrong container or unbounded reference arrays',()=>{
+  const base={month:'2026-11',complete:true,sourceHash:'a'.repeat(64),invoices:[]};
+  const valid={contractCode:'synthetic-1',complete:true,expectedReferenceKeys:['b'.repeat(64)],coveredReferenceKeys:['b'.repeat(64)]};
+  for(const contractCoverage of [null,{},[{...valid,coveredReferenceKeys:['private prose']}],[{...valid,secret:'forbidden'}],[{...valid,complete:'true'}],[{...valid,expectedReferenceKeys:Array(5001).fill('b'.repeat(64))}]]){
+    assert.throws(()=>validatePr25PanelContext({...context(),income:{...base,contractCoverage}}),/PR25_CONTEXT_COVERAGE_INVALID/);
+  }
+});
