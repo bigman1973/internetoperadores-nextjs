@@ -4,7 +4,7 @@ import { RentabilidadError, monthSchema, INITIAL_PRODUCTS } from '@/lib/rentabil
 import { checkedMonth, getRentabilidadReport } from '@/lib/rentabilidad/report';
 import { rentabilidadAutomationStatus } from '@/lib/rentabilidad/status';
 import { projectPublicDetailReport } from '@/lib/rentabilidad/detail-cache';
-import { readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
+import { detailCacheEnvironment, readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
 import { readDetailLivePresentation, publicDetailLivePresentation } from '@/lib/rentabilidad/detail-cache-live';
 import { readRedCostPresentation } from '@/lib/rentabilidad/red-cost-presentation-reader';
 import { readReconciliationReport } from '@/lib/rentabilidad/reconciliation-report';
@@ -98,6 +98,9 @@ export async function viewReport(month?: string, mode = 'real') {
   if (cached) {
     const live = publicDetailLivePresentation(await readDetailLivePresentation());
     return decorateReport(await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport({ ...cached.report, ...live }))));
+  }
+  if (mode === 'real' && detailCacheEnvironment() === 'STAGING') {
+    throw new RentabilidadError('RECONCILIATION_SEALED_BASE_MISSING', 503);
   }
   // Missing table/photo, dirty revision or different engine is a traced legacy
   // read, not a fabricated zero, stale acceptance, or an implicit cache writer.

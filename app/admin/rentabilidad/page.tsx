@@ -13,6 +13,9 @@ import PublishedPeriodClient from './PublishedPeriodClient';
 import { readRedCostPresentation } from '@/lib/rentabilidad/red-cost-presentation-reader';
 import { readReconciliationReport } from '@/lib/rentabilidad/reconciliation-report';
 import { readAnnualServicesRuntime } from '@/lib/rentabilidad/annual-services-store';
+import { detailCacheEnvironment, readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
+import { readDetailLivePresentation, publicDetailLivePresentation } from '@/lib/rentabilidad/detail-cache-live';
+import { RentabilidadError } from '@/lib/rentabilidad/types';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export default async function RentabilidadPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
@@ -33,6 +36,15 @@ export default async function RentabilidadPage({ searchParams }: { searchParams:
   if (mode === 'real') {
     const summary = await readFastSummary(checkedMonth(month));
     if (summary) return <FastSummaryClient initialSummary={summary} costReview={costReview} />;
+    // PR25 needs a current sealed base. A MISS cannot become valid by scanning
+    // legacy sources, and GET must never publish/rebuild a missing revision.
+    if (detailCacheEnvironment() === 'STAGING') {
+      const cached = await readDetailCache(checkedMonth(month), 'real');
+      if (!cached) throw new RentabilidadError('RECONCILIATION_SEALED_BASE_MISSING', 503);
+      const live = publicDetailLivePresentation(await readDetailLivePresentation());
+      const initialReport = { ...cached.report, ...live, productCatalog: cached.report.productCatalog ?? INITIAL_PRODUCTS };
+      return <RentabilidadClient initialReport={await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport(initialReport)))} costReview={costReview} />;
+    }
   }
   const report = await getRentabilidadReport(month, mode);
   const initialReport = { ...report, productCatalog: report.productCatalog ?? INITIAL_PRODUCTS,

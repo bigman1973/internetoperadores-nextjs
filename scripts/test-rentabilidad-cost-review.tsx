@@ -194,7 +194,7 @@ async function main() {
     assert.equal((serverSource.match(/\bimport\s*\(/g) ?? []).length, 1);
     assert.match(serverSource, /if \(!costReviewStageConfigured\(env\)\) return null;\s*return validateCostReview\(\(await load\(\)\).default\)/);
     assert.ok(pageSource.indexOf('await requireRentabilidadPage()') < pageSource.indexOf('await getStagingCostReview()'));
-    assert.equal((pageSource.match(/costReview=\{costReview\}/g) ?? []).length, 2);
+    assert.equal((pageSource.match(/costReview=\{costReview\}/g) ?? []).length, 3);
     assert.match(fastSource, /<LegacyClient[^>]*costReview=\{costReview\}/);
     assert.match(clientSource, /<main className="wrap">\s*\{costReview && <CostReviewPanel review=\{costReview\}/);
     assert.doesNotMatch(clientSource.match(/const VIEWS = [^;]+/)![0], /revision-costes/);
