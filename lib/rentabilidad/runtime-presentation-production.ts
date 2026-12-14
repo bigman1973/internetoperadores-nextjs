@@ -139,11 +139,16 @@ export interface PreparedProductionRuntimePresentations {
   schema: 'PR25_PRODUCTION_RUNTIME_PREPARED_V1'; source: ProductionRuntimeSource; rows: ProductionRuntimePresentation[]; seal: string;
 }
 export function validatePreparedProductionRuntimePresentations(raw: PreparedProductionRuntimePresentations): PreparedProductionRuntimePresentations {
-  const p = JSON.parse(JSON.stringify(raw)) as PreparedProductionRuntimePresentations;
+  // Preserve JSON normalization/isolation, but never materialize a 12-report
+  // serialization string. Zod still validates every row with the same seal.
+  const { rows: rawRows, ...metadata } = raw;
+  const p = JSON.parse(JSON.stringify(metadata)) as PreparedProductionRuntimePresentations;
+  p.rows = rawRows.map(row => JSON.parse(JSON.stringify(row)));
   const { seal, ...body } = p;
   if (p.schema !== 'PR25_PRODUCTION_RUNTIME_PREPARED_V1' || sourceHash(body) !== seal || p.rows.length !== 12 || p.source.heads.length !== 12) throw Error('RUNTIME_PRESENTATION_COVERAGE_REQUIRED');
-  p.rows = p.rows.map(validateProductionRuntimePresentation);
-  for (const [i, row] of p.rows.entries()) {
+  for (let i = 0; i < p.rows.length; i++) {
+    const row = validateProductionRuntimePresentation(p.rows[i]);
+    p.rows[i] = row;
     const h = p.source.heads[i];
     if (row.period !== PRODUCTION_RUNTIME_PERIODS[i] || h.period !== row.period || row.sourceHash !== p.source.sourceHash
       || row.revision !== p.source.revision || sourceHash(row.publication) !== sourceHash(p.source.publication)
@@ -189,10 +194,11 @@ export async function prepareProductionRuntimePresentations(principal: DetailPri
   const { projectReconciliationReport } = await import('./reconciliation-report');
   const { projectBilledIncomeReport } = await import('./billed-income-projection');
   const { projectProductionAnnualServicesReports } = await import('./annual-services-store');
-  const reconciled = reports.map(base => {
+  const projectReport = (base: any) => {
     const composed = { ...base, monthly: (base.monthly ?? []).map((m: any) => {
       const own = reports.find(r => r.period === m.month);
-      return own ? { ...m, products: structuredClone(own.products), clients: structuredClone(own.clients), serviceDevengo: structuredClone(own.serviceDevengo) } : m;
+      // Projectors restore/clone before mutations; no redundant input copies.
+      return own ? { ...m, products: own.products, clients: own.clients, serviceDevengo: own.serviceDevengo } : m;
     }) };
     const projected: any = projectBilledIncomeReport(projectReconciliationReport(composed, inputs.responses), inputs.context?.income ?? null);
     projected.monthly = (projected.monthly ?? []).map((m: any) => {
@@ -201,14 +207,25 @@ export async function prepareProductionRuntimePresentations(principal: DetailPri
       return next;
     });
     return projected;
-  });
-  const projected = projectProductionAnnualServicesReports(reconciled, inputs.annual);
-  const preparedAt = new Date().toISOString();
-  const rows = projected.map(report => {
+  };
+  const prepareRow = (report: any, preparedAt: string) => {
     const h = source.heads.find(h => h.period === report.period)!;
     const summary = prepareProductionPr25FastSummary(report.businessBlocks, { id: h.id, version: h.version, sourceHash: h.hash }, source.revision, preparedAt, report.controls?.structure);
     return sealProductionRuntimePresentation(report, summary, source);
-  });
+  };
+  let rows: ProductionRuntimePresentation[];
+  if (inputs.annual === null) {
+    // No cross-month annual capability: release each expanded overlay after
+    // compacting/sealing it, rather than retaining twelve expanded reports.
+    const preparedAt = new Date().toISOString();
+    rows = reports.map(base => prepareRow(projectReport(base), preparedAt));
+  } else {
+    // Annual projection needs the entire reconciled census in its original order.
+    const reconciled = reports.map(projectReport);
+    const projected = projectProductionAnnualServicesReports(reconciled, inputs.annual);
+    const preparedAt = new Date().toISOString();
+    rows = projected.map(report => prepareRow(report, preparedAt));
+  }
   const body = { schema: 'PR25_PRODUCTION_RUNTIME_PREPARED_V1' as const, source, rows };
   return validatePreparedProductionRuntimePresentations({ ...body, seal: sourceHash(body) });
 }
@@ -250,7 +267,7 @@ export async function publishProductionRuntimePresentationsFromTransaction(tx: P
 export async function publishProductionRuntimePresentations(raw: PreparedProductionRuntimePresentations, principal: DetailPrincipal) {
   const p = validatePreparedProductionRuntimePresentations(raw); writeGuard(principal);
   const db = await database();
-  return db.$transaction(tx => publishProductionRuntimePresentationsFromTransaction(tx, p, principal), { isolationLevel: 'ReadCommitted', timeout: 60_000, maxWait: 10_000 });
+  return db.$transaction(tx => publishProductionRuntimePresentationsFromTransaction(tx, p, principal), { isolationLevel: 'ReadCommitted', timeout: 120_000, maxWait: 10_000 });
 }
 /** Call only AFTER native save/replay and the live no-acting command gate. Missing
  * publication is explicit pending; event remains saved and replay may retry only
