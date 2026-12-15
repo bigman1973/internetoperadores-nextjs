@@ -23,15 +23,27 @@ test('worker executes exactly one phase and durable checkpoint resumes all twelv
   const worker = loadVM('lib/rentabilidad/derived-publication-worker.ts', {
     './derived-publication-jobs': jobs,
     './detail-cache-store': { prepareDetailCacheYear: async () => { preparedCalls++; return detail; },
-      publishDetailCacheYear: async (_p: any, _actor: any, guard: any) => d.transaction(async tx => {
-        await guard(tx); if (interrupted) { interrupted = false; throw Error('PROCESS_INTERRUPTED'); } inserted += 12;
+      publishDetailCacheYear: async (raw: any, actor: any, guard: any, chunk: any) => d.transaction(async tx => {
+        assert.equal(raw, detail); assert.equal(actor, principal); assert.equal(raw.rows.length, 12);
+        assert.equal(chunk.offset, inserted); await guard(tx);
+        if (interrupted) { interrupted = false; throw Error('PROCESS_INTERRUPTED'); } inserted += 3;
+        return { published: true, periods: periods.slice(chunk.offset, chunk.offset + 3),
+          parityHashes: raw.rows.slice(chunk.offset, chunk.offset + 3) };
       }) },
   });
   const first = await worker.runDerivedPublicationWorker(principal); assert.equal(first.status, 'ERROR'); assert.equal(inserted, 0);
   assert.equal(d.jobs[0].phase, 'ERROR'); assert.deepEqual(d.jobs[0].checkpoint, {});
   d.now = 31;
-  const second = await worker.runDerivedPublicationWorker(principal); assert.equal(second.phase, 'SUMMARY'); assert.equal(second.status, 'PENDING');
-  assert.equal(inserted, 12); assert.equal(preparedCalls, 2); assert.equal(d.jobs[0].checkpoint.detail.hashes.length, 12);
+  const second = await worker.runDerivedPublicationWorker(principal); assert.equal(second.phase, 'DETAIL'); assert.equal(second.status, 'PENDING');
+  assert.equal(inserted, 3); assert.equal(preparedCalls, 2); assert.equal(d.jobs[0].checkpoint.detail.hashes.length, 12);
+  assert.deepEqual(d.jobs[0].checkpoint.detail.publishedPeriods, periods.slice(0, 3));
+  for (const total of [6, 9, 12]) {
+    const next = await worker.runDerivedPublicationWorker(principal);
+    assert.equal(next.phase, total === 12 ? 'SUMMARY' : 'DETAIL'); assert.equal(next.status, 'PENDING'); assert.equal(next.pending, true);
+    assert.equal(inserted, total); assert.deepEqual(d.jobs[0].checkpoint.detail.publishedPeriods, periods.slice(0, total));
+    assert.equal(d.jobs[0].checkpoint.detail.hashes.length, 12); assert.equal(d.jobs[0].attempts, 0);
+  }
+  assert.equal(inserted, 12); assert.equal(preparedCalls, 5); assert.equal(d.jobs[0].checkpoint.detail.hashes.length, 12);
   assert.equal(d.jobs[0].attempts, 0);
 });
 test('source-changed preparation supersedes/requeues current, never labels completed', async () => {
@@ -132,6 +144,70 @@ class WorkerClock {
   }
   expire() { for (const { fn } of [...this.timers.values()]) fn(); }
 }
+function durableDetailHarness() {
+  const d = new JobDouble(), jobs = d.module(), clock = new WorkerClock(); d.enqueue('40');
+  const original = { environment: 'STAGING', revision: '40', sourcePin: 'b'.repeat(64),
+    rows: fixtures.map((f, i) => ({ period: periods[i], reportHash: sourceHash(JSON.parse(JSON.stringify(f.report))) })) };
+  const committed: string[] = [], offsets: number[] = [], prepared: any[] = [], calls: string[] = [];
+  let raw: any = original, prepareDelay = 0, fenceDelay = 0, interruptAfter = 0;
+  let beforeFence: (() => void | Promise<void>) | undefined, preparation: (() => void) | undefined;
+  let fenceBarrier: Promise<void> | undefined;
+  const worker = loadVM('lib/rentabilidad/derived-publication-worker.ts', {
+    './derived-publication-jobs': { ...jobs,
+      guardDerivedPublication: async (tx: any, p: any, lease: any, next: any, checkpoint: any) => {
+        calls.push('fence'); await jobs.guardDerivedPublication(tx, p, lease, next, checkpoint);
+        if (fenceBarrier) await fenceBarrier; clock.now += fenceDelay;
+      },
+      derivedDatabase: async () => ({ $transaction: async (fn: any, options: any) => {
+        assert.equal(options.isolationLevel, 'RepeatableRead'); assert.equal(options.timeout, 30_000); assert.equal(options.maxWait, 5_000);
+        return fn({ $executeRawUnsafe: async (sql: string) => { assert.equal(sql, 'SET TRANSACTION READ ONLY'); return 0; },
+          $queryRawUnsafe: async (sql: string) => { assert.match(sql, /FROM public.rentabilidad_public_detail_reports/);
+            return committed.map(period => ({ period, id: h.id, version: h.version, hash: h.sourceHash,
+              reportHash: original.rows[periods.indexOf(period)].reportHash, pin: original.sourcePin })); } });
+      } }),
+      assertDerivedTransaction: async (_tx: any, p: any, ro: boolean) => { assert.equal(p, principal); assert.equal(ro, true); },
+    },
+    './detail-cache-store': {
+      prepareDetailCacheYear: async (year: string, p: any, mode: string) => {
+        assert.equal(year, '2026'); assert.equal(p, principal); assert.equal(mode, 'real');
+        prepared.push(raw); clock.now += prepareDelay; preparation?.(); return raw;
+      },
+      publishDetailCacheYear: async (actual: any, p: any, guard: any, chunk: any) => {
+        assert.equal(actual, raw); assert.equal(p, principal); assert.equal(actual.rows.length, 12);
+        assert.ok([0, 3, 6, 9].includes(chunk.offset)); offsets.push(chunk.offset); calls.push('publisher');
+        const staged: string[] = [];
+        const result = await d.transaction(async tx => {
+          await beforeFence?.(); await guard(tx);
+          const checkpoint = d.jobs[0].checkpoint.detail;
+          assert.equal(checkpoint.sourcePin, original.sourcePin); assert.equal(checkpoint.hashes.length, 12);
+          assert.deepEqual(checkpoint.publishedPeriods, periods.slice(0, chunk.offset + 3));
+          for (const row of actual.rows.slice(chunk.offset, chunk.offset + 3)) {
+            staged.push(row.period); calls.push('insert');
+            if (interruptAfter && staged.length === interruptAfter) { interruptAfter = 0; throw Error('INSERT_INTERRUPTED'); }
+          }
+          return { published: true, periods: staged, parityHashes: staged.map(period => ({ period, hash: actual.rows[periods.indexOf(period)].reportHash })) };
+        });
+        committed.push(...staged); return result;
+      },
+      readPublishedDetailReports: async (requested: string[], revision: string) => {
+        assert.deepEqual(Array.from(requested), periods); assert.equal(revision, '40'); calls.push('summary-read');
+        assert.deepEqual(committed, periods); return fixtures.map(f => f.report);
+      },
+    },
+    './fast-summary-store': { publishFastSummaryYear: async (rows: any[], actor: number, guard: any) => d.transaction(async tx => {
+      assert.equal(rows.length, 12); assert.equal(actor, 3); assert.deepEqual(committed, periods);
+      calls.push('summary-publisher'); await guard(tx);
+    }) },
+  }, undefined, clock.globals());
+  return { d, jobs, clock, original, committed, offsets, prepared, calls, run: () => worker.runDerivedPublicationWorker(principal),
+    checkpoint: (prefix?: number) => ({ detail: { sourcePin: original.sourcePin,
+      hashes: original.rows.map(r => ({ period: r.period, hash: r.reportHash })),
+      ...(prefix === undefined ? {} : { publishedPeriods: periods.slice(0, prefix) }) } }),
+    raw: (next: any) => { raw = next; }, prepareDelay: (ms: number) => { prepareDelay = ms; },
+    fenceDelay: (ms: number) => { fenceDelay = ms; }, interrupt: (after = 1) => { interruptAfter = after; },
+    beforeFence: (hook: () => void | Promise<void>) => { beforeFence = hook; },
+    preparation: (hook: () => void) => { preparation = hook; }, holdFence: (barrier: Promise<void>) => { fenceBarrier = barrier; } };
+}
 function budgetHarness(phase: 'DETAIL' | 'SUMMARY' | 'RUNTIME', environment: 'STAGING' | 'PRODUCTION', elapsed: number) {
   const clock = new WorkerClock(), calls: string[] = [], errors: string[] = [];
   let inserts = 0, guardDelay = 0, nativeChanged = false;
@@ -141,7 +217,7 @@ function budgetHarness(phase: 'DETAIL' | 'SUMMARY' | 'RUNTIME', environment: 'ST
     reportHash: sourceHash(JSON.parse(JSON.stringify(f.report))), pin: detailPin }));
   const lease = { id: h.id, environment, graph: environment === 'STAGING' ? 'stage-business-blocks-material-get-v1'
     : 'production-business-blocks-publication-pin18-v1', revision: '40', generation: '1', phase, token: 'token',
-    checkpoint: { detail: { sourcePin: detailPin, fastSourcePin: 'fast', hashes: stored.map(r => ({ hash: r.reportHash })) } } };
+    checkpoint: phase === 'DETAIL' ? {} : { detail: { sourcePin: detailPin, fastSourcePin: 'fast', hashes: stored.map(r => ({ hash: r.reportHash })) } } };
   const rows = periods.map(period => ({ period, revision: '40', sourceHash: 'f'.repeat(64), hash: 'd'.repeat(64) }));
   // Extra properties stand for the richer native DTO. The worker must pass this
   // very object to the bridge publisher, not truncate to its minimum interface.
@@ -162,9 +238,15 @@ function budgetHarness(phase: 'DETAIL' | 'SUMMARY' | 'RUNTIME', environment: 'ST
       return fn(tx);
     } }),
     assertDerivedTransaction: async (actual: any, p: any, ro: boolean) => { assert.equal(actual, tx); assert.equal(p, principal); assert.equal(ro, true); },
-    guardDerivedPublication: async (actual: any, p: any, claimed: any, next: string) => {
+    guardDerivedPublication: async (actual: any, p: any, claimed: any, next: string, checkpoint: any) => {
       assert.equal(actual, tx); assert.equal(p, principal); assert.equal(claimed, lease);
-      assert.equal(next, phase === 'DETAIL' ? 'SUMMARY' : phase === 'SUMMARY' ? 'RUNTIME' : 'COMPLETED');
+      assert.equal(next, phase === 'DETAIL' ? environment === 'STAGING' ? 'DETAIL' : 'SUMMARY' : phase === 'SUMMARY' ? 'RUNTIME' : 'COMPLETED');
+      if (phase === 'DETAIL') {
+        assert.equal(checkpoint.detail.sourcePin, detailPin);
+        assert.deepEqual(Array.from(checkpoint.detail.hashes, (r: any) => ({ ...r })), stored.map(r => ({ period: r.period, hash: r.reportHash })));
+        if (environment === 'STAGING') assert.deepEqual(Array.from(checkpoint.detail.publishedPeriods), periods.slice(0, 3));
+        else { assert.equal(checkpoint.detail.fastSourcePin, 'fast'); assert.ok(!('publishedPeriods' in checkpoint.detail)); }
+      }
       calls.push('fence'); if (guardBarrier) await guardBarrier; clock.now += guardDelay;
     },
     sanitizedDerivedError: (e: any) => e.message === 'DERIVED_BUDGET_EXCEEDED' ? e.message
@@ -172,7 +254,12 @@ function budgetHarness(phase: 'DETAIL' | 'SUMMARY' | 'RUNTIME', environment: 'ST
     failDerivedPublication: async (_p: any, claimed: any, e: any) => { assert.equal(claimed, lease); errors.push(e.message); calls.push('fail'); },
   };
   const prepare = async () => { calls.push('prepare'); if (prepareBarrier) await prepareBarrier; clock.now = elapsed; };
-  const publish = async (_rows: any, _p: any, guard: any) => { calls.push('publisher'); await guard(tx); calls.push('insert'); inserts += 12; };
+  const publish = async (...args: any[]) => {
+    const [_rows, _p, guard, chunk] = args, stageDetail = phase === 'DETAIL' && environment === 'STAGING';
+    assert.equal(args.length, stageDetail ? 4 : 3);
+    if (stageDetail) { assert.deepEqual({ ...chunk }, { offset: 0 }); assert.equal(_rows.rows.length, 12); }
+    calls.push('publisher'); await guard(tx); calls.push('insert'); inserts += stageDetail ? 3 : 12;
+  };
   const adapter = {
     PRODUCTION_RUNTIME_FENCES: ['native-revision', 'native-events', 'native-writer'],
     prepareProductionRuntimePresentations: async (p: any) => { assert.equal(p, principal); await prepare(); return prepared; },
@@ -210,7 +297,9 @@ test('one phase per invocation preserves native publish bound; Runtime 95.7/125/
     ['RUNTIME', 'STAGING', 95_700], ['RUNTIME', 'STAGING', 125_000], ['RUNTIME', 'STAGING', 130_000], ['RUNTIME', 'PRODUCTION', 130_000],
   ] as const) {
     const h = budgetHarness(phase, environment, ms), result = await h.run();
-    assert.equal(result.status, phase === 'RUNTIME' ? 'COMPLETED' : 'PENDING'); assert.equal(h.inserts(), 12);
+    assert.equal(result.status, phase === 'RUNTIME' ? 'COMPLETED' : 'PENDING');
+    assert.equal(result.phase, phase === 'DETAIL' ? environment === 'STAGING' ? 'DETAIL' : 'SUMMARY' : phase === 'SUMMARY' ? 'RUNTIME' : 'COMPLETED');
+    assert.equal(h.inserts(), phase === 'DETAIL' && environment === 'STAGING' ? 3 : 12);
     assert.equal(h.calls.filter(c => c === 'prepare').length, 1); assert.equal(h.calls.filter(c => c === 'fence').length, 1);
     assert.equal(h.clock.timers.size, 0); assert.deepEqual(h.errors, []);
   }
@@ -324,4 +413,163 @@ test('durable current and candidate SQL sort native bigint (9->40, 18->29, 9->19
     assert.equal(metadata.heads.length, 12); assert.equal(metadata.publicationStatus.pending, false);
     assert.equal(calls.filter(sql => sql.startsWith('SELECT r.period,')).length, 1);
   }
+});
+
+test('STAGING publishes four original three-period chunks with full annual coverage before SUMMARY', async () => {
+  const h = durableDetailHarness();
+  for (const total of [3, 6, 9, 12]) {
+    const result = await h.run();
+    assert.equal(result.status, 'PENDING'); assert.equal(result.pending, true); assert.equal(result.revision, '40');
+    assert.equal(result.phase, total === 12 ? 'SUMMARY' : 'DETAIL'); assert.equal(h.d.jobs[0].phase, result.phase);
+    assert.deepEqual(h.committed, periods.slice(0, total));
+    assert.deepEqual(h.d.jobs[0].checkpoint.detail, { ...h.checkpoint().detail, publishedPeriods: periods.slice(0, total) });
+    assert.equal(h.d.jobs[0].attempts, 0); assert.equal(h.d.jobs[0].token, null);
+    assert.ok(!h.calls.includes('summary-read')); assert.ok(!h.calls.includes('summary-publisher'));
+  }
+  assert.deepEqual(h.offsets, [0, 3, 6, 9]); assert.equal(h.prepared.length, 4);
+  assert.ok(h.prepared.every(raw => raw === h.original && raw.rows.length === 12));
+  assert.equal(h.calls.filter(c => c === 'fence').length, 4); assert.equal(h.calls.filter(c => c === 'insert').length, 12);
+  assert.equal((await h.run()).phase, 'RUNTIME'); assert.ok(h.calls.includes('summary-read')); assert.ok(h.calls.includes('summary-publisher'));
+  assert.equal(h.prepared.length, 4); assert.deepEqual(h.d.jobs[0].checkpoint.detail.publishedPeriods, periods);
+});
+
+test('STAGING checkpoint without publishedPeriods means offset zero but still validates the original annual source', async () => {
+  const h = durableDetailHarness(); h.d.jobs[0].checkpoint = h.checkpoint();
+  assert.equal((await h.run()).phase, 'DETAIL'); assert.deepEqual(h.offsets, [0]); assert.deepEqual(h.committed, periods.slice(0, 3));
+  const changed = durableDetailHarness(); changed.d.jobs[0].checkpoint = changed.checkpoint();
+  changed.d.jobs[0].checkpoint.detail.hashes[11].hash = 'a'.repeat(64);
+  assert.equal((await changed.run()).status, 'SUPERSEDED'); assert.deepEqual(changed.offsets, []); assert.deepEqual(changed.committed, []);
+});
+
+test('STAGING rejects malformed, fragmented and inconsistent checkpoints without publisher, INSERT or progress', async () => {
+  const cases: [string, (h: ReturnType<typeof durableDetailHarness>) => any][] = [
+    ['null checkpoint', () => null], ['array checkpoint', () => []], ['unrelated phase checkpoint', h => ({ ...h.checkpoint(3), summary: {} })],
+    ['missing detail with fragment', () => ({ publishedPeriods: periods.slice(0, 3) })],
+    ['null detail', () => ({ detail: null })], ['array detail', () => ({ detail: [] })],
+    ['missing pin', h => { const c: any = h.checkpoint(3); delete c.detail.sourcePin; return c; }],
+    ['invalid pin', h => { const c = h.checkpoint(3); c.detail.sourcePin = 'invalid'; return c; }],
+    ['missing hashes', h => { const c: any = h.checkpoint(3); delete c.detail.hashes; return c; }],
+    ['eleven hashes', h => { const c = h.checkpoint(3); c.detail.hashes.pop(); return c; }],
+    ['fragment hash', h => { const c: any = h.checkpoint(3); delete c.detail.hashes[11].hash; return c; }],
+    ['missing hash period', h => { const c: any = h.checkpoint(3); delete c.detail.hashes[0].period; return c; }],
+    ['invalid hash', h => { const c = h.checkpoint(3); c.detail.hashes[11].hash = 'not-a-sha'; return c; }],
+    ['duplicate hash period', h => { const c = h.checkpoint(3); c.detail.hashes[11].period = periods[0]; return c; }],
+    ['reordered hashes', h => { const c = h.checkpoint(3); c.detail.hashes.reverse(); return c; }],
+    ['sparse hashes', h => { const c: any = h.checkpoint(3); delete c.detail.hashes[11]; return c; }],
+    ['extra hash field', h => { const c: any = h.checkpoint(3); c.detail.hashes[0].extra = true; return c; }],
+    ['unknown detail schema', h => ({ detail: { ...h.checkpoint(3).detail, schema: 'other' } })],
+    ...[0, 1, 2, 4, 5, 7, 8, 10, 11, 12].map(length => [`invalid prefix length ${length}`, (h: ReturnType<typeof durableDetailHarness>) => h.checkpoint(length)] as [string, (h: ReturnType<typeof durableDetailHarness>) => any]),
+    ['null prefix', h => ({ detail: { ...h.checkpoint(3).detail, publishedPeriods: null } })],
+    ['string prefix', h => ({ detail: { ...h.checkpoint(3).detail, publishedPeriods: periods.slice(0, 3).join(',') } })],
+    ['explicit undefined prefix', h => ({ detail: { ...h.checkpoint(3).detail, publishedPeriods: undefined } })],
+    ['non-prefix three periods', h => ({ detail: { ...h.checkpoint(3).detail, publishedPeriods: periods.slice(3, 6) } })],
+    ['duplicate prefix', h => ({ detail: { ...h.checkpoint(3).detail, publishedPeriods: [periods[0], periods[0], periods[2]] } })],
+    ['out-of-order prefix', h => ({ detail: { ...h.checkpoint(3).detail, publishedPeriods: [periods[1], periods[0], periods[2]] } })],
+    ['sparse prefix', h => { const c: any = h.checkpoint(3); delete c.detail.publishedPeriods[1]; return c; }],
+  ];
+  for (const [label, make] of cases) {
+    const h = durableDetailHarness(); h.d.jobs[0].checkpoint = make(h); const checkpoint = structuredClone(h.d.jobs[0].checkpoint);
+    const result = await h.run();
+    assert.equal(result.status, 'ERROR', label); assert.equal(result.error, 'DERIVED_FAILED', label); assert.equal(result.phase, 'DETAIL', label);
+    assert.deepEqual(h.d.jobs[0].checkpoint, checkpoint, label); assert.deepEqual(h.committed, [], label); assert.deepEqual(h.offsets, [], label);
+    assert.ok(!h.calls.includes('fence'), label); assert.equal(h.clock.timers.size, 0, label);
+  }
+});
+
+test('STAGING resume rejects sourcePin or any of all twelve hashes changed, including unpublished months', async () => {
+  for (const prefix of [3, 6, 9]) for (const index of [-1, ...periods.map((_, i) => i)]) {
+    const h = durableDetailHarness(); h.d.jobs[0].checkpoint = h.checkpoint(prefix);
+    h.committed.push(...periods.slice(0, prefix)); const checkpoint = structuredClone(h.d.jobs[0].checkpoint);
+    const changed = structuredClone(h.original);
+    if (index === -1) changed.sourcePin = 'a'.repeat(64); else changed.rows[index].reportHash = 'a'.repeat(64);
+    h.raw(changed); const result = await h.run();
+    assert.equal(result.status, 'SUPERSEDED'); assert.equal(result.error, 'DERIVED_SOURCE_CHANGED'); assert.equal(result.phase, 'DETAIL');
+    assert.deepEqual(h.committed, periods.slice(0, prefix)); assert.deepEqual(h.d.jobs[0].checkpoint, checkpoint);
+    assert.deepEqual(h.offsets, []); assert.ok(!h.calls.includes('fence')); assert.ok(!h.calls.includes('summary-read'));
+  }
+});
+
+test('STAGING never accepts a newly prepared detail fragment or corrupt annual hash/order', async () => {
+  for (const mutate of [
+    (raw: any) => { raw.rows = raw.rows.slice(0, 3); },
+    (raw: any) => { raw.rows.reverse(); },
+    (raw: any) => { raw.rows[11].period = periods[0]; },
+    (raw: any) => { raw.rows[11].reportHash = 'invalid'; },
+    (raw: any) => { raw.sourcePin = 'invalid'; },
+  ]) {
+    const h = durableDetailHarness(), raw = structuredClone(h.original); mutate(raw); h.raw(raw);
+    const result = await h.run(); assert.equal(result.status, 'SUPERSEDED'); assert.equal(result.error, 'DERIVED_SOURCE_CHANGED');
+    assert.deepEqual(h.offsets, []); assert.deepEqual(h.committed, []); assert.deepEqual(h.d.jobs[0].checkpoint, {});
+  }
+});
+
+test('STAGING INSERT failure rolls back the chunk and checkpoint at every offset and retry uses the same prefix', async () => {
+  for (const offset of [0, 3, 6, 9]) for (const after of [1, 2, 3]) {
+    const h = durableDetailHarness();
+    for (let i = 0; i < offset; i += 3) assert.equal((await h.run()).phase, 'DETAIL');
+    const checkpoint = structuredClone(h.d.jobs[0].checkpoint); h.interrupt(after);
+    const result = await h.run(); assert.equal(result.status, 'ERROR'); assert.equal(result.phase, 'DETAIL');
+    assert.deepEqual(h.committed, periods.slice(0, offset)); assert.deepEqual(h.d.jobs[0].checkpoint, checkpoint);
+    assert.equal(h.d.jobs[0].phase, 'ERROR'); assert.equal(h.d.jobs[0].resume, 'DETAIL');
+    h.d.now = h.d.jobs[0].retry;
+    const retried = await h.run(); assert.equal(retried.status, 'PENDING'); assert.equal(retried.phase, offset === 9 ? 'SUMMARY' : 'DETAIL');
+    assert.deepEqual(h.committed, periods.slice(0, offset + 3));
+    assert.deepEqual(h.offsets.slice(-2), [offset, offset]); assert.equal(h.d.jobs[0].attempts, 0);
+  }
+});
+
+test('STAGING stale lease, generation, owner and revision fences reject inside chunk TX without progress', async () => {
+  const cases: [string, (h: ReturnType<typeof durableDetailHarness>) => void][] = [
+    ['lease', h => { h.d.now = 246; }],
+    ['token', h => { h.d.jobs[0].token = 'successor-token'; }],
+    ['generation', h => { h.d.jobs[0].desired = '2'; }],
+    ['owner', h => { h.d.active = false; }],
+    ['revision', h => { h.d.revision = '41'; h.d.enqueue('41'); }],
+  ];
+  for (const [label, mutate] of cases) {
+    const h = durableDetailHarness(); assert.equal((await h.run()).phase, 'DETAIL');
+    const checkpoint = structuredClone(h.d.jobs[0].checkpoint); h.beforeFence(() => mutate(h));
+    // Live owner proof also guards failDerivedPublication: a revoked owner may
+    // not write even an error checkpoint. Preserve that existing rejection.
+    if (label === 'owner') await assert.rejects(() => h.run(), /DERIVED_OWNER_REQUIRED/);
+    else { const result = await h.run(); assert.notEqual(result.status, 'PENDING'); assert.equal(result.phase, 'DETAIL'); }
+    assert.deepEqual(h.committed, periods.slice(0, 3)); assert.deepEqual(h.d.jobs[0].checkpoint, checkpoint);
+    assert.equal(h.calls.filter(c => c === 'insert').length, 3); assert.ok(!h.calls.includes('summary-read'));
+  }
+});
+
+test('STAGING DETAIL retains the 135s preparation limit and rolls back a budget-expired durable fence', async () => {
+  for (const offset of [0, 3, 6, 9]) {
+    const h = durableDetailHarness();
+    for (let i = 0; i < offset; i += 3) await h.run();
+    const checkpoint = structuredClone(h.d.jobs[0].checkpoint); h.prepareDelay(135_000);
+    assert.equal((await h.run()).error, 'DERIVED_BUDGET_EXCEEDED');
+    assert.equal(h.offsets.length, offset / 3); assert.deepEqual(h.committed, periods.slice(0, offset)); assert.deepEqual(h.d.jobs[0].checkpoint, checkpoint);
+    const late = durableDetailHarness(); for (let i = 0; i < offset; i += 3) await late.run();
+    const before = structuredClone(late.d.jobs[0].checkpoint); late.prepareDelay(134_000); late.fenceDelay(76_000);
+    assert.equal((await late.run()).error, 'DERIVED_BUDGET_EXCEEDED');
+    assert.deepEqual(late.committed, periods.slice(0, offset)); assert.deepEqual(late.d.jobs[0].checkpoint, before);
+    assert.equal(late.calls.filter(c => c === 'insert').length, offset);
+  }
+});
+
+test('STAGING DETAIL timed-out Promise cannot later insert or commit its staged checkpoint', async () => {
+  const h = durableDetailHarness(); assert.equal((await h.run()).phase, 'DETAIL');
+  const checkpoint = structuredClone(h.d.jobs[0].checkpoint);
+  let release!: () => void; h.holdFence(new Promise<void>(resolve => { release = resolve; }));
+  const pending = h.run(); await new Promise(resolve => setImmediate(resolve)); h.clock.expire();
+  assert.equal((await pending).error, 'DERIVED_BUDGET_EXCEEDED'); release(); await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(h.committed, periods.slice(0, 3)); assert.deepEqual(h.d.jobs[0].checkpoint, checkpoint);
+  assert.equal(h.calls.filter(c => c === 'insert').length, 3); assert.equal(h.clock.timers.size, 0);
+});
+
+test('Production DETAIL remains the literal original three-argument annual publisher/checkpoint branch', () => {
+  const worker = fs.readFileSync(path.join(root, 'lib/rentabilidad/derived-publication-worker.ts'), 'utf8');
+  assert.ok(worker.includes(`      const checkpoint = { detail: { sourcePin: detail.sourcePin,
+        ...(lease.environment === 'PRODUCTION' ? { fastSourcePin: detail.pins.fastSourcePin } : {}),
+        hashes: detail.rows.map(r => ({ period: r.period, hash: r.reportHash })) } };
+      await publishDetailCacheYear(detail, principal, fence('SUMMARY', checkpoint));
+      return 'SUMMARY';`));
+  const jobs = fs.readFileSync(path.join(root, 'lib/rentabilidad/derived-publication-jobs.ts'), 'utf8');
+  assert.match(jobs, /DERIVED_LEASE_SECONDS = 245/);
 });

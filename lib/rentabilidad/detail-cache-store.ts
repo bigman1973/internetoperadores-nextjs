@@ -290,12 +290,16 @@ export async function prepareDetailCacheYear(year:string,principal:DetailPrincip
 /** Native owner-3-only, explicit cache publisher. Append-only, no source writes,
  * no retry and no API endpoint. Shared BEFORE-trigger fence + head/revision/source
  * CAS BEFORE FIRST INSERT. A stale package aborts all 12 rows atomically. */
-export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,principal:DetailPrincipal, beforeInsert?: (tx: Tx) => Promise<void>) {
+export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,principal:DetailPrincipal, beforeInsert?: (tx: Tx) => Promise<void>, stageChunk?: {offset:number}) {
   const p=validatePreparedDetailCacheYear(raw);assertDetailCacheWrite(p.environment,principal);
   if(p.sourcePin!==pin(p.environment,p.pins))throw Error('DETAIL_CACHE_PIN_MISMATCH');
+  if(stageChunk!==undefined&&(p.environment!=='STAGING'||!stageChunk||typeof stageChunk!=='object'
+    ||Object.keys(stageChunk).length!==1||!Object.hasOwn(stageChunk,'offset')||!Number.isInteger(stageChunk.offset)
+    ||stageChunk.offset<0||stageChunk.offset>9||stageChunk.offset%3!==0))throw Error('DETAIL_CACHE_CHUNK_INVALID');
+  const publicationRows=stageChunk===undefined?p.rows:p.rows.slice(stageChunk.offset,stageChunk.offset+3);
   // Pure, operation-local work on the detached, fully validated package only.
   // Production keeps its original transport and in-TX comparison unchanged.
-  const stageRows=p.environment==='STAGING'?p.rows.map(r=>{
+  const stageRows=p.environment==='STAGING'?publicationRows.map(r=>{
     const validated=validateDetailCacheRow(r);
     const {preparedAt:_at,seal:_seal,...body}=validated,{report:_report,...metadata}=validated;
     return {payload:JSON.stringify(validated),bodyHash:sourceHash(body),metadataHash:sourceHash(metadata),validated};
@@ -314,7 +318,9 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
     if(sourceHash(pins)!==sourceHash(p.pins)||pin(p.environment,pins)!==p.sourcePin)throw Error('DETAIL_CACHE_SOURCE_CHANGED');
     await owner(tx,principal,true);assertDetailCacheWrite(p.environment,principal);
     if (beforeInsert) await beforeInsert(tx);
-    for(const [index,r] of p.rows.entries()) {
+    // A durable worker checkpoint and this bounded slice commit together. All
+    // twelve heads/pins above remain fenced; readers never serve a partial year.
+    for(const [index,r] of publicationRows.entries()) {
       const prepared=stageRows?.[index];let stored:any[],proven:typeof r|undefined;
       if(prepared) {
         stored=await tx.$queryRawUnsafe<any[]>(`INSERT INTO ${TABLE}
@@ -356,6 +362,6 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
       const {preparedAt:_oldAt,seal:_oldSeal,...oldBody}=old,{preparedAt:_newAt,seal:_newSeal,...newBody}=r;
       if(stored[0].hash!==r.reportHash||(proven?prepared!.bodyHash:sourceHash(oldBody))!==(prepared?prepared.bodyHash:sourceHash(newBody)))throw Error('DETAIL_CACHE_PUBLICATION_CONFLICT');
     }
-    return {published:true,revision:p.revision,mode:p.mode,periods:p.rows.map(r=>r.period),parityHashes:p.rows.map(r=>({period:r.period,hash:r.parityHash}))};
+    return {published:true,revision:p.revision,mode:p.mode,periods:publicationRows.map(r=>r.period),parityHashes:publicationRows.map(r=>({period:r.period,hash:r.parityHash}))};
   },{isolationLevel:'ReadCommitted',timeout:p.environment==='STAGING'?60_000:120_000,maxWait:15_000});
 }

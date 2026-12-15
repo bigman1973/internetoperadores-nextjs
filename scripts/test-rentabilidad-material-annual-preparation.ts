@@ -421,7 +421,10 @@ test('readers and publisher fences/budgets unchanged; transport has its own diff
     .replace(/sourcePins\(tx,p\.environment,p\.environment==='STAGING'\)/g, 'sourcePins(tx,p.environment)')
     .replace("const publicationHeadsMap=p.environment==='STAGING'?await publicationHeads(tx,p.environment,p.rows.map(r=>r.period)):null;\n    for(const r of p.rows) {\n      const h=publicationHeadsMap?publicationHeadsMap.get(r.period):await head(tx,p.environment,r.period);",
       'for(const r of p.rows) {\n      const h=await head(tx,p.environment,r.period);');
-  assert.equal(normalizeBatchStage(newPublisher.slice(newPublisher.indexOf(transaction), newPublisher.indexOf('for(const [index,r] of p.rows.entries())'))),
+  const publicationBoundary = 'for(const [index,r] of publicationRows.entries())';
+  const publicationComments = '    // A durable worker checkpoint and this bounded slice commit together. All\n    // twelve heads/pins above remain fenced; readers never serve a partial year.\n';
+  assert.ok(newPublisher.includes(publicationBoundary)); assert.ok(newPublisher.includes(publicationComments));
+  assert.equal(normalizeBatchStage(newPublisher.slice(newPublisher.indexOf(transaction), newPublisher.indexOf(publicationBoundary)).replace(publicationComments, '')),
     oldPublisher.slice(oldPublisher.indexOf(transaction), oldPublisher.indexOf('for(const r of p.rows) {\n      await tx.$executeRawUnsafe')));
   const budget = "},{isolationLevel:'ReadCommitted',timeout:p.environment==='STAGING'?60_000:120_000,maxWait:15_000});";
   assert.ok(oldPublisher.includes(budget)); assert.ok(newPublisher.includes(budget));

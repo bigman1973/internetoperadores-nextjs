@@ -18,6 +18,33 @@ const PUBLICATION_MARGIN_MS = 5_000;
 // Stage DETAIL publication is capped at 60s; the overall worker/lease bounds stay unchanged.
 const PUBLICATION_RESERVE_MS = { DETAIL: { STAGING: 60_000 + 15_000, PRODUCTION: 120_000 + 15_000 },
   SUMMARY: { STAGING: 30_000 + 15_000, PRODUCTION: 90_000 + 15_000 }, RUNTIME: 60_000 + 15_000 };
+/** Only durable, exact prefixes can resume. Keep the original annual pin and
+ * all twelve hashes: an unpublished month's source change also aborts resume. */
+function stageDetailOffset(checkpoint: Record<string, any>, detail: {
+  sourcePin: string; hashes: { period: string; hash: string }[];
+}) {
+  const object = (value: any) => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const validHashes = (hashes: any) => Array.isArray(hashes) && hashes.length === 12
+    && Array.from(hashes).every((r, i) => object(r) && Object.keys(r).length === 2
+      && r.period === periods[i] && typeof r.hash === 'string' && /^[a-f0-9]{64}$/.test(r.hash));
+  if (!/^[a-f0-9]{64}$/.test(detail.sourcePin) || !validHashes(detail.hashes)) throw Error('DETAIL_CACHE_SOURCE_CHANGED');
+  if (!object(checkpoint) || Object.keys(checkpoint).some(k => k !== 'detail')) throw Error('DERIVED_CHECKPOINT_INVALID');
+  if (!Object.prototype.hasOwnProperty.call(checkpoint, 'detail')) return 0;
+  const expected = checkpoint.detail;
+  if (!object(expected) || Object.keys(expected).some(k => !['sourcePin', 'hashes', 'publishedPeriods'].includes(k))
+    || typeof expected.sourcePin !== 'string' || !/^[a-f0-9]{64}$/.test(expected.sourcePin)
+    || !validHashes(expected.hashes)) throw Error('DERIVED_CHECKPOINT_INVALID');
+  let offset = 0;
+  if (Object.prototype.hasOwnProperty.call(expected, 'publishedPeriods')) {
+    const prefix = expected.publishedPeriods;
+    if (!Array.isArray(prefix) || ![3, 6, 9].includes(prefix.length)
+      || Array.from(prefix).some((period, i) => period !== periods[i])) throw Error('DERIVED_CHECKPOINT_INVALID');
+    offset = prefix.length;
+  }
+  if (expected.sourcePin !== detail.sourcePin
+    || expected.hashes.some((r: { hash: string }, i: number) => r.hash !== detail.hashes[i].hash)) throw Error('DETAIL_CACHE_SOURCE_CHANGED');
+  return offset;
+}
 /** Preparation uses twelve committed REAL DETAIL reports, not another annual
  * business graph. Heads/hashes are verified against the committed DETAIL checkpoint. */
 async function prepareStageSummary(principal: DetailPrincipal, lease: DerivedPublicationLease) {
@@ -55,7 +82,7 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
     // Claim/preparation are included; native publication retains its full bound.
     if (timedOut || Date.now() - started >= (publishing ? BUDGET_MS - PUBLICATION_MARGIN_MS : preparationBudget)) throw Error('DERIVED_BUDGET_EXCEEDED');
   };
-  const fence = (next: 'SUMMARY' | 'RUNTIME' | 'COMPLETED', checkpoint: Record<string, any>) => async (tx: DerivedTx) => {
+  const fence = (next: 'DETAIL' | 'SUMMARY' | 'RUNTIME' | 'COMPLETED', checkpoint: Record<string, any>) => async (tx: DerivedTx) => {
     timeGuard(true);
     await guardDerivedPublication(tx, principal, lease, next, checkpoint);
     // Fence may await locks: check again BEFORE first INSERT. A Promise that
@@ -67,6 +94,16 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
       const detail = await prepareDetailCacheYear('2026', principal, 'real');
       timeGuard();
       if (detail.revision !== lease.revision || detail.environment !== lease.environment) throw Error('DETAIL_CACHE_SOURCE_CHANGED');
+      if (lease.environment === 'STAGING') {
+        const original = { sourcePin: detail.sourcePin, hashes: detail.rows.map(r => ({ period: r.period, hash: r.reportHash })) };
+        const offset = stageDetailOffset(lease.checkpoint, original);
+        const next = offset + 3 === 12 ? 'SUMMARY' : 'DETAIL';
+        const checkpoint = { detail: { ...(lease.checkpoint.detail ?? original), publishedPeriods: periods.slice(0, offset + 3) } };
+        // Prepare the same twelve REAL reports; the native publisher still CASes
+        // every head/pin before inserting only this chunk in the fence's SAME TX.
+        await publishDetailCacheYear(detail, principal, fence(next, checkpoint), { offset });
+        return next;
+      }
       const checkpoint = { detail: { sourcePin: detail.sourcePin,
         ...(lease.environment === 'PRODUCTION' ? { fastSourcePin: detail.pins.fastSourcePin } : {}),
         hashes: detail.rows.map(r => ({ period: r.period, hash: r.reportHash })) } };
