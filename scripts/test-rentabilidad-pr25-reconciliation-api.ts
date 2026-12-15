@@ -18,6 +18,7 @@ import * as Runtime from '../lib/rentabilidad/runtime-presentation';
 import { BUSINESS_BLOCKS_ENGINE } from '../lib/rentabilidad/bloques';
 import { GET_DEPENDENCIES } from '../lib/rentabilidad/detail-cache-stage';
 import { assertBusinessBlocksSelect, businessBlocksStageConfigured } from '../lib/rentabilidad/bloques-reader';
+import { configuredArea4OwnerId } from '../lib/area4/policy';
 const local=createRequire(import.meta.url);
 // The closed Prisma/require doubles below never connect to this configuration URL.
 const env={DATABASE_URL:'postgresql://io_staging_finanzas:synthetic@yamanote.proxy.rlwy.net:34880/io_staging_finanzas',FINANCE_STAGING_SANDBOX:'1',VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',RENTABILIDAD_ENABLED:'1',AREA4_OWNER_USER_ID:'3'};
@@ -112,7 +113,7 @@ function backendProbe(patch:any={}){
  const modules=new Map<string,any>(),e={...env,...patch.env};
  const mocks:any={'@prisma/client':{Prisma},'./store':store,'./types':pureTypes,'./reconciliation':core,'./reconciliation-types':dto,'./reconciliation-destinations':destinations,'./reconciliation-zoom':zoom,'./meeting-reader':{readZoomInvoiceMonthCosts:async()=>({})},'../prisma':{prisma:db},'./fast-summary':Fast,'./detail-cache':Detail,'./bloques':{BUSINESS_BLOCKS_ENGINE},'./bloques-reader':{assertBusinessBlocksSelect,businessBlocksStageConfigured},'./detail-cache-stage':{GET_DEPENDENCIES}};
  const realModules=new Set(['./pr25-panel-context','./durable-runtime-read','./runtime-presentation-store','./detail-cache-store','./runtime-presentation','./derived-publication-status']);
- function requireFn(n:string):any{imports.push(n);if(n==='zod'||n==='node:crypto')return local(n);if(n in mocks)return mocks[n];if(realModules.has(n)){if(!modules.has(n))modules.set(n,load(`lib/rentabilidad/${n.slice(2)}.ts`,requireFn,e));return modules.get(n);}throw Error(`UNEXPECTED_SERVICE:${n}`);}
+ function requireFn(n:string):any{imports.push(n);if(n==='../area4/policy')return {configuredArea4OwnerId};if(n==='zod'||n==='node:crypto')return local(n);if(n in mocks)return mocks[n];if(realModules.has(n)){if(!modules.has(n))modules.set(n,load(`lib/rentabilidad/${n.slice(2)}.ts`,requireFn,e));return modules.get(n);}throw Error(`UNEXPECTED_SERVICE:${n}`);}
  const service=load('lib/rentabilidad/reconciliation-store.ts',requireFn,e,code=>patch.wrongNamespace?code.replaceAll('rentabilidad_derived.publication_jobs','public.rentabilidad_derived_publication_jobs'):code);
  return {service,statements,writes,history,imports,transactions,calls,locks,patch,rejectSql:(sql:string)=>query({readOnly:true,isolation:'repeatable read'},sql),reader:()=>requireFn('./durable-runtime-read'),rwQuery:(sql:string,args:any[]=[])=>query({readOnly:false,isolation:'read committed'},sql,...args)};
 }
