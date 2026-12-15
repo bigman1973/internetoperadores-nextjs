@@ -136,7 +136,7 @@ test('sync: mantiene identidad de objetos, primitivas, Promise y then getter sin
   const h = harness();
   const withThen = Object.freeze({ get then(): never { return assert.fail('sync must never inspect then'); } });
   const promise = Promise.resolve(Object.freeze({ privateBody: LEAK }));
-  for (const value of [undefined, null, false, 0, -0, NaN, 7n, LEAK, Symbol(LEAK), {}, withThen, promise]) {
+  for (const value of [undefined, null, false, 0, -0, NaN, BigInt(7), LEAK, Symbol(LEAK), {}, withThen, promise]) {
     const actual = h.observation.observeSync('PREPARATION', 'DETAIL', () => value);
     assert.ok(Object.is(actual, value));
   }

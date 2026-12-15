@@ -13,12 +13,20 @@ const plain=(v:any)=>JSON.parse(JSON.stringify(v));
 const h={revision:'18',id:'00000000-0000-4000-8000-000000000001',version:2,hash:'a'.repeat(64)};
 const pin='b'.repeat(64),stamp='2026-12-08T18:30:00.000Z';
 const config=()=>red.defaultRedComponentesConfig('2026-01');
+type FixtureProduct = {
+  product: string; income: number; cost: number | null;
+  sources: { source: string; amount: number; sourceId?: number; provider?: string; status?: string }[];
+  contracts?: number; rawIncome?: number; incomeRecurring?: number; incomeIT?: number; incomeOneOff?: number;
+  contractedIncome?: number; rawContractedIncome?: number; forecastIncome?: number;
+  rawCost?: number; estimatedCost?: number; rawEstimatedCost?: number; contractedCost?: number;
+  contractedCostPending?: boolean; pending?: boolean;
+};
 function history(c=config(),version=1){const payload={policy:red.RED_COMPONENTES_SCHEMA,kind:'network_components_config',config:c,actorId:3};return [{version,hash:sourceHash(payload),payload}];}
 function fixture(period='2026-11') {
   const sources=[{source:'invoice',sourceId:1,provider:'COGENT',amount:30,status:'REAL'},{source:'external',sourceId:2,provider:'TEMPLUS',amount:10,status:'ESTIMADO'}];
   const rows=[{contractCode:'1',clientCode:'A',product:'Red propia',tariff:'PERDIU 1',active:true,income:100,rawIncome:100,incomeIT:0,incomeOneOff:0,contractedIncome:120,rawContractedIncome:120,forecastIncome:120,cost:30,rawCost:30,estimatedCost:10,rawEstimatedCost:10,contractedCost:12,contractedCostPending:false,margin:70,costSources:sources.map(s=>({...s,method:'Mb contratados'}))},
     {contractCode:'2',clientCode:'B',product:'Red propia',tariff:'TERMINAL IP DECT.',active:true,income:7,rawIncome:7,incomeIT:0,incomeOneOff:0,contractedIncome:50,rawContractedIncome:50,forecastIncome:50,cost:0,rawCost:0,estimatedCost:0,rawEstimatedCost:0,contractedCost:0,contractedCostPending:false,costSources:[]}];
-  const products=[{product:'Red propia',contracts:2,income:107,rawIncome:107,incomeRecurring:107,incomeIT:0,incomeOneOff:0,contractedIncome:170,rawContractedIncome:170,forecastIncome:170,cost:30,rawCost:30,estimatedCost:10,contractedCost:12,contractedCostPending:false,sources},
+  const products:FixtureProduct[]=[{product:'Red propia',contracts:2,income:107,rawIncome:107,incomeRecurring:107,incomeIT:0,incomeOneOff:0,contractedIncome:170,rawContractedIncome:170,forecastIncome:170,cost:30,rawCost:30,estimatedCost:10,contractedCost:12,contractedCostPending:false,sources},
     {product:'Dominios',income:-1.23,cost:null,pending:true,sources:[]},{product:'Draxton telecomunicaciones',income:123.456,cost:40,sources:[{source:'original',amount:40}]}];
   return {period,mode:'real',generatedAt:stamp,products,clients:rows.map(r=>({clientCode:r.clientCode,income:r.income,cost:r.cost,estimatedCost:r.estimatedCost,contracts:[r]})),
     monthly:[{month:period,products:products.map(({sources,...p})=>p)}],summary:{month:{income:229.226,cost:null},ytd:{income:1095847.75,margin:319702.57,after:225238.97}},
