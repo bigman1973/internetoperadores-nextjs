@@ -30,7 +30,7 @@ function harness(){
   const cache=new Map<string,any>();
   function load(relative:string):any{
     if(cache.has(relative))return cache.get(relative).exports;
-    assert(['lib/rentabilidad/red-componentes-production-projection.ts','lib/rentabilidad/detail-cache.ts','lib/rentabilidad/presentation.ts','lib/rentabilidad/red-componentes-production-source.ts','lib/rentabilidad/red-cost-presentation.ts','lib/rentabilidad/red-census-reader.ts','lib/rentabilidad/red-census-decision.ts'].includes(relative));
+    assert(['lib/rentabilidad/red-componentes-production-projection.ts','lib/rentabilidad/detail-cache.ts','lib/rentabilidad/detail-package-normalization.ts','lib/rentabilidad/presentation.ts','lib/rentabilidad/red-componentes-production-source.ts','lib/rentabilidad/red-cost-presentation.ts','lib/rentabilidad/red-census-reader.ts','lib/rentabilidad/red-census-decision.ts'].includes(relative));
     const module={exports:{} as any};cache.set(relative,module);
     const code=ts.transpileModule(fs.readFileSync(path.join(root,relative),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
     vm.runInNewContext(code,{module,exports:module.exports,Buffer,Date,require(name:string){

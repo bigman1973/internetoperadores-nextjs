@@ -38,6 +38,7 @@ const commonMocks = () => ({
 });
 function loader(mocks: Record<string, any>, environment: Record<string, string> = env) {
   const allowed = new Set(['lib/rentabilidad/detail-cache-store.ts', 'lib/rentabilidad/detail-cache.ts',
+    'lib/rentabilidad/detail-package-normalization.ts',
     'lib/rentabilidad/presentation.ts', 'lib/rentabilidad/published-period-read.ts']);
   const cache = new Map<string, any>();
   const imports: string[] = [];

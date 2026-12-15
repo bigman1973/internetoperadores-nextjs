@@ -34,7 +34,10 @@ const engine=read('bloques.ts').match(/export const BUSINESS_BLOCKS_ENGINE = '([
 const stage=compile(read('detail-cache-stage.ts'),{});
 const allStagePins=Object.fromEntries(stage.GET_DEPENDENCIES.map((table:string)=>[table,hash({rows:'1',fingerprint:'c'.repeat(32)})]));
 const presentation=compile(read('presentation.ts'),{});
-const detail=compile(read('detail-cache.ts'),{zod:{z},'./types':types,'./bloques':{BUSINESS_BLOCKS_ENGINE:engine},'./presentation':presentation});
+const normalizationSource=read('detail-package-normalization.ts');
+const normalization=compile(normalizationSource,{zod:{z}});
+const detail=compile(read('detail-cache.ts'),{zod:{z},'./types':types,'./bloques':{BUSINESS_BLOCKS_ENGINE:engine},'./presentation':presentation,
+  './detail-package-normalization':normalization});
 const clone=<T>(v:T):T=>JSON.parse(JSON.stringify(v));
 const principal={actorId:3,principalId:3,isImpersonating:false,globalReadOnly:false};
 const h={revision:'12',id:'00000000-0000-4000-8000-000000000001',version:2,hash:'a'.repeat(64)};
@@ -446,6 +449,26 @@ test('caller package remains detached across first await; no precomputation on i
   assert.deepEqual(validationCounts(checked.current),{before:0,inside:0});
 });
 test('identical validator/normalization contracts are imported and all non-publisher code stays frozen',()=>{
+  // Only the exact package-normalization integration is undone for this byte oracle.
+  // Its behavior is covered by test-rentabilidad-detail-package-normalization.ts
+  // and test-rentabilidad-detail-normalization.ts; every other byte stays frozen.
+  const restoreNativePackageValidation=(source:string)=>{
+    const importLine="import { normalizeAndValidateDetailPackage } from './detail-package-normalization';\n";
+    const declaration='export function validatePreparedDetailCacheYear(raw: unknown): PreparedDetailCacheYear {\n';
+    const integration=declaration
+      + '  return normalizeAndValidateDetailPackage(raw, { validateNormalizedRow: validateNormalizedDetailCacheRow,\n'
+      + '    sourceHash, nativeValidate: validatePreparedDetailCacheYearNative });\n'
+      + '}\n'
+      + '/** Custom JSON semantics and malformed package shapes keep the original boundary. */\n'
+      + 'function validatePreparedDetailCacheYearNative(raw: unknown): PreparedDetailCacheYear {\n';
+    assert.equal(source.split(importLine).length-1,1,'DETAIL_PACKAGE_NORMALIZATION_IMPORT_OCCURRENCES');
+    assert.equal(source.split(integration).length-1,1,'DETAIL_PACKAGE_NORMALIZATION_WRAPPER_OCCURRENCES');
+    return source.replace(importLine,'').replace(integration,declaration);
+  };
+  assert.equal(typeof normalization.normalizeAndValidateDetailPackage,'function');
+  assert.equal(detail.validateNormalizedDetailCacheRow,undefined,'Normalized row callback must remain private');
+  assert.equal(detail.validatePreparedDetailCacheYearNative,undefined,'Native fallback must remain private');
+  assert.match(normalizationSource,/normalizedRows\.map\(validation\.validateNormalizedRow\)/);
   const marker='export async function publishDetailCacheYear';
   const stripBatchSourcePins=(s:string)=>s
     .replace('async function sourcePins(tx:Tx,environment:DetailEnvironment,batchStage=false)', 'async function sourcePins(tx:Tx,environment:DetailEnvironment)')
@@ -454,7 +477,7 @@ test('identical validator/normalization contracts are imported and all non-publi
   assert.equal(stripPublicationHeads(stripBatchSourcePins(newSource.slice(0,newSource.indexOf(marker)))),oldSource.slice(0,oldSource.indexOf(marker)));
   const frozenDetail=execFileSync('git',['show',`${baseline}:lib/rentabilidad/detail-cache.ts`],{cwd:root,encoding:'utf8'});
   const frozenTypes=execFileSync('git',['show',`${baseline}:lib/rentabilidad/types.ts`],{cwd:root,encoding:'utf8'});
-  assert.equal(read('detail-cache.ts'),frozenDetail);assert.equal(read('types.ts'),frozenTypes);
+  assert.equal(restoreNativePackageValidation(read('detail-cache.ts')),frozenDetail);assert.equal(read('types.ts'),frozenTypes);
   assert.match(read('detail-cache.ts'),/Buffer\.byteLength\(JSON\.stringify\(r\),'utf8'\) >= DETAIL_CACHE_MAX_BYTES/);
   assert.match(newSource,/const validated=validateDetailCacheRow\(r\)/);
   assert.match(newSource,/const \{preparedAt:_at,seal:_seal,\.\.\.body\}=validated,\{report:_report,\.\.\.metadata\}=validated/);

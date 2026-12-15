@@ -54,9 +54,32 @@ const materialFile = 'lib/rentabilidad/instalaciones-material-store.ts';
 const materialText = frozen(materialFile);
 // These optimized modules are shared, unchanged financial authorities, not a
 // rewritten expected result. Fail if the scope drifts while the oracle runs.
+// Only the exact integration is restored; behavior has dedicated differential
+// oracles: test-rentabilidad-detail-package-normalization.ts and
+// test-rentabilidad-detail-normalization.ts. All other bytes remain frozen.
+function restoreNativePackageValidation(source: string): string {
+  const importLine = "import { normalizeAndValidateDetailPackage } from './detail-package-normalization';\n";
+  const declaration = 'export function validatePreparedDetailCacheYear(raw: unknown): PreparedDetailCacheYear {\n';
+  const integration = declaration
+    + '  return normalizeAndValidateDetailPackage(raw, { validateNormalizedRow: validateNormalizedDetailCacheRow,\n'
+    + '    sourceHash, nativeValidate: validatePreparedDetailCacheYearNative });\n'
+    + '}\n'
+    + '/** Custom JSON semantics and malformed package shapes keep the original boundary. */\n'
+    + 'function validatePreparedDetailCacheYearNative(raw: unknown): PreparedDetailCacheYear {\n';
+  assert.equal(source.split(importLine).length - 1, 1, 'DETAIL_PACKAGE_NORMALIZATION_IMPORT_OCCURRENCES');
+  assert.equal(source.split(integration).length - 1, 1, 'DETAIL_PACKAGE_NORMALIZATION_WRAPPER_OCCURRENCES');
+  return source.replace(importLine, '').replace(integration, declaration);
+}
+assert.equal(typeof pure('detail-package-normalization').normalizeAndValidateDetailPackage, 'function');
+assert.equal(detail.validateNormalizedDetailCacheRow, undefined, 'Normalized row callback must remain private');
+assert.equal(detail.validatePreparedDetailCacheYearNative, undefined, 'Native fallback must remain private');
+assert.match(readFileSync(resolve(root, 'lib/rentabilidad/detail-package-normalization.ts'), 'utf8'),
+  /normalizedRows\.map\(validation\.validateNormalizedRow\)/);
 for (const file of [coreFile, materialFile, 'lib/rentabilidad/detail-cache.ts', 'lib/rentabilidad/types.ts',
   'lib/rentabilidad/instalaciones-material-bloques.ts', 'lib/rentabilidad/fast-summary.ts']) {
-  assert.equal(readFileSync(resolve(root, file), 'utf8'), frozen(file), `UNAUTHORIZED_ORACLE_DRIFT:${file}`);
+  const source = readFileSync(resolve(root, file), 'utf8');
+  assert.equal(file === 'lib/rentabilidad/detail-cache.ts' ? restoreNativePackageValidation(source) : source,
+    frozen(file), `UNAUTHORIZED_ORACLE_DRIFT:${file}`);
 }
 const reportText = frozen('lib/rentabilidad/report.ts');
 const applyModeText = reportText.slice(reportText.indexOf('export function applyReportMode('), reportText.indexOf('async function operationalSources('));

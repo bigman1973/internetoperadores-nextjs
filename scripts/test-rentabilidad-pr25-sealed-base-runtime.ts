@@ -303,6 +303,7 @@ function harness() {
     'lib/rentabilidad/devengo-servicios.ts', 'lib/rentabilidad/zoom-devengo.ts',
     'lib/rentabilidad/red-componentes.ts', 'lib/rentabilidad/detail-cache-store.ts',
     'lib/rentabilidad/detail-cache.ts', 'lib/rentabilidad/detail-cache-stage.ts',
+    'lib/rentabilidad/detail-package-normalization.ts',
     'lib/rentabilidad/fast-summary.ts',
     'lib/rentabilidad/fast-summary-projection.ts', 'lib/rentabilidad/business-blocks-public-dto.ts',
     'lib/rentabilidad/presentation.ts', 'lib/rentabilidad/pr25-panel-context.ts',
