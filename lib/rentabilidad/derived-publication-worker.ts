@@ -7,6 +7,8 @@ import { BUSINESS_BLOCKS_ENGINE } from './bloques';
 import { assertDerivedTransaction, claimDerivedPublication, derivedDatabase, failDerivedPublication,
   guardDerivedPublication, sanitizedDerivedError, type DerivedPublicationLease, type DerivedTx } from './derived-publication-jobs';
 import { loadProductionRuntimeAdapter } from './production-runtime-adapter';
+import { createDerivedPublicationObservation, type DerivedPublicationObservationSpan,
+  type DerivedPublicationObservationStage } from './derived-publication-observability';
 
 export type DerivedWorkerStatus = { status: 'IDLE' | 'PENDING' | 'COMPLETED' | 'ERROR' | 'SUPERSEDED';
   pending: boolean; revision?: string; phase?: string; error?: string };
@@ -70,8 +72,19 @@ async function prepareStageSummary(principal: DetailPrincipal, lease: DerivedPub
  * No after(), source replay, in-memory financial cache, scheduler or provider API. */
 export async function runDerivedPublicationWorker(principal: DetailPrincipal): Promise<DerivedWorkerStatus> {
   const started = Date.now();
-  const lease = await claimDerivedPublication(principal);
-  if (!lease) return { status: 'IDLE', pending: false };
+  const observation = createDerivedPublicationObservation({ sink: (record: unknown) => console.info(JSON.stringify(record)) });
+  const resultSpan = observation.start('RESULT');
+  const claimSpan = observation.start('CLAIM');
+  let claimed: DerivedPublicationLease | null;
+  try { claimed = await claimDerivedPublication(principal); claimSpan.finish(claimed?.phase); }
+  catch (error) { claimSpan.fail(error); resultSpan.fail(error); throw error; }
+  if (!claimed) { resultSpan.finish(); return { status: 'IDLE', pending: false }; }
+  const lease = claimed;
+  let activeSpan: DerivedPublicationObservationSpan | undefined;
+  const startStage = (stage: DerivedPublicationObservationStage) => {
+    activeSpan?.finish(); activeSpan = observation.start(stage, lease.phase);
+  };
+  const finishStage = () => { activeSpan?.finish(); activeSpan = undefined; };
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
   const publicationReserve = lease.phase === 'SUMMARY' ? PUBLICATION_RESERVE_MS.SUMMARY[lease.environment]
@@ -91,6 +104,7 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
   };
   const phase = async () => {
     if (lease.phase === 'DETAIL') {
+      if (lease.environment === 'STAGING') startStage('PREPARATION');
       const detail = await prepareDetailCacheYear('2026', principal, 'real');
       timeGuard();
       if (detail.revision !== lease.revision || detail.environment !== lease.environment) throw Error('DETAIL_CACHE_SOURCE_CHANGED');
@@ -101,7 +115,9 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
         const checkpoint = { detail: { ...(lease.checkpoint.detail ?? original), publishedPeriods: periods.slice(0, offset + 3) } };
         // Prepare the same twelve REAL reports; the native publisher still CASes
         // every head/pin before inserting only this chunk in the fence's SAME TX.
+        startStage('PUBLICATION');
         await publishDetailCacheYear(detail, principal, fence(next, checkpoint), { offset });
+        finishStage();
         return next;
       }
       const checkpoint = { detail: { sourcePin: detail.sourcePin,
@@ -112,8 +128,10 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
     }
     if (lease.phase === 'SUMMARY') {
       if (lease.environment === 'STAGING') {
+        startStage('PREPARATION');
         const summaries = await prepareStageSummary(principal, lease); timeGuard();
         const checkpoint = { ...lease.checkpoint, summary: { hashes: summaries.map(r => ({ period: r.period, hash: r.projectionHash })) } };
+        startStage('PUBLICATION');
         await publishFastSummaryYear(summaries, principal.actorId, fence('RUNTIME', checkpoint));
       } else {
         const native = await import('./fast-summary-production');
@@ -123,13 +141,16 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
           hashes: summary.rows.map(r => ({ period: r.period, hash: r.projectionHash })) } };
         await native.publishProductionFastSummaryYear(summary, principal, fence('RUNTIME', checkpoint));
       }
+      finishStage();
       return 'RUNTIME';
     }
     if (lease.environment === 'STAGING') {
+      startStage('PREPARATION');
       const { prepareStageRuntimePresentations } = await import('./runtime-presentation-stage-producer');
       const { publishRuntimePresentations } = await import('./runtime-presentation-store');
       const rows = await prepareStageRuntimePresentations(principal); timeGuard();
       if (rows.some(r => r.revision !== lease.revision)) throw Error('RUNTIME_PRESENTATION_SOURCE_CHANGED');
+      startStage('PUBLICATION');
       await publishRuntimePresentations(rows, principal.actorId, fence('COMPLETED', {
         ...lease.checkpoint, runtime: { sourceHash: rows[0].sourceHash, hashes: rows.map(r => ({ period: r.period, hash: r.hash })) },
       }));
@@ -151,14 +172,17 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
         await native.publishProductionRuntimePresentationsFromTransaction(tx, prepared, principal);
       }, { isolationLevel: 'ReadCommitted', timeout: 60_000, maxWait: 15_000 });
     }
+    finishStage();
     return 'COMPLETED';
   };
   try {
     const next = await Promise.race([phase(), new Promise<never>((_, reject) => {
       timer = setTimeout(() => { timedOut = true; reject(Error('DERIVED_BUDGET_EXCEEDED')); }, Math.max(1, BUDGET_MS - (Date.now() - started)));
     })]);
+    resultSpan.finish(lease.phase);
     return { status: next === 'COMPLETED' ? 'COMPLETED' : 'PENDING', pending: next !== 'COMPLETED', revision: lease.revision, phase: next };
   } catch (error) {
+    activeSpan?.fail(error); activeSpan = undefined; resultSpan.fail(error, lease.phase);
     if (timer) clearTimeout(timer);
     const safe = sanitizedDerivedError(error);
     // An already-entered publication owns the job row and commits/rolls back its

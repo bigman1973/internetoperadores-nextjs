@@ -34,7 +34,10 @@ const types = compile(oldSource('lib/rentabilidad/types.ts'), 'baseline-types.ts
 const presentation = compile(oldSource('lib/rentabilidad/presentation.ts'), 'baseline-presentation.ts', {});
 const engine = oldSource('lib/rentabilidad/bloques.ts').match(/export const BUSINESS_BLOCKS_ENGINE = '([^']+)'/)!;
 assert(engine, 'Baseline engine literal is required');
-const imports = { zod: { z }, './types': types, './presentation': presentation, './bloques': { BUSINESS_BLOCKS_ENGINE: engine[1] } };
+const normalizationSource = fs.readFileSync(path.join(root, 'lib/rentabilidad/detail-package-normalization.ts'), 'utf8');
+const normalization = compile(normalizationSource, 'detail-package-normalization.ts', { zod: { z } });
+const imports = { zod: { z }, './types': types, './presentation': presentation, './bloques': { BUSINESS_BLOCKS_ENGINE: engine[1] },
+  './detail-package-normalization': normalization };
 const old = compile(referenceSource, 'baseline-detail-cache.ts', imports);
 const current = compile(candidateSource, file, imports);
 const hash = types.sourceHash as (value: unknown) => string;
@@ -276,18 +279,25 @@ test('row byte-size exact boundary is unchanged standalone and within a twelve-r
   }
   console.log('DETAIL_NORMALIZATION_SIZE_BOUNDARIES_PASS', old.DETAIL_CACHE_MAX_BYTES);
 });
-test('only redundant JSON normalization is removed: package 13 -> 1, exported row stays 1 -> 1', () => {
+test('package normalizes metadata plus twelve rows, never the annual object; exported row stays 1 -> 1', () => {
   const counts: number[] = [];
+  const annualCopies: number[] = [];
   for (const source of [referenceSource, candidateSource]) {
-    let parses = 0;
-    const api = compile(source, 'normalization-count.ts', imports, { ...JSON, stringify: JSON.stringify,
-      parse(text: string, reviver?: any) { parses++; return JSON.parse(text, reviver); } });
+    let parses = 0, annualStrings = 0;
+    const json = { ...JSON, stringify(value: any, ...args: any[]) {
+      if (value?.schema === old.DETAIL_CACHE_PACKAGE && Array.isArray(value.rows)) annualStrings++;
+      return JSON.stringify(value, ...args);
+    }, parse(text: string, reviver?: any) { parses++; return JSON.parse(text, reviver); } };
+    const countedNormalization = compile(normalizationSource, 'counted-normalization.ts', { zod: { z } }, json);
+    const api = compile(source, 'normalization-count.ts', { ...imports, './detail-package-normalization': countedNormalization }, json);
     api.validatePreparedDetailCacheYear(pack()); counts.push(parses);
+    annualCopies.push(annualStrings);
     parses = 0; api.validateDetailCacheRow(row()); assert.equal(parses, 1);
     assert.equal(api.validateNormalizedDetailCacheRow, undefined, 'Helper must remain private');
   }
-  assert.deepEqual(counts, [13, 1]);
-  console.log('DETAIL_NORMALIZATION_JSON_PARSE_COUNTS_PASS', JSON.stringify({ baseline: counts[0], candidate: counts[1] }));
+  assert.deepEqual(counts, [13, 13]);
+  assert.deepEqual(annualCopies, [1, 0]);
+  console.log('DETAIL_NORMALIZATION_JSON_PARSE_COUNTS_PASS', JSON.stringify({ baseline: counts[0], candidate: counts[1], annualCopies }));
 });
 test('moderate offline benchmark uses the identical DTO, no native preparation and no timing threshold', () => {
   const rows = periods.map(period => row(period, 'real', r => {

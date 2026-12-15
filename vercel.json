@@ -2,6 +2,11 @@
   "version": 2,
   "framework": "nextjs",
   "cleanUrls": true,
+  "git": {
+    "deploymentEnabled": {
+      "feat/pr25-clasificacion-memoria-20261215": false
+    }
+  },
   "crons": [
     {
       "path": "/api/cron/abandoned-carts",

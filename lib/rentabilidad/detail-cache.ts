@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { BUSINESS_BLOCKS_ENGINE } from './bloques';
 import { compactReportPresentation } from './presentation';
 import { sourceHash } from './types';
+import { normalizeAndValidateDetailPackage } from './detail-package-normalization';
 
 /** A separate full-report transport, NEVER a FastSummary field or a private staff cache.
  * No database, process cache, HTTP, environment mutation or monetary arithmetic here. */
@@ -109,6 +110,11 @@ const packageSchema = z.object({ schema: z.literal(DETAIL_CACHE_PACKAGE), enviro
   sourcePin: sha, pins: z.record(sha), rows: z.array(z.unknown()).length(12), seal: sha }).strict();
 export type PreparedDetailCacheYear = Omit<z.infer<typeof packageSchema>,'rows'> & {rows:DetailCacheRow[]};
 export function validatePreparedDetailCacheYear(raw: unknown): PreparedDetailCacheYear {
+  return normalizeAndValidateDetailPackage(raw, { validateNormalizedRow: validateNormalizedDetailCacheRow,
+    sourceHash, nativeValidate: validatePreparedDetailCacheYearNative });
+}
+/** Custom JSON semantics and malformed package shapes keep the original boundary. */
+function validatePreparedDetailCacheYearNative(raw: unknown): PreparedDetailCacheYear {
   const p = packageSchema.parse(JSON.parse(JSON.stringify(raw))), rows = p.rows.map(validateNormalizedDetailCacheRow), {seal,...body}=p;
   if (seal !== sourceHash(body) || rows.some((r,i) => r.environment !== p.environment || r.mode !== p.mode
     || r.period !== `${p.year}-${String(i+1).padStart(2,'0')}` || r.head.revision !== p.revision || r.sourcePin !== p.sourcePin)) throw Error('DETAIL_CACHE_PACKAGE_MISMATCH');
