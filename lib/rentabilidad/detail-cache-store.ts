@@ -82,7 +82,7 @@ async function publicationHeads(tx:Tx,environment:DetailEnvironment,periods:stri
     const native=FAST_HEAD_SQL.replace(/\$(1|2)(?!\d)/g,(_token,n)=>n==='1'?`$${i+1}`:`$${graphParam}`);
     return `(SELECT $${i+1}::text AS period,h.revision,h.id,h.version,h.hash FROM (${native}) h)`;
   }).join('\nUNION ALL\n');
-  const rows=await tx.$queryRawUnsafe<any[]>(`SELECT period,revision,id,version,hash FROM (${sql}) publication_heads ORDER BY period LIMIT ${periods.length}`,...periods,GET_GRAPH);
+  const rows:any[]=await tx.$queryRawUnsafe(`SELECT period,revision,id,version,hash FROM (${sql}) publication_heads ORDER BY period LIMIT ${periods.length}`,...periods,GET_GRAPH);
   if(rows.length!==periods.length)throw Error('DETAIL_CACHE_SOURCE_CHANGED');
   const result=new Map<string,DetailHead>();
   for(const row of rows) {
