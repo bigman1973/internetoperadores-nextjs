@@ -108,7 +108,17 @@ function harness(source:string,p:any,scenario:Scenario={}) {
       if(s.includes('pg_advisory_xact_lock'))return [{locked:''}];
       if(s.includes('count(t.oid)'))return [{count:1}];
       if(s.includes('to_regclass'))return [{installed:scenario.installed!==false}];
+      if(s.includes('UNION ALL')&&s.includes('ORDER BY period LIMIT 12')) {
+        assert.equal(args.length,13); assert.deepEqual(args.slice(0,12),p.rows.map((r:any)=>r.period)); assert.equal(args[12],'graph');
+        return p.rows.map((r:any)=>({period:r.period,...h,revision:scenario.headMismatch?'13':h.revision}));
+      }
+      if(s.includes('rentabilidad_get_revisions')&&args.length===2) { assert.equal(args[1],'graph'); return [{...h,revision:scenario.headMismatch?'13':h.revision}]; }
       if(s==='SELECT detail_head LIMIT 1'||s==='SELECT production_head LIMIT 1')return [{...h,revision:scenario.headMismatch?'13':h.revision}];
+      if(s.includes('pin_index')&&s.includes('FROM (')) {
+        assert.deepEqual(args,[]);assert.match(s,/ORDER BY pin_index LIMIT 1/);
+        assert.match(s,/SELECT 0::int AS pin_index,'source_a'::text AS table_name/);
+        return [{pin_index:0,table_name:'source_a',rows:'1',fingerprint:(scenario.pinMismatch?'b':'c').repeat(32)}];
+      }
       if(s.includes('row_to_json'))return [{rows:'1',fingerprint:(scenario.pinMismatch?'b':'c').repeat(32)}];
       if(s.startsWith('INSERT INTO ')) {
         assert.match(s,/ON CONFLICT DO NOTHING\s+RETURNING/);
@@ -145,7 +155,7 @@ function harness(source:string,p:any,scenario:Scenario={}) {
   const adapter={FAST_PRODUCTION_HEAD_SQL:'SELECT production_head LIMIT 1',productionFastSummaryInstalled:async()=>true,
     readProductionFastSourcePin:async()=>({historicalSourcePin:productionPins.historicalSourcePin,installationsSourceHash:productionPins.installationsSourceHash,sourcePin:productionPins.fastSourcePin})};
   const store=compile(source,{'./bloques':{BUSINESS_BLOCKS_ENGINE:engine},'./bloques-reader':{businessBlocksStageConfigured:(e:any)=>e.FINANCE_STAGING_SANDBOX==='1'&&e.VERCEL_ENV==='preview',assertBusinessBlocksSelect:()=>{}},
-    './detail-cache-stage':{GET_DEPENDENCIES:['source_a'],FAST_HEAD_SQL:'SELECT detail_head LIMIT 1'},'./fast-summary':{GET_GRAPH:'graph',PRODUCTION_GET_GRAPH:'prodgraph',memoizeSnapshotQueries:(q:any)=>q},
+    './detail-cache-stage':{GET_DEPENDENCIES:['source_a'],FAST_HEAD_SQL:`SELECT r.revision::text AS revision,s.id,s.version,s.source_hash AS hash\n  FROM rentabilidad_get_revisions r CROSS JOIN LATERAL (\n    SELECT id,version,source_hash FROM rentabilidad_snapshots WHERE month=$1\n    ORDER BY CASE WHEN kind='PROYECCION' THEN 0 ELSE 1 END,kind ASC,version DESC LIMIT 1\n  ) s WHERE r.graph=$2 ORDER BY r.revision DESC LIMIT 1`},'./fast-summary':{GET_GRAPH:'graph',PRODUCTION_GET_GRAPH:'prodgraph',memoizeSnapshotQueries:(q:any)=>q},
     './types':{...types,sourceHash:(v:any)=>{phases.push({inTx,replayBody:!!v?.report&&!!v?.period&&!Object.hasOwn(v,'seal')&&!Object.hasOwn(v,'preparedAt')});return hash(v);}},
     './detail-cache':detail,'./detail-cache-production':adapter,'../prisma':{prisma}},env);
   const actor=scenario.invalidPrincipal?{...principal,actorId:4}:principal;
@@ -169,7 +179,7 @@ test('fresh STAGING: exact results, 12 INSERT RETURNING, zero full-payload SELEC
   const p=pack(),before=JSON.stringify(p);const {old,current,result}=await equivalent(p);assert.equal(result.ok,true);
   assert.equal(inserts(current).length,12);assert(inserts(current).every(q=>q.method==='query'));
   assert.equal(fullReads(old).length,12);assert.equal(fullReads(current).length,0);assert.equal(compactReads(current).length,0);
-  assert.equal(current.sql.length,old.sql.length-12);
+  assert.equal(current.sql.length,old.sql.length-23);
   assert.deepEqual(current.phases.filter(q=>q.replayBody).reduce((a,q)=>{a[q.inTx?'inside':'before']++;return a;},{before:0,inside:0}),{before:12,inside:12});
   assert.equal(JSON.stringify(p),before);assert.deepEqual(current.state().options,{isolationLevel:'ReadCommitted',timeout:60_000,maxWait:15_000});
 });
@@ -232,7 +242,11 @@ test('caller package remains detached across first await; no precomputation on i
 });
 test('identical validator/normalization contracts are imported and all non-publisher code stays frozen',()=>{
   const marker='export async function publishDetailCacheYear';
-  assert.equal(newSource.slice(0,newSource.indexOf(marker)),oldSource.slice(0,oldSource.indexOf(marker)));
+  const stripBatchSourcePins=(s:string)=>s
+    .replace('async function sourcePins(tx:Tx,environment:DetailEnvironment,batchStage=false)', 'async function sourcePins(tx:Tx,environment:DetailEnvironment)')
+    .replace(/  if\(batchStage\) \{[\s\S]*?\n  \}\n  for\(const table of STAGE_PINS\)/, '  for(const table of STAGE_PINS)');
+  const stripPublicationHeads=(s:string)=>{const a=s.indexOf('async function publicationHeads'),b=s.indexOf('async function sourcePins',a);if(a>=0&&b>0)s=s.slice(0,a)+s.slice(b);return s.replace(/    const annualPeriods=Array.from\(\{length:12\},\(_,i\)=>`\$\{year\}-\$\{String\(i\+1\)\.padStart\(2,'0'\)\}`\),annualHeads=await publicationHeads\(tx,environment,annualPeriods\);\n    for\(let i=1;i<=12;i\+\+\) \{\n      const period=annualPeriods\[i-1\],h=annualHeads\.get\(period\);/, '    for(let i=1;i<=12;i++) {\n      const period=`${year}-${String(i).padStart(2,\'0\')}`,h=await head(tx,environment,period);');};
+  assert.equal(stripPublicationHeads(stripBatchSourcePins(newSource.slice(0,newSource.indexOf(marker)))),oldSource.slice(0,oldSource.indexOf(marker)));
   const frozenDetail=execFileSync('git',['show',`${baseline}:lib/rentabilidad/detail-cache.ts`],{cwd:root,encoding:'utf8'});
   const frozenTypes=execFileSync('git',['show',`${baseline}:lib/rentabilidad/types.ts`],{cwd:root,encoding:'utf8'});
   assert.equal(read('detail-cache.ts'),frozenDetail);assert.equal(read('types.ts'),frozenTypes);
@@ -250,7 +264,8 @@ test('frozen fence sequence and native budgets remain unchanged; no cache/new en
   const start='  const db=await database();\n  return db.$transaction(async tx=>{';
   const pub=(s:string)=>s.slice(s.indexOf('export async function publishDetailCacheYear'));
   const prefix=(s:string)=>pub(s).slice(pub(s).indexOf(start),pub(s).indexOf('    for(const',pub(s).indexOf('if (beforeInsert)')));
-  assert.equal(prefix(newSource),prefix(oldSource));
+  const normalizeHeads=(s:string)=>s.replace("    const publicationHeadsMap=p.environment==='STAGING'?await publicationHeads(tx,p.environment,p.rows.map(r=>r.period)):null;\n    for(const r of p.rows) {\n      const h=publicationHeadsMap?publicationHeadsMap.get(r.period):await head(tx,p.environment,r.period);", '    for(const r of p.rows) {\n      const h=await head(tx,p.environment,r.period);');
+  assert.equal(normalizeHeads(prefix(newSource).replace("sourcePins(tx,p.environment,p.environment==='STAGING')","sourcePins(tx,p.environment)")),prefix(oldSource));
   assert.match(newSource,/timeout:p.environment==='STAGING'\?60_000:120_000,maxWait:15_000/);
   assert.doesNotMatch(pub(newSource),/WeakMap|new Map|globalThis|process\.env\.[A-Z_]+\s*=/);
   console.log('DETAIL_PUBLICATION_TRANSPORT_ORACLE_PASS',JSON.stringify({baseline,syntheticOfflineOnly:true,sqlExecuted:false,dbAccess:false,nativeTimingMeasured:false}));

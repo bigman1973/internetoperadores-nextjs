@@ -155,6 +155,10 @@ function harness(legacy: boolean, input = fixture(), environment: 'STAGING' | 'P
       if (sql.includes('count(t.oid)')) return [{ count: sql.includes('c.relname=ANY') ? stage.GET_DEPENDENCIES.length : 1 }];
       if (sql.includes('to_regclass')) return [{ installed: state.installed }];
       if (sql.includes('row_to_json')) { assert.deepEqual(args, []); assert(stage.GET_DEPENDENCIES.some((name: string) => sql.includes(`public."${name}"`))); return [{ rows: '1', fingerprint: 'b'.repeat(32) }]; }
+      if (sql.includes('UNION ALL') && sql.includes('ORDER BY period LIMIT 12')) {
+        assert.deepEqual(args, [...periods(state.year), fast.GET_GRAPH]);
+        return periods(state.year).map((period: string) => ({ period, ...head, revision: state.revisionMonth === period ? '41' : '40' }));
+      }
       if (sql === stage.FAST_HEAD_SQL || sql === 'SELECT production_head LIMIT 1') {
         assert.deepEqual(args, environment === 'STAGING' ? [args[0], fast.GET_GRAPH] : [fast.PRODUCTION_GET_GRAPH]);
         return state.missing === args[0] ? [] : [{ ...head, revision: state.revisionMonth === args[0] ? '41' : '40' }];
@@ -413,13 +417,20 @@ test('readers and publisher fences/budgets unchanged; transport has its own diff
   const oldPublisher = oldDetail.slice(oldDetail.indexOf(publisher));
   const newPublisher = newDetail.slice(newDetail.indexOf(publisher));
   const transaction = 'return db.$transaction(async tx=>{';
-  assert.equal(newPublisher.slice(newPublisher.indexOf(transaction), newPublisher.indexOf('for(const [index,r] of p.rows.entries())')),
+  const normalizeBatchStage = (text: string) => text
+    .replace(/sourcePins\(tx,p\.environment,p\.environment==='STAGING'\)/g, 'sourcePins(tx,p.environment)')
+    .replace("const publicationHeadsMap=p.environment==='STAGING'?await publicationHeads(tx,p.environment,p.rows.map(r=>r.period)):null;\n    for(const r of p.rows) {\n      const h=publicationHeadsMap?publicationHeadsMap.get(r.period):await head(tx,p.environment,r.period);",
+      'for(const r of p.rows) {\n      const h=await head(tx,p.environment,r.period);');
+  assert.equal(normalizeBatchStage(newPublisher.slice(newPublisher.indexOf(transaction), newPublisher.indexOf('for(const [index,r] of p.rows.entries())'))),
     oldPublisher.slice(oldPublisher.indexOf(transaction), oldPublisher.indexOf('for(const r of p.rows) {\n      await tx.$executeRawUnsafe')));
   const budget = "},{isolationLevel:'ReadCommitted',timeout:p.environment==='STAGING'?60_000:120_000,maxWait:15_000});";
   assert.ok(oldPublisher.includes(budget)); assert.ok(newPublisher.includes(budget));
   assert.match(newPublisher, /const old=validateDetailCacheRow\(stored\[0\]\?\.payload\)/);
   const prepare = 'export async function prepareDetailCacheYear';
-  assert.equal(newDetail.slice(0, newDetail.indexOf(prepare)), oldDetail.slice(0, oldDetail.indexOf(prepare)));
+  assert.equal(newDetail.slice(0, newDetail.indexOf('async function publicationHeads(')), oldDetail.slice(0, oldDetail.indexOf('async function sourcePins(')));
+  assert.equal(newDetail.slice(newDetail.indexOf('function pin('), newDetail.indexOf(prepare)), oldDetail.slice(oldDetail.indexOf('function pin('), oldDetail.indexOf(prepare)));
+  const preparationBaseline=execFileSync('git',['show',`768e503a04652d91bbcade17be5eefd16a36679a:${detailFile}`],{cwd:root,encoding:'utf8'});
+  assert.equal(newDetail.slice(newDetail.indexOf(prepare), newDetail.indexOf('/** Native owner-3-only')), preparationBaseline.slice(preparationBaseline.indexOf(prepare), preparationBaseline.indexOf('/** Native owner-3-only')));
   const wrapper = '/** Shared exact GET overlay';
   assert.equal(newReader.slice(0, newReader.indexOf(wrapper)), oldReader.slice(0, oldReader.indexOf(wrapper)));
   assert.doesNotMatch(newReader.slice(newReader.indexOf(wrapper)), /WeakMap|globalThis|process\.env|new Map|SET TRANSACTION|SELECT|\.set\(/);

@@ -71,13 +71,50 @@ async function head(tx:Tx,environment:DetailEnvironment,period:string):Promise<D
     :await tx.$queryRawUnsafe((await productionAdapter()).FAST_PRODUCTION_HEAD_SQL,PRODUCTION_GET_GRAPH);
   return rows.length?detailHeadSchema.parse(rows[0]):null;
 }
-async function sourcePins(tx:Tx,environment:DetailEnvironment) {
+async function publicationHeads(tx:Tx,environment:DetailEnvironment,periods:string[]):Promise<Map<string,DetailHead>> {
+  if(environment!=='STAGING') {
+    const result=new Map<string,DetailHead>();
+    for(const period of periods) { const h=await head(tx,environment,period); if(!h)throw Error('DETAIL_CACHE_SOURCE_CHANGED'); result.set(period,h); }
+    return result;
+  }
+  const graphParam=periods.length+1;
+  const sql=periods.map((_,i)=>{
+    const native=FAST_HEAD_SQL.replace(/\$(1|2)(?!\d)/g,(_token,n)=>n==='1'?`$${i+1}`:`$${graphParam}`);
+    return `(SELECT $${i+1}::text AS period,h.revision,h.id,h.version,h.hash FROM (${native}) h)`;
+  }).join('\nUNION ALL\n');
+  const rows=await tx.$queryRawUnsafe<any[]>(`SELECT period,revision,id,version,hash FROM (${sql}) publication_heads ORDER BY period LIMIT ${periods.length}`,...periods,GET_GRAPH);
+  if(rows.length!==periods.length)throw Error('DETAIL_CACHE_SOURCE_CHANGED');
+  const result=new Map<string,DetailHead>();
+  for(const row of rows) {
+    if(typeof row.period!=='string'||!periods.includes(row.period)||result.has(row.period))throw Error('DETAIL_CACHE_SOURCE_CHANGED');
+    result.set(row.period,detailHeadSchema.parse({revision:row.revision,id:row.id,version:row.version,hash:row.hash}));
+  }
+  if(result.size!==periods.length)throw Error('DETAIL_CACHE_SOURCE_CHANGED');
+  return result;
+}
+async function sourcePins(tx:Tx,environment:DetailEnvironment,batchStage=false) {
   if(environment==='PRODUCTION') {
     const p=await (await productionAdapter()).readProductionFastSourcePin(tx);
     // Historical pin is NEVER extended. This is a distinct cache-only derived pin.
     return { historicalSourcePin:p.historicalSourcePin,installationsSourceHash:p.installationsSourceHash,fastSourcePin:p.sourcePin };
   }
   const result:Record<string,string>={};
+  if(batchStage) {
+    const sql=STAGE_PINS.map((table,index)=>`SELECT ${index}::int AS pin_index,'${table}'::text AS table_name,count(*)::text AS rows,
+      md5(coalesce(string_agg(row_to_json(r)::text,'' ORDER BY row_to_json(r)::text COLLATE "C"),'')) AS fingerprint
+      FROM public."${table}" r`).join('\nUNION ALL\n');
+    const rows=await tx.$queryRawUnsafe(`SELECT pin_index,table_name,rows,fingerprint FROM (${sql}) pins ORDER BY pin_index LIMIT ${STAGE_PINS.length}`);
+    if(rows.length!==STAGE_PINS.length)throw Error('DETAIL_CACHE_PIN_INVALID');
+    const seen=new Set<string>();
+    for(const row of rows) {
+      if(!Number.isInteger(row.pin_index)||row.pin_index<0||row.pin_index>=STAGE_PINS.length
+        ||row.table_name!==STAGE_PINS[row.pin_index]||seen.has(row.table_name)
+        ||!/^\d+$/.test(row.rows)||!Number.isSafeInteger(Number(row.rows))||!/^[a-f0-9]{32}$/.test(row.fingerprint))throw Error('DETAIL_CACHE_PIN_INVALID');
+      seen.add(row.table_name);result[row.table_name]=sourceHash({rows:row.rows,fingerprint:row.fingerprint});
+    }
+    if(seen.size!==STAGE_PINS.length)throw Error('DETAIL_CACHE_PIN_INVALID');
+    return result;
+  }
   for(const table of STAGE_PINS) {
     const rows=await tx.$queryRawUnsafe(`SELECT count(*)::text AS rows,
       md5(coalesce(string_agg(s.row_text,'' ORDER BY s.row_text COLLATE "C"),'')) AS fingerprint
@@ -267,11 +304,12 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
     await identity(tx,p.environment,false);await owner(tx,principal,true);
     await tx.$queryRawUnsafe(`SELECT pg_advisory_xact_lock(hashtextextended($1,0))::text AS locked LIMIT 1`,LOCK[p.environment]);
     if(!await detailCacheInstalled(tx,p.environment))throw Error('DETAIL_CACHE_INSTALLATION_REQUIRED');
+    const publicationHeadsMap=p.environment==='STAGING'?await publicationHeads(tx,p.environment,p.rows.map(r=>r.period)):null;
     for(const r of p.rows) {
-      const h=await head(tx,p.environment,r.period);
+      const h=publicationHeadsMap?publicationHeadsMap.get(r.period):await head(tx,p.environment,r.period);
       if(!h||sourceHash(h)!==sourceHash(r.head))throw Error('DETAIL_CACHE_SOURCE_CHANGED');
     }
-    const pins=await sourcePins(tx,p.environment);
+    const pins=await sourcePins(tx,p.environment,p.environment==='STAGING');
     if(sourceHash(pins)!==sourceHash(p.pins)||pin(p.environment,pins)!==p.sourcePin)throw Error('DETAIL_CACHE_SOURCE_CHANGED');
     await owner(tx,principal,true);assertDetailCacheWrite(p.environment,principal);
     if (beforeInsert) await beforeInsert(tx);
