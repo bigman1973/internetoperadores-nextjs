@@ -2179,6 +2179,11 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         request: { commandBodyLimit: 65536, confirmCommands: ["assign","rule","manual_google","resolve","reopen","refresh"], requiredActions: { GET: ["V"], POST: ["V","E","C"] } },
       },
       {
+        path: "/api/admin/rentabilidad/derived-publication",
+        kind: "api", actions: ["V","E","C"],
+        request: { commandBodyLimit: 65536, confirmCommands: ["request"], requiredActions: { POST: ["V","E","C"] } },
+      },
+      {
         path: "/api/admin/rentabilidad/imputaciones/instalaciones",
         kind: "api", actions: ["V","E","C"],
         request: { commandBodyLimit: 65536, confirmCommands: ["GUARDAR"], requiredActions: { GET: ["V"], POST: ["V","E"] } },

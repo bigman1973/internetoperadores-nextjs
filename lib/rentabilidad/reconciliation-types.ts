@@ -1,5 +1,7 @@
 import { z } from 'zod';
 import type { DataState } from './types';
+import type { DerivedPublicationStatus } from './derived-publication-status';
+import type { DurableRuntimePackageMetadata } from './durable-runtime-read';
 
 const monthSchema = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
 export const RECONCILIATION_SCHEMA = 'PR25_RECONCILIATION_V1' as const;
@@ -54,6 +56,9 @@ export type ReconciliationResponse = {
   testContextHash?: string;
   /** Native sealed Production bases, never staging or a final runtime as input. */
   productionSource?: { environment: 'PRODUCTION'; revision: string; publication: { id: string; version: number; hash: string }; bases: Array<{ period: string; reportHash: string }> };
+  /** GET-only transport metadata. Never a financial input or a current-source relabel. */
+  publicationStatus?: DerivedPublicationStatus;
+  runtimePackage?: DurableRuntimePackageMetadata;
 };
 const text = z.string().trim().min(1).max(240);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);

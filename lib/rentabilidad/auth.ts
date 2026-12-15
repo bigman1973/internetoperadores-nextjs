@@ -25,6 +25,14 @@ export async function requireRentabilidadAdmin(options: { write?: boolean } = {}
   try { mode = await assertRentabilidadReadIdentity(prisma); } catch { return response('Rentabilidad no está habilitada para esta conexión.', 404); }
   const admin = await prisma.usuarioAdmin.findUnique({ where: { id: userId }, select: { rol: true, roles: true, activo: true } });
   if (!admin?.activo || admin.rol !== 'SUPER_ADMIN') return response('Solo los superadmin pueden acceder a Rentabilidad.', 403);
+  if (mode === 'production-read-only') {
+    if (process.env.AREA4_OWNER_USER_ID !== '3' || userId !== 3) return response('Solo el propietario real autorizado puede leer Rentabilidad.', 403);
+    const { requireArea4Capability } = await import('@/lib/area4/live-admin');
+    const access = await requireArea4Capability(prisma, 'admin.rentabilidad', 'lectura', '/admin/rentabilidad');
+    if (!access.ok || access.session.impersonation || access.principal.id !== userId || access.principal.rol !== 'SUPER_ADMIN' || !access.principal.activo) {
+      return 'response' in access ? { error: access.response } : response('No tienes permiso de lectura para Rentabilidad.', 403);
+    }
+  }
   return { session, userId, readOnly: mode === 'production-read-only' };
 }
 export async function requireRentabilidadPage() {

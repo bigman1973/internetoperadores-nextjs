@@ -10,6 +10,7 @@ import type { NativeSale } from './bloques';
 import { detailPrincipalSchema, type DetailPrincipal } from './detail-cache';
 import { reconciliationSharedTargetValid } from './reconciliation-destinations';
 import type { ReconciliationCommandResult, ReconciliationContract, ReconciliationHistory, ReconciliationMutationResult, ReconciliationPresentation, ReconciliationProvider, ReconciliationQuery, ReconciliationResponse } from './reconciliation-types';
+import type { DurableRuntimePackageMetadata } from './durable-runtime-read';
 
 export type ReconciliationReadQuery = (sql:string,args?:unknown[])=>Promise<any[]>;
 type Tx = Prisma.TransactionClient;
@@ -74,7 +75,7 @@ async function pages(query:ReconciliationReadQuery,sql:string,args:unknown[]=[])
   const all:any[]=[];for(let offset=0;offset<100000;offset+=500){const page=await query(`${sql} LIMIT 500 OFFSET ${offset}`,args);all.push(...page);if(page.length<500)return all;}throw new RentabilidadError('RECONCILIATION_SOURCE_COVERAGE_PENDING',409);
 }
 /** Same caller-owned snapshot; no annual graph/rebuild and no final runtime feeds back as a base. */
-async function readProductionBases(query:ReconciliationReadQuery,months:string[],publishedReports?:readonly Record<string,any>[]) {
+async function readProductionBases(query:ReconciliationReadQuery,months:string[],publishedReports?:readonly Record<string,any>[],selected?:DurableRuntimePackageMetadata) {
   if(months.some(month=>!month.startsWith('2026-')))throw new RentabilidadError('RECONCILIATION_PRODUCTION_YEAR_REQUIRED',409);
   const { FAST_PRODUCTION_HEAD_SQL, productionFastSummaryInstalled }=await import('./detail-cache-production');
   const { PRODUCTION_GET_GRAPH }=await import('./fast-summary');
@@ -82,7 +83,10 @@ async function readProductionBases(query:ReconciliationReadQuery,months:string[]
   const { detailHeadSchema, detailCacheScope, DETAIL_CACHE_SCHEMA, DETAIL_CACHE_CONVERSION, validateDetailCacheRow, assertDetailCacheContext }=await import('./detail-cache');
   const tx={$queryRawUnsafe:(sql:string,...args:any[])=>query(sql,args)};
   if(!await productionFastSummaryInstalled(tx))throw new RentabilidadError('RECONCILIATION_PRODUCTION_BASE_MISSING',503);
-  const heads=await query(FAST_PRODUCTION_HEAD_SQL,[PRODUCTION_GET_GRAPH]);
+  // GET uses the ORIGINAL global publication of one complete durable package.
+  // Preparation (publishedReports) and RW mutation never use this historical path.
+  if(selected&&(publishedReports||selected.environment!=='PRODUCTION'||!selected.publication))throw new RentabilidadError('RECONCILIATION_PRODUCTION_BASE_MISMATCH',409);
+  const heads=selected?[{revision:selected.servedRevision,...selected.publication}]:await query(FAST_PRODUCTION_HEAD_SQL,[PRODUCTION_GET_GRAPH]);
   if(heads.length!==1)throw new RentabilidadError('RECONCILIATION_PRODUCTION_BASE_MISSING',503);
   const head=detailHeadSchema.parse(heads[0]);
   const stored=await query(`SELECT period,payload,report_hash AS hash FROM public.rentabilidad_public_detail_reports
@@ -95,6 +99,12 @@ async function readProductionBases(query:ReconciliationReadQuery,months:string[]
     if(!months.includes(row.period))throw new RentabilidadError('RECONCILIATION_PRODUCTION_BASE_MISMATCH',409);
     const sealed=validateDetailCacheRow(row.payload);
     assertDetailCacheContext(sealed,{environment:'PRODUCTION',period:row.period,mode:'real',head});
+    if(selected){
+      const own=selected.heads.find(h=>h.period===row.period),snapshot=sealed.report.snapshot as any;
+      if(!own||sealed.reportHash!==own.detailHash||sealed.sourcePin!==selected.sourcePin
+        ||snapshot?.id!==own.id||snapshot?.version!==own.version||snapshot?.sourceHash!==own.hash)
+        throw new RentabilidadError('RECONCILIATION_PRODUCTION_BASE_MISMATCH',409);
+    }
     if(sealed.reportHash!==row.hash||(sealed.report.controls as any)?.runtimePresentation||(sealed.report.controls as any)?.reconciliation)
       throw new RentabilidadError('RECONCILIATION_PRODUCTION_BASE_MISMATCH',409);
     return sealed.report as Record<string,any>;
@@ -129,11 +139,11 @@ async function readProductionBases(query:ReconciliationReadQuery,months:string[]
   return {candidates:[...candidates.values()].sort((a,b)=>a.contractCode.localeCompare(b.contractCode)),negatives,
     source:{environment:'PRODUCTION' as const,revision:head.revision,publication:{id:head.id,version:head.version,hash:head.hash},bases:reports.map(report=>({period:report.period,reportHash:sourceHash(report)}))}};
 }
-async function readSources(query:ReconciliationReadQuery,q:ReconciliationQuery,history:ReconciliationHistory[],available:boolean,writerActorId?:number,publishedReports?:readonly Record<string,any>[]):Promise<ReconciliationResponse> {
+async function readSources(query:ReconciliationReadQuery,q:ReconciliationQuery,history:ReconciliationHistory[],available:boolean,writerActorId?:number,publishedReports?:readonly Record<string,any>[],selected?:DurableRuntimePackageMetadata):Promise<ReconciliationResponse> {
   const months=reconciliationMonths(q),year=q.year??q.month!.slice(0,4);
   const environment=assertReconciliationRuntime();
   const allMonths=Array.from({length:12},(_,i)=>`${year}-${String(i+1).padStart(2,'0')}`);
-  const production=environment==='PRODUCTION'?await readProductionBases(query,q.provider==='ZOOM'?allMonths:months,publishedReports):null;
+  const production=environment==='PRODUCTION'?await readProductionBases(query,q.provider==='ZOOM'?allMonths:months,publishedReports,selected):null;
   // One native purchase namespace, never header+detail, OCR+native or emitted mirrors twice.
   const invoices=await pages(query,`SELECT id,proveedor AS provider,num_factura AS number,fecha::date::text AS date,base::text AS base,concepto AS concept,
     estado::text AS state,calidad::text AS quality,copia_de_id AS "copyOfId",conflicto_identidad AS "identityConflict",duplicado_externo AS "externalDuplicate",
@@ -212,7 +222,24 @@ export const getReconciliationResponse = getReconciliation;
 /** Public service: getReconciliation({provider,month}|{provider,year}, liveUserId). */
 export async function getReconciliation(raw:ReconciliationQuery,actorId:number):Promise<ReconciliationResponse> {
   const q=reconciliationQuerySchema.parse(raw),db=await database();
-  return db.$transaction(async tx=>{await tx.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);const query=adapter(tx);await assertReader(query,actorId);const ledger=await readLedger(query,q.provider);return readSources(query,q,ledger.history,ledger.available);},{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:60000,maxWait:15000});
+  return db.$transaction(async tx=>{
+    await tx.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);
+    const query=adapter(tx);await assertReader(query,actorId);
+    let selected:DurableRuntimePackageMetadata|undefined;
+    if(assertReconciliationRuntime()==='PRODUCTION'){
+      const {readDurableRuntimePackageMetadataFromTransaction}=await import('./durable-runtime-read');
+      selected=await readDurableRuntimePackageMetadataFromTransaction(query,'PRODUCTION')??undefined;
+      if(!selected)throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING',503);
+    }
+    const ledger=await readLedger(query,q.provider);
+    const result=await readSources(query,q,ledger.history,ledger.available,undefined,undefined,selected);
+    if(selected){
+      result.publicationStatus=selected.publicationStatus;
+      result.runtimePackage=selected;
+      if(selected.publicationStatus.pending)result.notes.push('Fuentes de proveedor y decisiones actuales; base de contratos publicada pendiente de actualizar. No se han reconstruido derivados desde esta lectura.');
+    }
+    return result;
+  },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:60000,maxWait:15000});
 }
 /** Runtime preparation caller owns RR/RO and before/after/CAS pins. No new transaction,
  * no context fixture and no source writer. Four providers even with an empty ledger. */
@@ -254,6 +281,52 @@ export async function refreshReconciliationPresentation(raw:unknown,actorId:numb
   },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:15000,maxWait:10000});
   return {ok:true,action:'refresh',decisionSaved:false,requestId:input.requestId,presentation:await refreshPresentation(actorId,principal)};
 }
+/** The new durable gate never passes an RW query to the RR/RO reader. Native
+ * fences precede the dispatcher lock; confirmed replays remain above this gate. */
+async function assertProductionDerivedBaseCurrent(db:Awaited<ReturnType<typeof database>>,query:ReconciliationReadQuery) {
+  const pending=()=>new RentabilidadError('RECONCILIATION_DERIVED_BASE_PENDING',409);
+  const installed=await query("SELECT to_regclass('rentabilidad_derived.publication_jobs') IS NOT NULL AS derived_installed LIMIT 1");
+  if(installed.length!==1||installed[0].derived_installed!==true)throw pending();
+  const identity=await query("SELECT current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation,current_setting('session_replication_role') AS replication LIMIT 1");
+  if(identity.length!==1||identity[0].ro!=='off'||identity[0].isolation!=='read committed'||identity[0].replication!=='origin')throw new RentabilidadError('RUNTIME_PRESENTATION_PRODUCTION_IDENTITY_REQUIRED',403);
+  const {readProductionRuntimeSource,PRODUCTION_RUNTIME_FENCES}=await import('./runtime-presentation-production');
+  for(const lock of [...PRODUCTION_RUNTIME_FENCES,'rentabilidad:derived-jobs:PRODUCTION'])
+    await query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))::text AS locked LIMIT 1',[lock]);
+  const {PRODUCTION_GET_GRAPH}=await import('./fast-summary');
+  const revisions=await query('SELECT v.revision::text AS revision FROM public.rentabilidad_production_fast_revisions v WHERE v.graph=$1 ORDER BY v.revision DESC LIMIT 1',[PRODUCTION_GET_GRAPH]);
+  if(revisions.length!==1||!/^[1-9]\d*$/.test(revisions[0].revision))throw pending();
+  const revision:string=revisions[0].revision;
+  const jobs=await query(`SELECT phase,superseded,generation::text AS generation,desired_generation::text AS "desiredGeneration"
+    FROM rentabilidad_derived.publication_jobs WHERE environment='PRODUCTION' AND graph=$1 AND revision=$2::bigint LIMIT 2`,[PRODUCTION_GET_GRAPH,revision]);
+  if(jobs.length!==1||jobs[0].phase!=='COMPLETED'||jobs[0].superseded!==false||!/^[1-9]\d*$/.test(jobs[0].generation)
+    ||jobs[0].generation!==jobs[0].desiredGeneration)throw pending();
+  // Same native annual evidence predicate, not a fixture UUID or bank amount.
+  // Existing matching rows remain stable through the decision INSERT/commit.
+  const annualRows=await query(`SELECT id::text FROM public.movimientos_bancarios
+    WHERE fecha_valor>=$1::date AND fecha_valor<$2::date AND lower(tercero) LIKE '%dacast%'
+    ORDER BY id LIMIT 1001 FOR SHARE`,['2026-01-01','2027-01-01']);
+  if(annualRows.length>1000)throw pending();
+  const {readDurableRuntimePackageMetadataFromTransaction}=await import('./durable-runtime-read');
+  let selected;
+  try {
+    selected=await db.$transaction(async tx=>{
+      await tx.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);
+      return readDurableRuntimePackageMetadataFromTransaction(adapter(tx),'PRODUCTION');
+    },{isolationLevel:Prisma.TransactionIsolationLevel.RepeatableRead,timeout:30000,maxWait:5000});
+  } catch(error) {
+    if(['RUNTIME_PRESENTATION_MISSING','RECONCILIATION_SEALED_BASE_MISSING'].includes((error as any)?.code))throw pending();
+    throw error;
+  }
+  if(!selected||selected.publicationStatus.pending||selected.servedRevision!==revision||selected.currentRevision!==revision)throw pending();
+  let source;
+  try {source=await readProductionRuntimeSource(query);} catch(error) {
+    if(['RUNTIME_PRESENTATION_MISSING','RECONCILIATION_SEALED_BASE_MISSING'].includes((error as any)?.code))throw pending();
+    throw error;
+  }
+  if(source.revision!==revision||source.sourceHash!==selected.sourceHash||source.sourceHash!==selected.currentSourceHash
+    ||sourceHash(source.publication)!==sourceHash(selected.publication)
+    ||sourceHash(source.heads)!==sourceHash(selected.heads.map(({period,id,version,hash,detailHash,summaryHash})=>({period,id,version,hash,detailHash,summaryHash}))))throw pending();
+}
 export async function mutateReconciliation(raw:unknown,actorId:number,principal?:DetailPrincipal):Promise<ReconciliationCommandResult> {
   assertReconciliationWritable();assertCommandPrincipal(actorId,principal);
   if(raw&&typeof raw==='object'&&(raw as any).action==='refresh')return refreshReconciliationPresentation(raw,actorId,principal);
@@ -271,6 +344,7 @@ export async function mutateReconciliation(raw:unknown,actorId:number,principal?
     const ledger=await readLedger(query);if(!ledger.available)throw new RentabilidadError('RECONCILIATION_SCHEMA_PENDING',409);
     const replay=reconciliationReplay(ledger.history,input,actorId);
     if(replay)return {ok:true as const,decisionSaved:true as const,idempotent:true,key:replay.key,version:replay.version,hash:replay.hash};
+    if(assertReconciliationRuntime()==='PRODUCTION')await assertProductionDerivedBaseCurrent(db,query);
     const history=ledger.history.filter(h=>(h.payload as any).provider===input.provider);
     const q:ReconciliationQuery=input.action==='manual_google'?{provider:input.provider,month:input.invoiceDate.slice(0,7)}:input.action==='rule'?{provider:input.provider,month:input.effectiveFrom}:{provider:input.provider,month:input.month};
     const view=await readSources(query,input.action==='assign'&&input.provider==='ZOOM'?{provider:input.provider,year:input.month.slice(0,4)}:q,history,true,actorId);

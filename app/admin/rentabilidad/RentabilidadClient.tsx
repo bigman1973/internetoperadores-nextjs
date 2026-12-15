@@ -26,6 +26,8 @@ import { reconciliationDisplayClients, ReconciliationGroupMembers, Reconciliatio
 import RedProviderTable from './RedProviderTable';
 import { categoryOptions, clientPresentation, contractMbps, contractPresentation, costProvider, costSources, matchesProduct, productClients, selectionPresentation, sourceTotal, sumKnownAmounts, sumNullable, unallocatedSources, visibleContracts } from './contract-selection';
 import { clientMoney, contractMoney, ContractCost, ContractIdentity, ContractIncomeNote, ContractInfo, ContractPercent, ContractRedCostNote, ContractSortHeader, ContractSourceList, ContractTable, displayedContractCost, PartialMarginNote, ProvisionalCost, sortedContracts, sortContractRows } from './ContractTable';
+import DerivedPublicationNotice from './DerivedPublicationNotice';
+import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
 // The public static telecom evidence is split away from the initial client shell
 // and loaded only for the version-gated PR18 product detail view.
@@ -67,7 +69,7 @@ export function reportEurosToCents(value: unknown): string | null {
   return Number.isSafeInteger(Number(signed)) ? signed.toString() : null;
 }
 
-export default function RentabilidadClient({ initialReport, initialView = 'resumen' }: { initialReport: Report; initialView?: View }) {
+export default function RentabilidadClient({ initialReport, initialView = 'resumen', publicationReadOnly = false }: { initialReport: Report; initialView?: View; publicationReadOnly?: boolean }) {
   const [report, setReport] = useState(initialReport); const [view, setView] = useState<View>(initialView);
   const [busy, setBusy] = useState(''); const [error, setError] = useState(''); const [message, setMessage] = useState('');
   const [focusType, setFocusType] = useState<string | null>(null); const [openProd, setOpenProd] = useState<string | null>(null);
@@ -202,6 +204,7 @@ export default function RentabilidadClient({ initialReport, initialView = 'resum
     </TopBar>
     <main className="wrap">
       <p className="small"><a href={`/admin/rentabilidad/conciliacion?month=${period}`}>Conciliación por proveedor · asignar líneas y consultar el historial</a></p>
+      <DerivedPublicationNotice publicationStatus={report.publicationStatus as DerivedPublicationStatus | undefined} readOnly={publicationReadOnly} />
       {readOnly && <Note>{readOnlyMessage}</Note>}
       {!report.summary && <Note>{readOnly ? 'Aún no hay una proyección preparada para este mes. En producción no se recalcula.' : 'Aún no hay una proyección preparada para este mes.'}</Note>}
       {busy && <Note>{busy}</Note>}
