@@ -99,8 +99,14 @@ export async function prepareStageRuntimePresentations(principal: DetailPrincipa
   const { getReconciliation } = await import('./reconciliation-store');
   // Existing read-only services, no session fabrication or provider network.
   const responses: ReconciliationResponse[] = [];
-  for (const provider of ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'] as const) {
-    responses.push(await getReconciliation({ provider, year: '2026' }, principal.actorId));
+  const providers = ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'] as const;
+  for (let i = 0; i < providers.length; i += 2) {
+    const settled = await Promise.allSettled(providers.slice(i, i + 2).map(provider =>
+      getReconciliation({ provider, year: '2026' }, principal.actorId)));
+    for (const response of settled) {
+      if (response.status === 'rejected') throw response.reason;
+      responses.push(response.value);
+    }
   }
   if (before.inputs.context && responses.some(r => r.testContextHash !== sourceHash(before.inputs!.context))) throw Error('RUNTIME_PRESENTATION_SOURCE_CHANGED');
   const rows = projectStageRuntimePresentations(bases, { ...before.inputs, responses }, before.source);
