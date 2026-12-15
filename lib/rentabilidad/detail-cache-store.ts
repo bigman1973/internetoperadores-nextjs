@@ -256,6 +256,12 @@ export async function prepareDetailCacheYear(year:string,principal:DetailPrincip
 export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,principal:DetailPrincipal, beforeInsert?: (tx: Tx) => Promise<void>) {
   const p=validatePreparedDetailCacheYear(raw);assertDetailCacheWrite(p.environment,principal);
   if(p.sourcePin!==pin(p.environment,p.pins))throw Error('DETAIL_CACHE_PIN_MISMATCH');
+  // Pure, operation-local work on the detached, fully validated package only.
+  // Production keeps its original transport and in-TX comparison unchanged.
+  const stageRows=p.environment==='STAGING'?p.rows.map(r=>{
+    const {preparedAt:_at,seal:_seal,...body}=r;
+    return {payload:JSON.stringify(r),bodyHash:sourceHash(body)};
+  }):null;
   const db=await database();
   return db.$transaction(async tx=>{
     await identity(tx,p.environment,false);await owner(tx,principal,true);
@@ -269,17 +275,39 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
     if(sourceHash(pins)!==sourceHash(p.pins)||pin(p.environment,pins)!==p.sourcePin)throw Error('DETAIL_CACHE_SOURCE_CHANGED');
     await owner(tx,principal,true);assertDetailCacheWrite(p.environment,principal);
     if (beforeInsert) await beforeInsert(tx);
-    for(const r of p.rows) {
-      await tx.$executeRawUnsafe(`INSERT INTO ${TABLE}
+    for(const [index,r] of p.rows.entries()) {
+      const prepared=stageRows?.[index];let stored:any[];
+      if(prepared) {
+        stored=await tx.$queryRawUnsafe<any[]>(`INSERT INTO ${TABLE}
+          (environment,scope_hash,revision,period,mode,head_id,head_version,head_hash,source_pin,engine,schema_version,conversion_version,report_hash,payload,prepared_at,actor_id)
+          VALUES($1,$2,$3::bigint,$4,$5,$6::uuid,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::timestamptz,3) ON CONFLICT DO NOTHING
+          RETURNING (payload - 'preparedAt' - 'seal' = $14::jsonb - 'preparedAt' - 'seal') AS "bodyMatches",
+            payload - 'report' AS metadata,report_hash AS hash`,
+          r.environment,r.scope,r.head.revision,r.period,r.mode,r.head.id,r.head.version,r.head.hash,r.sourcePin,r.engine,r.schema,r.conversion,r.reportHash,prepared.payload,r.preparedAt);
+        if(!stored.length)stored=await tx.$queryRawUnsafe<any[]>(`SELECT
+          (payload - 'preparedAt' - 'seal' = $9::jsonb - 'preparedAt' - 'seal') AS "bodyMatches",
+          payload - 'report' AS metadata,report_hash AS hash FROM ${TABLE}
+          WHERE environment=$1 AND scope_hash=$2 AND revision=$3::bigint AND period=$4 AND mode=$5 AND engine=$6 AND schema_version=$7 AND conversion_version=$8 LIMIT 1`,
+          r.environment,r.scope,r.head.revision,r.period,r.mode,r.engine,r.schema,r.conversion,prepared.payload);
+        // SQL equality is a sufficient proof, not a replacement replay rule:
+        // jsonb numeric precision can differ from JSON.parse. A false/absent
+        // result therefore takes the original full-payload validation path.
+        if(stored[0]?.bodyMatches===true)stored=[{payload:{...stored[0].metadata,report:r.report},hash:stored[0].hash}];
+        else stored=await tx.$queryRawUnsafe<any[]>(`SELECT payload,report_hash AS hash FROM ${TABLE}
+          WHERE environment=$1 AND scope_hash=$2 AND revision=$3::bigint AND period=$4 AND mode=$5 AND engine=$6 AND schema_version=$7 AND conversion_version=$8 LIMIT 1`,
+          r.environment,r.scope,r.head.revision,r.period,r.mode,r.engine,r.schema,r.conversion);
+      } else {
+        await tx.$executeRawUnsafe(`INSERT INTO ${TABLE}
         (environment,scope_hash,revision,period,mode,head_id,head_version,head_hash,source_pin,engine,schema_version,conversion_version,report_hash,payload,prepared_at,actor_id)
         VALUES($1,$2,$3::bigint,$4,$5,$6::uuid,$7,$8,$9,$10,$11,$12,$13,$14::jsonb,$15::timestamptz,3) ON CONFLICT DO NOTHING`,
-        r.environment,r.scope,r.head.revision,r.period,r.mode,r.head.id,r.head.version,r.head.hash,r.sourcePin,r.engine,r.schema,r.conversion,r.reportHash,JSON.stringify(r),r.preparedAt);
-      const stored=await tx.$queryRawUnsafe<any[]>(`SELECT payload,report_hash AS hash FROM ${TABLE}
+          r.environment,r.scope,r.head.revision,r.period,r.mode,r.head.id,r.head.version,r.head.hash,r.sourcePin,r.engine,r.schema,r.conversion,r.reportHash,JSON.stringify(r),r.preparedAt);
+        stored=await tx.$queryRawUnsafe<any[]>(`SELECT payload,report_hash AS hash FROM ${TABLE}
         WHERE environment=$1 AND scope_hash=$2 AND revision=$3::bigint AND period=$4 AND mode=$5 AND engine=$6 AND schema_version=$7 AND conversion_version=$8 LIMIT 1`,
-        r.environment,r.scope,r.head.revision,r.period,r.mode,r.engine,r.schema,r.conversion);
+          r.environment,r.scope,r.head.revision,r.period,r.mode,r.engine,r.schema,r.conversion);
+      }
       const old=validateDetailCacheRow(stored[0]?.payload);
       const {preparedAt:_oldAt,seal:_oldSeal,...oldBody}=old,{preparedAt:_newAt,seal:_newSeal,...newBody}=r;
-      if(stored[0].hash!==r.reportHash||sourceHash(oldBody)!==sourceHash(newBody))throw Error('DETAIL_CACHE_PUBLICATION_CONFLICT');
+      if(stored[0].hash!==r.reportHash||sourceHash(oldBody)!==(prepared?prepared.bodyHash:sourceHash(newBody)))throw Error('DETAIL_CACHE_PUBLICATION_CONFLICT');
     }
     return {published:true,revision:p.revision,mode:p.mode,periods:p.rows.map(r=>r.period),parityHashes:p.rows.map(r=>({period:r.period,hash:r.parityHash}))};
   },{isolationLevel:'ReadCommitted',timeout:p.environment==='STAGING'?60_000:120_000,maxWait:15_000});

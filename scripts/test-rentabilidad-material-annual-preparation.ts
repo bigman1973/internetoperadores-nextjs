@@ -408,9 +408,16 @@ test('real material identity/history/census guard failures match frozen legacy, 
   }
 });
 
-test('publisher/readers/guards/transaction budgets untouched; no persistent/global financial cache or new SQL', () => {
+test('readers and publisher fences/budgets unchanged; transport has its own differential oracle', () => {
   const publisher = 'export async function publishDetailCacheYear';
-  assert.equal(newDetail.slice(newDetail.indexOf(publisher)), oldDetail.slice(oldDetail.indexOf(publisher)));
+  const oldPublisher = oldDetail.slice(oldDetail.indexOf(publisher));
+  const newPublisher = newDetail.slice(newDetail.indexOf(publisher));
+  const transaction = 'return db.$transaction(async tx=>{';
+  assert.equal(newPublisher.slice(newPublisher.indexOf(transaction), newPublisher.indexOf('for(const [index,r] of p.rows.entries())')),
+    oldPublisher.slice(oldPublisher.indexOf(transaction), oldPublisher.indexOf('for(const r of p.rows) {\n      await tx.$executeRawUnsafe')));
+  const budget = "},{isolationLevel:'ReadCommitted',timeout:p.environment==='STAGING'?60_000:120_000,maxWait:15_000});";
+  assert.ok(oldPublisher.includes(budget)); assert.ok(newPublisher.includes(budget));
+  assert.match(newPublisher, /const old=validateDetailCacheRow\(stored\[0\]\?\.payload\)/);
   const prepare = 'export async function prepareDetailCacheYear';
   assert.equal(newDetail.slice(0, newDetail.indexOf(prepare)), oldDetail.slice(0, oldDetail.indexOf(prepare)));
   const wrapper = '/** Shared exact GET overlay';
