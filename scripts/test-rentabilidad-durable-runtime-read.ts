@@ -11,6 +11,7 @@ import * as Fast from '../lib/rentabilidad/fast-summary';
 import * as Detail from '../lib/rentabilidad/detail-cache';
 import * as Types from '../lib/rentabilidad/types';
 import { GET_DEPENDENCIES } from '../lib/rentabilidad/detail-cache-stage';
+import { configuredArea4OwnerId } from '../lib/area4/policy';
 
 /** SYNTH only. Real reader + source/installation modules in a closed VM. No
  * Prisma client, network, corpus, migration, user/session creation or writers.
@@ -137,6 +138,7 @@ function harness(production = false, productionSupported = false) {
   const cache = new Map<string, any>();
   const mocks = new Map<string, any>([
     ['lib/prisma', { prisma }],
+    ['lib/area4/policy', { configuredArea4OwnerId }],
     ['lib/rentabilidad/types', { ...Types, sourceHash: (value: unknown) => hash(copy(value)) }],
     ['lib/rentabilidad/fast-summary', { ...Fast, validateFastSummary: (value: unknown) => Fast.validateFastSummary(copy(value)) }],
     ['lib/rentabilidad/detail-cache', Detail], ['lib/rentabilidad/bloques', { BUSINESS_BLOCKS_ENGINE }],
@@ -391,6 +393,37 @@ test('active exact actor3 and owner configuration required before table/source r
   }
   const h = harness(); h.env.AREA4_OWNER_USER_ID = '2';
   await assert.rejects(() => h.metadata(), code('RENTABILIDAD_SUPERADMIN_REQUIRED', 403)); assert(!h.calls.includes('actor'));
+});
+
+for (const kind of ['summary', 'report'] as const) test(`staging web canonical singleton owner serves exact ${kind} without explicit owner env`, async () => {
+  const h = harness(), p = await h.seed(); delete h.env.AREA4_OWNER_USER_ID;
+  h.env.IMPERSONATION_ALLOWED_ACTOR_IDS = '3';
+  const result = await h.reader.readDurableRuntimePresentation('2026-11', kind);
+  assert.deepEqual(copy(result.payload), p.payloads.get('2026-11')![kind]);
+  assert.equal(result.publicationStatus.pending, false); readOnly(h);
+});
+
+test('staging reconciliation metadata uses the same canonical owner as the web proxy', async () => {
+  const h = harness(); await h.seed(); delete h.env.AREA4_OWNER_USER_ID;
+  h.env.IMPERSONATION_ALLOWED_ACTOR_IDS = ' 3 ';
+  const result = await h.metadata(); assert.equal(result.servedRevision, '37');
+  assert.equal(result.publicationStatus.pending, false); readOnly(h);
+});
+
+test('canonical owner stays fail closed for missing/ambiguous/wrong fallback and explicit wrong owner', async () => {
+  for (const patch of [{}, { IMPERSONATION_ALLOWED_ACTOR_IDS: '2' }, { IMPERSONATION_ALLOWED_ACTOR_IDS: '3,2' },
+    { IMPERSONATION_ALLOWED_ACTOR_IDS: '3,3' }, { IMPERSONATION_ALLOWED_ACTOR_IDS: 'invalid' },
+    { AREA4_OWNER_USER_ID: '2', IMPERSONATION_ALLOWED_ACTOR_IDS: '3' }]) {
+    const h = harness(); delete h.env.AREA4_OWNER_USER_ID; Object.assign(h.env, patch);
+    await assert.rejects(() => h.metadata(), code('RENTABILIDAD_SUPERADMIN_REQUIRED', 403));
+    assert(!h.calls.includes('actor')); assert(!h.calls.includes('installed')); readOnly(h);
+  }
+});
+
+test('Production retains its exact explicit owner requirement; staging fallback does not authorize it', async () => {
+  const h = harness(true); delete h.env.AREA4_OWNER_USER_ID; h.env.IMPERSONATION_ALLOWED_ACTOR_IDS = '3';
+  await assert.rejects(() => h.metadata(), code('RENTABILIDAD_SUPERADMIN_REQUIRED', 403));
+  assert(!h.calls.includes('actor')); readOnly(h);
 });
 
 test('guard disabled/nonstage/nonexact connection returns null BEFORE Prisma import; invalid input no SQL', async () => {

@@ -66,7 +66,13 @@ async function identity(q: DurableRuntimeQuery, environment: DurableRuntimeEnvir
     || rows[0].isolation !== 'repeatable read' || rows[0].replication !== 'origin') {
     return fail(environment === 'STAGING' ? 'RENTABILIDAD_STAGING_REQUIRED' : 'RUNTIME_PRESENTATION_PRODUCTION_IDENTITY_REQUIRED', environment === 'STAGING' ? 404 : 403);
   }
-  if (process.env.AREA4_OWNER_USER_ID !== '3') return fail('RENTABILIDAD_SUPERADMIN_REQUIRED', 403);
+  // STAGING must resolve the same configured owner as the live Next/Area4 gate.
+  // A sole legacy actor is already canonical there; explicit/ambiguous owners
+  // still fail closed. Production keeps its exact explicit-owner contract.
+  const ownerConfigured = environment === 'STAGING'
+    ? (await import('../area4/policy')).configuredArea4OwnerId(process.env) === 3
+    : process.env.AREA4_OWNER_USER_ID === '3';
+  if (!ownerConfigured) return fail('RENTABILIDAD_SUPERADMIN_REQUIRED', 403);
   const actors = await q("SELECT id FROM usuarios_admin WHERE id=3 AND activo=true AND rol::text='SUPER_ADMIN' LIMIT 1");
   if (actors.length !== 1 || actors[0].id !== 3) return fail('RENTABILIDAD_SUPERADMIN_REQUIRED', 403);
 }
