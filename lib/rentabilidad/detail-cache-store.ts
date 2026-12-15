@@ -209,6 +209,10 @@ export async function prepareDetailCacheYear(year:string,principal:DetailPrincip
     const reader=await import('./bloques-reader'),{compactReportPresentation}=await import('./presentation'),{applyReportMode}=await import('./report');
     const query=memoizeSnapshotQueries(async(sql,args=[])=>{assertBusinessBlocksSelect(sql);return tx.$queryRawUnsafe(sql,...args);});
     const pins=await sourcePins(tx,environment),sourcePin=pin(environment,pins),preparedAt=new Date().toISOString(),rows=[];
+    // Explicit operation-local preparation: reader owns the guarded source/pilot,
+    // while every month still runs its exact native overlay in this same RR/RO TX.
+    const materialOverlay=environment==='STAGING'&&year==='2026'&&mode==='real'
+      ?reader.createBusinessBlocksMaterialAnnualOverlay(query):null;
     let publication:any=null;
     if(environment==='PRODUCTION')publication=await (await productionAdapter()).readDetailProductionPublication(tx);
     for(let i=1;i<=12;i++) {
@@ -234,7 +238,7 @@ export async function prepareDetailCacheYear(year:string,principal:DetailPrincip
         // Shared financial reader owns policy/conversions. Never recalculate or
         // copy those formulas into this cache adapter.
         if(projected)report=projected;
-        if(environment==='STAGING'&&typeof (reader as any).readBusinessBlocksMaterialOverlay==='function')blocks=await (reader as any).readBusinessBlocksMaterialOverlay(query,blocks);
+        if(materialOverlay)blocks=await materialOverlay(blocks);
         if(environment==='PRODUCTION')report.businessBlocks=(await import('./business-blocks-public-dto')).toBusinessBlocksPublicDTO(blocks);
         else report.businessBlocks=blocks;
         if(environment==='STAGING'&&!report.serviceDevengo)report.notices=[...(report.notices??[]),'Snapshot legacy: todavía no incluye la política de devengo servicios STAGING_SERVICES_20261204. Recalcular en staging para obtener una nueva versión; GET no modifica la foto.'];

@@ -304,14 +304,37 @@ export async function readStagingBusinessBlocks(report: any, captureProjection?:
 
 /** Shared exact GET overlay for controlled annual precalculation, same RR/RO transaction. */
 export async function readBusinessBlocksMaterialOverlay(query: BusinessBlocksReadQuery, blocks: BusinessBlocks): Promise<BusinessBlocks> {
-    if (!String(blocks.period).startsWith('2026-')) return blocks;
-    const { readInstallationMaterialSource } = await import('./instalaciones-material-store');
-    const { buildInstallationMaterialPilot } = await import('./instalaciones-material-core');
-    const { applyInstallationMaterialOverlay } = await import('./instalaciones-material-bloques');
-    const source = await readInstallationMaterialSource(query);
-    const pilot = buildInstallationMaterialPilot({ sales: source.sales, purchases: source.purchases,
-      decisions: source.decisions, allSales: source.allSales, excludedSaleIds: source.excludedSaleIds,
-      year: 2026, limit: 15 });
-    return applyInstallationMaterialOverlay(blocks, { pilot, materialSourceHash: source.sourceHash,
-      bookDateMax: source.bookDateMax });
+  if (!String(blocks.period).startsWith('2026-')) return blocks;
+  return (await prepareBusinessBlocksMaterialOverlay(query))(blocks);
+}
+
+/** Reader-owned proof and pilot. Never accepts caller-supplied prepared material. */
+async function prepareBusinessBlocksMaterialOverlay(query: BusinessBlocksReadQuery) {
+  const { readInstallationMaterialSource } = await import('./instalaciones-material-store');
+  const { buildInstallationMaterialPilot } = await import('./instalaciones-material-core');
+  const { applyInstallationMaterialOverlay } = await import('./instalaciones-material-bloques');
+  const source = await readInstallationMaterialSource(query);
+  const pilot = buildInstallationMaterialPilot({ sales: source.sales, purchases: source.purchases,
+    decisions: source.decisions, allSales: source.allSales, excludedSaleIds: source.excludedSaleIds,
+    year: 2026, limit: 15 });
+  const { sourceHash: materialSourceHash, bookDateMax } = source;
+  return (blocks: BusinessBlocks) => applyInstallationMaterialOverlay(blocks, { pilot,
+    materialSourceHash, bookDateMax });
+}
+
+/** One explicit annual operation, bound to its caller's guarded RR/RO query.
+ * Lazy preparation preserves the first month's head/source/error ordering. The
+ * source reader still proves STAGING/RO before any census SQL; each attachment
+ * still applies its own native intersections, documents and monthly hash.
+ * Keep this closure inside ONE transaction; discard it at operation end.
+ * No query-keyed/global cache and no financial reuse between invocations.
+ */
+export function createBusinessBlocksMaterialAnnualOverlay(query: BusinessBlocksReadQuery): (blocks: BusinessBlocks) => Promise<BusinessBlocks> {
+  let prepared: ReturnType<typeof prepareBusinessBlocksMaterialOverlay> | undefined;
+  return async blocks => {
+    if (!/^2026-(0[1-9]|1[0-2])$/.test(blocks.period) || blocks.source.environment !== 'STAGING'
+      || blocks.source.database !== 'io_staging_finanzas' || blocks.source.readOnly !== true) return blocks;
+    prepared ??= prepareBusinessBlocksMaterialOverlay(query);
+    return (await prepared)(blocks);
+  };
 }
