@@ -23,6 +23,7 @@ const files = [
   'PublishedPeriodClient.tsx', 'PublishedPeriodDetails.tsx', 'PeriodModeSelector.tsx',
   'published-period-query.ts', 'FastSummaryClient.tsx', 'CompactBusinessSummary.tsx',
   'summary-format.ts', 'CostReviewPanel.tsx', 'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx',
+  'DerivedPublicationNotice.tsx',
 ].map(file => app + file).concat('components/io-ui/kit.tsx');
 let networkCalls = 0;
 const originalFetch = globalThis.fetch;
@@ -30,7 +31,7 @@ const offlineFetch = (() => { networkCalls++; throw Error('PR21_UI_OFFLINE_NO_HT
 globalThis.fetch = offlineFetch;
 process.on('exit', () => { globalThis.fetch = originalFetch; assert.equal(networkCalls, 0); });
 
-export function loadPublishedPeriodUi(react: object = React) {
+export function loadPublishedPeriodUi(react: object = React, { realPublicationNotice = false }: { realPublicationNotice?: boolean } = {}) {
   const modules = new Map<string, { exports: any }>();
   const loaded: string[] = [], assignments: string[] = [], history: string[] = [];
   const browser = {
@@ -57,6 +58,12 @@ export function loadPublishedPeriodUi(react: object = React) {
         if (name === 'react/jsx-runtime') return jsx;
         if (name === './io-ui.css' || name === './compact-summary.css') return {};
         if (name === './RedProviderTable') return { __esModule: true, default: () => null };
+        // Legacy annual fixtures omit publicationStatus. Do not invent a notice
+        // or load its request path; its real component is covered separately.
+        if (name === './DerivedPublicationNotice' && !realPublicationNotice) return { __esModule: true, default: ({ publicationStatus }: { publicationStatus?: unknown }) => {
+          assert.equal(publicationStatus, undefined, 'PR21_UI_NOTICE_REQUIRES_ABSENT_STATUS');
+          return null;
+        } };
         if (normalized === 'components/io-ui/kit.tsx' && name === './fonts') return { ioFontClasses: '' };
         if (name === 'next/dynamic') return { __esModule: true, default: () => normalized === app + 'PublishedPeriodClient.tsx'
           ? (props: object) => React.createElement(load(app + 'PublishedPeriodDetails.tsx').default, props)
@@ -90,7 +97,9 @@ const metric = (id: string, patch: object = {}) => ({ id, label: id, income: 150
 const analytical = (patch: object = {}) => ({ income: 100, costReal: 30, costEstimated: 10, cost: 40,
   margin: 60, marginIncome: 100, marginPct: 60, pending: false, estimated: true, ...patch });
 const amounts = (month: string): [string, number, number, number, number, number, number, boolean] => [month, 100, 30, 10, 40, 60, 100, false];
-function fixture(): { summary: FastSummary; model: PublishedPeriodModel } {
+function fixture(monthCount: 11 | 12 = 11): { summary: FastSummary; model: PublishedPeriodModel } {
+  const months = Array.from({ length: monthCount }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
+  const through = months.at(-1)!, excludedOpenMonths = monthCount === 12 ? [] : ['2026-12'];
   const monthly = months.map((month, index) => ({ month,
     blocks: [metric('IO_TELECOM', { afterPersonal: month === '2026-06' ? 7499 : 600 + index }),
       metric('DRAXTON_RECURRENTE', { income: 1300 + index, cost: 700 + index }),
@@ -102,7 +111,7 @@ function fixture(): { summary: FastSummary; model: PublishedPeriodModel } {
   const blocks = [metric('IO_TELECOM'), recurring,
     metric('INSTALACIONES_PROYECTOS', { installationSubgroups: [projects, metric('INSTALACIONES_RESTO')] }),
     metric('IT_EXTERNO'), metric('MAYORISTA')];
-  const ytd = { closedThrough: '2026-11', excludedOpenMonths: ['2026-12'], blocks, unclassified: metric('SIN_CLASIFICAR', { income: -123.45 }),
+  const ytd = { closedThrough: through, excludedOpenMonths, blocks, unclassified: metric('SIN_CLASIFICAR', { income: -123.45 }),
     total: metric('TOTAL', { income: 1234567, cost: 741258, margin: 493309, marginPct: 39.96, afterPersonal: 382198, afterPersonalMarginPct: 30.96 }),
     reconciliation: { fiscalReconciled: false, overlap: 'UNKNOWN', ledgerToAnalyticalDifference: null } };
   const selected = { ...ytd, month: '2026-12', closedThrough: undefined, blocks: blocks.map(row => metric(row.id, { income: 912345678 })),
@@ -123,7 +132,7 @@ function fixture(): { summary: FastSummary; model: PublishedPeriodModel } {
   const zoom = months.map((month, index) => ({ customer: `SYNTHETIC Zoom ${month}`, sale: { id: `synth-sale-${index}`, number: `SYNTH-Z/${index + 1}`, month },
     purchases: [{ sourceId: `synth-purchase-${index}`, number: `SYNTH-P/${index + 1}`, originalMonth: '2026-01', destinationMonth: month, cost: 1200 + index, status: 'REAL' }],
     originalMonths: ['2026-01'], destinationMonth: month, income: 2400 + index, cost: 1200 + index, margin: 1200, status: 'REAL', matchStatus: 'MATCHED_EXACT_CUSTOMER', alerts: [] }));
-  const model = { version: PUBLISHED_PERIOD_VERSION, evidence: { sources: [], terms: [{ tariff: null, provider: null, speedMbps: null, contractedIncome: null }] }, year: '2026', from: months[0], through: '2026-11', months, excludedOpenMonths: ['2026-12'],
+  const model = { version: PUBLISHED_PERIOD_VERSION, evidence: { sources: [], terms: [{ tariff: null, provider: null, speedMbps: null, contractedIncome: null }] }, year: '2026', from: months[0], through, months, excludedOpenMonths,
     summary: ytd, monthly, products, clients, zoom, draxton: { recurring, projects,
       monthly: monthly.map((row, i) => ({ month: row.month, recurring: row.blocks[1], projects: metric('INSTALACIONES_DRAXTON', { income: 100 + i }) })) } } as unknown as PublishedPeriodModel;
   return { summary, model };
@@ -404,5 +413,63 @@ test('PR21 17 arquitectura offline: resumen sin carga diferida, tabs con modelo 
   const detailsSource = fs.readFileSync(path.join(root, app + 'PublishedPeriodDetails.tsx'), 'utf8');
   const selectorSource = fs.readFileSync(path.join(root, app + 'PeriodModeSelector.tsx'), 'utf8');
   assert.doesNotMatch(detailsSource + selectorSource, /\bfetch\s*\(|process\.env|prisma|next\/headers|localStorage|sessionStorage|document\.cookie|dangerouslySetInnerHTML/);
+  assert.equal(networkCalls, 0);
+});
+
+test('PR21 18 año completo válido: doce meses publicados, diciembre incluido y DTO intacto sin recalcular', () => {
+  const data = fixture(12), before = JSON.stringify(data); freeze(data);
+  const html = annual(data), monthly = table(html, 'Meses incluidos en el acumulado');
+  assert.equal(data.model.months.length, 12);
+  assert.equal(data.summary.ytd.closedThrough, '2026-12');
+  assert.deepEqual(data.model.excludedOpenMonths, []);
+  assert.equal((html.match(/class="kpi"/g) ?? []).length, 7);
+  assert.match(html, /12 meses/);
+  assert.match(html, /aria-label="Volver a un mes publicado"[^>]*value="2026-12"/);
+  assert.equal(bodyRows(monthly).length, 13);
+  for (const month of data.model.months) {
+    assert.equal(monthly.split(`month=${month}&amp;mode=real`).length - 1, 1);
+  }
+  assert.match(bodyRows(monthly).find(row => row.includes('month=2026-06'))!, /7\.499,00 €/);
+  assert.match(bodyRows(monthly).find(row => row.includes('month=2026-12'))!, /611,00 €/);
+  assert.doesNotMatch(html, /mes ABIERTO, fuera del acumulado|SELECTED_DECEMBER_ONLY_SENTINEL|Estado de publicación derivada|Actualizar publicación/);
+  assert.match(html, /Suma de meses ya publicados, sin recalcular el motor/);
+  assert.match(html, /No es cierre fiscal/);
+  const content = table(html, 'Acumulado enero–2026-12');
+  assert.equal((content.match(/data-business-block=/g) ?? []).length, 6);
+  for (const field of ['income', 'cost', 'margin', 'afterPersonal'] as const) {
+    assert.ok(html.includes(ui.load(app + 'summary-format.ts').summaryValue(data.summary.ytd.total[field])));
+  }
+  assert.equal(bodyRows(table(detail(data.model, 'productos'), 'Zoom anual por cliente y mes de venta')).length, 13);
+  assert.equal(bodyRows(table(detail(data.model, 'draxton'), 'Draxton mensual dentro del año')).length, 13);
+  assert.equal(JSON.stringify(data), before);
+  assert.equal(networkCalls, 0);
+});
+
+test('PR21 19 estado pendiente separado: Notice real ausente es null y revisiones no recalculan importes ni habilitan escritura', () => {
+  const isolated = loadPublishedPeriodUi(React, { realPublicationNotice: true });
+  const Notice = isolated.load(app + 'DerivedPublicationNotice.tsx').default;
+  assert.equal(renderToStaticMarkup(<Notice />), '');
+  assert.equal(renderToStaticMarkup(<Notice publicationStatus={null} />), '');
+  const status = { servedRevision: 'SYNTH-21', currentRevision: 'SYNTH-22', sourceHash: 'SYNTH-PUBLISHED-PIN', pending: true };
+  assert.equal(renderToStaticMarkup(<Notice publicationStatus={{ ...status, pending: false }} />), '');
+  const data = fixture(12), before = JSON.stringify(data), statusBefore = JSON.stringify(status); freeze(data); freeze(status);
+  const Annual = isolated.load(app + 'PublishedPeriodClient.tsx').default;
+  const props = { initialSummary: data.summary, initialModel: data.model };
+  const without = renderToStaticMarkup(<Annual {...props} />);
+  const pending = renderToStaticMarkup(<Annual {...props} publicationStatus={status} publicationReadOnly />);
+  assert.doesNotMatch(without, /Estado de publicación derivada|Actualizar publicación|pendiente de actualizar/);
+  assert.match(pending, /aria-label="Estado de publicación derivada"/);
+  assert.match(pending, /pendiente de actualizar \(revisión SYNTH-21 → SYNTH-22\)/);
+  assert.match(pending, /<button[^>]*disabled=""[^>]*>Actualizar publicación<\/button>/);
+  assert.match(pending, /Solo lectura: no se pueden solicitar actualizaciones/);
+  const stableIds = (html: string) => html.replace(/(?:id|aria-controls)="[^"]*"/g, 'data-tree-id="stable"');
+  for (const label of ['Acumulado enero–2026-12', 'Meses incluidos en el acumulado']) {
+    assert.equal(stableIds(table(pending, label)), stableIds(table(without, label)), label);
+  }
+  const cards = (html: string) => html.slice(html.indexOf('class="kpis"'), html.indexOf('<main'));
+  assert.equal(cards(pending), cards(without));
+  assert.equal(JSON.stringify(data), before);
+  assert.equal(JSON.stringify(status), statusBefore);
+  assert.doesNotMatch(isolated.loaded.join('\n'), /lib\/rentabilidad\/|RentabilidadClient\.tsx|published-period-read/);
   assert.equal(networkCalls, 0);
 });

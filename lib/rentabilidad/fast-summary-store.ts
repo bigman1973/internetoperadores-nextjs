@@ -92,7 +92,7 @@ export async function prepareFastSummaryYear(year: string, actorId: number): Pro
     return result;
   }, { isolationLevel: 'RepeatableRead', timeout: 300_000, maxWait: 15_000 });
 }
-export async function publishFastSummaryYear(prepared: FastSummary[], actorId: number) {
+export async function publishFastSummaryYear(prepared: FastSummary[], actorId: number, beforeInsert?: (tx: { $queryRawUnsafe: (sql: string, ...args: any[]) => Promise<any[]>; $executeRawUnsafe: (sql: string, ...args: any[]) => Promise<number> }) => Promise<void>) {
   const rows = prepared.map(validateFastSummary);
   if (rows.length !== 12 || new Set(rows.map(r => r.revision)).size !== 1
     || rows.some((r,i) => r.period !== `${rows[0].period.slice(0,4)}-${String(i+1).padStart(2,'0')}`)) throw Error('FAST_SUMMARY_YEAR_COVERAGE_REQUIRED');
@@ -109,6 +109,7 @@ export async function publishFastSummaryYear(prepared: FastSummary[], actorId: n
       const heads: any[] = await tx.$queryRawUnsafe(FAST_HEAD_SQL,r.period,GET_GRAPH);
       const h = heads[0];
       if (!h || h.revision !== r.revision || h.id !== r.snapshot.id || h.version !== r.snapshot.version || h.hash !== r.snapshot.sourceHash) throw Error('FAST_SUMMARY_SOURCE_CHANGED');
+      if (r === rows[0] && beforeInsert) await beforeInsert(tx);
       await tx.$executeRawUnsafe(`INSERT INTO rentabilidad_public_month_summaries
         (scope_hash,revision,period,snapshot_id,snapshot_version,snapshot_hash,engine,schema_version,projection_hash,payload,prepared_at)
         VALUES($1,$2::bigint,$3,$4,$5,$6,$7,$8,$9,$10::jsonb,$11::timestamptz) ON CONFLICT DO NOTHING`,

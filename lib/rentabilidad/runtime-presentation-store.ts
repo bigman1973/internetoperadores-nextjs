@@ -101,7 +101,7 @@ export async function readRuntimePresentation(period: string, kind: 'summary' | 
   }, { isolationLevel: 'RepeatableRead', timeout: 15_000, maxWait: 5_000 });
 }
 /** Explicit controlled publisher only. No GET, scheduler or provider mutation calls it. */
-export async function publishRuntimePresentations(input: RuntimePresentation[], actorId: number) {
+export async function publishRuntimePresentations(input: RuntimePresentation[], actorId: number, beforeInsert?: (tx: { $queryRawUnsafe: (sql: string, ...args: any[]) => Promise<any[]>; $executeRawUnsafe: (sql: string, ...args: any[]) => Promise<number> }) => Promise<void>) {
   if (actorId !== 3 || process.env.AREA4_OWNER_USER_ID !== '3' || process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1'
     || process.env.IO_PRODUCTION_READ_ONLY === '1') throw new RentabilidadError('RENTABILIDAD_READ_ONLY', 403);
   const rows = input.map(validateRuntimePresentation);
@@ -119,6 +119,7 @@ export async function publishRuntimePresentations(input: RuntimePresentation[], 
       const h = current.heads.find(h => h.period === row.period)!;
       if (row.sourceHash !== current.sourceHash || row.revision !== current.revision || row.snapshot.id !== h.id
         || row.snapshot.version !== h.version || row.snapshot.hash !== h.hash) throw Error('RUNTIME_PRESENTATION_SOURCE_CHANGED');
+      if (row === rows[0] && beforeInsert) await beforeInsert(tx);
       await tx.$executeRawUnsafe(`INSERT INTO ${TABLE}(scope_hash,schema_version,period,revision,source_hash,snapshot_id,snapshot_version,snapshot_hash,summary,summary_hash,report,report_hash,actor_id)
         VALUES($1,$2,$3,$4::bigint,$5,$6::uuid,$7,$8,$9::jsonb,$10,$11::jsonb,$12,3) ON CONFLICT DO NOTHING`,
         row.scope,row.schema,row.period,row.revision,row.sourceHash,row.snapshot.id,row.snapshot.version,row.snapshot.hash,

@@ -6,6 +6,8 @@ import vm from 'node:vm';
 import { createRequire } from 'node:module';
 import ts from 'typescript';
 import { RentabilidadError, sourceHash } from '../lib/rentabilidad/types';
+import type { DerivedPublicationStatus } from '../lib/rentabilidad/derived-publication-status';
+import type { FastSummary } from '../lib/rentabilidad/fast-summary';
 import { FAST_HEAD_SQL, GET_DEPENDENCIES } from '../lib/rentabilidad/detail-cache-stage';
 
 // Synthetic inputs only: no dotenv, live Prisma, external HTTP, physical cache,
@@ -145,16 +147,37 @@ function storeHarness(environment: 'STAGING' | 'PRODUCTION' = 'STAGING') {
     get transactions() { return transactions; }, set installed(v: boolean) { installed = v; },
     set identityValid(v: boolean) { identityValid = v; }, set mutateInput(v: () => void) { mutateInput = v; } };
 }
-function summaryFixture() {
-  return { period: '2026-12', revision: '12', selected: { month: '2026-12', periodState: { state: 'ABIERTO' } },
+function summaryFixture(year = '2026') {
+  const value = { period: '2026-12', revision: '12', selected: { month: '2026-12', periodState: { state: 'ABIERTO' } },
     ytd: { closedThrough: '2026-11', excludedOpenMonths: ['2026-12'], periodState: { state: 'ACUMULADO_CERRADO' } } };
+  return JSON.parse(JSON.stringify(value).replaceAll('2026-', `${year}-`));
 }
-function periodHarness() {
-  let allowed = true, deniedStatus = 403, data: any = summaryFixture(), environment: any = 'STAGING';
+// 2026 exercises the durable DTO contract; 2027 keeps accepted legacy overlay
+// tests meaningful without restoring a RAM/source fallback for the new root.
+type DurableSummaryResult = { payload: FastSummary; publicationStatus: DerivedPublicationStatus };
+type DurableYearResult = { summary: FastSummary; reports: ReturnType<typeof report>[]; publicationStatus: DerivedPublicationStatus };
+function periodHarness(year = '2026') {
+  let allowed = true, deniedStatus = 403, data: any = summaryFixture(year), environment: any = 'STAGING';
   let error: unknown, detailError: unknown, annualError: unknown, builderError: unknown, productionEnabled = true;
-  const calls: string[] = [], detailArgs: any[] = [], built: any[] = [];
+  const calls: string[] = [], detailArgs: any[] = [], built: any[] = [], durableArgs: any[] = [];
+  const durableReports = months(12).map(period => report(period.replace('2026-', `${year}-`)));
+  let publicationStatus: DerivedPublicationStatus = { servedRevision: '12', currentRevision: '12', sourceHash: 'e'.repeat(64), pending: false };
   const isolated = loader({
     ...commonMocks(),
+    './durable-runtime-read': {
+      async readDurableRuntimePresentation(period: string, kind: string): Promise<DurableSummaryResult | null> {
+        calls.push(`durable:${period}:${kind}`); assert.ok(allowed); assert.ok(environment);
+        assert.equal(period, '2026-12'); assert.equal(kind, 'summary');
+        durableArgs.push([period, kind]); if (error) throw error;
+        return data && productionEnabled ? { payload: data, publicationStatus } : null;
+      },
+      async readDurableRuntimeYear(requested: string): Promise<DurableYearResult | null> {
+        calls.push(`durable-year:${requested}`); assert.ok(allowed); assert.ok(environment);
+        assert.equal(requested, '2026'); durableArgs.push([requested]);
+        if (error) throw error; if (detailError) throw detailError;
+        return data && productionEnabled ? { summary: data, reports: durableReports, publicationStatus } : null;
+      },
+    },
     './auth': { async requireRentabilidadAdmin() { calls.push('acl'); return allowed ? { userId: 3, session: { user: { id: '3' } } } : { error: { status: deniedStatus } }; } },
     './detail-cache-store': { detailCacheEnvironment() { calls.push('environment'); return environment; },
       async readPublishedDetailReports(periods: string[], revision: string) {
@@ -178,7 +201,8 @@ function periodHarness() {
     '../../app/admin/rentabilidad/published-period-model': { buildPublishedPeriodModel(input: any) { calls.push('builder'); built.push(input); if (builderError) throw builderError; return { year: input.year, syntheticOnly: true }; } },
   });
   const reader = isolated.load('lib/rentabilidad/published-period-read.ts');
-  return { reader, calls, detailArgs, built, imports: isolated.imports,
+  return { reader, calls, detailArgs, durableArgs, durableReports, built,
+    set publicationStatus(v: DerivedPublicationStatus) { publicationStatus = v; }, imports: isolated.imports,
     set allowed(v: boolean) { allowed = v; }, set deniedStatus(v: number) { deniedStatus = v; },
     set data(v: any) { data = v; }, set environment(v: any) { environment = v; },
     set error(v: unknown) { error = v; }, set detailError(v: unknown) { detailError = v; },
@@ -345,12 +369,12 @@ test('detail rejects coherent-but-different source pins, column pins/hashes, sea
 test('published summary reads December carrier only, authenticates every HIT and preserves auth error status', async () => {
   const h = periodHarness();
   await h.reader.readPublishedPeriodSummary('2026'); await h.reader.readPublishedPeriodSummary('2026');
-  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'acl', 'environment', 'stage:2026-12']);
+  assert.deepEqual(h.calls, ['acl', 'environment', 'durable:2026-12:summary', 'acl', 'environment', 'durable:2026-12:summary']);
   for (const status of [401, 403, 404]) {
     h.allowed = false; h.deniedStatus = status;
     await assert.rejects(() => h.reader.readPublishedPeriodSummary('2026'), typedError('RENTABILIDAD_ACCESS_REQUIRED', status));
   }
-  assert.equal(h.calls.filter(x => x.startsWith('stage:')).length, 2);
+  assert.equal(h.calls.filter(x => x.startsWith('durable:')).length, 2);
   assert.ok(!h.imports.includes('./fast-summary-production'));
 });
 
@@ -368,7 +392,9 @@ test('published summary MISS, disabled environment, invalid seal reader errors n
     if (kind === 'environment') h.environment = null;
     if (kind === 'corrupt') h.error = Error('RAW_PRIVATE_DATABASE_ERROR');
     await assert.rejects(() => h.reader.readPublishedPeriodSummary('2026'), typedError('PUBLISHED_PERIOD_SUMMARY_MISS'));
+    assert.deepEqual(h.calls, kind === 'environment' ? ['acl', 'environment'] : ['acl', 'environment', 'durable:2026-12:summary']);
     assert.ok(!h.calls.includes('builder')); assert.ok(!h.calls.includes('details'));
+    assert.ok(!h.imports.includes('./fast-summary-store')); assert.ok(!h.imports.includes('./fast-summary-production'));
   }
 });
 
@@ -386,53 +412,59 @@ test('published summary rejects wrong year/revision/open YTD and holes, duplicat
     const h = periodHarness(), f = summaryFixture();
     h.data = { ...f, ...patch, ytd: { ...f.ytd, ...patch.ytd }, selected: { ...f.selected, ...patch.selected } };
     await assert.rejects(() => h.reader.readPublishedPeriodSummary('2026'), typedError('PUBLISHED_PERIOD_SUMMARY_MISS'));
+    assert.deepEqual(h.calls, ['acl', 'environment', 'durable:2026-12:summary']);
   }
 });
 
 test('fully closed December includes twelve months, partial closed October excludes November/December', async () => {
   const h = periodHarness(), f = summaryFixture();
   h.data = { ...f, ytd: { closedThrough: '2026-12', excludedOpenMonths: [] }, selected: { month: '2026-12' } };
-  await h.reader.readPublishedPeriod('2026'); assert.deepEqual(h.detailArgs[0], [months(12), '12']);
+  await h.reader.readPublishedPeriod('2026'); assert.deepEqual(plain(h.built[0].reports.map((r: any) => r.period)), months(12));
   h.data = { ...f, ytd: { ...f.ytd, closedThrough: '2026-10', excludedOpenMonths: ['2026-11', '2026-12'] } };
-  await h.reader.readPublishedPeriod('2026'); assert.deepEqual(h.detailArgs[1], [months(10), '12']);
+  await h.reader.readPublishedPeriod('2026'); assert.deepEqual(plain(h.built[1].reports.map((r: any) => r.period)), months(10));
+  assert.deepEqual(h.durableArgs, [['2026'], ['2026']]); assert.deepEqual(h.detailArgs, []);
 });
 
 test('published period delegates typed public reports to pure builder only after fresh ACL and revision-checked read', async () => {
   const h = periodHarness(), result = await h.reader.readPublishedPeriod('2026');
-  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details', 'environment', 'reconciliation', 'annual-services', 'builder']);
-  assert.deepEqual(h.detailArgs, [[months(), '12']]);
+  assert.deepEqual(h.calls, ['acl', 'environment', 'durable-year:2026', 'builder']);
+  assert.deepEqual(h.durableArgs, [['2026']]); assert.deepEqual(h.detailArgs, []);
   assert.equal(h.built[0].summary, result.summary); assert.equal(h.built[0].year, '2026');
   assert.deepEqual(plain(h.built[0].reports.map((r: any) => r.period)), months());
+  assert.deepEqual(plain(h.built[0].reports), h.durableReports.slice(0, 11));
+  assert.equal(h.built[0].reports[0].summary.month.income, -12.34); assert.equal(h.built[0].reports[0].summary.month.cost, null);
+  assert.equal(h.built[0].reports[0].summary.ytd.income, 1.234567);
+  for (const forbidden of ['./fast-summary-store', './reconciliation-report', './annual-services-store']) assert.ok(!h.imports.includes(forbidden));
   h.allowed = false;
   await assert.rejects(() => h.reader.readPublishedPeriod('2026'), typedError('RENTABILIDAD_ACCESS_REQUIRED', 403));
-  assert.equal(h.built.length, 1); assert.equal(h.detailArgs.length, 1);
+  assert.equal(h.built.length, 1); assert.equal(h.durableArgs.length, 1); assert.equal(h.detailArgs.length, 0);
 });
 
 test('published period revision race or detail MISS never invokes builder or retries/reconstructs', async () => {
   for (const code of ['PUBLISHED_PERIOD_DETAIL_MISS', 'PUBLISHED_PERIOD_REVISION_MISMATCH']) {
     const h = periodHarness(); h.detailError = new RentabilidadError(code, 503);
     await assert.rejects(() => h.reader.readPublishedPeriod('2026'), typedError(code));
-    assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details']);
+    assert.deepEqual(h.calls, ['acl', 'environment', 'durable-year:2026']);
   }
 });
 
 test('Production branch uses ONLY accepted Production reader under existing environment and ACL gates (all mocked)', async () => {
-  const h = periodHarness(); h.environment = 'PRODUCTION';
-  await h.reader.readPublishedPeriodSummary('2026');
-  assert.deepEqual(h.calls, ['acl', 'environment', 'production:2026-12']);
+  const h = periodHarness('2027'); h.environment = 'PRODUCTION';
+  await h.reader.readPublishedPeriodSummary('2027');
+  assert.deepEqual(h.calls, ['acl', 'environment', 'production:2027-12']);
   assert.ok(!h.imports.includes('./fast-summary-store'));
   h.productionEnabled = false;
-  await assert.rejects(() => h.reader.readPublishedPeriodSummary('2026'), typedError('PUBLISHED_PERIOD_SUMMARY_MISS'));
+  await assert.rejects(() => h.reader.readPublishedPeriodSummary('2027'), typedError('PUBLISHED_PERIOD_SUMMARY_MISS'));
   h.allowed = false;
-  await assert.rejects(() => h.reader.readPublishedPeriodSummary('2026'), typedError('RENTABILIDAD_ACCESS_REQUIRED', 403));
+  await assert.rejects(() => h.reader.readPublishedPeriodSummary('2027'), typedError('RENTABILIDAD_ACCESS_REQUIRED', 403));
   assert.equal(h.calls.filter(c => c.startsWith('production:')).length, 2);
 });
 
 test('Production annual model never imports staging reconciliation or annual-service readers', async () => {
   const h = periodHarness(); h.environment = 'PRODUCTION';
   await h.reader.readPublishedPeriod('2026');
-  assert.deepEqual(h.calls, ['acl', 'environment', 'production:2026-12', 'details', 'environment', 'builder']);
-  assert.deepEqual(h.detailArgs, [[months(), '12']]);
+  assert.deepEqual(h.calls, ['acl', 'environment', 'durable-year:2026', 'builder']);
+  assert.deepEqual(h.durableArgs, [['2026']]); assert.deepEqual(h.detailArgs, []);
   assert.ok(!h.imports.includes('./annual-services-store'));
   assert.ok(!h.imports.includes('./reconciliation-report'));
   assert.ok(!h.imports.includes('./fast-summary-store'));
@@ -440,10 +472,10 @@ test('Production annual model never imports staging reconciliation or annual-ser
 
 test('annual overlay errors fail closed before builder, preserve typed errors and sanitize raw failures', async () => {
   for (const failure of [new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', 403), Error('PRIVATE_ANNUAL_READER_FAILURE')]) {
-    const h = periodHarness(); h.annualError = failure;
-    await assert.rejects(() => h.reader.readPublishedPeriod('2026'), failure instanceof RentabilidadError
+    const h = periodHarness('2027'); h.annualError = failure;
+    await assert.rejects(() => h.reader.readPublishedPeriod('2027'), failure instanceof RentabilidadError
       ? typedError('RENTABILIDAD_ACCESS_REQUIRED', 403) : typedError('PUBLISHED_PERIOD_MODEL_MISS'));
-    assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details', 'environment', 'reconciliation', 'annual-services']);
+    assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2027-12', 'details', 'reconciliation', 'annual-services']);
     assert.equal(h.built.length, 0);
   }
 });
@@ -451,16 +483,16 @@ test('annual overlay errors fail closed before builder, preserve typed errors an
 test('builder incoherence becomes sanitized MISS 503 and never exposes raw reports or retries', async () => {
   const h = periodHarness(); h.builderError = Error('PUBLISHED_PERIOD_YTD_SUM_MISMATCH_PRIVATE_PAYLOAD');
   await assert.rejects(() => h.reader.readPublishedPeriod('2026'), typedError('PUBLISHED_PERIOD_MODEL_MISS'));
-  assert.deepEqual(h.calls, ['acl', 'environment', 'stage:2026-12', 'details', 'environment', 'reconciliation', 'annual-services', 'builder']);
+  assert.deepEqual(h.calls, ['acl', 'environment', 'durable-year:2026', 'builder']);
 });
 
 test('existing live gate still rejects impersonation/inactive/non-superadmin; reader never adds privileged roles', () => {
   const auth = readFile('lib/rentabilidad/auth.ts');
   assert.match(auth, /session\.impersonation/); assert.match(auth, /!admin\?\.activo/);
   assert.match(auth, /admin\.rol !== 'SUPER_ADMIN'/); assert.match(auth, /findUnique/);
-  const reader = functionSource('lib/rentabilidad/published-period-read.ts', 'readPublishedPeriodSummary');
+  const reader = functionSource('lib/rentabilidad/published-period-read.ts', 'readPublishedPeriodSummaryWithStatus');
   assert.ok(reader.indexOf('await requireRentabilidadAdmin()') < reader.indexOf('detailCacheEnvironment()'));
-  assert.ok(reader.indexOf("'error' in auth") < reader.indexOf('readFastSummary('));
+  assert.ok(reader.indexOf("'error' in auth") < reader.indexOf('readDurableRuntimePresentation('));
   assert.doesNotMatch(reader, /auth\.userId\s*[!=]==?\s*3|impersonation\s*=|roles\s*:/);
 });
 
@@ -490,6 +522,13 @@ test('static boundary: new readers never call engine/raw graph/writers/HTTP and 
   assert.match(period,/import\('\.\/fast-summary-production'\)/);
   assert.match(period, /import type \{ PublishedPeriodModel \}/); assert.match(period, /await requireRentabilidadAdmin\(\)/);
   assert.match(period, /auth\.error\.status/); assert.match(period, /readPublishedDetailReports\(closedMonths\(year, summary\), summary\.revision\)/);
+  assert.match(period, /readDurableRuntimeYear\(year\)/);
+  assert.match(period, /readDurableRuntimePresentation\(`\$\{year\}-12`, 'summary'\)/);
+  const annualStart = period.indexOf('export async function readPublishedPeriod(year');
+  const durableStart = period.indexOf("if (year === '2026')", annualStart);
+  assert.ok(durableStart > annualStart);
+  const durableBranch = period.slice(durableStart, period.indexOf('const summary = await legacySummary', annualStart));
+  assert.doesNotMatch(durableBranch, /\b(?:readPublishedDetailReports|readReconciliationReports|readAnnualServicesReports|getRentabilidadReport|publish\w*|prepare\w*)\s*\(/);
   assert.doesNotMatch(period, /\.ytd\.months|readDetailCache\(|getServerSession|role[s]?\s*:/);
   for (const source of [FAST_HEAD_SQL, PRODUCTION_HEAD_SQL]) { assert.match(source, /^SELECT/); assert.match(source, /LIMIT 1$/); assert.doesNotMatch(source, /payload|SELECT\s+\*/); }
 });
@@ -498,3 +537,38 @@ test('static boundary: new readers never call engine/raw graph/writers/HTTP and 
    const h=storeHarness('PRODUCTION');await h.store.readPublishedDetailReports(months(),'12');
    assert.equal(h.matrixReads,1);assert.deepEqual(h.projectedPeriods,months());assert.equal(h.transactions,1);
  });
+
+test('durable annual status stays separate, original summary/reports retained for current or historical coherent package', async()=>{
+ for(const pending of [false,true]){
+  const h=periodHarness(),summary=summaryFixture(),before=plain(summary),reportsBefore=plain(h.durableReports);
+  const status:DerivedPublicationStatus={servedRevision:'12',currentRevision:pending?'13':'12',sourceHash:'e'.repeat(64),pending,...(pending?{phase:'CURRENT_NATIVE_BASE_PENDING'}:{})};
+  h.data=summary;h.publicationStatus=status;
+  const compact=await h.reader.readPublishedPeriodSummaryWithStatus('2026');
+  assert.strictEqual(compact.summary,summary);assert.strictEqual(compact.publicationStatus,status);
+  assert.deepEqual(h.calls,['acl','environment','durable:2026-12:summary']);
+  const annual=await h.reader.readPublishedPeriod('2026');
+  assert.strictEqual(annual.summary,summary);assert.strictEqual(annual.publicationStatus,status);
+  assert.deepEqual(h.calls,['acl','environment','durable:2026-12:summary','acl','environment','durable-year:2026','builder']);
+  assert.deepEqual(summary,before);assert.deepEqual(h.durableReports,reportsBefore);
+  assert.ok(!Object.hasOwn(summary,'publicationStatus'));assert.equal(summary.revision,'12');
+  assert.deepEqual(h.built[0].reports,h.durableReports.slice(0,11));
+ }
+});
+
+test('durable year absent or corruption/revision/source/ACL errors never use legacy overlays or builder',async()=>{
+ const errors=[new RentabilidadError('RUNTIME_PRESENTATION_MISSING',503),new RentabilidadError('RUNTIME_PRESENTATION_HASH_MISMATCH',409),new RentabilidadError('RUNTIME_PRESENTATION_HEAD_MISMATCH',409),new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED',403),Error('PRIVATE_DURABLE_SOURCE_FAILURE')];
+ for(const failure of [null,...errors]){
+  const h=periodHarness();if(failure===null)h.data=null;else h.error=failure;
+  await assert.rejects(()=>h.reader.readPublishedPeriod('2026'),failure instanceof RentabilidadError?typedError(failure.code,failure.status):typedError(failure===null?'PUBLISHED_PERIOD_SUMMARY_MISS':'PUBLISHED_PERIOD_MODEL_MISS'));
+  assert.deepEqual(h.calls,['acl','environment','durable-year:2026']);assert.deepEqual(h.built,[]);assert.deepEqual(h.detailArgs,[]);
+  for(const forbidden of ['./fast-summary-store','./fast-summary-production','./reconciliation-report','./annual-services-store'])assert.ok(!h.imports.includes(forbidden));
+ }
+});
+
+test('legacy 2027 retains successful Stage annual overlay order and revision-checked detail interface',async()=>{
+ const h=periodHarness('2027'),result=await h.reader.readPublishedPeriod('2027');
+ const periods=months().map(period=>period.replace('2026-','2027-'));
+ assert.deepEqual(h.calls,['acl','environment','stage:2027-12','details','reconciliation','annual-services','builder']);
+ assert.deepEqual(h.detailArgs,[[periods,'12']]);assert.deepEqual(h.durableArgs,[]);
+ assert.deepEqual(plain(h.built[0].reports.map((r:any)=>r.period)),periods);assert.strictEqual(h.built[0].summary,result.summary);
+});

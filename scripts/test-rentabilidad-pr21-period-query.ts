@@ -18,10 +18,13 @@ test('PR21 conserva sólo pestañas anuales admitidas en el enlace', () => {
 });
 test('PR21 selección anual resuelve antes del motor y del fallback mensual, con ACL vigente', () => {
   const page = readFileSync('app/admin/rentabilidad/page.tsx', 'utf8');
-  assert(page.indexOf('await requireRentabilidadPage()') < page.indexOf('readPublishedPeriodSummary(year)'));
-  assert(page.indexOf('readPublishedPeriodSummary(year)') < page.indexOf('await getRentabilidadReport(month, mode)'));
+  assert(page.includes('readPublishedPeriodSummaryWithStatus(year)'));
+  assert(page.indexOf('await requireRentabilidadPage()') < page.indexOf('readPublishedPeriodSummaryWithStatus(year)'));
+  assert(page.indexOf('readPublishedPeriodSummaryWithStatus(year)') < page.indexOf('await getRentabilidadReport(month, mode)'));
   const branch = page.slice(page.indexOf('if (params.period !== undefined)'), page.indexOf('const costReview ='));
   assert(!/\b(?:getRentabilidadReport|prepare\w*Year|publish\w*Year|recalculate)\s*\(/.test(branch));
+  assert.match(branch, /initialSummary=\{summary\}/);
+  assert.match(branch, /publicationStatus=\{publicationStatus\}/);
   const api = readFileSync('app/api/admin/rentabilidad/route.ts', 'utf8');
   assert(api.indexOf('await requireRentabilidadAdmin()') < api.indexOf('readPublishedPeriod(year)'));
   assert(api.indexOf('readPublishedPeriod(year)') < api.indexOf('parseQuery(req)'));

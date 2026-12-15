@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { DataState } from './types';
+import type { DerivedPublicationStatus } from './derived-publication-status';
 
 const monthSchema = z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/);
 export const RECONCILIATION_SCHEMA = 'PR25_RECONCILIATION_V1' as const;
@@ -52,6 +53,7 @@ export type ReconciliationResponse = {
   logicalDestinations?: Array<ReconciliationRecipient & { logicalKey: string; amountCents: string; lineKeys: string[]; nonAdditive: true }>;
   groups?: Array<{ key: string; name: string; clientCodes: string[] }>;
   testContextHash?: string;
+  publicationStatus?: DerivedPublicationStatus;
 };
 const text = z.string().trim().min(1).max(240);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);

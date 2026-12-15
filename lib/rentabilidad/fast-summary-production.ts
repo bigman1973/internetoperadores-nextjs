@@ -146,7 +146,9 @@ export async function prepareProductionFastSummaryYear(year: string, principal: 
     if (!await productionFastSummaryInstalled(tx)) throw Error('FAST_SUMMARY_INSTALLATION_REQUIRED');
     const { readBlocksPublicationHead } = await import('./production-blocks-publication');
     const { validateProductionBlocksPublicYear } = await import('./production-blocks-public-year');
-    const { readBusinessBlocksSource, assertBusinessBlocksSelect } = await import('./bloques-reader');
+    // This staging checkout keeps the native Production contract in a separate file.
+    // A future selective release must retain its own native './bloques-reader' binding.
+    const { readBusinessBlocksSource, assertBusinessBlocksSelect } = await import('./production-bloques-reader');
     const { compactReportPresentation } = await import('./presentation');
     const { applyReportMode } = await import('./report');
     const publication = await readBlocksPublicationHead(tx);
@@ -177,7 +179,7 @@ export async function prepareProductionFastSummaryYear(year: string, principal: 
  * triggers. CAS derived(pin18 + installations + engine) + publication + revision
  * precedes the first cache INSERT. Historical manifests are never re-published.
  * No retry, upsert/update/delete, table lock, ISP bypass or guard modification. */
-export async function publishProductionFastSummaryYear(raw: PreparedProductionFastSummary, principal: FastProductionPrincipal) {
+export async function publishProductionFastSummaryYear(raw: PreparedProductionFastSummary, principal: FastProductionPrincipal, beforeInsert?: (tx: Tx) => Promise<void>) {
   const p = validatePreparedProductionFastSummary(raw); assertFastSummaryProduction(true);
   const db = await database();
   return db.$transaction(async tx => {
@@ -192,6 +194,7 @@ export async function publishProductionFastSummaryYear(raw: PreparedProductionFa
       || pins.historicalSourcePin !== p.historicalSourcePin || pins.installationsSourceHash !== p.installationsSourceHash
       || pins.sourcePin !== p.sourcePin) throw Error('FAST_SUMMARY_SOURCE_CHANGED');
     await owner(tx,principal,true);
+    if (beforeInsert) await beforeInsert(tx);
     for (const r of p.rows) {
       await tx.$executeRawUnsafe(`INSERT INTO rentabilidad_production_fast_summaries
         (scope_hash,revision,period,publication_id,publication_version,publication_manifest_hash,publication_payload_hash,source_pin,engine,schema_version,projection_hash,payload,prepared_at)

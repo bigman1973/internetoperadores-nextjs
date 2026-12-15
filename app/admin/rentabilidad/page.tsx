@@ -20,7 +20,8 @@ export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 export default async function RentabilidadPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const started = Date.now();
-  await requireRentabilidadPage();
+  const auth = await requireRentabilidadPage();
+  const publicationReadOnly = auth.userId !== 3 || process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || process.env.IO_PRODUCTION_READ_ONLY === '1';
   const accessMs = Date.now() - started;
   const params = await searchParams;
   if (params.period !== undefined) {
@@ -28,22 +29,21 @@ export default async function RentabilidadPage({ searchParams }: { searchParams:
     for (const [key, value] of Object.entries(params)) for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, item);
     let year: string;
     try { year = parsePublishedPeriodQuery(query); } catch { notFound(); }
-    const { readPublishedPeriodSummary } = await import('@/lib/rentabilidad/published-period-read');
-    const summary = await readPublishedPeriodSummary(year);
-    return <PublishedPeriodClient initialSummary={summary} />;
+    const { readPublishedPeriodSummaryWithStatus } = await import('@/lib/rentabilidad/published-period-read');
+    const { summary, publicationStatus } = await readPublishedPeriodSummaryWithStatus(year);
+    return <PublishedPeriodClient initialSummary={summary} publicationStatus={publicationStatus} publicationReadOnly={publicationReadOnly} />;
   }
   const costReview = await getStagingCostReview();
   const month = typeof params.month === 'string' && /^20\d{2}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : undefined;
   const mode = params.mode === 'contratado' ? 'contratado' : 'real';
   if (mode === 'real') {
     const period = checkedMonth(month);
-    if (detailCacheEnvironment() === 'STAGING' && /^2026-/.test(period)) {
-      const { readRuntimePresentation } = await import('@/lib/rentabilidad/runtime-presentation-store');
-      const summary = await readRuntimePresentation(period, 'summary');
-      if (summary) {
-        console.info('[rentabilidad-runtime]', JSON.stringify({ phase: 'ssr-summary-hit', period, accessMs, elapsedMs: Date.now() - started, bytes: Buffer.byteLength(JSON.stringify(summary)) }));
-        return <FastSummaryClient initialSummary={summary} costReview={costReview} />;
-      }
+    if (detailCacheEnvironment() && /^2026-/.test(period)) {
+      const { readDurableRuntimePresentation } = await import('@/lib/rentabilidad/durable-runtime-read');
+      const presentation = await readDurableRuntimePresentation(period, 'summary');
+      if (!presentation) throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING', 503);
+      console.info('[rentabilidad-runtime]', JSON.stringify({ phase: 'ssr-summary-hit', period, accessMs, elapsedMs: Date.now() - started, bytes: Buffer.byteLength(JSON.stringify(presentation.payload)) }));
+      return <FastSummaryClient initialSummary={presentation.payload} publicationStatus={presentation.publicationStatus} publicationReadOnly={publicationReadOnly} costReview={costReview} />;
     }
     const summary = await readFastSummary(checkedMonth(month));
     if (summary) return <FastSummaryClient initialSummary={summary} costReview={costReview} />;

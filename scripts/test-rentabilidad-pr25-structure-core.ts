@@ -141,7 +141,13 @@ function renderUI(data: ReconciliationResponse[]): string {
   const react = { ...React, useState: (v: any) => [typeof v === 'function' ? v() : v, () => {}], useRef: (v: any) => ({ current: v }), useMemo: (fn: () => any) => fn(), useEffect: () => {} };
   const component = ({ children }: any) => React.createElement('div', null, children);
   vm.runInNewContext(compiled.outputText, { module, exports: module.exports, console, fetch: () => assert.fail('HTTP forbidden'), require(name: string) {
-    if (name === 'react') return react; if (name === 'react/jsx-runtime') return jsx; if (name === '@/lib/rentabilidad/reconciliation-types') return dto; if (name.endsWith('.css')) return {};
+    if (name === 'react') return react; if (name === 'react/jsx-runtime') return jsx; if (name === '@/lib/rentabilidad/reconciliation-types') return dto; if (name === './reconciliation.css') return {};
+    // No publication metadata exists in this financial fixture. The exact
+    // presentation sibling must be null, never a request-capable dependency.
+    if (name === './DerivedPublicationNotice') return { __esModule: true, default: ({ publicationStatus }: { publicationStatus?: unknown }) => {
+      assert.equal(publicationStatus, undefined, 'STRUCTURE_UI_NOTICE_REQUIRES_ABSENT_STATUS');
+      return null;
+    } };
     if (name === '@/components/io-ui/kit') return { IoShell: component, Panel: ({ title, help, children }: any) => React.createElement('section', null, title, help, children), Wrap: component, TopBar: component, monthLabel: (m: string) => m, Kpis: ({ items }: any) => React.createElement('div', null, items.map((item: any) => React.createElement('p', { key: item.label }, item.label, ': ', item.value, ' ', item.sub))) };
     assert.fail(`Forbidden UI dependency: ${name}`);
   } });
@@ -150,6 +156,7 @@ function renderUI(data: ReconciliationResponse[]): string {
 test('estructura: UI tres resúmenes, clasificación y ayuda sin uso interno/reparto ni null a cero', () => {
   const rows = lines(), r = response(rows, [assignment(rows[0], { kind: 'contract', contractCode: 'SYN-A' }), assignment(rows[1], { kind: 'internal' })]), before = JSON.stringify(r), html = renderUI([r]);
   for (const text of ['Asignado a clientes · año', 'Estructura grupo LFGD · año', 'Estructura · pendiente de asignar', '951,51 €', '809,45 €', 'Cliente · contrato SYN-A', 'Estructura grupo LFGD · pendiente de asignar', 'sin reparto a clientes ni productos', 'ni convierte una estimación en coste REAL']) assert(html.includes(text), text);
+  assert.doesNotMatch(html, /Estado de publicación derivada|Actualizar publicación|pendiente de actualizar/);
   assert.doesNotMatch(html, /Uso interno|Residuo sin asignar/); assert.equal(JSON.stringify(r), before);
   const unknown = renderUI([response(lines(['bad'], { base: '10.00' }))]); assert.match(unknown, /1 líneas sin importe conocido/); assert.match(unknown, /class="reconciliation-money">Pendiente<\/td>/);
 });

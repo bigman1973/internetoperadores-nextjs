@@ -11,10 +11,18 @@ import * as dto from '../lib/rentabilidad/reconciliation-types';
 import * as store from '../lib/rentabilidad/store';
 import * as zoom from '../lib/rentabilidad/reconciliation-zoom';
 import * as destinations from '../lib/rentabilidad/reconciliation-destinations';
+import { createHash } from 'node:crypto';
+import * as Fast from '../lib/rentabilidad/fast-summary';
+import * as Detail from '../lib/rentabilidad/detail-cache';
+import * as Runtime from '../lib/rentabilidad/runtime-presentation';
+import { BUSINESS_BLOCKS_ENGINE } from '../lib/rentabilidad/bloques';
+import { GET_DEPENDENCIES } from '../lib/rentabilidad/detail-cache-stage';
+import { assertBusinessBlocksSelect, businessBlocksStageConfigured } from '../lib/rentabilidad/bloques-reader';
 const local=createRequire(import.meta.url);
-const env={DATABASE_URL:'postgresql://io_staging_finanzas:synthetic@localhost/io_staging_finanzas',FINANCE_STAGING_SANDBOX:'1',VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',RENTABILIDAD_ENABLED:'1'};
+// The closed Prisma/require doubles below never connect to this configuration URL.
+const env={DATABASE_URL:'postgresql://io_staging_finanzas:synthetic@yamanote.proxy.rlwy.net:34880/io_staging_finanzas',FINANCE_STAGING_SANDBOX:'1',VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',RENTABILIDAD_ENABLED:'1',AREA4_OWNER_USER_ID:'3'};
 const transpile=(file:string)=>ts.transpileModule(readFileSync(file,'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS}}).outputText;
-function load(file:string,requireFn:(n:string)=>any,e=env){const mod={exports:{} as any};vm.runInNewContext(transpile(file),{module:mod,exports:mod.exports,require:requireFn,process:{env:e},Buffer,URL,Request,Response,Headers,Date,console:{log(){throw Error('NO_LOGS')},error(){throw Error('NO_LOGS')}}});return mod.exports;}
+function load(file:string,requireFn:(n:string)=>any,e=env,transform=(code:string)=>code){const mod={exports:{} as any};vm.runInNewContext(transform(transpile(file)),{module:mod,exports:mod.exports,require:requireFn,process:{env:e},Buffer,URL,Request,Response,Headers,Date,console:{log(){throw Error('NO_LOGS')},error(){throw Error('NO_LOGS')}}});return mod.exports;}
 const reply=(body:any,status=200)=>({body,status,headers:{'Cache-Control':'private, no-store'}});
 function routeProbe(role:string|null,patch:any={}){
  let services=0,authCalls=0;
@@ -27,17 +35,86 @@ for(const role of ['SUPER_ADMIN','GERENTE','CONTABILIDAD','COMERCIAL','TECNICO',
 test('sin sesión 401, impersonation/inactivo403, production/main/DSN/flags404 antes auth',async()=>{for(const [role,patch,status] of [[null,{},401],['SUPER_ADMIN',{acting:true},403],['SUPER_ADMIN',{inactive:true},403],['SUPER_ADMIN',{env:{VERCEL_ENV:'production'}},404],['SUPER_ADMIN',{env:{VERCEL_GIT_COMMIT_REF:'main'}},404],['SUPER_ADMIN',{env:{DATABASE_URL:'postgres://postgres@localhost/railway'}},404],['SUPER_ADMIN',{env:{IO_PRODUCTION_READ_ONLY:'1'}},404],['SUPER_ADMIN',{env:{FINANCE_STAGING_SANDBOX:'0'}},404],['SUPER_ADMIN',{env:{RENTABILIDAD_ENABLED:'0'}},404]] as any[]){for(const method of ['GET','POST']){const p=routeProbe(role,patch),r=await p.route[method](p.req(method==='POST'?'':'?provider=CLOUD_101&year=2026',method==='POST'?assignment:undefined));assert.equal(r.status,status);assert.equal(p.count().services,0);if(status===404)assert.equal(p.count().authCalls,0);}}});
 test('origen ajeno/ausente y headeractor bloquean POST; GET parámetros dobles o faltantes no llegan a servicio',async()=>{const p=routeProbe('SUPER_ADMIN');for(const origin of ['https://foreign.synthetic.invalid',''])assert.equal((await p.route.POST(p.req('',assignment,{origin}))).status,403);for(const name of ['x-io-acting-session','x-io-actor-id','x-io-effective-role'])assert.equal((await p.route.GET(p.req(undefined,undefined,{[name]:'7'}))).status,403);for(const query of ['?provider=CLOUD_101','?provider=CLOUD_101&month=2026-11&year=2026','?provider=CLOUD_101&month=2026-11&month=2026-11','?provider=CLOUD_101&year=2026&private=1'])assert.equal((await p.route.GET(p.req(query))).status,400);assert.equal((await p.route.POST(p.req('',{...assignment,amountCents:'1'}))).status,400);assert.equal(p.count().services,0);});
 const syntheticInvoice={id:'synthetic',provider:'DATOS101',number:'SYN/1',date:'2026-11-04',base:'60',concept:'Backup',state:'PENDIENTE_REVISION',quality:'VALIDA',nature:'FACTURA_RECIBIDA',sourceVersion:'v1',lineasDetalle:[{descripcion:'Backup',importeNeto:'60',referencia:'RDS4744'}]};
+const INSTALLED_SQL="SELECT to_regclass('rentabilidad_derived.publication_jobs') IS NOT NULL AS derived_installed LIMIT 1";
+const JOB_SQL=`SELECT phase,superseded,generation::text AS generation,desired_generation::text AS "desiredGeneration"
+    FROM rentabilidad_derived.publication_jobs WHERE environment='STAGING' AND graph=$1 AND revision=$2::bigint LIMIT 2`;
+const DURABLE_IDENTITY_SQL="SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation,current_setting('session_replication_role') AS replication LIMIT 1";
+const INVOICE_SQL_HASH='a96f8014299defe9c3ca27d438c939c1e84ce346d4f2cf9fbcd2859c4b332834';
+const sqlHash=(sql:string)=>createHash('sha256').update(sql).digest('hex');
+const copy=(value:any)=>JSON.parse(JSON.stringify(value));
+const periods=Array.from({length:12},(_,i)=>`2026-${String(i+1).padStart(2,'0')}`);
 function backendProbe(patch:any={}){
- const statements:string[]=[],writes:string[]=[],history:any[]=[...(patch.history??[])];
- const query=async(sql:string,...args:any[])=>{statements.push(sql);if(sql==="SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro LIMIT 1"){assert.deepEqual(args,[]);return [{db:patch.wrongDb?'railway':'io_staging_finanzas',usr:'io_staging_finanzas',ro:patch.notReadOnly?'off':'on'}];}if(sql==="SELECT to_regclass('public.rentabilidad_pr25_panel_context') IS NOT NULL AS available LIMIT 1"){assert.deepEqual(args,[]);return [{available:false}];}if(sql.includes('current_database'))return [{db:patch.wrongDb?'railway':'io_staging_finanzas',usuario:'io_staging_finanzas',readOnly:patch.notReadOnly?'off':'on'}];if(sql.includes('FROM usuarios_admin'))return patch.actorDenied?[]:[{id:7}];if(sql.includes('pg_advisory'))return [{locked:''}];if(sql==="SELECT to_regclass('public.rentabilidad_reconciliation_events') IS NOT NULL AS available LIMIT 1")return [{available:!patch.tableMissing}];if(sql.includes('FROM public.rentabilidad_reconciliation_events'))return history;if(sql.includes('FROM facturas_recibidas'))return patch.invoices??[syntheticInvoice];if(sql.includes('FROM facturas f'))return patch.nativeSales??[];if(sql.includes('FROM rentabilidad_versiones')&&sql.includes("kind='contract'"))return [{key:'4744',version:1,payload:{codigoContratoIsp:'4744',codigoCliente:'SYN-C',nombreCliente:'Cliente sintético',proveedor:'Red propia',productoId:'RED_PROPIA',tarifa:'RDS',fechaAlta:'2026-01-01',activo:true}}];if(sql.includes('FROM rentabilidad_versiones'))return [];if(sql.includes('FROM rentabilidad_lineas'))return [{contractCode:'4744',month:'2026-11',amountCents:'3000'}];if(sql.includes('FROM rentabilidad_snapshots'))return patch.negativeRows??(patch.negative?[{month:'2026-11',clientCode:'SYN-C',clientName:'Cliente sintético',margin:'-2',pending:patch.negativePending??false}]:[]);throw Error(`UNEXPECTED_QUERY:${sql}`);};
- const execute=async(sql:any)=>{const text=sql.strings?.join('?')??String(sql);statements.push(text);if(text.includes('SET TRANSACTION READ ONLY'))return 0;if(text.includes('INSERT INTO public.rentabilidad_reconciliation_events')){writes.push(text);const v=sql.values;history.push({id:v[0],kind:v[1],key:v[3],version:v[4],hash:v[5],payload:JSON.parse(v[6]),actorId:v[7],reason:v[8],createdAt:new Date('2026-12-09T00:00:00Z')});return 1;}throw Error('UNEXPECTED_WRITE');};
- const db={$transaction:async(cb:any)=>cb({$queryRawUnsafe:query,$executeRaw:execute})};
+ const statements:string[]=[],writes:string[]=[],history:any[]=[...(patch.history??[])],transactions:any[]=[],calls:any[]=[],locks:string[]=[];
+ const heads=periods.map((period,i)=>({period,id:`00000000-0000-4000-8000-${String(i+1).padStart(12,'0')}`,version:1,hash:'a'.repeat(64),detailHash:'d'.repeat(64),summaryHash:'e'.repeat(64)}));
+ const context:any[]=[],events=[{count:'0',hash:'0'.repeat(32)}],annualInvoice=[{hash:'1'.repeat(32)}],annualCharge=[{hash:'2'.repeat(32)}];
+ const servedRevision='40',revision=patch.pending?'41':'40';
+ const packageHash=types.sourceHash({schema:Runtime.RUNTIME_PRESENTATION_SCHEMA,scope:Runtime.RUNTIME_PRESENTATION_SCOPE,revision:servedRevision,heads,context,events,annualInvoice,annualCharge});
+ const query=async(tx:any,sql:string,...args:any[])=>{
+  statements.push(sql);calls.push({sql,args:copy(args),readOnly:tx.readOnly,isolation:tx.isolation});
+  const bindings=(expected:any[])=>assert.deepEqual(copy(args),expected);
+  if(sql===INSTALLED_SQL){bindings([]);return patch.badInstallation?[]:[{derived_installed:!!patch.derivedInstalled}];}
+  if(sql==="SELECT current_database() AS db,current_user AS usuario,current_setting('transaction_read_only') AS \"readOnly\" LIMIT 1"){bindings([]);return [{db:patch.wrongDb?'railway':'io_staging_finanzas',usuario:'io_staging_finanzas',readOnly:patch.notReadOnly?'off':tx.readOnly?'on':'off'}];}
+  if(sql==="SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro LIMIT 1"){bindings([]);return [{db:patch.wrongDb?'railway':'io_staging_finanzas',usr:'io_staging_finanzas',ro:patch.notReadOnly?'off':tx.readOnly?'on':'off'}];}
+  if(sql===DURABLE_IDENTITY_SQL){bindings([]);return [{db:patch.wrongDb?'railway':'io_staging_finanzas',usr:'io_staging_finanzas',ro:tx.readOnly?'on':'off',isolation:tx.isolation,replication:'origin',...(patch.durableIdentity??{})}];}
+  if(sql==="SELECT current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation,current_setting('session_replication_role') AS replication LIMIT 1"){bindings([]);return [{ro:tx.readOnly?'on':'off',isolation:tx.isolation,replication:'origin'}];}
+  if(sql==="SELECT id FROM usuarios_admin WHERE id=$1 AND activo=true AND rol::text='SUPER_ADMIN' LIMIT 1"||sql==="SELECT id FROM usuarios_admin WHERE id=$1 AND activo=true AND rol::text='SUPER_ADMIN' LIMIT 1 FOR SHARE"){bindings([7]);return patch.actorDenied?[]:[{id:7}];}
+  if(sql==="SELECT id FROM usuarios_admin WHERE id=3 AND activo=true AND rol::text='SUPER_ADMIN' LIMIT 1"){bindings([]);return patch.ownerDenied?[]:[{id:3}];}
+  if(sql==="SELECT pg_advisory_xact_lock(hashtextextended('rentabilidad:fast-get-revision:v1',0))::text AS locked LIMIT 1"||sql==="SELECT pg_advisory_xact_lock(hashtextextended('rentabilidad:reconciliation:v1',0))::text AS locked LIMIT 1"){bindings([]);assert(!tx.readOnly);locks.push(sql);return [{locked:''}];}
+  if(sql==='SELECT pg_advisory_xact_lock(hashtextextended($1,0))::text AS locked LIMIT 1'){assert(!tx.readOnly);assert.equal(args.length,1);assert(['rentabilidad:pr25:panel-context','rentabilidad:writer:v1','rentabilidad:derived-jobs:STAGING'].includes(args[0]));locks.push(args[0]);return [{locked:''}];}
+  if(sql==="SELECT to_regclass('public.rentabilidad_reconciliation_events') IS NOT NULL AS available LIMIT 1"){bindings([]);return [{available:!patch.tableMissing}];}
+  if(sql==="SELECT to_regclass('public.rentabilidad_pr25_panel_context') IS NOT NULL AS available LIMIT 1"){bindings([]);return [{available:false}];}
+  if(sql==="SELECT to_regclass('public.rentabilidad_runtime_presentations') IS NOT NULL AS installed LIMIT 1"||sql==="SELECT to_regclass('public.rentabilidad_public_detail_reports') IS NOT NULL AS installed LIMIT 1"){bindings([]);return [{installed:!patch.runtimeMissing}];}
+  if(sql===JOB_SQL){bindings([Fast.GET_GRAPH,revision]);assert(!tx.readOnly);assert.equal(locks.at(-1),'rentabilidad:derived-jobs:STAGING');return patch.jobMissing?[]:[{phase:patch.jobPhase??(patch.pending?'DETAIL':'COMPLETED'),superseded:patch.superseded??false,generation:'1',desiredGeneration:patch.generationMismatch?'2':'1'}];}
+  if(sql===`SELECT 1 AS locked FROM public.movimientos_bancarios
+    WHERE id::text=$1 AND fecha_valor::date=$2::date LIMIT 2 FOR SHARE`){bindings(['13c60ed8-4044-4dee-bc25-c1b96b541a7d','2026-10-27']);assert(!tx.readOnly);return patch.annualChargeMissing?[]:[{locked:1}];}
+  for(const provider of [undefined,...dto.PROVIDERS]){
+   const ledgerSql=`SELECT id,kind,stable_key AS key,version,source_hash AS hash,actor_id AS "actorId",created_at AS "createdAt",reason,payload FROM public.rentabilidad_reconciliation_events${provider?' WHERE provider=$1':''} ORDER BY created_at,id LIMIT 500 OFFSET 0`;
+   if(sql===ledgerSql){if(provider){assert.equal(args.length,1);assert(dto.PROVIDERS.includes(args[0]));}else bindings([]);return history.filter(h=>!provider||h.payload.provider===args[0]);}
+  }
+  // Fixed SHA-256 snapshots are exact byte comparisons for long native SQL, not
+  // patterns generated from the implementation under test. Any changed byte fails.
+  switch(sqlHash(sql)){
+   case INVOICE_SQL_HASH:bindings(['2026-01-01','2027-01-01']);return patch.invoices??[syntheticInvoice];
+   case '2f3f98f5732f005f2ff76db9f060380d05ec21a888da7a9dfb0fcfcdcb10bf29':bindings([]);return [{key:'4744',version:1,payload:{codigoContratoIsp:'4744',codigoCliente:'SYN-C',nombreCliente:'Cliente sintético',proveedor:'Red propia',productoId:'RED_PROPIA',tarifa:'RDS',fechaAlta:'2026-01-01',activo:true}}];
+   case '4e3ffcd5b8498c2cc112448185493e4ddc48d722e2220e879bacf4f94a3d1254':bindings([]);return [];
+   case '16bbacee9a0e8e06cffb2b5c4d5170883e3645128a4fba07baab990f39ab594e':bindings(['2026-01','2026-12']);return [{contractCode:'4744',month:'2026-11',amountCents:'3000'}];
+   case 'efff36fabff309b11c7247fd8a1f5b1b28d5b0b28239242d3d822c26d62f4f1b':bindings(['2026-01-01','2027-01-01']);return patch.nativeSales??[];
+   case 'b5a3eee6b3eec34a0f7c2c5a0f972860875d70ba1602acad9f441652027446ea':assert.equal(args.length,2);assert(args.every(a=>periods.includes(a)));assert(args[0]===args[1]||(args[0]==='2026-01'&&args[1]==='2026-12'));return patch.negativeRows??(patch.negative?[{month:'2026-11',clientCode:'SYN-C',clientName:'Cliente sintético',margin:'-2',pending:patch.negativePending??false}]:[]);
+   case '2e6b670270a82c40b7ec9de676411c3e437a156c17ef3077b5be5cb649df6397':bindings([]);return [{count:patch.badImmutable?5:6}];
+   case '20a6bb4bdcdbfc4769e9480b6eb669cc5e23c13302e1adc10f8a6bd86e5d2c71':bindings([]);return [{count:1}];
+   case '4f50c5a26d824f5cd65105eefdb6c892f910f8e93986bb0da34fd305856ac303':bindings([]);return [{installed:true}];
+   case 'cae28933ada984e25ba56dd9b89c27505854ee57c752b855a0e0ae85a04751f9':bindings([GET_DEPENDENCIES]);return [{count:GET_DEPENDENCIES.length}];
+   case 'a1b86c174fb9d5e68d5482163efcc88f4f7d30a7186bb4064faaba8ac8456066':bindings([]);return [{count:4}];
+   case '4c2b50de08f51700216ecc443edd4a0a798731e7ac7efa45d07995acde47cd1b':
+   case '7a13c052b1be07596f61f3878e3ed83ecee7c78b8d928e2746c37571d38fd66e':bindings([Fast.GET_GRAPH]);return patch.revisionMissing?[]:[{revision}];
+   case 'b9350b83d50c19d4d91cc966a3f49dd6c3766a92711bf8eb6e366dfac1eca363':bindings([Fast.GET_GRAPH]);return patch.revisionMissing?[]:[{revision:!tx.readOnly&&patch.rwRevisionChanged?'42':revision}];
+   case 'b6219ac28eb16d0cb04e1806f25ca6375d4dfbbe2acc69a7b1d330cd9fc861e4':bindings([periods,!tx.readOnly&&patch.rwRevisionChanged?'42':revision,Fast.FAST_SCOPE,Detail.detailCacheScope('STAGING'),BUSINESS_BLOCKS_ENGINE,Detail.DETAIL_CACHE_SCHEMA,Detail.DETAIL_CACHE_CONVERSION]);return patch.pending?[]:copy(heads.slice(0,patch.coverageMissing?11:12));
+   case 'cc8519e748698011bccc7504c9689656ade4aefd4e3165c2073168823b6eb314':bindings(['2026']);return !tx.readOnly&&patch.sourceChanged?[{version:1,source_hash:'f'.repeat(64)}]:context;
+   case '46625b6356d663f28150c918f48f1e67ea4b0c072ef2a9060425b195791af47a':bindings([]);return events;
+   case '9d283f3c7dfa2bd55ced4d9bd094e6b3e89cc29b9cfab872b6dc1d33d8318518':bindings(['f1f5324b-5624-469c-8b44-bcc6567766a1','231001','2026-10-08']);return annualInvoice;
+   case '1c7f33c2343be26e8b37116649c1b7422997aa319c15e9bf20fd8a868f499b01':bindings(['13c60ed8-4044-4dee-bc25-c1b96b541a7d','2026-10-27']);return annualCharge;
+   case '95c3fb86ee67362e8a369bda73e5aa64d017a073f10d7b227fa9cceb46ec299d':bindings([Runtime.RUNTIME_PRESENTATION_SCOPE,Runtime.RUNTIME_PRESENTATION_SCHEMA,periods,revision]);assert(tx.readOnly);return patch.noPackage?[]:[{revision:servedRevision,sourceHash:packageHash}];
+   case '7677376c03c1a2b1b1bf810a5468a253485a1fcc24b7d608832b10f8694b379f':bindings([Runtime.RUNTIME_PRESENTATION_SCOPE,Runtime.RUNTIME_PRESENTATION_SCHEMA,servedRevision,packageHash,Detail.detailCacheScope('STAGING'),BUSINESS_BLOCKS_ENGINE,Detail.DETAIL_CACHE_SCHEMA,Detail.DETAIL_CACHE_CONVERSION,Fast.FAST_SCOPE,Fast.FAST_SUMMARY_SCHEMA,periods,Fast.GET_GRAPH,Fast.FAST_SUMMARY_SCHEMA,Fast.FAST_SCOPE]);assert(tx.readOnly);return heads.map(h=>({...h,revision:servedRevision,sourceHash:packageHash,actor:3,runtimeSummaryHash:'b'.repeat(64),runtimeReportHash:'c'.repeat(64),sourcePin:'c'.repeat(64),detailPayloadHash:h.detailHash,detailParityHash:h.detailHash,detailSourcePin:'c'.repeat(64),detailSeal:'b'.repeat(64),summaryProjectionHash:h.summaryHash,nativeDetailValid:true,nativeSummaryValid:true,runtimeMetadataValid:true}));
+  }
+  throw Error(`UNEXPECTED_QUERY:${sql}`);
+ };
+ const execute=async(tx:any,sql:any)=>{
+  const text=typeof sql==='string'?sql:sql.strings?.join('?')??String(sql);statements.push(text);
+  if(text==='SET TRANSACTION READ ONLY'){assert.equal(tx.isolation,'repeatable read');assert(!tx.readOnly);tx.readOnly=true;return 0;}
+  const insert=`INSERT INTO public.rentabilidad_reconciliation_events (id,kind,provider,stable_key,version,source_hash,payload,actor_id,reason,request_id)
+      VALUES (?,?,?,?,?,?,?::jsonb,?,?,?)`;
+  if(text===insert){assert(!tx.readOnly);assert.equal(sql.values.length,10);writes.push(text);const v=sql.values;history.push({id:v[0],kind:v[1],key:v[3],version:v[4],hash:v[5],payload:JSON.parse(v[6]),actorId:v[7],reason:v[8],createdAt:new Date('2026-12-09T00:00:00Z')});return 1;}
+  throw Error(`UNEXPECTED_WRITE:${text}`);
+ };
+ const db={$transaction:async(cb:any,options:any)=>{assert(['RepeatableRead','ReadCommitted'].includes(options.isolationLevel));const tx={readOnly:false,isolation:options.isolationLevel==='RepeatableRead'?'repeatable read':'read committed'};transactions.push(tx);return cb({$queryRawUnsafe:(sql:string,...args:any[])=>query(tx,sql,...args),$executeRaw:(sql:any)=>execute(tx,sql),$executeRawUnsafe:(sql:any)=>execute(tx,sql)});}};
  const imports:string[]=[];
  const pureTypes={...types,sourceHash:(v:any)=>types.sourceHash(JSON.parse(JSON.stringify(v)))};
- let panelModule:any;
- const panelContext=()=>panelModule??=load('lib/rentabilidad/pr25-panel-context.ts',(n)=>{if(n==='zod')return local(n);if(n==='./types')return pureTypes;if(n==='./reconciliation-types')return dto;throw Error(`UNEXPECTED_CONTEXT:${n}`);});
- const service=load('lib/rentabilidad/reconciliation-store.ts',(n)=>{imports.push(n);if(n==='@prisma/client')return {Prisma};if(n==='node:crypto')return local(n);if(n==='./store')return store;if(n==='./types')return pureTypes;if(n==='./reconciliation')return core;if(n==='./reconciliation-types')return dto;if(n==='./reconciliation-destinations')return destinations;if(n==='./pr25-panel-context')return panelContext();if(n==='./reconciliation-zoom')return zoom;if(n==='./meeting-reader')return {readZoomInvoiceMonthCosts:async()=>({})};if(n==='../prisma')return {prisma:db};throw Error(`UNEXPECTED_SERVICE:${n}`);},{...env,...patch.env});
- return {service,statements,writes,history,imports};
+ const modules=new Map<string,any>(),e={...env,...patch.env};
+ const mocks:any={'@prisma/client':{Prisma},'./store':store,'./types':pureTypes,'./reconciliation':core,'./reconciliation-types':dto,'./reconciliation-destinations':destinations,'./reconciliation-zoom':zoom,'./meeting-reader':{readZoomInvoiceMonthCosts:async()=>({})},'../prisma':{prisma:db},'./fast-summary':Fast,'./detail-cache':Detail,'./bloques':{BUSINESS_BLOCKS_ENGINE},'./bloques-reader':{assertBusinessBlocksSelect,businessBlocksStageConfigured},'./detail-cache-stage':{GET_DEPENDENCIES}};
+ const realModules=new Set(['./pr25-panel-context','./durable-runtime-read','./runtime-presentation-store','./detail-cache-store','./runtime-presentation','./derived-publication-status']);
+ function requireFn(n:string):any{imports.push(n);if(n==='zod'||n==='node:crypto')return local(n);if(n in mocks)return mocks[n];if(realModules.has(n)){if(!modules.has(n))modules.set(n,load(`lib/rentabilidad/${n.slice(2)}.ts`,requireFn,e));return modules.get(n);}throw Error(`UNEXPECTED_SERVICE:${n}`);}
+ const service=load('lib/rentabilidad/reconciliation-store.ts',requireFn,e,code=>patch.wrongNamespace?code.replaceAll('rentabilidad_derived.publication_jobs','public.rentabilidad_derived_publication_jobs'):code);
+ return {service,statements,writes,history,imports,transactions,calls,locks,patch,rejectSql:(sql:string)=>query({readOnly:true,isolation:'repeatable read'},sql),reader:()=>requireFn('./durable-runtime-read'),rwQuery:(sql:string,args:any[]=[])=>query({readOnly:false,isolation:'read committed'},sql,...args)};
 }
 test('GET READ ONLY + tabla ausente = fuentes reales y empty history; negativo clienteREALsinprivate',async()=>{const p=backendProbe({tableMissing:true,negative:true}),r=await p.service.getReconciliation({provider:'CLOUD_101',month:'2026-11'},7);assert.equal(r.persistenceAvailable,false);assert.equal(r.lines[0].amountCents,'6000');assert.equal(r.history.length,0);assert(!r.alerts.some((a:any)=>a.type==='CLIENT_NEGATIVE_MARGIN'));const z=await p.service.getReconciliation({provider:'ZOOM',month:'2026-11'},7);assert(z.alerts.some((a:any)=>a.type==='CLIENT_NEGATIVE_MARGIN'&&a.amountCents==='-200'&&a.basis==='real'));assert(p.statements.some(s=>s.includes('SET TRANSACTION READ ONLY')));assert.equal(p.writes.length,0);assert(!p.statements.some(s=>/nominas|empleados|sesiones|scheduler/.test(s)));assert(!JSON.stringify(r).includes('monthlyCostCents'));assert.equal(r.testContextHash??null,null);assert.equal(z.testContextHash??null,null);assert.equal(p.statements.filter(s=>s.includes("to_regclass('public.rentabilidad_pr25_panel_context')")).length,2);assert(!p.statements.some(s=>s.includes('FROM public.rentabilidad_pr25_panel_context')));});
 test('write server amount, head version/hash, append-only actor/time/reason, idempotence y replayconflict',async()=>{const p=backendProbe(),line=core.reconciliationInvoiceLines(syntheticInvoice,'CLOUD_101')[0],input={...assignment,sourceHash:line.sourceHash},saved=await p.service.mutateReconciliation(input,7);assert.equal(saved.version,1);assert.equal(p.writes.length,1);assert.equal(p.history[0].payload.amountCents,'6000');assert.equal(p.history[0].payload.state,'REAL');assert.equal(p.history[0].reason,input.reason);assert.equal((await p.service.mutateReconciliation(input,7)).idempotent,true);assert.equal(p.writes.length,1);await assert.rejects(()=>p.service.mutateReconciliation({...input,reason:'otro motivo'},7),(e:any)=>e.code==='RECONCILIATION_IDEMPOTENCY_CONFLICT');await assert.rejects(()=>p.service.mutateReconciliation({...input,requestId:'00000000-0000-4000-8000-000000000002'},7),(e:any)=>e.code==='RECONCILIATION_VERSION_CONFLICT');assert.equal(p.writes.length,1);});
@@ -73,4 +150,92 @@ test('corpus real: nueve negativos pendientes se rotulan provisionales sólo una
  const initial=views[0],alert=negatives[0],input={action:'resolve',provider:'ZOOM',month:'2026-11',alertKey:alert.key,requestId:'00000000-0000-4000-8000-000000000091',expectedVersion:0,expectedHash:null,reason:'Revisión sintética negativa'};
  const saved=await p.service.mutateReconciliation(input,7),resolved=await p.service.getReconciliation({provider:'ZOOM',month:'2026-11'},7);assert.equal(resolved.alerts.find((a:any)=>a.key===alert.key).state,'resolved');assert.deepEqual(initial.totals,resolved.totals);assert.equal(resolved.alerts.find((a:any)=>a.key===alert.key).amountCents,alert.amountCents);
  await p.service.mutateReconciliation({...input,action:'reopen',requestId:'00000000-0000-4000-8000-000000000092',expectedVersion:saved.version,expectedHash:saved.hash},7);assert.equal((await p.service.getReconciliation({provider:'ZOOM',month:'2026-11'},7)).alerts.find((a:any)=>a.key===alert.key).state,'open');assert(p.history.every(h=>h.kind==='alert'));
+});
+
+// Root regression: current invoice source and historical publication metadata are non-additive.
+test('alta nocturna: conciliación sigue leyendo y marca la publicación anterior pendiente sin alterar importes',async()=>{
+ const old=backendProbe(),next=backendProbe({derivedInstalled:true,pending:true});
+ const before=await old.service.getReconciliation({provider:'CLOUD_101',month:'2026-11'},7),after=await next.service.getReconciliation({provider:'CLOUD_101',month:'2026-11'},7);
+ assert.deepEqual(before.totals,after.totals);assert.equal(after.publicationStatus.servedRevision,'40');assert.equal(after.publicationStatus.currentRevision,'41');assert.equal(after.publicationStatus.pending,true);assert.equal(next.writes.length,0);assert(next.statements.some(s=>s.includes('SET TRANSACTION READ ONLY')));
+});
+test('la lectura actual deja de estar pendiente; una foto nunca publicada no se inventa',async()=>{
+ const current=backendProbe({derivedInstalled:true});assert.equal((await current.service.getReconciliation({provider:'CLOUD_101',month:'2026-11'},7)).publicationStatus.pending,false);
+ const missing=backendProbe({derivedInstalled:true,noPackage:true});await assert.rejects(()=>missing.service.getReconciliation({provider:'CLOUD_101',month:'2026-11'},7),(e:any)=>e.code==='RUNTIME_PRESENTATION_MISSING');assert.equal(missing.writes.length,0);
+});
+test('una decisión sobre base pendiente no escribe; replay ya confirmado conserva idempotencia',async()=>{
+ const p=backendProbe({derivedInstalled:true,pending:true}),line=core.reconciliationInvoiceLines(syntheticInvoice,'CLOUD_101')[0];await assert.rejects(()=>p.service.mutateReconciliation({...assignment,sourceHash:line.sourceHash},7),(e:any)=>e.code==='RECONCILIATION_DERIVED_BASE_PENDING');assert.equal(p.writes.length,0);
+});
+
+test('SQL exacto: las cuatro providers GET pendientes usan RR/RO real y no ejecutan WRITE',async()=>{
+ for(const provider of dto.PROVIDERS){
+  const old=backendProbe(),next=backendProbe({derivedInstalled:true,pending:true});
+  const before=await old.service.getReconciliation({provider,month:'2026-11'},7),after=await next.service.getReconciliation({provider,month:'2026-11'},7);
+  assert.deepEqual(before.totals,after.totals);assert.equal(after.publicationStatus.pending,true);
+  assert.equal(after.publicationStatus.servedRevision,'40');assert.equal(after.publicationStatus.currentRevision,'41');
+  assert.equal(next.statements.filter(s=>s===INSTALLED_SQL).length,1);
+  assert(next.imports.includes('./durable-runtime-read'));assert(next.statements.includes(DURABLE_IDENTITY_SQL));
+  assert(next.transactions.every(t=>t.readOnly&&t.isolation==='repeatable read'));
+  assert(next.calls.every(c=>c.readOnly&&c.isolation==='repeatable read'));assert.equal(next.writes.length,0);assert.equal(next.locks.length,0);
+ }
+});
+
+test('SQL exacto RW: job pending/ERROR/generation/superseded/missing bloquea 409 antes de fuentes e INSERT',async()=>{
+ const line=core.reconciliationInvoiceLines(syntheticInvoice,'CLOUD_101')[0],input={...assignment,sourceHash:line.sourceHash};
+ for(const patch of [{pending:true},...['DETAIL','SUMMARY','RUNTIME','ERROR'].map(jobPhase=>({jobPhase})),{generationMismatch:true},{superseded:true},{jobMissing:true},{revisionMissing:true},{badInstallation:true},{annualChargeMissing:true}]){
+  const p=backendProbe({derivedInstalled:true,...patch});
+  await assert.rejects(()=>p.service.mutateReconciliation(input,7),(e:any)=>e.code==='RECONCILIATION_DERIVED_BASE_PENDING'&&e.status===409);
+  assert.equal(p.writes.length,0);assert(p.statements.includes(INSTALLED_SQL));
+  assert(!p.statements.some(s=>sqlHash(s)===INVOICE_SQL_HASH));assert(!p.imports.includes('./pr25-panel-context'));
+  assert(!p.imports.includes('./durable-runtime-read'));assert(!p.statements.includes(DURABLE_IDENTITY_SQL));
+ }
+});
+
+test('current COMPLETED permite el evento normal: gates RW + lector durable real RR/RO y orden native de fences',async()=>{
+ const p=backendProbe({derivedInstalled:true}),line=core.reconciliationInvoiceLines(syntheticInvoice,'CLOUD_101')[0];
+ const saved=await p.service.mutateReconciliation({...assignment,sourceHash:line.sourceHash},7);
+ assert.equal(saved.idempotent,false);assert.equal(saved.version,1);assert.equal(p.writes.length,1);
+ assert.equal(p.history[0].payload.amountCents,'6000');assert.equal(p.history[0].payload.sourceHash,line.sourceHash);
+ assert.equal(p.statements.filter(s=>s===INSTALLED_SQL).length,1);assert(p.statements.includes(JOB_SQL));
+ assert.deepEqual(p.transactions.map(t=>({readOnly:t.readOnly,isolation:t.isolation})),[{readOnly:false,isolation:'read committed'},{readOnly:true,isolation:'repeatable read'}]);
+ assert.deepEqual(p.locks,["SELECT pg_advisory_xact_lock(hashtextextended('rentabilidad:fast-get-revision:v1',0))::text AS locked LIMIT 1","SELECT pg_advisory_xact_lock(hashtextextended('rentabilidad:reconciliation:v1',0))::text AS locked LIMIT 1",'rentabilidad:pr25:panel-context','rentabilidad:writer:v1','rentabilidad:derived-jobs:STAGING']);
+ assert(p.calls.filter(c=>c.sql===DURABLE_IDENTITY_SQL).every(c=>c.readOnly&&c.isolation==='repeatable read'));
+ const firstSource=p.statements.findIndex(s=>sqlHash(s)===INVOICE_SQL_HASH);
+ assert(p.statements.indexOf(JOB_SQL)<p.statements.indexOf(DURABLE_IDENTITY_SQL));assert(p.statements.indexOf(DURABLE_IDENTITY_SQL)<firstSource);
+ assert(p.calls.some(c=>!c.readOnly&&sqlHash(c.sql)==='b9350b83d50c19d4d91cc966a3f49dd6c3766a92711bf8eb6e366dfac1eca363'));
+});
+
+test('package absent/cobertura incompleta fail closed 409; fuente o revisión diferente en RW jamás acepta metadata RR antigua',async()=>{
+ const line=core.reconciliationInvoiceLines(syntheticInvoice,'CLOUD_101')[0],input={...assignment,sourceHash:line.sourceHash};
+ for(const patch of [{noPackage:true},{runtimeMissing:true},{badImmutable:true},{coverageMissing:true},{sourceChanged:true},{rwRevisionChanged:true}]){
+  const p=backendProbe({derivedInstalled:true,...patch});
+  await assert.rejects(()=>p.service.mutateReconciliation(input,7),(e:any)=>e.code==='RECONCILIATION_DERIVED_BASE_PENDING'&&e.status===409);
+  assert.equal(p.writes.length,0);assert(p.statements.includes(JOB_SQL));assert(p.statements.includes(DURABLE_IDENTITY_SQL));
+  assert(!p.statements.some(s=>sqlHash(s)===INVOICE_SQL_HASH));assert(!p.imports.includes('./pr25-panel-context'));
+ }
+});
+
+test('replay confirmado sigue idempotente antes de bloquear aunque job/package ahora pendiente; ACL vive se conserva',async()=>{
+ const p=backendProbe(),line=core.reconciliationInvoiceLines(syntheticInvoice,'CLOUD_101')[0],input={...assignment,sourceHash:line.sourceHash};
+ const saved=await p.service.mutateReconciliation(input,7);p.patch.derivedInstalled=true;p.patch.pending=true;p.patch.noPackage=true;
+ const start=p.statements.length,replayed=await p.service.mutateReconciliation(input,7),replayStatements=p.statements.slice(start);
+ assert.equal(replayed.idempotent,true);assert.equal(replayed.version,saved.version);assert.equal(replayed.hash,saved.hash);assert.equal(p.writes.length,1);
+ assert(replayStatements.includes("SELECT id FROM usuarios_admin WHERE id=$1 AND activo=true AND rol::text='SUPER_ADMIN' LIMIT 1 FOR SHARE"));
+ assert(!replayStatements.includes(INSTALLED_SQL));assert(!replayStatements.includes(JOB_SQL));assert(!replayStatements.includes(DURABLE_IDENTITY_SQL));
+ assert(!replayStatements.some(s=>sqlHash(s)===INVOICE_SQL_HASH));
+ const denied=backendProbe({derivedInstalled:true,pending:true,history:p.history,actorDenied:true});
+ await assert.rejects(()=>denied.service.mutateReconciliation(input,7),(e:any)=>e.code==='RENTABILIDAD_SUPERADMIN_REQUIRED');assert.equal(denied.writes.length,0);
+});
+
+test('wrongnamespace no detectado: mocks NO unexpected allowed; lector durable RR/RO nunca admite RW',async()=>{
+ const p=backendProbe({derivedInstalled:true});
+ for(const sql of ["SELECT to_regclass('public.rentabilidad_derived_publication_jobs') IS NOT NULL AS derived_installed LIMIT 1","SELECT to_regclass('public.publication_jobs') IS NOT NULL AS derived_installed LIMIT 1",INSTALLED_SQL.replace(' LIMIT 1',' LIMIT 2'),JOB_SQL.replace('rentabilidad_derived.publication_jobs','public.rentabilidad_derived_publication_jobs')])
+  await assert.rejects(()=>p.rejectSql(sql),(e:any)=>String(e.message).startsWith('UNEXPECTED_QUERY:'));
+ await assert.rejects(()=>p.reader().readDurableRuntimePackageMetadataFromTransaction(p.rwQuery,'STAGING'),(e:any)=>e.code==='RENTABILIDAD_STAGING_REQUIRED'&&e.status===404);
+ assert.equal(p.writes.length,0);assert(!p.statements.includes(JOB_SQL));
+ const wrong=backendProbe({derivedInstalled:true,wrongNamespace:true}),line=core.reconciliationInvoiceLines(syntheticInvoice,'CLOUD_101')[0];
+ await assert.rejects(()=>wrong.service.getReconciliation({provider:'CLOUD_101',month:'2026-11'},7),(e:any)=>String(e.message).startsWith('UNEXPECTED_QUERY:'));
+ await assert.rejects(()=>wrong.service.mutateReconciliation({...assignment,sourceHash:line.sourceHash},7),(e:any)=>String(e.message).startsWith('UNEXPECTED_QUERY:'));
+ assert.equal(wrong.writes.length,0);assert(!wrong.imports.includes('./durable-runtime-read'));
+ const reader=readFileSync('lib/rentabilidad/durable-runtime-read.ts','utf8');
+ assert.match(reader,/rows\[0\]\.ro !== 'on'/);assert.match(reader,/rows\[0\]\.isolation !== 'repeatable read'/);assert(!/allowRW/.test(reader));
 });

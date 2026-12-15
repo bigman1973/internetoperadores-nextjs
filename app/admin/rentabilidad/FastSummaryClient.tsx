@@ -9,6 +9,8 @@ import CompactBusinessSummary, { COMPACT_SUMMARY_COLUMNS, type CompactSummaryRow
 import { summaryValue, summaryMetricClass, summaryPercentTone, summaryZeroMetric } from './summary-format';
 import PeriodModeSelector from './PeriodModeSelector';
 import StructureGroupPanel from './StructureGroupPanel';
+import DerivedPublicationNotice from './DerivedPublicationNotice';
+import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
 const LegacyClient = dynamic(() => import('./RentabilidadClient'), { loading: () => <p>Cargando vistas de detalle…</p> });
 const labels: Record<string, string> = {
@@ -86,7 +88,7 @@ export function FastSummaryTables({ summary, annualOnly = false }: { summary: Fa
   </section>)}</>;
 }
 /** The first SSR contains only this public DTO. No legacy fetch until an explicit view/action/hash. */
-export default function FastSummaryClient({ initialSummary, costReview }: { initialSummary: FastSummary; costReview?: CostReview | null }) {
+export default function FastSummaryClient({ initialSummary, costReview, publicationStatus, publicationReadOnly = false }: { initialSummary: FastSummary; costReview?: CostReview | null; publicationStatus?: DerivedPublicationStatus; publicationReadOnly?: boolean }) {
   const [legacyView, setLegacyView] = useState<any>('resumen');
   const [legacy, setLegacy] = useState<any>(null), [busy, setBusy] = useState(false), [error, setError] = useState('');
   const period = initialSummary.period;
@@ -112,7 +114,7 @@ export default function FastSummaryClient({ initialSummary, costReview }: { init
     return pending.current;
   }
   useEffect(() => { const hash = window.location.hash.slice(1); if (['productos', 'clientes', 'meses', 'alertas', 'excel', 'imputaciones', 'draxton', 'reglas', 'estado'].includes(hash)) void open(hash); }, []);
-  if (legacy) return <LegacyClient initialReport={legacy} initialView={legacyView} costReview={costReview} />;
+  if (legacy) return <LegacyClient initialReport={legacy} initialView={legacyView} costReview={costReview} publicationReadOnly={publicationReadOnly} />;
   const total = initialSummary.selected.total;
   return <IoShell>
     <TopBar eyebrow="Rentabilidad · cinco bloques de negocio" controls={<>
@@ -142,11 +144,12 @@ export default function FastSummaryClient({ initialSummary, costReview }: { init
     </TopBar>
     <main className="wrap"><section className="view" aria-label="Resumen de rentabilidad">
       {costReview && <CostReviewPanel review={costReview} />}
+      <DerivedPublicationNotice publicationStatus={publicationStatus} readOnly={publicationReadOnly} />
       {busy && <Note>Preparando la vista solicitada… El resumen sigue disponible y puedes cambiar de pestaña sin esperar.</Note>}{error && <Note tone="bad">{error}</Note>}
       <div className="row" style={{ justifyContent: 'space-between' }}><h1>Rentabilidad · {monthLabel(period)}</h1><span className="pill mod">Provisional · incluye estimaciones</span></div>
       <FastSummaryTables summary={initialSummary} />
       <details className="fold"><summary>Detalles · publicación, documentos y fuentes</summary><div className="foldbody">
-        <p className="small">Foto / Publicación v{initialSummary.snapshot.version} · preparada {initialSummary.preparedAt} · revisión vigente del grafo comprobada al cargar. Sólo agregados; documentos, fuentes de servicios, alertas e historial se cargan bajo demanda con permisos actuales.</p>
+        <p className="small">Foto / Publicación v{initialSummary.snapshot.version} · preparada {initialSummary.preparedAt} · {publicationStatus ? `revisión servida ${publicationStatus.servedRevision}; revisión actual ${publicationStatus.currentRevision}` : 'revisión vigente del grafo comprobada al cargar'}. Sólo agregados; documentos, fuentes de servicios, alertas e historial se cargan bajo demanda con permisos actuales.</p>
         <button type="button" className="btn" onClick={() => void open('resumen')}>Documentos / material / fuentes de servicios / resumen anterior</button>
       </div></details>
     </section></main>

@@ -9,6 +9,7 @@ import { readDetailLivePresentation, publicDetailLivePresentation } from '@/lib/
 import { readRedCostPresentation } from '@/lib/rentabilidad/red-cost-presentation-reader';
 import { readReconciliationReport } from '@/lib/rentabilidad/reconciliation-report';
 import { readAnnualServicesRuntime } from '@/lib/rentabilidad/annual-services-store';
+import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
 export const headers = { 'Cache-Control': 'private, no-store, max-age=0', 'X-Content-Type-Options': 'nosniff' };
 export const reply = (data: unknown, status = 200) => NextResponse.json(data, { status, headers });
@@ -96,15 +97,14 @@ export async function viewReport(month?: string, mode = 'real') {
   if ('error' in auth) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', auth.error.status);
   if (mode !== 'real' && mode !== 'contratado') throw new RentabilidadError('INVALID_MODE');
   const period = checkedMonth(month);
-  if (mode === 'real' && detailCacheEnvironment() === 'STAGING' && /^2026-/.test(period)) {
-    const { readRuntimePresentation } = await import('@/lib/rentabilidad/runtime-presentation-store');
-    const presentation = await readRuntimePresentation(period, 'report');
-    if (presentation) {
-      const live = publicDetailLivePresentation(await readDetailLivePresentation());
-      const result = decorateReport({ ...presentation, ...live });
-      console.info('[rentabilidad-runtime]', JSON.stringify({ phase: 'api-report-hit', period, elapsedMs: Date.now() - started, bytes: Buffer.byteLength(JSON.stringify(result)) }));
-      return result;
-    }
+  if (mode === 'real' && detailCacheEnvironment() && /^2026-/.test(period)) {
+    const { readDurableRuntimePresentation } = await import('@/lib/rentabilidad/durable-runtime-read');
+    const presentation = await readDurableRuntimePresentation(period, 'report');
+    if (!presentation) throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING', 503);
+    const live = publicDetailLivePresentation(await readDetailLivePresentation());
+    const result = decorateReport({ ...presentation.payload, ...live }, presentation.publicationStatus);
+    console.info('[rentabilidad-runtime]', JSON.stringify({ phase: 'api-report-hit', period, elapsedMs: Date.now() - started, bytes: Buffer.byteLength(JSON.stringify(result)) }));
+    return result;
   }
   const cached = await readDetailCache(period, mode);
   if (cached) {
@@ -122,11 +122,12 @@ export async function viewReport(month?: string, mode = 'real') {
       .filter(key => Object.prototype.hasOwnProperty.call(report,key)).map(key => [key,report[key]])));
   return decorateReport(await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport({ ...projectPublicDetailReport(report), ...live }))));
 }
-export function decorateReport(report: any) {
+export function decorateReport(report: any, publicationStatus?: DerivedPublicationStatus) {
   return {
     ...report,
     productCatalog: report.productCatalog ?? INITIAL_PRODUCTS,
     syncStatus: report.syncStatus ?? rentabilidadAutomationStatus(report.runs ?? []),
+    ...(publicationStatus ? { publicationStatus } : {}),
   };
 }
 export function assertProduct(productoId: string) {

@@ -249,7 +249,7 @@ export async function prepareDetailCacheYear(year:string,principal:DetailPrincip
 /** Native owner-3-only, explicit cache publisher. Append-only, no source writes,
  * no retry and no API endpoint. Shared BEFORE-trigger fence + head/revision/source
  * CAS BEFORE FIRST INSERT. A stale package aborts all 12 rows atomically. */
-export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,principal:DetailPrincipal) {
+export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,principal:DetailPrincipal, beforeInsert?: (tx: Tx) => Promise<void>) {
   const p=validatePreparedDetailCacheYear(raw);assertDetailCacheWrite(p.environment,principal);
   if(p.sourcePin!==pin(p.environment,p.pins))throw Error('DETAIL_CACHE_PIN_MISMATCH');
   const db=await database();
@@ -264,6 +264,7 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
     const pins=await sourcePins(tx,p.environment);
     if(sourceHash(pins)!==sourceHash(p.pins)||pin(p.environment,pins)!==p.sourcePin)throw Error('DETAIL_CACHE_SOURCE_CHANGED');
     await owner(tx,principal,true);assertDetailCacheWrite(p.environment,principal);
+    if (beforeInsert) await beforeInsert(tx);
     for(const r of p.rows) {
       await tx.$executeRawUnsafe(`INSERT INTO ${TABLE}
         (environment,scope_hash,revision,period,mode,head_id,head_version,head_hash,source_pin,engine,schema_version,conversion_version,report_hash,payload,prepared_at,actor_id)
@@ -277,5 +278,5 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
       if(stored[0].hash!==r.reportHash||sourceHash(oldBody)!==sourceHash(newBody))throw Error('DETAIL_CACHE_PUBLICATION_CONFLICT');
     }
     return {published:true,revision:p.revision,mode:p.mode,periods:p.rows.map(r=>r.period),parityHashes:p.rows.map(r=>({period:r.period,hash:r.parityHash}))};
-  },{isolationLevel:'ReadCommitted',timeout:120_000,maxWait:15_000});
+  },{isolationLevel:'ReadCommitted',timeout:p.environment==='STAGING'?60_000:120_000,maxWait:15_000});
 }

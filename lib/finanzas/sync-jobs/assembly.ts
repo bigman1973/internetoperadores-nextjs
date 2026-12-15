@@ -494,12 +494,41 @@ export function financeSyncWorkerCronRoute() {
     let imported = false
     try {
       if (!await p2RouteAvailable()) return privateJson({ error: 'SYNC_DISABLED' }, 503)
+      // Independent derived STAGING path, authorized by the same bearer above.
+      // Exact cache guard runs before claiming; never constructs/calls P2 providers.
+      const { detailCacheEnvironment, assertDetailCacheWrite } = await import('@/lib/rentabilidad/detail-cache-store')
+      const { detailPrincipalSchema } = await import('@/lib/rentabilidad/detail-cache')
+      if (detailCacheEnvironment() === 'STAGING') {
+        const actorId = configuredSystemActorId(process.env)
+        const principal = detailPrincipalSchema.parse({ actorId, principalId: actorId, isImpersonating: false,
+          globalReadOnly: process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || process.env.IO_PRODUCTION_READ_ONLY === '1' })
+        assertDetailCacheWrite('STAGING', principal)
+        const actor = await prisma.usuarioAdmin.findUnique({ where: { id: actorId }, select: { id: true, activo: true, rol: true } })
+        if (actor?.id !== 3 || !actor.activo || actor.rol !== 'SUPER_ADMIN') throw Error('FINANCE_SYNC_SYSTEM_ACTOR_INVALID')
+        const { runDerivedPublicationWorker } = await import('@/lib/rentabilidad/derived-publication-worker')
+        return privateJson({ derivedPublication: await runDerivedPublicationWorker(principal) })
+      }
       if (!productionBackgroundConfigured()) return privateJson({ error: 'SYNC_DISABLED' }, 503)
       // Fail closed before claiming any job. The same live actor check is also
       // performed by the transaction callback immediately before every apply.
       const systemActorId = await requireProductionSystemActor()
       const runtime = await createP2RouteRuntime({ systemActorId })
       if (!runtime.productionBackgroundEnabled()) return privateJson({ error: 'SYNC_DISABLED' }, 503)
+      // One bounded derived phase consumes this existing cron invocation, not a
+      // second long worker budget. A later invocation may continue P2 normally.
+      // Alternate durable eligible opportunities with native sync; independent of
+      // cron cadence and missed invocations. No new cron/variable/timer is added.
+      if (detailCacheEnvironment() === 'PRODUCTION') {
+        const principal = detailPrincipalSchema.parse({ actorId: systemActorId, principalId: systemActorId,
+          isImpersonating: false, globalReadOnly: process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || process.env.IO_PRODUCTION_READ_ONLY === '1' })
+        assertDetailCacheWrite('PRODUCTION', principal)
+        const { takeDerivedPublicationCronTurn } = await import('@/lib/rentabilidad/derived-publication-jobs')
+        if (await takeDerivedPublicationCronTurn(principal)) {
+          const { runDerivedPublicationWorker } = await import('@/lib/rentabilidad/derived-publication-worker')
+          const derivedPublication = await runDerivedPublicationWorker(principal)
+          if (derivedPublication.status !== 'IDLE') return privateJson({ derivedPublication })
+        }
+      }
       const result = await runtime.service.runBudgetedWorker({ budgetMs: 220_000, itemLimit: 80, ispItemLimit: 500, inventoryPageLimit: 16 })
       imported = result.appliedItems > 0
       return privateJson(result)

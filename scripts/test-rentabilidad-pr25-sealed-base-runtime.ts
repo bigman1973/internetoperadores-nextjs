@@ -6,9 +6,12 @@ import test from 'node:test';
 import ts from 'typescript';
 import { createRequire } from 'node:module';
 import { RentabilidadError, sourceHash } from '../lib/rentabilidad/types';
-import { buildBusinessBlocks } from '../lib/rentabilidad/bloques';
-import { prepareFastSummary, validateFastSummary } from '../lib/rentabilidad/fast-summary';
-import { sealDetailReport } from '../lib/rentabilidad/detail-cache';
+import { buildBusinessBlocks, BUSINESS_BLOCKS_ENGINE } from '../lib/rentabilidad/bloques';
+import type { DerivedPublicationStatus } from '../lib/rentabilidad/derived-publication-status';
+import type { FastSummary } from '../lib/rentabilidad/fast-summary';
+import { prepareFastSummary, validateFastSummary, FAST_SCOPE, FAST_SUMMARY_SCHEMA, GET_GRAPH } from '../lib/rentabilidad/fast-summary';
+import { sealDetailReport, detailCacheScope, DETAIL_CACHE_SCHEMA, DETAIL_CACHE_CONVERSION } from '../lib/rentabilidad/detail-cache';
+import { FAST_HEAD_SQL, GET_DEPENDENCIES } from '../lib/rentabilidad/detail-cache-stage';
 import { businessBlocksStageConfigured, assertBusinessBlocksSelect } from '../lib/rentabilidad/bloques-reader';
 
 /**
@@ -18,19 +21,24 @@ import { businessBlocksStageConfigured, assertBusinessBlocksSelect } from '../li
  * with a read-only baseline directory (e.g. git-show copies of page and _shared).
  *
  * Unlike the fast-summary identity doubles, this loads reconciliation-report.ts,
- * detail-cache-store.ts, fast-summary-store.ts, report.ts and page.tsx themselves.
+ * detail-cache-store.ts, fast-summary-store.ts and page.tsx themselves.
+ * The new root consumes an explicitly published durable DTO; its closed double
+ * is seeded with the REAL reconciliation readers, never with caller-shaped money.
+ * report.ts is a throwing engine boundary: GET cannot import/reconstruct it.
  * Only the database, live ACL, native cost reader and provider/source census are
  * doubled. No real Prisma client, HTTP, environment, session or private corpus is
  * used. The annual-services double isolates this regression; it does NOT certify
  * the separate annual reader's fallback (which also requires a sealed base).
  *
  * Confirmed runtime cause: native revision 40 and derived revision 37 cannot be
- * combined. Page/API must reject a DETAIL MISS before reading a legacy report or
+ * combined. Root 2026 requires a whole durable publication (old coherent allowed
+ * with separate pending status), never a RAM fast/detail fallback. Missing
+ * publication must reject before reading a legacy report or
  * costs; preparing/publishing current derivatives is a separate explicit action.
  * Keep the reader's identity, revision and financial-base rejection checks.
- * HEAD 8515a89 is expected to fail the page/API early-MISS and page-HIT regressions.
  */
 type Row = Record<string, any>;
+type PublishedRuntimeFixture = { summary: FastSummary; report: Row; publicationStatus: DerivedPublicationStatus };
 const root = path.resolve(__dirname, '..');
 const native = createRequire(path.join(root, 'package.json'));
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -104,6 +112,7 @@ function harness() {
     history: [] as Row[], responseHistory: null as Row[] | null,
     context: null as Row | null, contextHash: null as string | null,
     detailError: null as Error | null, costError: null as Error | null,
+    published: new Map<string, PublishedRuntimeFixture>(), durableError: null as RentabilidadError | null,
   };
   let inTransaction = false, readonly = false;
   const snapshots = (period?: string) => [...reports.values()]
@@ -123,34 +132,71 @@ function harness() {
       assert(inTransaction && readonly); assertBusinessBlocksSelect(sql);
       statements.push({ sql, args: copy(args) });
       if (sql.includes('current_database()')) {
+        const normalized = sql.replace(/\s+/g, ' ').replace(/,\s+/g, ',').trim();
+        assert.ok([
+          "SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation,current_setting('session_replication_role') AS replication LIMIT 1",
+          "SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro LIMIT 1",
+        ].includes(normalized)); assert.deepEqual(args, []);
         calls.push('identity');
         return state.identity.map(r => ({ ...r, usuario: r.usr, readonly: r.ro, readOnly: r.ro }));
       }
-      if (sql.includes("to_regclass('public.rentabilidad_pr25_panel_context')")) return [{ available: state.context !== null }];
-      if (sql.includes('FROM public.rentabilidad_pr25_panel_context')) return [{ payload: state.context, hash: hash(state.context) }];
-      if (sql.includes('count(t.oid)')) return [{ count: sql.includes('rentabilidad_detail_immutable') ? 1 : 19 }];
-      if (sql.includes('to_regclass')) return [{ installed: state.cacheInstalled, available: state.cacheInstalled }];
+      if (sql === "SELECT to_regclass('public.rentabilidad_pr25_panel_context') IS NOT NULL AS available LIMIT 1") { assert.deepEqual(args, []); return [{ available: state.context !== null }]; }
+      if (sql === 'SELECT payload,source_hash AS hash FROM public.rentabilidad_pr25_panel_context WHERE year=$1 ORDER BY version DESC LIMIT 1') { assert.deepEqual(args, ['2026']); return [{ payload: state.context, hash: hash(state.context) }]; }
+      if (sql.startsWith('SELECT count(t.oid)::int AS count FROM pg_trigger t')) {
+        assert.match(sql, /t\.tgenabled='A'/); assert.match(sql, /LIMIT 1$/);
+        if (sql.includes("t.tgname='rentabilidad_detail_immutable'")) {
+          assert.match(sql, /t\.tgtype=58 AND NOT t\.tgisinternal AND t\.tgqual IS NULL AND t\.tgnargs=0/);
+          assert.match(sql, /to_regprocedure\('public.rentabilidad_detail_append_only\(\)'\)/); assert.deepEqual(args, []); return [{ count: 1 }];
+        }
+        assert.match(sql, /t\.tgname='rentabilidad_fast_get_revision'/); assert.match(sql, /t\.tgtype=62/);
+        assert.match(sql, /c\.relname=ANY\(\$1::text\[\]\) LIMIT 1$/); assert.deepEqual(copy(args), [GET_DEPENDENCIES]); return [{ count: GET_DEPENDENCIES.length }];
+      }
+      if (sql.includes('to_regclass')) {
+        assert.ok([
+          "SELECT to_regclass('public.rentabilidad_public_detail_reports') IS NOT NULL AS installed LIMIT 1",
+          "SELECT to_regclass('public.rentabilidad_get_revisions') IS NOT NULL AND to_regprocedure('public.rentabilidad_get_revision_bump()') IS NOT NULL AS installed LIMIT 1",
+          "SELECT to_regclass('public.rentabilidad_public_month_summaries') IS NOT NULL AND to_regclass('public.rentabilidad_get_revisions') IS NOT NULL AS installed LIMIT 1",
+        ].includes(sql.replace(/\s+/g, ' ').trim())); assert.deepEqual(args, []);
+        return [{ installed: state.cacheInstalled, available: state.cacheInstalled }];
+      }
       if (sql.includes('unnest($1::text[])')) {
+        assert.equal(args.length, 2); assert.equal(args[1], GET_GRAPH);
+        assert.ok(args[0].length >= 1 && args[0].length <= 12); assert.ok(args[0].every((p: string) => periods.includes(p)));
+        assert.match(sql, /FROM unnest\(\$1::text\[\]\) AS requested\(period\)/); assert.match(sql, /ORDER BY requested\.period LIMIT 12$/); assert.doesNotMatch(sql, /payload/);
         calls.push('heads'); return args[0].filter((p: string) => !state.missingSnapshots.has(p)).map(head);
       }
-      if (sql.includes('CROSS JOIN LATERAL') && sql.includes('FROM rentabilidad_get_revisions')) {
+      if (sql === FAST_HEAD_SQL) {
+        assert.equal(args.length, 2); assert.ok(periods.includes(args[0])); assert.equal(args[1], GET_GRAPH);
         calls.push('head'); const { period: _period, ...ownHead } = head(args[0]);
         return state.missingSnapshots.has(args[0]) ? [] : [ownHead];
       }
       if (sql.includes('FROM public.rentabilidad_public_detail_reports')) {
+        assert.equal(args[0], 'STAGING'); assert.equal(args[1], detailCacheScope('STAGING'));
+        assert.equal(args[2], state.headRevision);
         if (state.detailError) throw state.detailError;
         calls.push('detail-json');
         if (sql.includes('jsonb_to_recordset')) {
+          assert.equal(args.length, 7); assert.match(sql, /^SELECT d\.period,d\.payload::text AS payload_text/);
+          assert.match(sql, /d\.conversion_version=\$7 ORDER BY d\.period LIMIT 12$/);
+          assert.deepEqual(copy(args.slice(4)), [BUSINESS_BLOCKS_ENGINE, DETAIL_CACHE_SCHEMA, DETAIL_CACHE_CONVERSION]);
           const bound = JSON.parse(args[3]);
+          for (const h of bound) { const { revision: _revision, ...expected } = head(h.period); assert.deepEqual(h, expected); }
           return bound.filter((h: Row) => !state.missingDetail.has(h.period)).map((h: Row) => {
             const row = rows.get(h.period)!;
             return { period: h.period, payload_text: JSON.stringify(row), hash: row.reportHash, pin: row.sourcePin };
           });
         }
+        assert.equal(args.length, 11); assert.match(sql, /^SELECT payload,report_hash AS hash,source_pin AS pin/);
+        assert.match(sql, /head_id=\$6::uuid AND head_version=\$7 AND head_hash=\$8 AND engine=\$9 AND schema_version=\$10 AND conversion_version=\$11 LIMIT 1$/);
+        assert.ok(periods.includes(args[3])); const s = reports.get(args[3])!.snapshot;
+        assert.deepEqual(copy(args.slice(4)), ['real', s.id, s.version, s.sourceHash, BUSINESS_BLOCKS_ENGINE, DETAIL_CACHE_SCHEMA, DETAIL_CACHE_CONVERSION]);
         const row = rows.get(args[3])!;
         return state.missingDetail.has(args[3]) ? [] : [{ payload: copy(row), hash: row.reportHash, pin: row.sourcePin }];
       }
       if (sql.includes('FROM rentabilidad_public_month_summaries')) {
+        assert.match(sql, /^SELECT payload,projection_hash AS hash/); assert.match(sql, /snapshot_hash=\$6 AND engine=\$7 AND schema_version=\$8 LIMIT 1$/);
+        assert.ok(periods.includes(args[2])); const s = reports.get(args[2])!.snapshot;
+        assert.deepEqual(copy(args), [FAST_SCOPE, state.headRevision, args[2], s.id, s.version, s.sourceHash, BUSINESS_BLOCKS_ENGINE, FAST_SUMMARY_SCHEMA]);
         calls.push('fast-json'); const row = fast(reports.get(args[2])!);
         Object.assign(row.snapshot, state.fastSnapshotPatch);
         const { projectionHash: _old, ...body } = row; row.projectionHash = hash(body);
@@ -158,11 +204,8 @@ function harness() {
       }
       if (sql.includes('FROM rentabilidad_snapshots')) {
         calls.push('native-snapshot');
-        const period = args.find(a => typeof a === 'string' && periods.includes(a));
-        const id = args.find(a => typeof a === 'string' && a.startsWith('00000000-'));
-        return snapshots(period).filter(s => !id || s.id === id);
+        assert.fail('GET_NATIVE_SNAPSHOT_FORBIDDEN');
       }
-      if (sql.includes('FROM rentabilidad_get_revisions')) return [{ revision: state.headRevision }];
       assert.fail('Unreviewed SQL in offline sealed-base regression');
     },
   };
@@ -178,9 +221,10 @@ function harness() {
   const absolute = (name: string) => path.join(root, name);
   const mocks = new Map<string, any>([
     [absolute('lib/prisma'), { prisma }],
+    [absolute('lib/rentabilidad/bloques'), { BUSINESS_BLOCKS_ENGINE }],
     [absolute('lib/rentabilidad/types'), { ...native('./lib/rentabilidad/types.ts'), RentabilidadError, sourceHash: hash }],
     [absolute('lib/rentabilidad/auth'), {
-      async requireRentabilidadPage() { calls.push('page-acl'); if (!state.allowed) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', 403); },
+      async requireRentabilidadPage() { calls.push('page-acl'); if (!state.allowed) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', state.authStatus); return { userId: 3 }; },
       async requireRentabilidadAdmin() { calls.push('acl'); return state.allowed ? { userId: 3 } : { error: { status: state.authStatus } }; },
     }],
     [absolute('lib/rentabilidad/reconciliation-store'), {
@@ -221,7 +265,20 @@ function harness() {
     }],
     // Table-absent path only: the dedicated PR25e suite executes the real reader.
     // Existing sealed-base assertions still exercise the previous complete path.
-    [absolute('lib/rentabilidad/runtime-presentation-store'), { async readRuntimePresentation() { return null; } }],
+    [absolute('lib/rentabilidad/runtime-presentation-store'), { runtimePresentationConfigured() { return state.stage; }, async readRuntimePresentation() { return null; } }],
+    [absolute('lib/rentabilidad/durable-runtime-read'), {
+      async readDurableRuntimePresentation(period: string, kind: 'summary' | 'report') {
+        assert(state.allowed && state.stage); assert(periods.includes(period));
+        assert(['summary', 'report'].includes(kind)); calls.push(`durable:${kind}`);
+        if (state.durableError) throw state.durableError;
+        const published = state.published.get(period);
+        return published ? { payload: copy(published[kind]), publicationStatus: copy(published.publicationStatus) } : null;
+      },
+    }],
+    [absolute('lib/rentabilidad/report'), {
+      checkedMonth(period: string) { assert.match(period, /^20\d{2}-(0[1-9]|1[0-2])$/); return period; },
+      getRentabilidadReport() { calls.push('engine'); assert.fail('GET_ENGINE_FORBIDDEN'); },
+    }],
     [absolute('lib/rentabilidad/cost-review'), { async getStagingCostReview() { calls.push('cost-review'); return null; } }],
     [absolute('lib/rentabilidad/status'), { rentabilidadAutomationStatus() { return {}; } }],
     [absolute('lib/rentabilidad/detail-cache-live'), {
@@ -237,9 +294,23 @@ function harness() {
     ...['RentabilidadClient', 'FastSummaryClient', 'PublishedPeriodClient'].map(name =>
       [absolute(`app/admin/rentabilidad/${name}`), { __esModule: true, default: function OfflineClient() { return null; } }] as [string, any]),
   ]);
+  const allowed = new Set(['app/admin/rentabilidad/page.tsx', 'app/api/admin/rentabilidad/_shared.ts',
+    'app/admin/rentabilidad/published-period-query.ts', 'lib/rentabilidad/reconciliation-report.ts',
+    'lib/rentabilidad/reconciliation.ts', 'lib/rentabilidad/reconciliation-types.ts',
+    'lib/rentabilidad/reconciliation-destinations.ts', 'lib/rentabilidad/structure-report.ts',
+    'lib/rentabilidad/annual-services-projection.ts', 'lib/rentabilidad/billed-income-projection.ts',
+    'lib/rentabilidad/billed-line-income.ts', 'lib/rentabilidad/engine.ts',
+    'lib/rentabilidad/devengo-servicios.ts', 'lib/rentabilidad/zoom-devengo.ts',
+    'lib/rentabilidad/red-componentes.ts', 'lib/rentabilidad/detail-cache-store.ts',
+    'lib/rentabilidad/detail-cache.ts', 'lib/rentabilidad/detail-cache-stage.ts',
+    'lib/rentabilidad/fast-summary.ts',
+    'lib/rentabilidad/fast-summary-projection.ts', 'lib/rentabilidad/business-blocks-public-dto.ts',
+    'lib/rentabilidad/presentation.ts', 'lib/rentabilidad/pr25-panel-context.ts',
+    'lib/rentabilidad/fast-summary-store.ts']);
   const cache = new Map<string, any>();
   function load(file: string): any {
     const abs = path.resolve(root, file);
+    assert(allowed.has(path.relative(root, abs)), `Unreviewed local module: ${file}`);
     if (cache.has(abs)) return cache.get(abs).exports;
     const module = { exports: {} as any }; cache.set(abs, module);
     const overrideRoot = process.env.RENTABILIDAD_PR25_TEST_SOURCE_ROOT;
@@ -253,7 +324,7 @@ function harness() {
     vm.runInNewContext(code, {
       module, exports: module.exports, Buffer, URL, URLSearchParams, structuredClone, Date,
       process: { env: environment },
-      console: { log() { assert.fail('Runtime logs forbidden'); }, error() { assert.fail('Runtime logs forbidden'); }, warn() { assert.fail('Runtime logs forbidden'); } },
+      console: { info(...args: unknown[]) { assert.equal(args[0], '[rentabilidad-runtime]'); }, log() { assert.fail('Runtime logs forbidden'); }, error() { assert.fail('Runtime logs forbidden'); }, warn() { assert.fail('Runtime logs forbidden'); } },
       fetch() { assert.fail('HTTP forbidden'); },
       require(name: string) {
         imports.push(name);
@@ -266,13 +337,22 @@ function harness() {
           const target = [resolved, `${resolved}.ts`, `${resolved}.tsx`].find(f => fs.existsSync(f) && fs.statSync(f).isFile());
           assert(target, `Unresolved offline module: ${name}`); return load(target!);
         }
-        assert(['zod', '@prisma/client', 'node:crypto', 'crypto', 'react/jsx-runtime'].includes(name), `External import forbidden: ${name}`);
+        assert(['zod', 'node:crypto', 'crypto', 'react/jsx-runtime'].includes(name), `External import forbidden: ${name}`);
         return native(name);
       },
     }, { filename: abs, timeout: 10000 });
     return module.exports;
   }
-  return { api: load('lib/rentabilidad/reconciliation-report.ts'), load, state, reports, rows, calls, imports, statements,
+  const api = load('lib/rentabilidad/reconciliation-report.ts');
+  async function seedPublished(period = '2026-11') {
+    const report = await api.readReconciliationReport(copy(reports.get(period)!));
+    const summary = await api.readReconciliationFastSummary(fast(reports.get(period)!));
+    const publicationStatus: DerivedPublicationStatus = { servedRevision: revision, currentRevision: revision, sourceHash: 'e'.repeat(64), pending: false };
+    const published: PublishedRuntimeFixture = { report: copy(report), summary: copy(summary), publicationStatus };
+    state.published.set(period, published); calls.length = 0; statements.length = 0; imports.length = 0;
+    return published;
+  }
+  return { api, seedPublished, load, state, reports, rows, calls, imports, statements,
     input: () => copy(reports.get('2026-11')!), summary: () => fast(reports.get('2026-11')!) };
 }
 function code(expected: string, status?: number) {
@@ -334,23 +414,22 @@ test('real fast reader: valid fast-summary HIT plus detail row MISS still reject
   assertReadOnly(h); assert(!h.calls.includes('cost'));
 });
 
-test('REGRESSION: actual page fast MISS + detail MISS rejects BEFORE legacy snapshots and native costs', async () => {
+test('REGRESSION: actual root fast MISS + detail MISS rejects missing durable publication BEFORE legacy snapshots/costs', async () => {
   const h = harness(); h.state.missingFast = true; h.state.missingDetail.add('2026-11');
   const Page = h.load('app/admin/rentabilidad/page.tsx').default;
-  await assert.rejects(() => Page({ searchParams: Promise.resolve({ month: '2026-11' }) }), code('RECONCILIATION_SEALED_BASE_MISSING', 503));
+  await assert.rejects(() => Page({ searchParams: Promise.resolve({ month: '2026-11' }) }), code('RUNTIME_PRESENTATION_MISSING', 503));
   assert.equal(h.calls[0], 'page-acl');
   for (const event of ['snapshots', 'native-snapshot', 'cost', 'ledger', 'red', 'annual']) assert(!h.calls.includes(event), `Early MISS must not reach ${event}`);
   assert(!h.calls.some(c => c.startsWith('provider:')));
 });
 
-test('REGRESSION: actual page fast MISS + current detail HIT skips legacy reader and keeps metadata pipeline', async () => {
+test('REGRESSION: actual root fast MISS + current detail HIT is NOT a durable publication or a RAM fallback', async () => {
   const h = harness(); h.state.missingFast = true;
   const Page = h.load('app/admin/rentabilidad/page.tsx').default;
-  const element = await Page({ searchParams: Promise.resolve({ month: '2026-11' }) });
-  assert.equal(h.calls[0], 'page-acl'); assert(!h.calls.includes('cost')); assert(!h.calls.includes('snapshots'));
-  assertProjected(element.props.initialReport); assertReadOnly(h);
-  assert(h.calls.indexOf('red') > h.calls.indexOf('provider:GOOGLE_WORKSPACE'));
-  assert(h.calls.indexOf('annual') > h.calls.indexOf('red'));
+  // A native DETAIL HIT cannot certify that all 12 runtime DTOs were published.
+  await assert.rejects(() => Page({ searchParams: Promise.resolve({ month: '2026-11' }) }), code('RUNTIME_PRESENTATION_MISSING', 503));
+  assert.deepEqual(h.calls, ['page-acl', 'cost-review', 'durable:summary']);
+  assert.deepEqual(h.statements, []); assert(!h.calls.includes('cost')); assert(!h.calls.includes('snapshots'));
 });
 
 test('REGRESSION: actual API shared view rejects detail MISS BEFORE legacy snapshots/costs', async () => {
@@ -358,28 +437,35 @@ test('REGRESSION: actual API shared view rejects detail MISS BEFORE legacy snaps
   const shared = h.load('app/api/admin/rentabilidad/_shared.ts');
   let failure: unknown;
   try { await shared.viewReport('2026-11'); } catch (error) { failure = error; }
-  assert(code('RECONCILIATION_SEALED_BASE_MISSING', 503)(failure));
+  assert(code('RUNTIME_PRESENTATION_MISSING', 503)(failure));
   const response = shared.failure(failure); assert.equal(response.status, 503);
-  assert.equal(response.body.code, 'RECONCILIATION_SEALED_BASE_MISSING');
+  assert.equal(response.body.code, 'RUNTIME_PRESENTATION_MISSING');
   assert.match(response.headers['Cache-Control'], /private, no-store/);
   assert.equal(h.calls[0], 'acl');
   for (const event of ['snapshots', 'native-snapshot', 'cost', 'ledger', 'red', 'annual']) assert(!h.calls.includes(event), `Early API MISS must not reach ${event}`);
 });
 
-test('baseline: actual API shared detail HIT invokes real reconciliation and safe metadata pipeline', async () => {
-  const h = harness(), shared = h.load('app/api/admin/rentabilidad/_shared.ts');
+test('baseline: actual API shared durable HIT keeps real published reconciliation and safe metadata pipeline', async () => {
+  const h = harness(), published = await h.seedPublished(), shared = h.load('app/api/admin/rentabilidad/_shared.ts');
+  const before = copy(published);
   const result = await shared.viewReport('2026-11');
-  assertProjected(result); assertReadOnly(h); assert(!h.calls.includes('cost')); assert(!h.calls.includes('snapshots'));
+  assertProjected(result); assert(!h.calls.includes('cost')); assert(!h.calls.includes('snapshots'));
+  assert.deepEqual(copy(result.publicationStatus), published.publicationStatus);
+  assert.deepEqual(copy(result.products), published.report.products); assert.deepEqual(published, before);
+  assert.deepEqual(h.calls, ['acl', 'durable:report', 'live']); assert.deepEqual(h.statements, []);
   assert(result.productCatalog); assert.equal(result.readOnly, true);
 });
 
 for (const status of [401, 403]) test(`ACL ${status} prevents source/cache reads on both reader entry points`, async () => {
-  for (const entry of ['report', 'fast']) {
+  for (const entry of ['report', 'fast', 'page', 'shared']) {
     const h = harness(); h.state.allowed = false; h.state.authStatus = status;
     // The local ACL double models denial; no user/session is created or modified.
-    await assert.rejects(() => entry === 'report' ? h.api.readReconciliationReport(h.input())
-      : h.api.readReconciliationFastSummary(h.summary()), code('RENTABILIDAD_ACCESS_REQUIRED', status));
-    assert.deepEqual(h.calls, ['acl']); assert.deepEqual(h.statements, []);
+    await assert.rejects(() => {
+      if (entry === 'page') return h.load('app/admin/rentabilidad/page.tsx').default({ searchParams: Promise.resolve({ month: '2026-11' }) });
+      if (entry === 'shared') return h.load('app/api/admin/rentabilidad/_shared.ts').viewReport('2026-11');
+      return entry === 'report' ? h.api.readReconciliationReport(h.input()) : h.api.readReconciliationFastSummary(h.summary());
+    }, code('RENTABILIDAD_ACCESS_REQUIRED', status));
+    assert.deepEqual(h.calls, [entry === 'page' ? 'page-acl' : 'acl']); assert.deepEqual(h.statements, []);
   }
 });
 
@@ -451,6 +537,46 @@ test('REGRESSION: page DETAIL MISS does not invoke a failing native cost reader'
   const failure = Error('SYNTHETIC_COST_READER_FAILURE');
   h.state.costError = failure;
   const Page = h.load('app/admin/rentabilidad/page.tsx').default;
-  await assert.rejects(() => Page({ searchParams: Promise.resolve({ month: '2026-11' }) }), code('RECONCILIATION_SEALED_BASE_MISSING', 503));
+  await assert.rejects(() => Page({ searchParams: Promise.resolve({ month: '2026-11' }) }), code('RUNTIME_PRESENTATION_MISSING', 503));
   assert(!h.calls.includes('cost')); assert(!h.calls.includes('snapshots'));
+});
+
+test('actual root and shared API serve exact 12 published financial DTOs, status separate, no GET engine/ledger/SQL',async()=>{
+ const h=harness();
+ for(const period of periods)await h.seedPublished(period);
+ h.state.headRevision='38';h.state.missingFast=true;h.state.cacheInstalled=false;
+ for(const published of h.state.published.values())published.publicationStatus={...published.publicationStatus,currentRevision:'38',pending:true,phase:'CURRENT_NATIVE_BASE_PENDING'};
+ const Page=h.load('app/admin/rentabilidad/page.tsx').default,shared=h.load('app/api/admin/rentabilidad/_shared.ts');
+ const before=copy([...h.state.published.entries()]);
+ h.calls.length=0;h.statements.length=0;h.imports.length=0;
+ for(const period of periods){
+  const published=h.state.published.get(period)!;
+  const element=await Page({searchParams:Promise.resolve({month:period})});
+  assert.deepEqual(copy(element.props.initialSummary),published.summary);
+  assert.deepEqual(copy(element.props.publicationStatus),published.publicationStatus);
+  assert.equal(element.props.initialSummary.revision,revision);validateFastSummary(copy(element.props.initialSummary));
+  const result=await shared.viewReport(period);
+  const {publicationStatus,productCatalog,syncStatus,runs,readOnly,...financial}=result;
+  assert.deepEqual(copy(financial),published.report);assert.deepEqual(copy(publicationStatus),published.publicationStatus);
+  assert.ok(productCatalog);assert.equal(readOnly,true);assert.deepEqual(copy(runs),[]);
+  assert.equal(result.snapshot.id,snapshot(period).id);assert.equal(result.products[0].cost,0);
+  assert.equal(result.products[0].income,published.report.products[0].income);
+  assert.deepEqual(copy(result.products[0].sources),published.report.products[0].sources);
+  assert.ok(!Object.hasOwn(element.props.initialSummary,'publicationStatus'));
+ }
+ assert.deepEqual(copy([...h.state.published.entries()]),before);
+ assert.deepEqual(h.calls,periods.flatMap(()=>['page-acl','cost-review','durable:summary','acl','durable:report','live']));
+ assert.deepEqual(h.statements,[]);
+ for(const forbidden of ['engine','cost','ledger','red','annual','snapshots','native-snapshot'])assert.ok(!h.calls.includes(forbidden));
+});
+
+test('actual root and shared preserve durable corruption/source/revision errors, never retry old interfaces',async()=>{
+ for(const failure of [new RentabilidadError('RUNTIME_PRESENTATION_HASH_MISMATCH',409),new RentabilidadError('RUNTIME_PRESENTATION_HEAD_MISMATCH',409),new RentabilidadError('PUBLISHED_PERIOD_REVISION_MISMATCH',503)]){
+  const h=harness();h.state.durableError=failure;
+  const Page=h.load('app/admin/rentabilidad/page.tsx').default,shared=h.load('app/api/admin/rentabilidad/_shared.ts');
+  await assert.rejects(()=>Page({searchParams:Promise.resolve({month:'2026-11'})}),code(failure.code,failure.status));
+  await assert.rejects(()=>shared.viewReport('2026-11'),code(failure.code,failure.status));
+  const response=shared.failure(failure);assert.equal(response.status,failure.status);assert.equal(response.body.code,failure.code);
+  assert.deepEqual(h.calls,['page-acl','cost-review','durable:summary','acl','durable:report']);assert.deepEqual(h.statements,[]);
+ }
 });

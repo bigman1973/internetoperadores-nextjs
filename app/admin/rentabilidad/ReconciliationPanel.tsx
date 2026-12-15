@@ -6,6 +6,8 @@ import { PROVIDERS, RECONCILIATION_SCHEMA, reconciliationMutationSchema } from '
 import * as reconciliationBrowserMath from '@/lib/rentabilidad/reconciliation-types';
 import type { ReconciliationResponse, ReconciliationProvider, ReconciliationLine, ReconciliationTarget, ReconciliationAlert, ReconciliationMutation, ReconciliationMutationResult } from '@/lib/rentabilidad/reconciliation-types';
 import './reconciliation.css';
+import DerivedPublicationNotice from './DerivedPublicationNotice';
+import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
 export const RECONCILIATION_API = '/api/admin/rentabilidad/reconciliation';
 export const PROVIDER_LABELS: Record<ReconciliationProvider, string> = { ZOOM: 'Zoom / WestTelco', CLOUD_101: 'Datos101 / Cloud101', ACENS: 'Acens', GOOGLE_WORKSPACE: 'Google Workspace' };
@@ -132,7 +134,8 @@ export function validateGoogleDraft(draft: GoogleDraft) {
   return draft;
 }
 
-export type ReconciliationPanelProps = { canWrite: boolean; initialData?: ReconciliationResponse[]; initialMonth?: string; initialProvider?: ReconciliationProvider };
+type PublishedReconciliationResponse = ReconciliationResponse & { publicationStatus?: DerivedPublicationStatus };
+export type ReconciliationPanelProps = { canWrite: boolean; initialData?: PublishedReconciliationResponse[]; initialMonth?: string; initialProvider?: ReconciliationProvider };
 export default function ReconciliationPanel({ canWrite, initialData, initialMonth, initialProvider }: ReconciliationPanelProps) {
   const [data, setData] = useState(initialData ?? []);
   const [provider, setProvider] = useState<ReconciliationProvider | 'ALL'>(initialProvider ?? 'ALL');
@@ -158,7 +161,9 @@ export default function ReconciliationPanel({ canWrite, initialData, initialMont
   const [preview, setPreview] = useState<GoogleDraft | null>(null);
   const [confirmed, setConfirmed] = useState(false);
   const mounted = useRef(true), readSequence = useRef(0), readAbort = useRef<AbortController | null>(null), writeAbort = useRef<AbortController | null>(null), lock = useRef(false);
-  const writable = canWrite && data.length === PROVIDERS.length && data.every(d => d.persistenceAvailable) && !unreloaded;
+  const publicationStatus = data.find(d => d.publicationStatus?.pending)?.publicationStatus ?? data.find(d => d.publicationStatus)?.publicationStatus;
+  const publicationPending = data.some(d => d.publicationStatus?.pending);
+  const writable = canWrite && data.length === PROVIDERS.length && data.every(d => d.persistenceAvailable) && !unreloaded && !publicationPending;
   const disabled = !writable || busy || loading;
 
   async function load(): Promise<boolean> {
@@ -169,10 +174,12 @@ export default function ReconciliationPanel({ canWrite, initialData, initialMont
       const responses = await Promise.all(PROVIDERS.map(async p => {
         const response = await fetch(`${RECONCILIATION_API}?provider=${p}&year=2026`, { method: 'GET', cache: 'no-store', credentials: 'same-origin', signal: controller.signal });
         if (!response.ok) throw new Error(response.status === 403 ? 'Acceso denegado a conciliación.' : `No se pudo leer ${PROVIDER_LABELS[p]} (${response.status}).`);
-        const result: ReconciliationResponse = await response.json();
+        const result: PublishedReconciliationResponse = await response.json();
         if (result.schema !== RECONCILIATION_SCHEMA || result.provider !== p || result.year !== '2026' || !Array.isArray(result.lines) || !Array.isArray(result.contracts) || !Array.isArray(result.alerts) || !Array.isArray(result.history) || !Array.isArray(result.rules) || !Array.isArray(result.googleCoverage) || !result.totals) throw new Error('Contrato de respuesta incompatible; no se han sustituido los datos.');
         return result;
       }));
+      const status = responses.find(d => d.publicationStatus)?.publicationStatus;
+      if (status && responses.some(d => !d.publicationStatus || d.publicationStatus.servedRevision !== status.servedRevision || d.publicationStatus.sourceHash !== status.sourceHash)) throw new Error('La publicación ha cambiado durante la lectura. Recarga para consultar un único paquete coherente; no se han sustituido los datos.');
       if (!mounted.current || sequence !== readSequence.current || controller.signal.aborted) return false;
       setData(responses); setUnreloaded(false); return true;
     } catch (e) {
@@ -189,6 +196,7 @@ export default function ReconciliationPanel({ canWrite, initialData, initialMont
   }, []);
 
   async function save(payload: ReconciliationMutation) {
+    if (publicationPending) { setError('Actualiza la publicación y recarga antes de guardar nuevas decisiones o asignaciones. Las lecturas y las alertas siguen disponibles.'); return; }
     if (lock.current || disabled || !mounted.current) return;
     const parsed = reconciliationMutationSchema.safeParse(payload);
     if (!parsed.success) { setError('Revisa los campos obligatorios: motivo (3–1000 caracteres), destino y vigencia o metadatos.'); return; }
@@ -278,6 +286,8 @@ export default function ReconciliationPanel({ canWrite, initialData, initialMont
     <Wrap as="main"><div className="reconciliation-stack">
       <header><h1>Conciliación de proveedores</h1><p>Líneas de compra, clientes y Estructura grupo LFGD · enero–diciembre de 2026 · bases sin IVA. Cada línea se asigna a un cliente mediante su contrato principal o se reparte por clientes/grupos distintos explícitos. Los contratos de procedencia no reciben otra cuota. Sin cliente, queda en estructura y no se reparte a clientes ni productos. Zoom conserva el importe completo en el mes de su venta vinculada.</p></header>
       <div className="note" role="note">{canWrite ? 'Víctor: puedes registrar decisiones con motivo. El actor, fecha y versión los determina el servidor.' : 'Solo lectura. Las decisiones y la carga de Google están reservadas a Víctor.'} Los contratos incluyen todos los productos, también Red propia / 4744. Lo no asignado queda en Estructura grupo LFGD, pendiente de asignar. Elegir estructura no valida el documento ni convierte una estimación en coste REAL.</div>
+      <DerivedPublicationNotice publicationStatus={publicationStatus} readOnly={!canWrite} />
+      {publicationPending && <p role="status">Nuevas decisiones y asignaciones bloqueadas: actualiza la publicación y recarga antes de guardar. La lectura, los filtros, las alertas y el historial siguen disponibles.</p>}
       {data.some(d => (d as ReconciliationResponse & { testContext?: unknown }).testContext || d.lines.some(l => l.testContext || (l as ReconciliationLine & { sourceContext?: string }).sourceContext)) && <div className="note" role="note">Datos declarados por Víctor / ensayo STAGING. No son facturas documentales nuevas ni decisiones auditadas ficticias. La fuente declarada y sus límites se conservan visibles; sólo una decisión explícita desde la sesión real crea una versión.</div>}
       {data.length > 0 && !data.every(d => d.persistenceAvailable) && <p role="status">Persistencia no disponible en este staging. Escrituras bloqueadas.</p>}
       {error && <p className="note bad" role="alert">{error}</p>}

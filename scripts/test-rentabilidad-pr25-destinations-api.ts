@@ -26,7 +26,10 @@ function probe(patch:any={}){
   if(sql.includes('current_database'))return [{db:patch.wrongDb?'wrong':'io_staging_finanzas',usuario:'io_staging_finanzas',usr:'io_staging_finanzas',readOnly:readOnly?'on':'off',ro:readOnly?'on':'off'}];
   if(sql.includes('FROM usuarios_admin'))return patch.actorDenied?[]:[{id:7}];
   if(sql.includes('pg_advisory'))return [{locked:''}];
-  if(sql.includes('to_regclass'))return [{available:sql.includes('rentabilidad_pr25_panel_context')?false:!patch.tableMissing}];
+  // Legacy shared destinations run without the derived namespace; match only the exact installation query.
+  if(sql==="SELECT to_regclass('rentabilidad_derived.publication_jobs') IS NOT NULL AS derived_installed LIMIT 1")return [{derived_installed:false}];
+  if(sql==="SELECT to_regclass('public.rentabilidad_reconciliation_events') IS NOT NULL AS available LIMIT 1")return [{available:!patch.tableMissing}];
+  if(sql==="SELECT to_regclass('public.rentabilidad_pr25_panel_context') IS NOT NULL AS available LIMIT 1")return [{available:false}];
   if(sql.includes('FROM public.rentabilidad_reconciliation_events'))return history;
   if(sql.includes('FROM facturas_recibidas'))return patch.invoices??[invoice];
   if(sql.includes("kind='contract'"))return [['KA','A'],['KA2','A'],['KB','B']].filter(([code])=>code!==patch.missingContract).map(([code,client])=>({key:code,version:1,payload:{codigoContratoIsp:code,codigoCliente:client,nombreCliente:'Synthetic '+client,productoId:'RED_PROPIA',fechaAlta:'2026-01-01',activo:true}}));

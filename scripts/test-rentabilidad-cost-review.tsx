@@ -228,6 +228,12 @@ async function main() {
         if (name === './CompactBusinessSummary') return CompactSummary;
         if (name === './StructureGroupPanel') return StructureGroup;
         if (name === './summary-format') return SummaryFormat;
+        // These historic fixtures have no publication metadata. Keep the notice
+        // fail-closed and absent, without importing its request-capable graph.
+        if (name === './DerivedPublicationNotice') return { __esModule: true, default: ({ publicationStatus }: { publicationStatus?: unknown }) => {
+          assert.equal(publicationStatus, undefined, 'SYNTH_NOTICE_REQUIRES_ABSENT_STATUS');
+          return null;
+        } };
         if (name === './PeriodModeSelector') {
           const selector = { exports: {} as any };
           vm.runInNewContext(transpile(source('app/admin/rentabilidad/PeriodModeSelector.tsx'), 'PeriodModeSelector.tsx'), {
@@ -266,6 +272,7 @@ async function main() {
     const without = renderToStaticMarkup(<Fast initialSummary={acceptedReport} />);
     hook = 0;
     const withReview = renderToStaticMarkup(<Fast initialSummary={acceptedReport} costReview={review} />);
+    assert.doesNotMatch(without + withReview, /Estado de publicación derivada|Actualizar publicación|pendiente de actualizar/);
     assert.ok(withoutTreeIds(withReview).includes(withoutTreeIds(tablesBefore)));
     assert.ok(withoutTreeIds(without).includes(withoutTreeIds(tablesBefore)));
     assert.doesNotMatch(without, /id="revision-costes"|href="#revision-costes"/);

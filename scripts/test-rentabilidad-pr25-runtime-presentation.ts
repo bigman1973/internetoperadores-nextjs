@@ -156,7 +156,7 @@ function harness() {
     ['lib/rentabilidad/detail-cache', Detail], ['lib/rentabilidad/bloques', { BUSINESS_BLOCKS_ENGINE }],
     ['lib/rentabilidad/bloques-reader', { assertBusinessBlocksSelect,
       businessBlocksStageConfigured: (e: Row = env) => businessBlocksStageConfigured({ ...e, DATABASE_URL: e.DATABASE_URL === doubleUrl ? approvedMetadata : e.DATABASE_URL }) }],
-    ['lib/rentabilidad/auth', { async requireRentabilidadPage() { calls.push('page-acl'); if (!state.allowed) throw new Types.RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', state.authStatus); },
+    ['lib/rentabilidad/auth', { async requireRentabilidadPage() { calls.push('page-acl'); if (!state.allowed) throw new Types.RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', state.authStatus); return { userId: 3 }; },
       async requireRentabilidadAdmin() { calls.push('api-acl'); return state.allowed ? { userId: 3 } : { error: { status: state.authStatus } }; } }],
     ['lib/rentabilidad/report', { checkedMonth: (p?: string) => p ?? '2026-11', async getRentabilidadReport(period: string) { calls.push('legacy'); return copy(fixtures.get(period)!.report); } }],
     ['lib/rentabilidad/fast-summary-store', { async readFastSummary(period: string) { calls.push('fast'); return state.fastHit ? copy(fixtures.get(period)!.summary) : null; } }],
@@ -165,6 +165,13 @@ function harness() {
     ['lib/rentabilidad/reconciliation-report', { readReconciliationReport: passthrough('reconciliation') }],
     ['lib/rentabilidad/annual-services-store', { readAnnualServicesRuntime: passthrough('annual') }],
     ['lib/rentabilidad/cost-review', { async getStagingCostReview() { calls.push('cost-review'); return null; } }],
+    ['lib/rentabilidad/durable-runtime-read', { async readDurableRuntimePresentation(period: string, kind: string) {
+      calls.push('durable'); assert.equal(period, '2026-11'); assert(['summary', 'report'].includes(kind));
+      if (state.missing) return null;
+      calls.push('actor');
+      return { payload: copy(kind === 'summary' ? fixtures.get(period)!.summary : Runtime.compactRuntimeReport(fixtures.get(period)!.report)),
+        publicationStatus: { servedRevision: '37', currentRevision: '37', sourceHash: 'a'.repeat(64), pending: false } };
+    } }],
     ['lib/rentabilidad/status', { rentabilidadAutomationStatus: () => ({}) }],
     ...['RentabilidadClient', 'FastSummaryClient', 'PublishedPeriodClient'].map(name => [`app/admin/rentabilidad/${name}`, { __esModule: true, default: function OfflineClient() {} }] as [string, any]),
   ]);
@@ -197,7 +204,7 @@ function harness() {
   }
   const store = load('lib/rentabilidad/runtime-presentation-store.ts');
   const realDetail = load('lib/rentabilidad/detail-cache-store.ts');
-  mocks.set('lib/rentabilidad/detail-cache-store', { ...realDetail, detailCacheEnvironment: () => state.detailEnvironment,
+  mocks.set('lib/rentabilidad/detail-cache-store', { ...realDetail, detailCacheEnvironment: () => state.installed ? state.detailEnvironment : null,
     async readDetailCache(period: string) { calls.push('detail-fallback'); return state.detailHit ? { report: copy(fixtures.get(period)!.report) } : null; } });
   async function source() { inTransaction = true; try { return await store.readRuntimeSource((sql: string, args: any[] = []) => tx.$queryRawUnsafe(sql, ...args)); } finally { inTransaction = false; } }
   async function seed() { const current = await source(); for (const period of periods) { const f = fixtures.get(period)!; rows.set(period, Runtime.sealRuntimePresentation(f.report, f.summary, current)); } clear(); return current; }

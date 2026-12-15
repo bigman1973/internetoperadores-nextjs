@@ -126,6 +126,29 @@ const model = buildPublishedPeriodModel(input), contract = model.clients[0].cont
   assert.equal(details[0].components[0].sourceId, 'factura:public-0:linea:1');
   assert.throws(() => buildPublishedPeriodModel({ ...input, reports: [...input.reports, { ...input.reports[0], period: '2026-12' }] }), /CLOSED_MONTH_CENSUS/);
 });
+test('PR25 anual: snapshot completo de diciembre acepta los doce meses cerrados sin mosaico ni mes excluido', () => {
+  const seed = fixture(), periods = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
+  const reports = periods.map(period => {
+    const report: any = structuredClone(seed.reports[0]);
+    report.period = period; report.businessBlocks.period = period;
+    report.businessBlocks.selected = { ...report.businessBlocks.selected, month: period };
+    report.businessBlocks.months = [report.businessBlocks.selected];
+    return report;
+  });
+  reports.at(-1).businessBlocks.months = reports.map((r: any) => r.businessBlocks.selected);
+  const annual: any = structuredClone(reports[0].businessBlocks.selected);
+  const scale = (value: any): any => {
+    if (Array.isArray(value)) return value.map(scale);
+    if (!value || typeof value !== 'object') return value;
+    const out: any = {}; for (const [key, item] of Object.entries(value)) out[key] =
+      ['income', 'cost', 'knownCost', 'estimatedCost', 'margin', 'personal', 'afterPersonal', 'marginIncome', 'excludedMarginIncome',
+        'analyticalIncome', 'observedIncome'].includes(key) && typeof item === 'number' ? item * 12 : scale(item);
+    return out;
+  };
+  const summary: any = { ...seed.summary, ytd: { ...scale(annual), closedThrough: '2026-12', excludedOpenMonths: [] } };
+  const model = buildPublishedPeriodModel({ year: '2026', summary, reports });
+  assert.deepEqual(model.months, periods); assert.equal(model.through, '2026-12'); assert.deepEqual(model.excludedOpenMonths, []);
+});
 test('PR22 v1 anual: ajuste DECT mensual visible, agregado publicado intacto y campos privados fuera',()=>{
   const input=fixture();
   for(const report of input.reports)(report as any).controls={productAdjustments:[{tariff:'TERMINAL IP DECT.',fromProduct:'Red propia',toProduct:'Comunicaciones unificadas',income:1.12,rawIncome:1.115,secret:'PRIVATE_SECRET'}]};

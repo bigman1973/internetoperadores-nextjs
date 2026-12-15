@@ -14,6 +14,8 @@ import * as TypesModule from '../lib/rentabilidad/types';
 import * as BlocksModule from '../lib/rentabilidad/bloques';
 import { buildBusinessBlocks } from '../lib/rentabilidad/bloques';
 import { prepareFastSummary, validateFastSummary, memoizeSnapshotQueries } from '../lib/rentabilidad/fast-summary';
+import { FAST_HEAD_SQL, GET_DEPENDENCIES } from '../lib/rentabilidad/detail-cache-stage';
+import type { DerivedPublicationStatus } from '../lib/rentabilidad/derived-publication-status';
 import { projectPublicSummary } from '../lib/rentabilidad/fast-summary-projection';
 const root=path.resolve(__dirname,'..'), native=createRequire(path.join(root,'package.json'));
 const snapshot={id:'00000000-0000-4000-8000-000000000001',version:1,sourceHash:'a'.repeat(64)};
@@ -24,9 +26,15 @@ function loader(mocks:Record<string,any>={},globals:Record<string,any>={}) {
  // Identity-only doubles keep page/store tests offline without bypassing their
  // existing page gate, transactional RO identity or financial validation.
  const reconciliation={readReconciliationReport:async(report:any)=>report,readReconciliationFastSummary:async(summary:any)=>summary};
- mocks={'@/lib/rentabilidad/runtime-presentation-store':{readRuntimePresentation:async()=>null},'@/lib/rentabilidad/reconciliation-report':reconciliation,'./reconciliation-report':reconciliation,'@/lib/rentabilidad/annual-services-store':{readAnnualServicesRuntime:async(report:any)=>report},...mocks};
+ mocks={'@/lib/rentabilidad/status':{rentabilidadAutomationStatus:()=>({})},'@/lib/rentabilidad/runtime-presentation-store':{runtimePresentationConfigured:()=>false,readRuntimePresentation:async()=>null},'@/lib/rentabilidad/reconciliation-report':reconciliation,'./reconciliation-report':reconciliation,'@/lib/rentabilidad/annual-services-store':{readAnnualServicesRuntime:async(report:any)=>report},...mocks};
+ const allowed=new Set(['app/admin/rentabilidad/page.tsx','app/admin/rentabilidad/FastSummaryClient.tsx',
+  'app/admin/rentabilidad/CostReviewPanel.tsx','app/admin/rentabilidad/CompactBusinessSummary.tsx',
+  'app/admin/rentabilidad/summary-format.ts','app/admin/rentabilidad/PeriodModeSelector.tsx',
+  'app/admin/rentabilidad/StructureGroupPanel.tsx','app/admin/rentabilidad/DerivedPublicationNotice.tsx',
+  'app/admin/rentabilidad/published-period-query.ts','components/io-ui/kit.tsx',
+  'lib/rentabilidad/cost-review.ts','lib/rentabilidad/fast-summary-store.ts','lib/rentabilidad/types.ts']);
  const cache=new Map<string,any>();
- function load(file:string):any {const abs=path.resolve(root,file);if(cache.has(abs))return cache.get(abs).exports;
+ function load(file:string):any {const abs=path.resolve(root,file);assert.ok(allowed.has(path.relative(root,abs)),`Unreviewed offline local import: ${file}`);if(cache.has(abs))return cache.get(abs).exports;
  const module={exports:{} as any};cache.set(abs,module);
  const code=ts.transpileModule(fs.readFileSync(abs,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
  vm.runInNewContext(code,{module,exports:module.exports,require(name:string){
@@ -35,7 +43,8 @@ function loader(mocks:Record<string,any>={},globals:Record<string,any>={}) {
  if(name.endsWith('.css'))return {};if(name==='./fonts')return {ioFontClasses:''};
  const f=name.startsWith('@/')?path.join(root,name.slice(2)):name.startsWith('.')?path.resolve(path.dirname(abs),name):null;
  if(f){const target=[f,f+'.ts',f+'.tsx'].find(x=>fs.existsSync(x)&&fs.statSync(x).isFile());assert.ok(target,name);return load(target!);}
- return native(name);},URLSearchParams,setTimeout,clearTimeout,process,console,
+ assert.ok(['zod','node:crypto','crypto'].includes(name),`Unreviewed offline external import: ${name}`);
+ return native(name);},Buffer,URLSearchParams,setTimeout,clearTimeout,process,console,
  fetch(){throw Error('OFFLINE_NO_HTTP');},...globals});return module.exports; }return load;
 }
 test('monthly transport strict, exact projection, no unexpected data, no financial arithmetic',()=>{
@@ -67,54 +76,64 @@ test('SSR renders actual fast client and aggregate tables, with no legacy/module
  const load=loader();const Client=load('app/admin/rentabilidad/FastSummaryClient.tsx').default;
  const html=renderToStaticMarkup(<Client initialSummary={seal(fixture())}/>);assert.match(html,/IO telecom/);assert.match(html,/Instalaciones y proyectos/);assert.match(html,/Draxton recurrente/);assert.match(html,/IT fuera de Draxton/);assert.match(html,/MAYORISTA/);assert.match(html,/pendiente/);assert.match(html,/Alertas · cargar/);assert.doesNotMatch(html,/No hay nada pendiente/);
 });
-test('page ACL runs BEFORE head, cache hit bypasses full report, miss falls back, revoked denied',async()=>{
- let calls:string[]=[],denied=false,hit=true;
- const load=loader({'@/lib/rentabilidad/auth':{requireRentabilidadPage:async()=>{calls.push('acl');if(denied)throw Error('DENIED');}},'@/lib/rentabilidad/detail-cache-store':{detailCacheEnvironment:()=>null,readDetailCache:async()=>{throw Error('UNEXPECTED_DETAIL');}},'@/lib/rentabilidad/detail-cache-live':{readDetailLivePresentation:async()=>{throw Error('UNEXPECTED_LIVE');},publicDetailLivePresentation:(v:any)=>v},'@/lib/rentabilidad/annual-services-store':{readAnnualServicesRuntime:async(report:any)=>{calls.push('annual');assert.equal(calls.at(-2),'presentation');return report;}},'@/lib/rentabilidad/fast-summary-store':{readFastSummary:async()=>{calls.push('head');return hit?seal(fixture()):null;}},'@/lib/rentabilidad/red-cost-presentation-reader':{readRedCostPresentation:async(report:any)=>{calls.push('presentation');return report;}},'@/lib/rentabilidad/report':{checkedMonth:()=> '2026-11',getRentabilidadReport:async()=>{calls.push('legacy');return {period:'2026-11'};}},'./RentabilidadClient':{__esModule:true,default:()=> <div>LEGACY</div>},'./FastSummaryClient':{__esModule:true,default:()=> <div>FAST</div>}});
+test('page ACL BEFORE durable 2026, exact HIT, publication MISS rejected; legacy 2027 fallback and revoked denied',async()=>{
+ let calls:string[]=[],denied=false,hit=true,legacyEnvironment=false;
+ const summary=seal(fixture()),before=JSON.stringify(summary);
+ const publicationStatus:DerivedPublicationStatus={servedRevision:'1',currentRevision:'2',sourceHash:'e'.repeat(64),pending:true,phase:'CURRENT_NATIVE_BASE_PENDING'};
+ const load=loader({'@/lib/rentabilidad/auth':{requireRentabilidadPage:async()=>{calls.push('acl');if(denied)throw Error('DENIED');return {userId:3};}},'@/lib/rentabilidad/detail-cache-store':{detailCacheEnvironment:()=>legacyEnvironment?null:'STAGING',readDetailCache:async()=>{throw Error('UNEXPECTED_DETAIL');}},'@/lib/rentabilidad/durable-runtime-read':{readDurableRuntimePresentation:async(period:string,kind:string)=>{calls.push('durable');assert.equal(period,'2026-11');assert.equal(kind,'summary');return hit?{payload:summary,publicationStatus}:null;}},'@/lib/rentabilidad/cost-review':{getStagingCostReview:async()=>null},'@/lib/rentabilidad/types':TypesModule,'next/navigation':{notFound:()=>assert.fail('UNEXPECTED_NOT_FOUND')},'./PublishedPeriodClient':{__esModule:true,default:()=>null},'@/lib/rentabilidad/detail-cache-live':{readDetailLivePresentation:async()=>{throw Error('UNEXPECTED_LIVE');},publicDetailLivePresentation:(v:any)=>v},'@/lib/rentabilidad/annual-services-store':{readAnnualServicesRuntime:async(report:any)=>{calls.push('annual');assert.equal(calls.at(-2),'presentation');return report;}},'@/lib/rentabilidad/fast-summary-store':{readFastSummary:async()=>{calls.push('head');return hit?summary:null;}},'@/lib/rentabilidad/red-cost-presentation-reader':{readRedCostPresentation:async(report:any)=>{calls.push('presentation');return report;}},'@/lib/rentabilidad/report':{checkedMonth:(month:string)=>month,getRentabilidadReport:async(month:string)=>{calls.push('legacy');return {period:month};}},'./RentabilidadClient':{__esModule:true,default:()=> <div>LEGACY</div>},'./FastSummaryClient':{__esModule:true,default:()=> <div>FAST</div>}}, {console:{info:()=>{}}});
  const Page=load('app/admin/rentabilidad/page.tsx').default;
- const props={searchParams:Promise.resolve({month:'2026-11'})};assert.equal(renderToStaticMarkup(await Page(props)),'<div>FAST</div>');assert.deepEqual(calls,['acl','head']);
- calls=[];hit=false;assert.equal(renderToStaticMarkup(await Page(props)),'<div>LEGACY</div>');assert.deepEqual(calls,['acl','head','legacy','presentation','annual']);calls=[];denied=true;await assert.rejects(()=>Page(props),/DENIED/);assert.deepEqual(calls,['acl']);
+ const props={searchParams:Promise.resolve({month:'2026-11'})};const element=await Page(props);
+ assert.equal(renderToStaticMarkup(element),'<div>FAST</div>');assert.deepEqual(calls,['acl','durable']);
+ assert.strictEqual(element.props.initialSummary,summary);assert.strictEqual(element.props.publicationStatus,publicationStatus);assert.equal(JSON.stringify(summary),before);
+ calls=[];hit=false;await assert.rejects(()=>Page(props),(e:any)=>e.code==='RUNTIME_PRESENTATION_MISSING'&&e.status===503);assert.deepEqual(calls,['acl','durable']);
+ // Only the non-durable 2027 compatibility interface retains the old fallback.
+ calls=[];hit=true;legacyEnvironment=true;const legacyProps={searchParams:Promise.resolve({month:'2027-11'})};assert.equal(renderToStaticMarkup(await Page(legacyProps)),'<div>FAST</div>');assert.deepEqual(calls,['acl','head']);
+ calls=[];hit=false;assert.equal(renderToStaticMarkup(await Page(legacyProps)),'<div>LEGACY</div>');assert.deepEqual(calls,['acl','head','legacy','presentation','annual']);
+ calls=[];denied=true;await assert.rejects(()=>Page(props),/DENIED/);assert.deepEqual(calls,['acl']);
 });
 
 test('connected store: head + one row, dirty/missing never stale, corruption/crossscope rejected, RO identity',async()=>{
- const previous={...process.env};Object.assign(process.env,{DATABASE_URL:'postgresql://io_staging_finanzas:offline@yamanote.proxy.rlwy.net:34880/io_staging_finanzas',FINANCE_STAGING_SANDBOX:'1',VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',RENTABILIDAD_ENABLED:'1',IO_PRODUCTION_READ_ONLY:'0'});
- try {
+ const environment={DATABASE_URL:'postgresql://io_staging_finanzas:offline@yamanote.proxy.rlwy.net:34880/io_staging_finanzas',FINANCE_STAGING_SANDBOX:'1',VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',RENTABILIDAD_ENABLED:'1',IO_PRODUCTION_READ_ONLY:'0'};
+
  let row:any=seal(fixture()),revision='1',badIdentity=false;const statements:string[]=[];
- const tx={$executeRawUnsafe:async(sql:string)=>{assert.equal(sql,'SET TRANSACTION READ ONLY');},$queryRawUnsafe:async(sql:string)=>{
+ const tx={$executeRawUnsafe:async(sql:string)=>{assert.equal(sql,'SET TRANSACTION READ ONLY');},$queryRawUnsafe:async(sql:string,...args:any[])=>{
+ ReaderModule.assertBusinessBlocksSelect(sql);
  statements.push(sql);
- if(sql.includes('current_database'))return [{db:'io_staging_finanzas',usr:'io_staging_finanzas',ro:badIdentity?'off':'on',isolation:'repeatable read',replication:'origin'}];
- if(sql.includes('to_regclass'))return [{installed:true}];if(sql.includes('pg_trigger'))return [{count:19}];
- if(sql.includes('CROSS JOIN LATERAL'))return [{revision,id:snapshot.id,version:snapshot.version,hash:snapshot.sourceHash}];
- if(sql.includes('public_month_summaries'))return revision==='1'?[{payload:row,hash:row.projectionHash}]:[];
+ if(sql.includes('current_database')){assert.deepEqual(args,[]);assert.match(sql,/current_setting\('session_replication_role'\) AS replication LIMIT 1$/);return [{db:'io_staging_finanzas',usr:'io_staging_finanzas',ro:badIdentity?'off':'on',isolation:'repeatable read',replication:'origin'}];}
+ if(sql.includes('to_regclass')){assert.match(sql,/^SELECT to_regclass\('public.rentabilidad_public_month_summaries'\) IS NOT NULL\s+AND to_regclass\('public.rentabilidad_get_revisions'\) IS NOT NULL AS installed LIMIT 1$/);assert.deepEqual(args,[]);return [{installed:true}];}
+ if(sql.includes('pg_trigger')){assert.match(sql,/t\.tgname='rentabilidad_fast_get_revision' AND t\.tgenabled='A' AND t\.tgtype=62/);assert.match(sql,/c\.relname=ANY\(\$1::text\[\]\) LIMIT 1$/);assert.deepEqual(JSON.parse(JSON.stringify(args)),[GET_DEPENDENCIES]);return [{count:GET_DEPENDENCIES.length}];}
+ if(sql===FAST_HEAD_SQL){assert.deepEqual(args,['2026-11',FastModule.GET_GRAPH]);return [{revision,id:snapshot.id,version:snapshot.version,hash:snapshot.sourceHash}];}
+ if(sql.startsWith('SELECT payload,projection_hash AS hash FROM rentabilidad_public_month_summaries')){assert.match(sql,/snapshot_hash=\$6 AND engine=\$7 AND schema_version=\$8 LIMIT 1$/);assert.deepEqual(args,[FastModule.FAST_SCOPE,revision,'2026-11',snapshot.id,snapshot.version,snapshot.sourceHash,BlocksModule.BUSINESS_BLOCKS_ENGINE,FastModule.FAST_SUMMARY_SCHEMA]);return revision==='1'?[{payload:row,hash:row.projectionHash}]:[];}
  throw Error('unexpected query');}};
- const load=loader({'./fast-summary':FastModule,'./bloques-reader':ReaderModule,'./types':TypesModule,'./bloques':BlocksModule,'../prisma':{prisma:{$transaction:async(op:any)=>op(tx)}}});const store=load('lib/rentabilidad/fast-summary-store.ts');
+ const load=loader({'./fast-summary':FastModule,'./bloques-reader':{...ReaderModule,businessBlocksStageConfigured:(env:any=environment)=>ReaderModule.businessBlocksStageConfigured(env)},'./types':TypesModule,'./bloques':BlocksModule,'../prisma':{prisma:{$transaction:async(op:any)=>op(tx)}}},{process:{env:environment}});const store=load('lib/rentabilidad/fast-summary-store.ts');
  assert.deepEqual(JSON.parse(JSON.stringify(await store.readFastSummary('2026-11'))),row);assert.equal(statements.filter(s=>s.includes('SELECT payload')).length,1);
  assert.ok(!statements.some(s=>/SELECT.+FROM facturas|SELECT payload FROM rentabilidad_snapshots/.test(s)));
  revision='2';assert.equal(await store.readFastSummary('2026-11'),null);revision='1';row={...row,scope:'b'.repeat(64)};await assert.rejects(()=>store.readFastSummary('2026-11'));
  row=seal(fixture());row.selected.total.income=123;await assert.rejects(()=>store.readFastSummary('2026-11'),/HASH_MISMATCH/);badIdentity=true;await assert.rejects(()=>store.readFastSummary('2026-11'),/IDENTITY_REQUIRED/);
- }finally{for(const k of Object.keys(process.env))if(!(k in previous))delete process.env[k];Object.assign(process.env,previous);}
 });
 
 test('publisher uses common revision barrier before CAS, no source LOCK/DML or ISP bypass; dirty rejected',async()=>{
- const previous={...process.env};Object.assign(process.env,{DATABASE_URL:'postgresql://io_staging_finanzas:offline@yamanote.proxy.rlwy.net:34880/io_staging_finanzas',FINANCE_STAGING_SANDBOX:'1',VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',RENTABILIDAD_ENABLED:'1',IO_PRODUCTION_READ_ONLY:'0',FINANCE_DEPLOYMENT_READ_ONLY:'0'});
- try {
+ const environment={DATABASE_URL:'postgresql://io_staging_finanzas:offline@yamanote.proxy.rlwy.net:34880/io_staging_finanzas',FINANCE_STAGING_SANDBOX:'1',VERCEL_ENV:'preview',VERCEL_GIT_COMMIT_REF:'staging',RENTABILIDAD_ENABLED:'1',IO_PRODUCTION_READ_ONLY:'0',FINANCE_DEPLOYMENT_READ_ONLY:'0'};
+
   const prepared=Array.from({length:12},(_,i)=>{const b=fixture();b.period=`2026-${String(i+1).padStart(2,'0')}`;b.selected=b.months[i];return seal(b);});
   const events:string[]=[],stored=new Map<string,any>();let dirty=false;
   const tx={$queryRawUnsafe:async(sql:string,...args:any[])=>{
-   if(sql.includes('current_database'))return [{db:'io_staging_finanzas',usr:'io_staging_finanzas',ro:'off',isolation:'read committed',replication:'origin'}];
-   if(sql.includes('usuarios_admin'))return [{id:3}];
-   if(sql.includes('pg_advisory_xact_lock')){events.push('barrier');return [{locked:''}];}
-   if(sql.includes('CROSS JOIN LATERAL')){assert.equal(events[0],'barrier');events.push('cas');return [{revision:dirty?'2':'1',id:snapshot.id,version:snapshot.version,hash:snapshot.sourceHash}];}
-   if(sql.includes('FROM rentabilidad_public_month_summaries'))return [stored.get(args[2])];
+   assert.match(sql,/^SELECT\b/);assert.match(sql,/LIMIT 1$/);
+   if(sql.includes('current_database')){assert.deepEqual(args,[]);assert.match(sql,/current_setting\('session_replication_role'\) AS replication LIMIT 1$/);return [{db:'io_staging_finanzas',usr:'io_staging_finanzas',ro:'off',isolation:'read committed',replication:'origin'}];}
+   if(sql.includes('usuarios_admin')){assert.equal(sql,'SELECT id FROM usuarios_admin WHERE id=$1 AND activo=true AND rol::text=\'SUPER_ADMIN\' LIMIT 1');assert.deepEqual(args,[3]);return [{id:3}];}
+   if(sql.includes('pg_advisory_xact_lock')){assert.equal(sql,"SELECT pg_advisory_xact_lock(hashtextextended('rentabilidad:fast-get-revision:v1',0))::text AS locked LIMIT 1");assert.deepEqual(args,[]);events.push('barrier');return [{locked:''}];}
+   if(sql===FAST_HEAD_SQL){assert.equal(args.length,2);assert.ok(prepared.some(row=>row.period===args[0]));assert.equal(args[1],FastModule.GET_GRAPH);assert.equal(events[0],'barrier');events.push('cas');return [{revision:dirty?'2':'1',id:snapshot.id,version:snapshot.version,hash:snapshot.sourceHash}];}
+   if(sql.startsWith('SELECT payload,projection_hash AS hash FROM rentabilidad_public_month_summaries')){assert.match(sql,/WHERE scope_hash=\$1 AND revision=\$2::bigint AND period=\$3 AND engine=\$4 AND schema_version=\$5 LIMIT 1$/);assert.deepEqual(args,[FastModule.FAST_SCOPE,'1',args[2],BlocksModule.BUSINESS_BLOCKS_ENGINE,FastModule.FAST_SUMMARY_SCHEMA]);return [stored.get(args[2])];}
    throw Error('UNREVIEWED_QUERY');
   },$executeRawUnsafe:async(sql:string,...args:any[])=>{
-   assert.match(sql,/^INSERT INTO rentabilidad_public_month_summaries/);assert.equal(events.at(-1),'cas');events.push('cache-insert');stored.set(args[2],{payload:JSON.parse(args[9]),hash:args[8]});return 1;
+   assert.match(sql,/^INSERT INTO rentabilidad_public_month_summaries\s+\(scope_hash,revision,period,snapshot_id,snapshot_version,snapshot_hash,engine,schema_version,projection_hash,payload,prepared_at\)\s+VALUES\(\$1,\$2::bigint,\$3,\$4,\$5,\$6,\$7,\$8,\$9,\$10::jsonb,\$11::timestamptz\) ON CONFLICT DO NOTHING$/);
+   assert.equal(args.length,11);assert.deepEqual(JSON.parse(args[9]),prepared.find(row=>row.period===args[2]));assert.equal(events.at(-1),'cas');events.push('cache-insert');stored.set(args[2],{payload:JSON.parse(args[9]),hash:args[8]});return 1;
   }};
-  const load=loader({'./fast-summary':FastModule,'./bloques-reader':ReaderModule,'./types':TypesModule,'./bloques':BlocksModule,'../prisma':{prisma:{$transaction:async(op:any,options:any)=>{assert.equal(options.isolationLevel,'ReadCommitted');return op(tx);}}}});
+  const load=loader({'./fast-summary':FastModule,'./bloques-reader':{...ReaderModule,businessBlocksStageConfigured:(env:any=environment)=>ReaderModule.businessBlocksStageConfigured(env)},'./types':TypesModule,'./bloques':BlocksModule,'../prisma':{prisma:{$transaction:async(op:any,options:any)=>{assert.equal(options.isolationLevel,'ReadCommitted');return op(tx);}}}},{process:{env:environment}});
   const store=load('lib/rentabilidad/fast-summary-store.ts'),published=await store.publishFastSummaryYear(prepared,3);
   assert.equal(published.ready,true);assert.equal(stored.size,12);assert.equal(events.filter(e=>e==='barrier').length,1);assert.equal(events.filter(e=>e==='cas').length,12);
   dirty=true;stored.clear();events.length=0;await assert.rejects(()=>store.publishFastSummaryYear(prepared,3),/SOURCE_CHANGED/);assert.equal(stored.size,0);
   assert.doesNotMatch(fs.readFileSync(path.join(root,'lib/rentabilidad/fast-summary-store.ts'),'utf8'),/runWithIspSourceWrite|new PrismaClient|LOCK TABLE[^\n]*facturas/);
- }finally{for(const k of Object.keys(process.env))if(!(k in previous))delete process.env[k];Object.assign(process.env,previous);}
 });
 
 // Stateful offline hook dispatcher: preserve actual FastSummaryClient event logic
@@ -172,4 +191,17 @@ test('client initial detail hash and repeated intent deduplicate; rejected fetch
  h.effects[0]();h.click('estado');assert.equal(h.requests.length,1);await h.settle(false);
  assert.match(h.html(),/No se pudo cargar el detalle/);assert.match(h.html(),/Resumen de rentabilidad/);assert.notEqual(h.render().type,h.Legacy);
  h.click('meses');assert.equal(h.requests.length,2);await h.settle();assert.equal(h.render().props.initialView,'meses');h.assertImmutable();
+});
+
+// The optional private corpus case above is retained verbatim; this independent
+// synthetic parity case always runs offline and never replaces its assertions.
+test('all 12 synthetic selected months and closed YTD preserve exact financial projection',()=>{
+ const base=fixture(),before=JSON.stringify(base);
+ for(const month of base.months){
+  const selected={...base,period:month.month!,selected:month},summary=seal(selected),projection=projectPublicSummary(selected,true);
+  assert.deepEqual(summary.selected,projection.selected);assert.deepEqual(summary.ytd,projection.ytd);
+  assert.equal(summary.period,month.month);assert.equal(summary.snapshot.id,snapshot.id);
+  validateFastSummary(summary);
+ }
+ assert.equal(JSON.stringify(base),before);
 });

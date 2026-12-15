@@ -53,7 +53,9 @@ function harness(props: { canWrite: boolean; initialData?: ReconciliationRespons
   };
   function load(file: string): any {
     const absolute = path.resolve(root, file); if (cache.has(absolute)) return cache.get(absolute).exports;
-    assert.ok(absolute.includes('/app/admin/rentabilidad/ReconciliationPanel.tsx') || absolute.includes('/components/io-ui/kit.tsx'), `Forbidden UI dependency: ${absolute}`);
+    assert.ok(absolute.includes('/app/admin/rentabilidad/ReconciliationPanel.tsx')
+      || absolute.includes('/app/admin/rentabilidad/DerivedPublicationNotice.tsx')
+      || absolute.includes('/components/io-ui/kit.tsx'), `Forbidden UI dependency: ${absolute}`);
     const module = { exports: {} as any }; cache.set(absolute, module);
     const result = ts.transpileModule(fs.readFileSync(absolute, 'utf8'), { fileName: absolute, reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } });
     assert.equal(result.diagnostics?.filter(d => d.category === ts.DiagnosticCategory.Error).length, 0, absolute);
@@ -66,6 +68,8 @@ function harness(props: { canWrite: boolean; initialData?: ReconciliationRespons
         if (name === '@/lib/rentabilidad/reconciliation-types') return reconciliationTypes;
         if (name.endsWith('.css')) return {};
         if (name === './fonts') return { ioFontClasses: '' };
+        if (name === './DerivedPublicationNotice') return load('app/admin/rentabilidad/DerivedPublicationNotice.tsx');
+        if (name === '@/lib/rentabilidad/derived-publication-status') return {};
         if (name === '@/components/io-ui/kit') return load('components/io-ui/kit.tsx');
         throw Error(`PR25_FORBIDDEN_IMPORT:${name}`);
       },

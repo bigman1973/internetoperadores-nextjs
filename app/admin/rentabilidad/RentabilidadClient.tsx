@@ -29,6 +29,8 @@ import StructureGroupPanel from './StructureGroupPanel';
 import AnnualServicesPanel from './AnnualServicesPanel';
 import { reconciliationDisplayClients, ReconciliationGroupMembers, ReconciliationSourceNote } from './ReconciliationDetails';
 import { BilledIncomeCoverageNote } from './BilledIncomeNote';
+import DerivedPublicationNotice from './DerivedPublicationNotice';
+import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
 // The public static telecom evidence is split away from the initial client shell
 // and loaded only for the explicitly selected STAGING product detail view.
@@ -70,7 +72,7 @@ export function reportEurosToCents(value: unknown): string | null {
   return Number.isSafeInteger(Number(signed)) ? signed.toString() : null;
 }
 
-export default function RentabilidadClient({ initialReport, initialView = 'resumen', costReview }: { initialReport: Report; initialView?: View; costReview?: CostReview | null }) {
+export default function RentabilidadClient({ initialReport, initialView = 'resumen', costReview, publicationReadOnly = false }: { initialReport: Report; initialView?: View; costReview?: CostReview | null; publicationReadOnly?: boolean }) {
   const [report, setReport] = useState(initialReport); const [view, setView] = useState<View>(initialView);
   const [busy, setBusy] = useState(''); const [error, setError] = useState(''); const [message, setMessage] = useState('');
   const [focusType, setFocusType] = useState<string | null>(null); const [openProd, setOpenProd] = useState<string | null>(null);
@@ -199,6 +201,7 @@ export default function RentabilidadClient({ initialReport, initialView = 'resum
     <main className="wrap">
       <p className="small"><a href={`/admin/rentabilidad/conciliacion?month=${period}`}>Conciliación por proveedor · asignar líneas y consultar el historial</a>{view === 'alertas' && <> · <a className="btn small" href={`/admin/rentabilidad/conciliacion?year=${period.slice(0, 4)}#alertas`}>Resolver / reabrir alertas con motivo</a></>}</p>
       {costReview && <CostReviewPanel review={costReview} />}
+      <DerivedPublicationNotice publicationStatus={report.publicationStatus as DerivedPublicationStatus | undefined} readOnly={publicationReadOnly || report.readOnly === true} />
       {busy && <Note>{busy}</Note>}
       {error && <Note tone="bad"><b>No se ha podido completar.</b> {error}</Note>}
       {view === 'imputaciones' && <ReglasImputacion key={period} month={period} />}
