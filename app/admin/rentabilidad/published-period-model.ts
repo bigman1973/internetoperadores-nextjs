@@ -269,10 +269,13 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
 }): PublishedPeriodModel {
   if (!/^20\d{2}$/.test(year) || summary.period !== `${year}-12`) fail('YEAR_INVALID');
   const through = summary.ytd.closedThrough;
-  if (!through || !through.startsWith(`${year}-`) || through >= summary.period) fail('CLOSED_THROUGH_REQUIRED');
+  if (!through || !through.startsWith(`${year}-`) || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(through)
+    || through > summary.period) fail('CLOSED_THROUGH_REQUIRED');
   const months = Array.from({ length: Number(through.slice(5)) }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
   const excluded = summary.ytd.excludedOpenMonths ?? [];
-  if (!excluded.includes(summary.period) || excluded.some(m => m <= through || !m.startsWith(`${year}-`))) fail('OPEN_MONTHS_INVALID');
+  const completeYear = through === summary.period;
+  if ((!completeYear && !excluded.includes(summary.period))
+    || excluded.some(m => !/^20\d{2}-(0[1-9]|1[0-2])$/.test(m) || m <= through)) fail('OPEN_MONTHS_INVALID');
   if (reports.length !== months.length || new Set(reports.map(r => r.period)).size !== months.length
     || reports.some(r => !months.includes(r.period) || r.mode !== 'real')) fail('CLOSED_MONTH_CENSUS_REQUIRED');
   const ordered = months.map(m => reports.find(r => r.period === m)!);

@@ -7,6 +7,8 @@ import { FastSummaryTables } from './FastSummaryClient';
 import PeriodModeSelector from './PeriodModeSelector';
 import { summaryValue, summaryPercentTone } from './summary-format';
 import type { PublishedPeriodModel } from './published-period-model';
+import DerivedPublicationNotice from './DerivedPublicationNotice';
+import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
 const Details = dynamic(() => import('./PublishedPeriodDetails'), { loading: () => <p role="status">Abriendo el detalle publicado…</p> });
 const views = ['resumen', 'productos', 'clientes', 'draxton'] as const;
@@ -15,11 +17,12 @@ const labels: Record<View, string> = { resumen: 'Resumen', productos: 'Por produ
 const validView = (value: string): value is View => views.includes(value as View);
 
 /** Únicamente consulta de agregados publicados. El modo año no expone editores ni recálculo. */
-export default function PublishedPeriodClient({ initialSummary, initialModel, initialView = 'resumen' }: {
-  initialSummary: FastSummary; initialModel?: PublishedPeriodModel; initialView?: View;
+export default function PublishedPeriodClient({ initialSummary, initialModel, initialView = 'resumen', publicationStatus, publicationReadOnly = false }: {
+  initialSummary: FastSummary; initialModel?: PublishedPeriodModel; initialView?: View; publicationStatus?: DerivedPublicationStatus; publicationReadOnly?: boolean;
 }) {
   const [view, setView] = useState<View>(initialView);
   const [model, setModel] = useState<PublishedPeriodModel | null>(initialModel ?? null);
+  const [livePublicationStatus, setLivePublicationStatus] = useState(publicationStatus);
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   const loaded = useRef<PublishedPeriodModel | null>(initialModel ?? null);
   const pending = useRef(false), controller = useRef<AbortController | null>(null);
@@ -35,8 +38,10 @@ export default function PublishedPeriodClient({ initialSummary, initialModel, in
       if (!response.ok) throw Error('No se pudo cargar el acumulado publicado. Comprueba el acceso o vuelve a intentarlo; no se ha recalculado ningún mes.');
       const data = await response.json();
       if (data.summary?.revision !== initialSummary.revision || data.summary?.projectionHash !== initialSummary.projectionHash || data.summary?.snapshot?.id !== initialSummary.snapshot.id || data.summary?.snapshot?.version !== initialSummary.snapshot.version || data.summary?.snapshot?.sourceHash !== initialSummary.snapshot.sourceHash || data.model?.year !== year || data.model?.through !== through) throw Error('La publicación ha cambiado. Recarga la página para ver una única foto coherente; no se mezclan revisiones.');
+      if (publicationStatus && (data.publicationStatus?.servedRevision !== publicationStatus.servedRevision || data.publicationStatus?.sourceHash !== publicationStatus.sourceHash)) throw Error('La publicación ha cambiado. Recarga la página para ver una única foto coherente; no se mezclan paquetes.');
       loaded.current = data.model;
       setModel(data.model);
+      setLivePublicationStatus(data.publicationStatus ?? publicationStatus);
     } catch (failure) {
       if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : 'Acumulado publicado no disponible.');
     } finally {
@@ -72,6 +77,7 @@ export default function PublishedPeriodClient({ initialSummary, initialModel, in
     </TopBar>
     <main className="wrap"><section className="view" aria-label="Rentabilidad acumulada del año">
       <div className="row" style={{ justifyContent: 'space-between' }}><h1>Rentabilidad · Año {year} (acumulado)</h1><span className="pill mod">Provisional · incluye estimaciones</span></div>
+      <DerivedPublicationNotice publicationStatus={livePublicationStatus} readOnly={publicationReadOnly} />
       <Note><strong>Enero–{monthLabel(through)}.</strong> {excluded.length > 0 && <>{excluded.map(month => monthLabel(month)).join(', ')}: mes ABIERTO, fuera del acumulado. </>}Suma de meses ya publicados, sin recalcular el motor. No es cierre fiscal; se mantienen costes pendientes y estimados.</Note>
       <p className="small muted">Sin comparativa con el año anterior: no hay datos publicados de {Number(year) - 1} en esta vista. Reglas, acciones y exportación mensual siguen disponibles en el modo mes.</p>
       {busy && <p role="status">Agregando el detalle de los meses cerrados publicados…</p>}
@@ -82,7 +88,7 @@ export default function PublishedPeriodClient({ initialSummary, initialModel, in
           {model ? <div className="tablewrap"><table aria-label="Meses incluidos en el acumulado"><thead><tr><th>Mes publicado</th><th className="n">IO después de personal</th><th className="n">Consolidado antes</th><th className="n">Consolidado después</th></tr></thead><tbody>{model.monthly.map(row => <tr key={row.month}><th scope="row"><a href={`/admin/rentabilidad?month=${row.month}&mode=real`}>{monthLabel(row.month)}</a></th><td className="n">{summaryValue(row.blocks.find(block => block.id === 'IO_TELECOM')?.afterPersonal, '', 2)}</td><td className="n">{summaryValue(row.total.margin, '', 2)}</td><td className="n">{summaryValue(row.total.afterPersonal, '', 2)}</td></tr>)}</tbody></table></div> : <p className="small">El desglose se lee bajo demanda de la misma publicación; no modifica las tarjetas.</p>}
         </div></details>
       </> : model ? <Details model={model} view={view} /> : !busy && !error ? <button type="button" className="btn" onClick={() => void load()}>Cargar detalle anual publicado</button> : null}
-      <details className="fold"><summary>Publicación y límites</summary><div className="foldbody"><p className="small">Foto v{initialSummary.snapshot.version} · preparada {initialSummary.preparedAt}. Revisión vigente comprobada al cargar; el detalle exige los meses cerrados completos y una sola revisión. Una caché ausente o inconsistente no se reconstruye en esta consulta. Los detalles por producto son el contraste analítico publicado y no una fuente adicional a los cinco bloques.</p></div></details>
+      <details className="fold"><summary>Publicación y límites</summary><div className="foldbody"><p className="small">Foto v{initialSummary.snapshot.version} · preparada {initialSummary.preparedAt}. {livePublicationStatus ? `Revisión servida ${livePublicationStatus.servedRevision}; revisión actual ${livePublicationStatus.currentRevision}` : 'Revisión vigente comprobada al cargar'}; el detalle exige los meses cerrados completos y una sola revisión. Una caché ausente o inconsistente no se reconstruye en esta consulta. Los detalles por producto son el contraste analítico publicado y no una fuente adicional a los cinco bloques.</p></div></details>
     </section></main>
   </IoShell>;
 }

@@ -9,6 +9,7 @@ import * as React from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { FastSummary } from '../lib/rentabilidad/fast-summary';
+import type { DerivedPublicationStatus } from '../lib/rentabilidad/derived-publication-status';
 import { PUBLISHED_PERIOD_VERSION, resolvePublishedContractDetails, resolvePublishedProductSources } from '../app/admin/rentabilidad/published-period-model';
 import { rowTotals } from '../app/admin/rentabilidad/io-model';
 import type { PublishedPeriodModel } from '../app/admin/rentabilidad/published-period-model';
@@ -23,7 +24,7 @@ const nativeRequire = createRequire(path.join(root, 'package.json'));
 const files = [
   'PublishedPeriodClient.tsx', 'PublishedPeriodDetails.tsx', 'PeriodModeSelector.tsx',
   'published-period-query.ts', 'FastSummaryClient.tsx', 'CompactBusinessSummary.tsx',
-  'summary-format.ts', 'CostReviewPanel.tsx',
+  'summary-format.ts', 'CostReviewPanel.tsx', 'DerivedPublicationNotice.tsx',
   'RedProviderTable.tsx', 'red-provider-table.ts', 'ContractTable.tsx',
   'contract-selection.ts', 'product-cost-attribution.ts', 'view-model.ts',
   'ReconciliationDetails.tsx', 'BilledIncomeNote.tsx', 'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx',
@@ -49,7 +50,7 @@ export function loadPublishedPeriodUi(react: object = React) {
     const module = { exports: {} as any }; modules.set(normalized, module); loaded.push(normalized);
     const source = fs.readFileSync(path.join(root, normalized), 'utf8');
     const output = ts.transpileModule(source, { fileName: normalized, reportDiagnostics: true,
-      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2017, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true },
     });
     assert.equal(output.diagnostics?.length, 0);
     vm.runInNewContext(output.outputText, { module, exports: module.exports, URLSearchParams, AbortController,
@@ -402,11 +403,37 @@ test('PR21 17 arquitectura offline: resumen sin carga diferida, tabs con modelo 
     assert.equal(harness.history.at(-1), `/admin/rentabilidad?period=2026#${view}`);
   }
   assert.throws(() => harness.load('lib/rentabilidad/report.ts'), /PR21_UI_UNEXPECTED_MODULE/);
+  assert.throws(() => harness.load('lib/rentabilidad/durable-runtime-read.ts'), /PR21_UI_UNEXPECTED_MODULE/);
+  assert.throws(() => harness.load('lib/rentabilidad/published-period-read.ts'), /PR21_UI_UNEXPECTED_MODULE/);
+  assert.ok(harness.loaded.includes(app + 'DerivedPublicationNotice.tsx'), 'Aviso real del lector durable; no stub permisivo');
   // The only library module in PR25's UI graph is the browser-safe provider policy.
   assert.deepEqual(harness.loaded.filter(file => file.startsWith('lib/')), ['lib/rentabilidad/red-componentes.ts']);
   assert.doesNotMatch(harness.loaded.join('\n'), /RentabilidadClient\.tsx|published-period-read|report\.ts/);
   const detailsSource = fs.readFileSync(path.join(root, app + 'PublishedPeriodDetails.tsx'), 'utf8');
   const selectorSource = fs.readFileSync(path.join(root, app + 'PeriodModeSelector.tsx'), 'utf8');
   assert.doesNotMatch(detailsSource + selectorSource, /\bfetch\s*\(|process\.env|prisma|next\/headers|localStorage|sessionStorage|document\.cookie|dangerouslySetInnerHTML/);
+  assert.equal(networkCalls, 0);
+});
+
+test('PR21 18 estado durable separado: conserva cifras selladas y Production solo lectura no solicita publicación', async () => {
+  const data = fixture(), before = JSON.stringify(data); freeze(data);
+  const publicationStatus: DerivedPublicationStatus = freeze({ servedRevision: '21', currentRevision: '22', pending: true, sourceHash: 'synthetic-status-only' });
+  const baseline = annual(data);
+  const html = renderToStaticMarkup(<Client initialSummary={data.summary} initialModel={data.model} publicationStatus={publicationStatus} publicationReadOnly />);
+  assert.match(html, /pendiente de actualizar \(revisión 21 → 22\)/);
+  assert.match(html, /Solo lectura: no se pueden solicitar actualizaciones desde esta sesión/);
+  assert.match(html, /<button[^>]*disabled=""[^>]*>Actualizar publicación<\/button>/);
+  assert.equal(table(html, 'Acumulado enero–2026-11'), table(baseline, 'Acumulado enero–2026-11'));
+  assert.equal(table(html, 'Meses incluidos en el acumulado'), table(baseline, 'Meses incluidos en el acumulado'));
+  assert.doesNotMatch(html, /synthetic-status-only|PRIVATE_EXTRA_SENTINEL/);
+  const harness = hooksHarness(), Notice = harness.load(app + 'DerivedPublicationNotice.tsx').default;
+  const tree = harness.render(Notice, { publicationStatus, readOnly: true });
+  const button = elements(tree).find(node => node.type === 'button' && node.props.children === 'Actualizar publicación');
+  assert.ok(button);
+  assert.equal(button.props.disabled, true);
+  await button.props.onClick();
+  assert.equal(JSON.stringify(data), before);
+  assert.equal(publicationStatus.servedRevision, '21');
+  assert.equal(publicationStatus.currentRevision, '22');
   assert.equal(networkCalls, 0);
 });

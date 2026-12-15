@@ -8,6 +8,7 @@ import { detailCacheEnvironment, readDetailCache } from '@/lib/rentabilidad/deta
 import { readDetailLivePresentation, publicDetailLivePresentation } from '@/lib/rentabilidad/detail-cache-live';
 import { readRedCostPresentation } from '@/lib/rentabilidad/red-cost-presentation-reader';
 import { readProductionRuntimePresentation, productionRuntimePresentationConfigured } from '@/lib/rentabilidad/runtime-presentation-production';
+import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
 export const headers = { 'Cache-Control': 'private, no-store, max-age=0', 'X-Content-Type-Options': 'nosniff' };
 export const reply = (data: unknown, status = 200) => NextResponse.json(data, { status, headers });
@@ -19,7 +20,7 @@ export function failure(error: unknown) {
       EXCEPTION_ALREADY_RESOLVED:'La excepción ya está resuelta. Reábrela antes de guardar una decisión diferente.',
       ORIGIN_NOT_ALLOWED:'La operación debe iniciarse desde la misma página.',
       ALIAS_CONFLICT:'La fila contiene valores contradictorios para el mismo campo. Revisa su origen antes de importarla.',
-      RUNTIME_PRESENTATION_MISSING:'Presentación publicada pendiente. Actualízala explícitamente desde Conciliación; una recarga no la prepara.',
+      RUNTIME_PRESENTATION_MISSING:'Presentación publicada pendiente. Solicita explícitamente la actualización de la publicación; una recarga no la prepara.',
       FOTO_DESGLOSE_NO_DISPONIBLE:'La foto del desglose ya no está disponible para este mes. Recarga la pantalla o revisa las fuentes.',
     };
     return reply({error:messages[error.code]??error.code,code:error.code},error.status);
@@ -95,6 +96,14 @@ export async function viewReport(month?: string, mode = 'real') {
   if ('error' in auth) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', auth.error.status);
   if (mode !== 'real' && mode !== 'contratado') throw new RentabilidadError('INVALID_MODE');
   const period = checkedMonth(month);
+  const environment = detailCacheEnvironment();
+  if (mode === 'real' && environment && /^2026-/.test(period)) {
+    const { readDurableRuntimePresentation } = await import('@/lib/rentabilidad/durable-runtime-read');
+    const presentation = await readDurableRuntimePresentation(period, 'report');
+    if (!presentation) throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING', 503);
+    const live = publicDetailLivePresentation(await readDetailLivePresentation());
+    return decorateReport({ ...presentation.payload, ...live, readOnly: environment === 'PRODUCTION' || auth.readOnly || live.readOnly === true }, presentation.publicationStatus);
+  }
   if (mode === 'real' && productionRuntimePresentationConfigured()) {
     const presentation = await readProductionRuntimePresentation(period, 'report');
     if (!presentation) throw new RentabilidadError('RUNTIME_PRESENTATION_MISSING', 503);
@@ -125,11 +134,12 @@ export async function viewReport(month?: string, mode = 'real') {
       .filter(key => Object.prototype.hasOwnProperty.call(report,key)).map(key => [key,report[key]])));
   return decorateReport(await readRedCostPresentation({ ...projectPublicDetailReport(report), ...live }));
 }
-export function decorateReport(report: any) {
+export function decorateReport(report: any, publicationStatus?: DerivedPublicationStatus) {
   return {
     ...report,
     productCatalog: report.productCatalog ?? INITIAL_PRODUCTS,
     syncStatus: report.syncStatus ?? rentabilidadAutomationStatus(report.runs ?? []),
+    ...(publicationStatus ? { publicationStatus } : {}),
   };
 }
 export function assertProduct(productoId: string) {

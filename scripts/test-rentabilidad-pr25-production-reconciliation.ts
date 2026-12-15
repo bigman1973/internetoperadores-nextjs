@@ -17,10 +17,11 @@ import * as Destinations from '../lib/rentabilidad/reconciliation-destinations';
 import * as Zoom from '../lib/rentabilidad/reconciliation-zoom';
 import * as Groups from '../lib/rentabilidad/company-groups-pr25';
 import { projectReconciliationReport } from '../lib/rentabilidad/reconciliation-report';
+import { derivedPublicationStatus } from '../lib/rentabilidad/derived-publication-status';
 
 /** Closed VM: real store/core/runtime reader, synthetic connection + publication double.
  * No sockets, real Prisma client, env files, users/sessions, corpus or database commands.
- * Run: node_modules/.bin/tsx --test scripts/test-rentabilidad-pr25-production-reconciliation.ts */
+ * Run: PATH=/home/ubuntu/.nvm/versions/node/v22.23.4/bin:$PATH pnpm exec tsx --test scripts/test-rentabilidad-pr25-production-reconciliation.ts */
 const commandPrincipal={actorId:3,principalId:3,isImpersonating:false,globalReadOnly:false} as const;
 const native=createRequire(import.meta.url),root=path.resolve(__dirname,'..');
 const copy=<T>(v:T):T=>JSON.parse(JSON.stringify(v));
@@ -42,19 +43,33 @@ function base(period:string){
   return {period,mode:'real',snapshot,generatedAt:at,businessBlocks,products:[product(period),google(period)],monthly:periods.map(month=>({month,products:[product(month),google(month)]})),clients,controls:{},summary:{},serviceDevengo:{products:[]}};
 }
 function harness(patch:Record<string,any>={}){
-  const env:any={...envBase,...patch.env},statements:Array<{sql:string;args:any[]}>=[],imports:string[]=[],events:any[]=[];
+  const env:any={...envBase,...patch.env},statements:Array<{sql:string;args:any[];transactionId:number;readOnly:boolean;isolation:string}>=[],imports:string[]=[],events:any[]=[];
+  const transactions:Array<{id:number;parentId:number|null;isolation:string;committed:boolean}>=[];
+  let activeTransaction:number|null=null;
   const bases=new Map(periods.map(period=>[period,Detail.sealDetailReport(base(period),{environment:'PRODUCTION',period,mode:'real',head,sourcePin:'c'.repeat(64),preparedAt:at})]));
   const stored=new Map<string,{sourceHash:string;report:any;summary:any}>();
-  const state={actor:true,identity:{} as any,transaction:false,readOnly:false,isolation:'',commits:0,refreshes:0,fail:false,cas:false,drift:0,malformed:false,baseMissing:false,...patch};
+  const state={actor:true,identity:{} as any,transaction:false,readOnly:false,isolation:'',commits:0,refreshes:0,fail:false,cas:false,drift:0,malformed:false,baseMissing:false,derivedInstalled:true,job:{phase:'COMPLETED',superseded:false,generation:'1',desiredGeneration:'1'},...patch};
+  const nativeHeads=()=>periods.map(period=>({period,id:(bases.get(period)!.report.snapshot as any).id,version:2,hash:'b'.repeat(64),detailHash:bases.get(period)!.reportHash,summaryHash:'d'.repeat(64)}));
+  const currentSourceHash=()=>hash({schema:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCHEMA,scope:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCOPE,revision:head.revision,publication:{id:head.id,version:head.version,hash:head.hash},heads:nativeHeads(),context:[],events:[{count:String(events.length),hash:hash({events,drift:state.drift}).slice(0,32)}],red:[{count:'0',hash:'0'.repeat(32)}],annualInvoices:[{count:'0',hash:'0'.repeat(32)}],annualBank:[{count:'0',hash:'0'.repeat(32)}],groups:Groups.PR25_COMPANY_GROUPS});
+  // Every new decision now requires an already complete CURRENT runtime base.
+  // Seed that baseline without a command/event; failed refresh leaves it stale.
+  for(const period of periods){const report=copy(bases.get(period)!.report),summary=Fast.prepareProductionPr25FastSummary(report.businessBlocks as any,report.snapshot as any,head.revision,at);
+    stored.set(period,{sourceHash:currentSourceHash(),report,summary});}
   const query=async(sql:string,...args:any[])=>{
+    assert(state.transaction&&activeTransaction!==null,'Caller-owned synthetic transaction required');
     assert(!/\b(?:UPDATE|DELETE|TRUNCATE|COPY|CREATE|ALTER|DROP)\b/.test(sql.replace(/FOR SHARE/g,'')),`Unapproved SQL: ${sql}`);
-    assert(/\bLIMIT \d+/.test(sql));statements.push({sql,args:copy(args)});
+    assert(/^SELECT\b/.test(sql)&&/\bLIMIT \d+/.test(sql)&&!/SELECT\s+\*|;/.test(sql));statements.push({sql,args:copy(args),transactionId:activeTransaction,readOnly:state.readOnly,isolation:state.isolation});
     if(sql.includes('current_database()'))return [{db:'railway',usuario:'postgres',usr:'postgres',readOnly:state.readOnly?'on':'off',ro:state.readOnly?'on':'off',isolation:state.isolation,replication:'origin',port:'5432',...state.identity}];
+    if(sql.startsWith("SELECT current_setting('transaction_read_only')"))return [{ro:state.readOnly?'on':'off',isolation:state.isolation,replication:'origin'}];
     if(sql.includes('usuarios_admin'))return state.actor?[{id:3}]:[];
     if(sql.includes('pg_advisory_xact_lock')){assert(!state.readOnly);return [{locked:''}];}
     if(sql.includes('set_config')){assert(!state.readOnly);assert.equal(args[0],'3');assert.match(args[1],/^[a-f0-9]{64}$/);assert.match(args[2],/^[a-f0-9]{64}$/);assert.match(args[3],/^[a-f0-9-]{36}$/);return [{}];}
     if(sql.includes('FROM pg_trigger'))return [{count:sql.includes('rentabilidad_runtime_immutable')?6:sql.includes('rentabilidad_detail_immutable')?1:20}];
+    if(sql.includes("to_regclass('rentabilidad_derived.publication_jobs')"))return [{derived_installed:state.derivedInstalled}];
     if(sql.includes('to_regclass'))return [{available:true,installed:true}];
+    if(sql.includes('FROM rentabilidad_derived.publication_jobs')){assert(!state.readOnly&&state.isolation==='read committed');assert.deepEqual(args,[Fast.PRODUCTION_GET_GRAPH,head.revision]);return [copy(state.job)];}
+    if(sql.includes('FROM public.movimientos_bancarios')&&!sql.includes('count(*)::text')){assert.match(sql,/ORDER BY id LIMIT 1001 FOR SHARE$/);assert(!state.readOnly);assert.deepEqual(args,['2026-01-01','2027-01-01']);return [];}
+    if(sql.includes('FROM public.rentabilidad_production_fast_revisions v'))return [{revision:head.revision}];
     if(sql.includes('FROM rentabilidad_production_fast_revisions'))return [{...head}];
     if(sql.includes('FROM public.rentabilidad_public_detail_reports')&&!sql.includes('unnest'))return args[2].filter((p:string)=>!state.baseMissing||p!=='2026-11').map((period:string)=>({period,payload:copy(bases.get(period)),hash:bases.get(period)!.reportHash}));
     if(sql.includes('unnest($1::text[])'))return periods.map(period=>({period,id:(bases.get(period)!.report.snapshot as any).id,version:2,hash:'b'.repeat(64),detailHash:bases.get(period)!.reportHash,summaryHash:'d'.repeat(64)}));
@@ -63,6 +78,7 @@ function harness(patch:Record<string,any>={}){
     if(sql.includes('FROM public.rentabilidad_pr25_panel_context'))return [];
     if(sql.includes('count(*)::text'))return [{count:'0',hash:'0'.repeat(32)}];
     if(sql.includes('FROM public.rentabilidad_runtime_presentations')){
+      if(sql.startsWith('SELECT period,snapshot_id'))return periods.flatMap(period=>{const row=stored.get(period);return !row||row.sourceHash!==args[3]?[]:[{period,id:row.report.snapshot.id,version:row.report.snapshot.version,hash:row.report.snapshot.sourceHash,summaryHash:hash(row.summary),reportHash:hash(row.report)}];});
       const row=stored.get(args[2]);if(!row||row.sourceHash!==args[4])return [];
       const kind=sql.startsWith('SELECT summary')?'summary':'report',payload=row[kind];
       return [{payload:JSON.stringify(payload),hash:hash(payload)}];
@@ -72,16 +88,20 @@ function harness(patch:Record<string,any>={}){
     throw Error(`UNREVIEWED_QUERY:${sql}`);
   };
   const tx={
-    $queryRawUnsafe:query,
-    async $executeRaw(sql:Prisma.Sql){const text=sql.strings.join('?');statements.push({sql:text,args:copy(sql.values)});
+    async $executeRaw(sql:Prisma.Sql){const text=sql.strings.join('?');assert(activeTransaction!==null);statements.push({sql:text,args:copy(sql.values),transactionId:activeTransaction,readOnly:state.readOnly,isolation:state.isolation});
       if(text==='SET TRANSACTION READ ONLY'){state.readOnly=true;return 0;}
       assert.match(text,/^INSERT INTO public\.rentabilidad_reconciliation_events/);assert(state.transaction&&!state.readOnly);
       const v=sql.values;events.push({id:v[0],kind:v[1],key:v[3],version:v[4],hash:v[5],payload:JSON.parse(String(v[6])),actorId:v[7],reason:v[8],createdAt:at});return 1;
     },
     async $executeRawUnsafe(sql:string){assert.equal(sql,'SET TRANSACTION READ ONLY');state.readOnly=true;return 0;},
   };
-  const prisma={async $transaction(fn:any,options:any){assert(!state.transaction);state.transaction=true;state.readOnly=false;state.isolation=options.isolationLevel==='ReadCommitted'?'read committed':'repeatable read';const length=events.length;
-    try{const result=await fn(tx);state.commits++;return result;}catch(e){events.splice(length);throw e;}finally{state.transaction=false;}
+  const prisma={async $transaction(fn:any,options:any){const outer={transaction:state.transaction,readOnly:state.readOnly,isolation:state.isolation,id:activeTransaction};
+    const isolation=options.isolationLevel==='ReadCommitted'?'read committed':'repeatable read';
+    if(outer.transaction)assert(!outer.readOnly&&outer.isolation==='read committed'&&isolation==='repeatable read','Only a separate second RR/RO connection may run while RC is open');
+    const frame={id:transactions.length+1,parentId:outer.id,isolation,committed:false};transactions.push(frame);activeTransaction=frame.id;state.transaction=true;state.readOnly=false;state.isolation=isolation;const length=events.length;
+    const bound={...tx,$queryRawUnsafe:(sql:string,...args:any[])=>{assert.equal(activeTransaction,frame.id,'Query used the other connection');return query(sql,...args);},
+      $executeRaw:(sql:Prisma.Sql)=>{assert.equal(activeTransaction,frame.id);return tx.$executeRaw(sql);},$executeRawUnsafe:(sql:string)=>{assert.equal(activeTransaction,frame.id);return tx.$executeRawUnsafe(sql);}};
+    try{const result=await fn(bound);frame.committed=true;if(!outer.transaction)state.commits++;return result;}catch(e){events.splice(length);throw e;}finally{activeTransaction=outer.id;state.transaction=outer.transaction;state.readOnly=outer.readOnly;state.isolation=outer.isolation;}
   }};
   const load=(file:string,resolve:(name:string)=>any)=>{const module={exports:{} as any};const code=ts.transpileModule(fs.readFileSync(path.join(root,file),'utf8'),{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.CommonJS,esModuleInterop:true}}).outputText;
     vm.runInNewContext(code,{module,exports:module.exports,require:(name:string)=>{imports.push(`${file}:${name}`);return resolve(name);},process:{env},URL,Date,Buffer,structuredClone,console:{log(){throw Error('NO_LOGS');},error(){throw Error('NO_LOGS');}}});return module.exports;
@@ -105,10 +125,9 @@ function harness(patch:Record<string,any>={}){
     if(state.fail)throw new Types.RentabilidadError('RUNTIME_PRESENTATION_MISSING',503);
     if(state.malformed)return {complete:true,revision:'37'};
     try {
-    const source=await reader.readProductionRuntimeSource((sql:string,args:any[]=[])=>query(sql,...args));
     const reports:any[]=periods.map(period=>copy(bases.get(period)!.report));
-    const responses=await prisma.$transaction(()=>service.readProductionReconciliationResponsesFromTransaction((sql:string,args:any[]=[])=>query(sql,...args),'2026',actorId,reports),{isolationLevel:'RepeatableRead'}).catch(e=>{throw e;});
-    // Above caller owns RR/RO: explicitly mark it in the closed preparation adapter.
+    const {source,responses}=await prisma.$transaction(async(t:any)=>{await t.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);const q=(sql:string,args:any[]=[])=>t.$queryRawUnsafe(sql,...args);
+      return {source:await reader.readProductionRuntimeSource(q),responses:await service.readProductionReconciliationResponsesFromTransaction(q,'2026',actorId,reports)};},{isolationLevel:'RepeatableRead'});
     if(state.cas){state.drift++;throw new Types.RentabilidadError('RUNTIME_PRESENTATION_SOURCE_CHANGED',409);}
     for(const report of reports){const projected:any=projectReconciliationReport({...report,monthly:report.monthly.map((m:any)=>{const own=reports.find(r=>r.period===m.month)!;return {...m,clients:copy(own.clients),products:copy(own.products),serviceDevengo:copy(own.serviceDevengo)};})},copy(responses));
       const summary=Fast.prepareProductionPr25FastSummary(projected.businessBlocks as any,report.snapshot as any,source.revision,at,projected.controls?.structure);
@@ -119,14 +138,20 @@ function harness(patch:Record<string,any>={}){
   service=load('lib/rentabilidad/reconciliation-store.ts',n=>{
     if(n==='@prisma/client')return {Prisma};if(n==='node:crypto')return native(n);if(n==='./store')return {assertRentabilidadConfiguration(){throw Error('STAGING_NOT_EXPECTED');}};
     if(n==='./reconciliation')return Core;if(n==='./reconciliation-types')return DTO;if(n==='./reconciliation-destinations')return Destinations;if(n==='./reconciliation-zoom')return Zoom;
-    if(n==='./meeting-reader')return {readZoomInvoiceMonthCosts:async()=>({})};if(n==='./runtime-presentation-production')return publisher;
+    if(n==='./meeting-reader')return {readZoomInvoiceMonthCosts:async()=>({})};if(n==='./runtime-presentation-production')return {...reader,...publisher};
+    // Real durable selection/corruption is exercised by the dedicated derived
+    // reconciliation suite. This legacy double only supplies its transport pin.
+    if(n==='./durable-runtime-read')return {async readDurableRuntimePackageMetadataFromTransaction(q:any,environment:string){
+      assert(state.transaction&&state.readOnly&&state.isolation==='repeatable read');assert.equal(environment,'PRODUCTION');
+      const identity=await q("SELECT current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation,current_setting('session_replication_role') AS replication LIMIT 1");
+      assert.equal(identity[0].ro,'on');assert.equal(identity[0].isolation,'repeatable read');
+      const sourceHash=stored.get(periods[0])!.sourceHash,publication={id:head.id,version:head.version,hash:head.hash};
+      return {environment,schema:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCHEMA,scope:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCOPE,revision:head.revision,servedRevision:head.revision,currentRevision:head.revision,sourceHash,currentSourceHash:currentSourceHash(),publication,sourcePin:'c'.repeat(64),heads:nativeHeads().map(h=>({...h,runtimeSummaryHash:hash(stored.get(h.period)!.summary),runtimeReportHash:hash(stored.get(h.period)!.report)})),publicationStatus:derivedPublicationStatus(head.revision,head.revision,sourceHash,currentSourceHash())};
+    }};
     const c=common(n);if(c!==undefined)return c;throw Error(`UNREVIEWED_STORE_IMPORT:${n}`);
   });
-  // Only the preparation double needs its own explicit RO start.
-  const original=prisma.$transaction.bind(prisma);
-  prisma.$transaction=async(fn:any,options:any)=>original(async(t:any)=>{if(options.isolationLevel==='RepeatableRead')state.readOnly=true;return fn(t);},options);
   const hits=async()=>{const result=[];for(const period of periods){result.push(await reader.readProductionRuntimePresentation(period,'summary'));result.push(await reader.readProductionRuntimePresentation(period,'report'));}return result;};
-  return {service,reader,state,env,events,statements,imports,bases,stored,hits};
+  return {service,reader,state,env,events,statements,imports,bases,stored,hits,transactions};
 }
 
 test('empty ledger reads four native providers/current bases, never staging fixture; mutation -> 12 real-reader HITs',async()=>{
@@ -139,6 +164,11 @@ test('empty ledger reads four native providers/current bases, never staging fixt
   assert.equal(p.bases.get('2026-11')!.report.clients![0].contracts[0].cost,0,'Native DETAIL unchanged');
   assert(!p.imports.includes('lib/rentabilidad/reconciliation-store.ts:./pr25-panel-context'));assert(!p.statements.some(s=>/FROM rentabilidad_(?:snapshots|lineas|versiones)\b/.test(s.sql)));
   assert(p.statements.filter(s=>s.sql.startsWith('INSERT')).every(s=>s.sql.startsWith('INSERT INTO public.rentabilidad_reconciliation_events')));
+  const second=p.transactions.filter(t=>t.parentId!==null);assert.equal(second.length,1);assert.equal(second[0].isolation,'repeatable read');assert.equal(second[0].committed,true);
+  const rc=p.transactions.find(t=>t.id===second[0].parentId)!;assert.equal(rc.isolation,'read committed');assert.equal(rc.committed,true);
+  assert(p.statements.filter(s=>s.transactionId===second[0].id&&s.sql.startsWith('SELECT')).every(s=>s.readOnly&&s.isolation==='repeatable read'));
+  const job=p.statements.find(s=>s.sql.includes('FROM rentabilidad_derived.publication_jobs'))!;assert.equal(job.transactionId,rc.id);assert.equal(job.readOnly,false);assert.deepEqual(job.args,[Fast.PRODUCTION_GET_GRAPH,head.revision]);
+  assert(p.statements.some(s=>s.transactionId===rc.id&&s.args[0]==='rentabilidad:derived-jobs:PRODUCTION'));
 });
 
 test('replay completes refresh only; changed payload/actor/request CAS never duplicate',async()=>{

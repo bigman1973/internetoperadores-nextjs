@@ -14,6 +14,7 @@ import { selectionPresentation, clientPresentation } from '../app/admin/rentabil
 import { reconciliationDisplayClients } from '../app/admin/rentabilidad/ReconciliationDetails';
 import { construirFacturado } from '../lib/rentabilidad/desglose';
 import { area4RegisteredSurface } from '../lib/area4/section-registry';
+import type { DerivedPublicationStatus } from '../lib/rentabilidad/derived-publication-status';
 
 // SYNTHETIC_ONLY: actual owned TS/TSX handlers run in closed VMs; no dotenv,
 // live Prisma/auth/session, provider calls, private corpus or financial rebuild.
@@ -22,7 +23,7 @@ const source = (file: string) => fs.readFileSync(path.join(root, file), 'utf8');
 function load(file: string, mocks: Record<string, any>, globals: Record<string, any> = {}) {
   const module = { exports: {} as any };
   const output = ts.transpileModule(source(file), { fileName: file, compilerOptions: {
-    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2017,
     jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true,
   } });
   vm.runInNewContext(output.outputText, { module, exports: module.exports, Buffer, URL,
@@ -40,7 +41,14 @@ const forbidden = () => { throw Error('LEGACY_OR_SOURCE_IO_FORBIDDEN'); };
 const types = { RentabilidadError, INITIAL_PRODUCTS: [], monthSchema: z.string().regex(/^20\d{2}-(0[1-9]|1[0-2])$/) };
 const req = (query = '', options: RequestInit = {}) => new NextRequest(`https://production.example/api/admin/rentabilidad${query}`, options);
 const goodAuth = async () => ({ userId: 3, readOnly: true, session: { user: { id: '3', userType: 'admin' } } });
-function shared(runtime: any, auth = goodAuth) {
+type SyntheticAuth = Awaited<ReturnType<typeof goodAuth>> | { error: NextResponse };
+type DurableReportRuntime = {
+  readDurableRuntimePresentation: (period: string, kind: string) => Promise<{ payload: typeof report; publicationStatus: DerivedPublicationStatus } | null>;
+};
+const publicationStatus: DerivedPublicationStatus = {
+  servedRevision: '12', currentRevision: '13', sourceHash: 'a'.repeat(64), pending: true, phase: 'DERIVED_PUBLICATION_PENDING',
+};
+function shared(runtime: DurableReportRuntime = { readDurableRuntimePresentation: forbidden }, auth: () => Promise<SyntheticAuth> = goodAuth) {
   return load('app/api/admin/rentabilidad/_shared.ts', {
     '@/lib/rentabilidad/auth': { requireRentabilidadAdmin: auth },
     '@/lib/rentabilidad/types': types,
@@ -50,28 +58,37 @@ function shared(runtime: any, auth = goodAuth) {
     '@/lib/rentabilidad/detail-cache-store': { readDetailCache: forbidden, detailCacheEnvironment: () => 'PRODUCTION' },
     '@/lib/rentabilidad/detail-cache-live': { readDetailLivePresentation: async () => ({ runs: ['live'] }), publicDetailLivePresentation: (v: any) => v },
     '@/lib/rentabilidad/red-cost-presentation-reader': { readRedCostPresentation: forbidden },
-    '@/lib/rentabilidad/runtime-presentation-production': runtime,
+    '@/lib/rentabilidad/runtime-presentation-production': { productionRuntimePresentationConfigured: forbidden, readProductionRuntimePresentation: forbidden },
+    '@/lib/rentabilidad/durable-runtime-read': runtime,
   });
 }
 const report = { period: '2026-11', mode: 'real', clients: [], products: [], controls: { income: null }, negative: -2 };
 
 test('Production API REAL HIT calls final report runtime and live metadata, not legacy/rebuild; ACL on every HIT', async () => {
   let acl = 0, hits = 0;
-  const api = shared({ productionRuntimePresentationConfigured: () => true,
-    readProductionRuntimePresentation: async (period: string, kind: string) => { assert.equal(period, '2026-11'); assert.equal(kind, 'report'); hits++; return report; } },
+  const original = JSON.stringify(report);
+  const api = shared({ readDurableRuntimePresentation: async (period: string, kind: string) => {
+    assert.equal(period, '2026-11'); assert.equal(kind, 'report'); hits++; return { payload: report, publicationStatus };
+  } },
     async () => { acl++; return goodAuth(); });
   const result = await api.viewReport('2026-11', 'real');
   assert.equal(result.negative, -2); assert.equal(result.controls.income, null);
   assert.equal(result.readOnly, true); assert.deepEqual(Array.from(result.runs), ['live']);
+  assert.equal(result.publicationStatus, publicationStatus); assert.equal(JSON.stringify(report), original);
+  assert.equal(Object.prototype.hasOwnProperty.call(report, 'publicationStatus'), false);
   await api.viewReport('2026-11', 'real'); assert.equal(acl, 2); assert.equal(hits, 2);
 });
 
 test('Production runtime MISS and denied live ACL never fall back to DETAIL or rebuild', async () => {
-  const api = shared({ productionRuntimePresentationConfigured: () => true, readProductionRuntimePresentation: async () => null });
-  await assert.rejects(api.viewReport('2026-11'), (e: any) => e.code === 'RUNTIME_PRESENTATION_MISSING' && e.status === 503);
-  const denied = shared({ productionRuntimePresentationConfigured: () => true, readProductionRuntimePresentation: forbidden },
-    async () => ({ error: NextResponse.json({}, { status: 403 }) }) as any);
-  await assert.rejects(denied.viewReport('2026-11'), (e: any) => e.code === 'RENTABILIDAD_ACCESS_REQUIRED');
+  let reads = 0, acl = 0;
+  const api = shared({ readDurableRuntimePresentation: async (period: string, kind: string) => {
+    assert.equal(period, '2026-11'); assert.equal(kind, 'report'); reads++; return null;
+  } }, async () => { acl++; return goodAuth(); });
+  await assert.rejects(api.viewReport('2026-11'), (e: unknown) => e instanceof RentabilidadError && e.code === 'RUNTIME_PRESENTATION_MISSING' && e.status === 503);
+  assert.equal(reads, 1); assert.equal(acl, 1);
+  const denied = shared({ readDurableRuntimePresentation: forbidden },
+    async () => ({ error: NextResponse.json({}, { status: 403 }) }));
+  await assert.rejects(denied.viewReport('2026-11'), (e: unknown) => e instanceof RentabilidadError && e.code === 'RENTABILIDAD_ACCESS_REQUIRED');
 });
 
 test('Production route gzip is exact same JSON; q=0 stays plain and cache is private', async () => {
@@ -98,10 +115,10 @@ test('Production route gzip is exact same JSON; q=0 stays plain and cache is pri
 });
 
 test('Actual Production SSR REAL summary HIT/MISS does not invoke native summary, DETAIL or financial graph', async () => {
-  let hits = 0;
+  let hits = 0, acl = 0;
   const summary = { period: '2026-11' };
   const mocks: Record<string, any> = {
-    '@/lib/rentabilidad/auth': { requireRentabilidadPage: goodAuth },
+    '@/lib/rentabilidad/auth': { requireRentabilidadPage: async () => { acl++; return goodAuth(); } },
     '@/lib/rentabilidad/report': { checkedMonth: (v: string) => v, getRentabilidadReport: forbidden },
     '@/lib/rentabilidad/types': types,
     '@/lib/rentabilidad/status': { rentabilidadAutomationStatus: forbidden },
@@ -112,45 +129,62 @@ test('Actual Production SSR REAL summary HIT/MISS does not invoke native summary
     'next/navigation': { notFound: forbidden },
     '@/lib/rentabilidad/fast-summary-production': { readProductionFastSummary: forbidden },
     '@/lib/rentabilidad/detail-cache-store': { detailCacheEnvironment: () => 'PRODUCTION', readDetailCache: forbidden },
-    '@/lib/rentabilidad/runtime-presentation-production': { productionRuntimePresentationConfigured: () => true,
-      readProductionRuntimePresentation: async (_period: string, kind: string) => { assert.equal(kind, 'summary'); hits++; return summary; } },
+    '@/lib/rentabilidad/runtime-presentation-production': { productionRuntimePresentationConfigured: forbidden, readProductionRuntimePresentation: forbidden },
   };
+  const runtime = { readDurableRuntimePresentation: async (period: string, kind: string): Promise<{ payload: typeof summary; publicationStatus: DerivedPublicationStatus } | null> => {
+    assert.equal(period, '2026-11'); assert.equal(kind, 'summary'); hits++; return { payload: summary, publicationStatus };
+  } };
+  mocks['@/lib/rentabilidad/durable-runtime-read'] = runtime;
   const page = load('app/admin/rentabilidad/page.tsx', mocks).default;
   const rendered = await page({ searchParams: Promise.resolve({ month: '2026-11' }) });
   assert.equal(rendered.type, 'FAST_SUMMARY'); assert.equal(rendered.props.initialSummary, summary); assert.equal(rendered.props.readOnly, true); assert.equal(hits, 1);
-  mocks['@/lib/rentabilidad/runtime-presentation-production'].readProductionRuntimePresentation = async () => null;
-  await assert.rejects(load('app/admin/rentabilidad/page.tsx', mocks).default({ searchParams: Promise.resolve({ month: '2026-11' }) }), (e: any) => e.code === 'RUNTIME_PRESENTATION_MISSING');
+  assert.equal(rendered.props.publicationStatus, publicationStatus); assert.equal(rendered.props.publicationReadOnly, false);
+  assert.equal(Object.prototype.hasOwnProperty.call(summary, 'publicationStatus'), false); assert.equal(acl, 1);
+  runtime.readDurableRuntimePresentation = async (period, kind) => { assert.equal(period, '2026-11'); assert.equal(kind, 'summary'); hits++; return null; };
+  await assert.rejects(load('app/admin/rentabilidad/page.tsx', mocks).default({ searchParams: Promise.resolve({ month: '2026-11' }) }), (e: unknown) => e instanceof RentabilidadError && e.code === 'RUNTIME_PRESENTATION_MISSING');
+  assert.equal(hits, 2); assert.equal(acl, 2);
 });
 
 function authHarness(env: Record<string, string> = {}, patch: { id?: number; acting?: boolean; role?: string; active?: boolean; denied?: string } = {}) {
-  const capabilities: string[] = []; let sessions = 0;
+  const capabilities: string[] = [], surfaces: string[] = []; let sessions = 0;
   const api = load('lib/rentabilidad/auth.ts', {
     'next-auth': { getServerSession: async () => { sessions++; return { user: { userType: 'admin', id: String(patch.id ?? 3) }, ...(patch.acting ? { impersonation: {} } : {}) }; } },
     'next/navigation': { redirect: forbidden }, '@/lib/auth': { authOptions: {} },
     '@/lib/prisma': { prisma: { usuarioAdmin: { findUnique: async () => ({ rol: patch.role ?? 'SUPER_ADMIN', activo: patch.active !== false }) } } },
     './store': { assertRentabilidadReadConfiguration: () => 'production-read-only', assertRentabilidadReadIdentity: async () => 'production-read-only', assertRentabilidadConfiguration: forbidden },
-    '@/lib/area4/live-admin': { requireArea4Capability: async (_db: any, area: string, capability: string, surface: string) => {
-      assert.equal(area, 'admin.rentabilidad'); assert.equal(surface, '/api/admin/rentabilidad/reconciliation'); capabilities.push(capability);
+    '@/lib/area4/live-admin': { requireArea4Capability: async (_db: unknown, area: string, capability: string, surface: string) => {
+      assert.equal(area, 'admin.rentabilidad');
+      assert.ok(surface === '/admin/rentabilidad' && capability === 'lectura'
+        || surface === '/api/admin/rentabilidad/reconciliation' && ['lectura', 'escritura', 'confirmar'].includes(capability));
+      capabilities.push(capability); surfaces.push(surface);
       return patch.denied === capability ? { ok: false, response: NextResponse.json({}, { status: 403 }) } : { ok: true, principal: { id: 3, rol: 'SUPER_ADMIN', activo: true }, session: {} };
     } },
-  }, { process: { env: { RENTABILIDAD_ENABLED: '1', ...env } } });
-  return { api, capabilities, sessions: () => sessions };
+  }, { process: { env: { RENTABILIDAD_ENABLED: '1', AREA4_OWNER_USER_ID: '3', ...env } } });
+  return { api, capabilities, surfaces, sessions: () => sessions };
 }
 
 test('PR25 auth requires live V/E/C, real active SUPER_ADMIN actor 3, both read-only flags; legacy write guard preserved', async () => {
   const h = authHarness(); assert.ok(!('error' in await h.api.requireRentabilidadReconciliationAdmin({ write: true })));
-  assert.deepEqual(h.capabilities, ['lectura', 'escritura', 'confirmar']);
+  assert.deepEqual(h.capabilities, ['lectura', 'lectura', 'escritura', 'confirmar']);
+  assert.deepEqual(h.surfaces, ['/admin/rentabilidad', '/api/admin/rentabilidad/reconciliation', '/api/admin/rentabilidad/reconciliation', '/api/admin/rentabilidad/reconciliation']);
+  assert.ok(!('error' in await h.api.requireRentabilidadReconciliationAdmin({ write: true })));
+  assert.deepEqual(h.capabilities, ['lectura', 'lectura', 'escritura', 'confirmar', 'lectura', 'lectura', 'escritura', 'confirmar']);
+  assert.equal(h.sessions(), 2);
   assert.ok('error' in await h.api.requireRentabilidadAdmin({ write: true }));
   for (const flag of ['FINANCE_DEPLOYMENT_READ_ONLY', 'IO_PRODUCTION_READ_ONLY']) {
     const ro = authHarness({ [flag]: '1' }); assert.ok('error' in await ro.api.requireRentabilidadReconciliationAdmin({ write: true })); assert.equal(ro.sessions(), 0);
   }
-  for (const patch of [{ id: 4 }, { acting: true }, { role: 'GERENTE' }, { active: false }, { denied: 'escritura' }, { denied: 'confirmar' }]) {
+  for (const owner of ['', '4', '03', '3 ']) {
+    const invalid = authHarness({ AREA4_OWNER_USER_ID: owner });
+    assert.ok('error' in await invalid.api.requireRentabilidadReconciliationAdmin({ write: true })); assert.deepEqual(invalid.capabilities, []);
+  }
+  for (const patch of [{ id: 4 }, { acting: true }, { role: 'GERENTE' }, { active: false }, { denied: 'lectura' }, { denied: 'escritura' }, { denied: 'confirmar' }]) {
     assert.ok('error' in await authHarness({}, patch).api.requireRentabilidadReconciliationAdmin({ write: true }));
   }
 });
 
 test('Actual JSON reader enforces same origin, JSON and streamed 64 KiB; reconciliation handler denies before body/store', async () => {
-  const helper = shared({ productionRuntimePresentationConfigured: () => true });
+  const helper = shared();
   const valid = req('', { method: 'POST', headers: { origin: 'https://production.example', 'content-type': 'application/json' }, body: '{"action":"refresh"}' });
   assert.equal((await helper.readJson(valid)).action, 'refresh');
   for (const [headers, body, code] of [
@@ -212,45 +246,73 @@ test('Actual fast UI shares one request, latest tab wins and summary cancels pen
     './CompactBusinessSummary': { __esModule: true, default: 'compact', COMPACT_SUMMARY_COLUMNS: [] },
     './summary-format': { summaryValue: (v: any) => v ?? '—', summaryPercentTone: () => 'na', summaryMetricClass: () => '', summaryZeroMetric: () => false },
     './PeriodModeSelector': { __esModule: true, default: 'selector' }, './StructureGroupPanel': { __esModule: true, default: 'structure' },
+    './DerivedPublicationNotice': { __esModule: true, default: 'publication-notice' },
   }, { window: { location: { pathname: '/admin/rentabilidad', search: '', hash: '' }, history: { replaceState() {} } },
     fetch: async () => { fetches++; return { ok: true, json: async () => data }; } }).default;
   const summary = { period: '2026-11', selected: { total: {} }, ytd: { total: {} }, snapshot: { version: 1 } };
-  const render = () => { cursor = 0; refCursor = 0; return component({ initialSummary: summary, readOnly: true }); };
+  const render = () => { cursor = 0; refCursor = 0; return component({ initialSummary: summary, readOnly: true, publicationStatus, publicationReadOnly: true }); };
   const click = (tree: any, view: string) => { const top = descendants(tree).find(n => n.type === 'top'); const link = descendants(top.props.tabs).find(n => n.props?.href === `#${view}`); assert.ok(link); assert.equal(link.props['aria-disabled'], undefined); link.props.onClick({ preventDefault() {} }); };
-  let tree = render(); click(tree, 'productos'); tree = render(); click(tree, 'clientes'); assert.equal(fetches, 1);
+  let tree = render();
+  const notice = descendants(tree).find(n => n.type === 'publication-notice'); assert.ok(notice);
+  assert.equal(notice.props.publicationStatus, publicationStatus); assert.equal(notice.props.readOnly, true); assert.equal(fetches, 0);
+  click(tree, 'productos'); tree = render(); click(tree, 'clientes'); assert.equal(fetches, 1);
   tree = render(); click(tree, 'resumen'); finish(report); await new Promise(resolve => setTimeout(resolve, 0));
   tree = render(); assert.notEqual(tree.type, 'LEGACY'); click(tree, 'clientes'); tree = render();
   assert.equal(tree.type, 'LEGACY'); assert.equal(tree.props.initialView, 'clientes'); assert.equal(tree.props.initialReport.readOnly, true); assert.equal(fetches, 1);
 });
 
 function annualHarness(last = 11, changePin = false) {
-  const calls: Array<[string, string]> = []; let pins = 0, builds = 0;
+  const calls: Array<[string, string]> = [], modelMonths: string[] = []; let builds = 0, acl = 0;
   const through = `2026-${String(last).padStart(2, '0')}`;
   const summary = { period: '2026-12', revision: '12', selected: { month: '2026-12', periodState: { state: last === 12 ? 'CERRADO' : 'ABIERTO' } },
     ytd: { closedThrough: through, excludedOpenMonths: Array.from({ length: 12 - last }, (_, i) => `2026-${String(last + i + 1).padStart(2, '0')}`), periodState: { state: last === 12 ? 'CERRADO' : 'ACUMULADO_CERRADO' } } };
+  const reports = Array.from({ length: 12 }, (_, i) => ({ period: `2026-${String(i + 1).padStart(2, '0')}`, mode: 'real' }));
+  const original = JSON.stringify({ summary, reports });
   const api = load('lib/rentabilidad/published-period-read.ts', {
-    '@prisma/client': require('@prisma/client'), './types': types, './auth': { requireRentabilidadAdmin: goodAuth },
+    '@prisma/client': { Prisma: { sql: forbidden } }, './types': types,
+    './auth': { requireRentabilidadAdmin: async () => { acl++; return goodAuth(); } },
     './detail-cache-store': { detailCacheEnvironment: () => 'PRODUCTION', readPublishedDetailReports: forbidden },
-    './runtime-presentation-production': { productionRuntimePresentationConfigured: () => true,
-      readProductionRuntimeSource: async () => ({ sourceHash: changePin && ++pins > 1 ? 'b'.repeat(64) : 'a'.repeat(64) }),
-      readProductionRuntimePresentation: async (period: string, kind: string) => {
-        calls.push([period, kind]); return kind === 'summary' ? summary : { period, mode: 'real' };
+    './runtime-presentation-production': { productionRuntimePresentationConfigured: forbidden,
+      readProductionRuntimeSource: forbidden, readProductionRuntimePresentation: forbidden },
+    './private-read': { assertPrivateSelect: forbidden, withPrivateRentabilidadRead: forbidden },
+    './durable-runtime-read': {
+      readDurableRuntimePresentation: async (period: string, kind: string) => {
+        assert.equal(period, '2026-12'); assert.equal(kind, 'summary'); calls.push([period, kind]);
+        return { payload: summary, publicationStatus };
+      },
+      readDurableRuntimeYear: async (year: string) => {
+        assert.equal(year, '2026'); calls.push([year, 'year']);
+        // The package reader now owns the snapshot/source pin. Its rejected
+        // transport must still fail closed before the UI's pure model builder.
+        if (changePin) throw Error('SYNTHETIC_CHANGED_EVENT_CONTEXT_PIN');
+        return { summary, reports, publicationStatus };
       } },
-    './private-read': { assertPrivateSelect: forbidden, withPrivateRentabilidadRead: async (actor: number, callback: any) => { assert.equal(actor, 3); return callback({}); } },
-    '../../app/admin/rentabilidad/published-period-model': { buildPublishedPeriodModel: (input: any) => { builds++; return { months: input.reports.map((r: any) => r.period) }; } },
+    '../../app/admin/rentabilidad/published-period-model': { buildPublishedPeriodModel: (input: { year: string; summary: typeof summary; reports: typeof reports }) => {
+      assert.equal(input.year, '2026'); assert.equal(input.summary, summary); builds++;
+      for (const item of input.reports) { assert.ok(reports.includes(item)); modelMonths.push(item.period); }
+      return { months: input.reports.map(item => item.period) };
+    } },
   });
-  return { api, calls, builds: () => builds };
+  return { api, calls, modelMonths, summary, reports, builds: () => builds, acl: () => acl,
+    unchanged: () => assert.equal(JSON.stringify({ summary, reports }), original) };
 }
 
 test('Annual Production uses December summary transport and only same runtime closed months; changed event/context pin fails before builder', async () => {
   for (const last of [10, 11, 12]) {
     const h = annualHarness(last); const result = await h.api.readPublishedPeriod('2026');
     assert.equal(result.model.months.length, last);
-    assert.ok(h.calls.filter((c: any) => c[1] === 'summary').every((c: any) => c[0] === '2026-12'));
-    assert.deepEqual(h.calls.filter((c: any) => c[1] === 'report').map((c: any) => c[0]), Array.from({ length: last }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`));
-    assert.equal(h.builds(), 1);
+    assert.deepEqual(h.calls, [['2026', 'year']]); assert.equal(h.reports.length, 12);
+    assert.equal(result.summary, h.summary); assert.equal(result.summary.period, '2026-12');
+    assert.equal(result.publicationStatus, publicationStatus);
+    assert.deepEqual(h.modelMonths, Array.from({ length: last }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`));
+    assert.equal(h.builds(), 1); assert.equal(h.acl(), 1); h.unchanged();
+    const transport = await h.api.readPublishedPeriodSummaryWithStatus('2026');
+    assert.deepEqual(h.calls, [['2026', 'year'], ['2026-12', 'summary']]);
+    assert.equal(transport.summary, h.summary); assert.equal(transport.publicationStatus, publicationStatus);
+    assert.equal(Object.prototype.hasOwnProperty.call(h.summary, 'publicationStatus'), false);
+    assert.equal(h.builds(), 1); assert.equal(h.acl(), 2); h.unchanged();
   }
   const race = annualHarness(11, true);
-  await assert.rejects(race.api.readPublishedPeriod('2026'), (e: any) => e.code === 'PUBLISHED_PERIOD_MODEL_MISS');
-  assert.equal(race.builds(), 0);
+  await assert.rejects(race.api.readPublishedPeriod('2026'), (e: unknown) => e instanceof RentabilidadError && e.code === 'PUBLISHED_PERIOD_MODEL_MISS');
+  assert.equal(race.builds(), 0); assert.equal(race.acl(), 1); assert.deepEqual(race.calls, [['2026', 'year']]); race.unchanged();
 });

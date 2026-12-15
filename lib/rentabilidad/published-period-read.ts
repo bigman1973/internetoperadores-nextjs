@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { FastSummary } from './fast-summary';
 import type { PublishedPeriodModel } from '../../app/admin/rentabilidad/published-period-model';
+import type { DerivedPublicationStatus } from './derived-publication-status';
 import { RentabilidadError } from './types';
 import { detailCacheEnvironment, readPublishedDetailReports } from './detail-cache-store';
 
@@ -34,13 +35,30 @@ function closedMonths(year: string, summary: FastSummary): string[] {
 
 /** Live existing admin/active-role/impersonation gate on EVERY invocation, HITs
  * included. No new role, delegated actor, cached ACL or environment exception. */
-export async function readPublishedPeriodSummary(year: string): Promise<FastSummary> {
+export async function readPublishedPeriodSummaryWithStatus(year: string): Promise<{ summary: FastSummary; publicationStatus?: DerivedPublicationStatus }> {
   checkedYear(year);
   const { requireRentabilidadAdmin } = await import('./auth');
   const auth = await requireRentabilidadAdmin();
   if ('error' in auth) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', auth.error.status);
   const environment = detailCacheEnvironment();
   if (!environment) throw new RentabilidadError('PUBLISHED_PERIOD_SUMMARY_MISS', 503);
+  try {
+    if (year === '2026') {
+      const { readDurableRuntimePresentation } = await import('./durable-runtime-read');
+      const result = await readDurableRuntimePresentation(`${year}-12`, 'summary');
+      if (!result) throw new RentabilidadError('PUBLISHED_PERIOD_SUMMARY_MISS', 503);
+      closedMonths(year, result.payload);
+      return { summary: result.payload, publicationStatus: result.publicationStatus };
+    }
+    return { summary: await legacySummary(year, environment) };
+  } catch (error) {
+    if (error instanceof RentabilidadError) throw error;
+    throw new RentabilidadError('PUBLISHED_PERIOD_SUMMARY_MISS', 503);
+  }
+}
+
+/** Existing adapters stay unchanged outside the durable REAL 2026 package. */
+async function legacySummary(year: string, environment: 'STAGING' | 'PRODUCTION'): Promise<FastSummary> {
   try {
     let summary: FastSummary | null;
     const { productionRuntimePresentationConfigured, readProductionRuntimePresentation } = await import('./runtime-presentation-production');
@@ -73,13 +91,34 @@ export async function readPublishedPeriodSummary(year: string): Promise<FastSumm
   }
 }
 
-/** Only sealed, public, REAL cache rows at the FastSummary revision reach the
- * pure model builder. Separate transactions fail closed across a revision race. */
-export async function readPublishedPeriod(year: string): Promise<{ summary: FastSummary; model: PublishedPeriodModel }> {
+/** Compatibility reader returns the original sealed financial DTO only. */
+export async function readPublishedPeriodSummary(year: string): Promise<FastSummary> {
+  return (await readPublishedPeriodSummaryWithStatus(year)).summary;
+}
+
+/** REAL 2026 uses one package and a pure model, never a live historical projector.
+ * Other years retain their existing sealed readers and revision-race protection. */
+export async function readPublishedPeriod(year: string): Promise<{ summary: FastSummary; model: PublishedPeriodModel; publicationStatus?: DerivedPublicationStatus }> {
   checkedYear(year);
   const { requireRentabilidadAdmin } = await import('./auth');
   const auth = await requireRentabilidadAdmin();
   if ('error' in auth) throw new RentabilidadError('RENTABILIDAD_ACCESS_REQUIRED', auth.error.status);
+  const environment = detailCacheEnvironment();
+  if (!environment) throw new RentabilidadError('PUBLISHED_PERIOD_SUMMARY_MISS', 503);
+  if (year === '2026') {
+    try {
+      const { readDurableRuntimeYear } = await import('./durable-runtime-read');
+      const result = await readDurableRuntimeYear(year);
+      if (!result) throw new RentabilidadError('PUBLISHED_PERIOD_SUMMARY_MISS', 503);
+      const months = new Set(closedMonths(year, result.summary));
+      const reports = result.reports.filter(report => months.has(report.period));
+      const { buildPublishedPeriodModel } = await import('../../app/admin/rentabilidad/published-period-model');
+      return { summary: result.summary, model: buildPublishedPeriodModel({ year, summary: result.summary, reports }), publicationStatus: result.publicationStatus };
+    } catch (error) {
+      if (error instanceof RentabilidadError) throw error;
+      throw new RentabilidadError('PUBLISHED_PERIOD_MODEL_MISS', 503);
+    }
+  }
   const actorId = auth.userId;
   const { productionRuntimePresentationConfigured, readProductionRuntimePresentation, readProductionRuntimeSource } = await import('./runtime-presentation-production');
   const production = productionRuntimePresentationConfigured();
