@@ -102,6 +102,31 @@ BEGIN
   IF rev IS NOT NULL THEN PERFORM rentabilidad_derived.enqueue(rev,true); END IF;
   RETURN NEW;
 END $$;
+-- The native runtime pin also includes annual Dacast bank rows. Changes to that
+-- pin do not bump the financial revision: enqueue runtime in the SAME source TX.
+CREATE FUNCTION rentabilidad_derived.after_dacast_bank_change() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog,public,rentabilidad_derived AS $$
+DECLARE env text; rev bigint; old_relevant boolean := false; new_relevant boolean := false;
+BEGIN
+  env:=rentabilidad_derived.assert_identity();
+  IF env<>'PRODUCTION' OR TG_TABLE_NAME<>'movimientos_bancarios' THEN RAISE EXCEPTION 'DERIVED_SOURCE_REQUIRED'; END IF;
+  IF TG_OP IN ('UPDATE','DELETE') THEN
+    old_relevant:=OLD.fecha_valor>='2026-01-01'::date AND OLD.fecha_valor<'2027-01-01'::date AND lower(OLD.tercero) LIKE '%dacast%';
+  END IF;
+  IF TG_OP IN ('INSERT','UPDATE') THEN
+    new_relevant:=NEW.fecha_valor>='2026-01-01'::date AND NEW.fecha_valor<'2027-01-01'::date AND lower(NEW.tercero) LIKE '%dacast%';
+  END IF;
+  IF coalesce(old_relevant,false) OR coalesce(new_relevant,false) THEN
+    IF TG_OP<>'UPDATE' OR ROW(OLD.id,OLD.fecha_operacion,OLD.fecha_valor,OLD.importe,OLD.tercero,OLD.conciliado,OLD.factura_id,OLD.duplicado_de_id)
+      IS DISTINCT FROM ROW(NEW.id,NEW.fecha_operacion,NEW.fecha_valor,NEW.importe,NEW.tercero,NEW.conciliado,NEW.factura_id,NEW.duplicado_de_id) THEN
+      SELECT v.revision INTO rev FROM public.rentabilidad_production_fast_revisions v
+        WHERE v.graph='production-business-blocks-publication-pin18-v1' ORDER BY v.revision DESC LIMIT 1;
+      IF rev IS NOT NULL THEN PERFORM rentabilidad_derived.enqueue(rev,true); END IF;
+    END IF;
+  END IF;
+  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
+  RETURN NEW;
+END $$;
 -- Trusted DB branch only. Fail closed on missing prerequisites; no old source DDL.
 DO $$
 DECLARE env text; ledger text; red text; t text; rev bigint; g text;
@@ -116,6 +141,11 @@ BEGIN
     EXECUTE format('CREATE TRIGGER rentabilidad_derived_runtime_source AFTER INSERT ON public.%I FOR EACH ROW EXECUTE FUNCTION rentabilidad_derived.after_runtime_source_insert()',t);
     EXECUTE format('ALTER TABLE public.%I ENABLE ALWAYS TRIGGER rentabilidad_derived_runtime_source',t);
   END LOOP;
+  IF env='PRODUCTION' THEN
+    CREATE TRIGGER rentabilidad_derived_dacast_bank AFTER INSERT OR UPDATE OR DELETE ON public.movimientos_bancarios
+      FOR EACH ROW EXECUTE FUNCTION rentabilidad_derived.after_dacast_bank_change();
+    ALTER TABLE public.movimientos_bancarios ENABLE ALWAYS TRIGGER rentabilidad_derived_dacast_bank;
+  END IF;
   -- One explicit current job at bootstrap. Replay is derivative-only and idempotent;
   -- never imports, replays sync/daily jobs, or changes the revision itself.
   EXECUTE format('SELECT revision FROM public.%I WHERE graph=$1 ORDER BY revision DESC LIMIT 1',ledger) INTO rev USING g;

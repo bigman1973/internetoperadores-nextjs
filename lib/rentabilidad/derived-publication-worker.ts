@@ -2,7 +2,7 @@ import { sourceHash } from './types';
 import { prepareDetailCacheYear, publishDetailCacheYear } from './detail-cache-store';
 import type { DetailPrincipal } from './detail-cache';
 import { assertDerivedTransaction, claimDerivedPublication, derivedDatabase, failDerivedPublication,
-  guardDerivedPublication, sanitizedDerivedError, type DerivedPublicationLease, type DerivedTx } from './derived-publication-jobs';
+  derivedPublicationConfiguration, guardDerivedPublication, sanitizedDerivedError, type DerivedPublicationLease, type DerivedTx } from './derived-publication-jobs';
 import { loadProductionRuntimeAdapter } from './production-runtime-adapter';
 
 export type DerivedWorkerStatus = { status: 'IDLE' | 'PENDING' | 'COMPLETED' | 'ERROR' | 'SUPERSEDED';
@@ -20,6 +20,9 @@ const PUBLICATION_RESERVE_MS = { DETAIL: { STAGING: 60_000 + 15_000, PRODUCTION:
  * No after(), source replay, in-memory financial cache, scheduler or provider API. */
 export async function runDerivedPublicationWorker(principal: DetailPrincipal): Promise<DerivedWorkerStatus> {
   const started = Date.now();
+  // The live gate is synchronous and DB-free. Claim can supersede old jobs and
+  // mutate attempts/lease, so reject non-Production before entering it at all.
+  if (derivedPublicationConfiguration(principal).environment !== 'PRODUCTION') throw Error('DERIVED_ENVIRONMENT_REQUIRED');
   const lease = await claimDerivedPublication(principal);
   if (!lease) return { status: 'IDLE', pending: false };
   if (lease.environment !== 'PRODUCTION') throw Error('DERIVED_ENVIRONMENT_REQUIRED');

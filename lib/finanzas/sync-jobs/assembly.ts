@@ -501,18 +501,27 @@ export function financeSyncWorkerCronRoute() {
       const runtime = await createP2RouteRuntime({ systemActorId })
       if (!runtime.productionBackgroundEnabled()) return privateJson({ error: 'SYNC_DISABLED' }, 503)
       // One durable phase uses this existing cron opportunity. Native P2 remains
-      // eligible on alternating turns; no new timer, cron or source replay.
-      const { detailCacheEnvironment, assertDetailCacheWrite } = await import('@/lib/rentabilidad/detail-cache-store')
-      if (detailCacheEnvironment() === 'PRODUCTION') {
-        const { detailPrincipalSchema } = await import('@/lib/rentabilidad/detail-cache')
-        const principal = detailPrincipalSchema.parse({ actorId: systemActorId, principalId: systemActorId,
-          isImpersonating: false, globalReadOnly: process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || process.env.IO_PRODUCTION_READ_ONLY === '1' })
-        assertDetailCacheWrite('PRODUCTION', principal)
-        const { takeDerivedPublicationCronTurn } = await import('@/lib/rentabilidad/derived-publication-jobs')
-        if (await takeDerivedPublicationCronTurn(principal)) {
-          const { runDerivedPublicationWorker } = await import('@/lib/rentabilidad/derived-publication-worker')
-          const derivedPublication = await runDerivedPublicationWorker(principal)
-          if (derivedPublication.status !== 'IDLE') return privateJson({ derivedPublication })
+      // eligible on alternating turns; no new timer, cron or source replay. Only
+      // the live-validated owner 3 may attempt it; a different valid P2 actor is
+      // never substituted. Optional guards/installation/queue failures cannot
+      // suppress native P2, and no exception details enter the fixed-code log.
+      if (systemActorId === 3) {
+        try {
+          const { detailCacheEnvironment, assertDetailCacheWrite } = await import('@/lib/rentabilidad/detail-cache-store')
+          if (detailCacheEnvironment() === 'PRODUCTION') {
+            const { detailPrincipalSchema } = await import('@/lib/rentabilidad/detail-cache')
+            const principal = detailPrincipalSchema.parse({ actorId: systemActorId, principalId: systemActorId,
+              isImpersonating: false, globalReadOnly: process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || process.env.IO_PRODUCTION_READ_ONLY === '1' })
+            assertDetailCacheWrite('PRODUCTION', principal)
+            const { takeDerivedPublicationCronTurn } = await import('@/lib/rentabilidad/derived-publication-jobs')
+            if (await takeDerivedPublicationCronTurn(principal)) {
+              const { runDerivedPublicationWorker } = await import('@/lib/rentabilidad/derived-publication-worker')
+              const derivedPublication = await runDerivedPublicationWorker(principal)
+              if (derivedPublication.status !== 'IDLE') return privateJson({ derivedPublication })
+            }
+          }
+        } catch {
+          console.warn('[finance-sync]', 'DERIVED_OPPORTUNITY_UNAVAILABLE')
         }
       }
       const result = await runtime.service.runBudgetedWorker({ budgetMs: 220_000, itemLimit: 80, ispItemLimit: 500, inventoryPageLimit: 16 })

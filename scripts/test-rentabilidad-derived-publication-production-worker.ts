@@ -66,7 +66,7 @@ class Clock {
   }
   expire() { for (const { fn } of [...this.timers.values()]) fn(); }
 }
-function loadReal(file: string, mocks: Record<string, any>, clock: Clock): any {
+function loadReal(file: string, mocks: Record<string, any>, clock: Clock, onImport?: (name: string) => void): any {
   assert.ok([WORKER, JOBS, ADAPTER].includes(file), 'Sólo se transpilan los módulos explícitamente vigilados');
   const abs = path.join(root, file);
   const output = ts.transpileModule(fs.readFileSync(abs, 'utf8'), { compilerOptions: {
@@ -76,6 +76,7 @@ function loadReal(file: string, mocks: Record<string, any>, clock: Clock): any {
   vm.runInNewContext(output, {
     module, exports: module.exports,
     require(name: string) {
+      onImport?.(name);
       if (Object.prototype.hasOwnProperty.call(mocks, name)) return mocks[name];
       assert.fail(`DEPENDENCIA_NO_AUTORIZADA:${name}; prohibido importar DB/red/sesiones/Stage`);
     },
@@ -101,6 +102,8 @@ function harness(phase: Phase = 'DETAIL') {
   const calls: string[] = [];
   const transactions: any[] = [];
   const failures: any[] = [];
+  const configuration: { environment: 'PRODUCTION' | 'STAGING' | null } = { environment: 'PRODUCTION' };
+  const effects = { configurations: 0, claims: 0, databaseImports: 0, supersessions: 0 };
   const state: any = {
     revision: '40', active: true, installed: true, sequence: 0,
     identity: { db: 'railway', usr: 'postgres', ro: 'off', isolation: 'read committed', replication: 'origin', port: 5432 },
@@ -185,6 +188,7 @@ function harness(phase: Phase = 'DETAIL') {
       };
       tx.$executeRawUnsafe = async (sql: string, ...a: any[]) => {
         if (sql.includes('SET superseded=true')) {
+          effects.supersessions++;
           for (const j of local.jobs) if (j.environment === a[0] && j.graph === a[1] && BigInt(j.revision) < BigInt(a[2]) && !j.superseded) {
             j.superseded = true; j.token = null; j.expiry = 0;
           }
@@ -223,12 +227,12 @@ function harness(phase: Phase = 'DETAIL') {
   const jobs = loadReal(JOBS, {
     'node:crypto': { randomUUID: () => `00000000-0000-4000-8000-${String(++state.sequence).padStart(12, '0')}` },
     './detail-cache': { detailPrincipalSchema: { parse: checkPrincipal } },
-    './detail-cache-store': { detailCacheEnvironment: () => 'PRODUCTION', assertDetailCacheWrite: (environment: any, p: any) => {
-      assert.equal(environment, 'PRODUCTION'); checkPrincipal(p); if (p.globalReadOnly) throw Error('DETAIL_CACHE_WRITE_FORBIDDEN');
+    './detail-cache-store': { detailCacheEnvironment: () => configuration.environment, assertDetailCacheWrite: (environment: any, p: any) => {
+      assert.equal(environment, configuration.environment); checkPrincipal(p); if (p.globalReadOnly) throw Error('DETAIL_CACHE_WRITE_FORBIDDEN');
     } },
     './fast-summary': { GET_GRAPH: 'STAGE_GRAPH_FORBIDDEN', PRODUCTION_GET_GRAPH: graph },
     '../prisma': { prisma: database },
-  }, clock);
+  }, clock, name => { if (name === '../prisma') effects.databaseImports++; });
   const checkpointFor = (p: Phase) => p === 'DETAIL' ? detailCheckpoint() : p === 'SUMMARY' ? summaryCheckpoint()
     : { ...summaryCheckpoint(), runtime: { sourceHash: raw.runtime.source.sourceHash, hashes: plain(runtimeHashes) } };
   const prepare = async (p: Phase, actual: any) => {
@@ -292,6 +296,8 @@ function harness(phase: Phase = 'DETAIL') {
   const workerMocks: Record<string, any> = {
     './types': { sourceHash },
     './derived-publication-jobs': { ...jobs,
+      derivedPublicationConfiguration: (p: unknown) => { effects.configurations++; return jobs.derivedPublicationConfiguration(p); },
+      claimDerivedPublication: async (p: unknown) => { effects.claims++; return jobs.claimDerivedPublication(p); },
       guardDerivedPublication: async (tx: any, p: any, lease: any, next: any, checkpoint: any) => {
         calls.push(`fence:${tx.key}`);
         await jobs.guardDerivedPublication(tx, p, lease, next, checkpoint);
@@ -316,12 +322,12 @@ function harness(phase: Phase = 'DETAIL') {
     './production-runtime-adapter': { loadProductionRuntimeAdapter: async () => { calls.push('bridge'); return adapter; } },
   };
   const worker = loadReal(WORKER, workerMocks, clock);
-  return { clock, state, raw, control, calls, transactions, failures, database, jobs, workerMocks, job,
+  return { clock, state, raw, control, calls, transactions, failures, configuration, effects, database, jobs, workerMocks, job,
     checkpointFor, enqueue: (revision: string) => enqueue(state.jobs, revision),
     run: (p: any = principal) => worker.runDerivedPublicationWorker(p) };
 }
 
-// 30 tests Production. Los bucles son escenarios deterministas, no subtests Stage.
+// 30 tests Production originales + regresiones. Los bucles son escenarios deterministas, no subtests Stage.
 test('frontera de imports Production: sin Stage operativo, wallet, red, sesión ni scheduler', () => {
   const source = fs.readFileSync(path.join(root, WORKER), 'utf8');
   const code = source.replace(/\/\*[^]*?\*\/|\/\/[^\n]*/g, '');
@@ -354,6 +360,63 @@ test('lease STAGING se rechaza antes de cualquier preparación, incluso con impo
   } }, h.clock);
   await assert.rejects(() => worker.runDerivedPublicationWorker(principal), /DERIVED_ENVIRONMENT_REQUIRED/);
   assert.deepEqual(h.calls, []); assert.equal(h.clock.timers.size, 0); assert.deepEqual(h.state.committed, []);
+});
+
+test('configuración STAGING se excluye antes de import DB, claim, lease, attempts y supersession', async () => {
+  for (const phase of phases) {
+    const h = harness(phase);
+    h.configuration.environment = 'STAGING';
+    Object.assign(h.state.identity, { db: 'io_staging_finanzas', usr: 'io_staging_finanzas' });
+    const older = h.enqueue('39');
+    Object.assign(older, { id: '00000000-0000-4000-8000-000000000039', environment: 'STAGING',
+      graph: 'STAGE_GRAPH_FORBIDDEN', attempts: 2, token: 'existing-stage-lease', expiry: 245_000 });
+    Object.assign(h.job(), { environment: 'STAGING', graph: 'STAGE_GRAPH_FORBIDDEN', attempts: 1 });
+    const before = plain(h.state);
+    await assert.rejects(() => h.run(), /^Error: DERIVED_ENVIRONMENT_REQUIRED$/);
+    assert.deepEqual(h.effects, { configurations: 1, claims: 0, databaseImports: 0, supersessions: 0 });
+    assert.deepEqual(h.state, before, 'Ni la lease previa ni attempts/supersession se alteran');
+    assert.deepEqual(h.calls, []); assert.deepEqual(h.transactions, []); assert.deepEqual(h.failures, []);
+    assert.equal(h.clock.sequence, 0); assert.equal(h.clock.timers.size, 0);
+  }
+});
+
+test('configuración de entorno nulo se excluye antes de import DB, claim, lease, attempts y supersession', async () => {
+  for (const phase of phases) {
+    const h = harness(phase);
+    h.configuration.environment = null;
+    const older = h.enqueue('39');
+    Object.assign(older, { id: '00000000-0000-4000-8000-000000000039', attempts: 2,
+      token: 'existing-production-lease', expiry: 245_000 });
+    h.job().attempts = 1;
+    const before = plain(h.state);
+    await assert.rejects(() => h.run(), /^Error: DERIVED_ENVIRONMENT_REQUIRED$/);
+    assert.deepEqual(h.effects, { configurations: 1, claims: 0, databaseImports: 0, supersessions: 0 });
+    assert.deepEqual(h.state, before, 'El gate nulo conserva toda la cola y la lease previa');
+    assert.deepEqual(h.calls, []); assert.deepEqual(h.transactions, []); assert.deepEqual(h.failures, []);
+    assert.equal(h.clock.sequence, 0); assert.equal(h.clock.timers.size, 0);
+  }
+});
+
+test('configuración Production permite el claim real con lease 245s antes de preparar y conserva publicación nativa', async () => {
+  const h = harness(), barrier = deferred();
+  const older = h.enqueue('39');
+  Object.assign(older, { id: '00000000-0000-4000-8000-000000000039', attempts: 2,
+    token: 'existing-production-lease', expiry: 245_000 });
+  h.control.preparationBarrier = barrier.promise;
+  const pending = h.run(); await drain();
+  try {
+    assert.deepEqual(h.effects, { configurations: 1, claims: 1, databaseImports: 1, supersessions: 1 });
+    assert.equal(h.job().attempts, 1); assert.match(h.job().token, /^[0-9a-f-]{36}$/);
+    assert.equal(h.job().expiry, 245_000); assert.equal(h.job().superseded, false);
+    const superseded = h.state.jobs.find((j: { revision: string }) => j.revision === '39');
+    assert.equal(superseded.superseded, true); assert.equal(superseded.token, null); assert.equal(superseded.expiry, 0);
+    assert.equal(h.transactions.length, 1); assert.ok(h.transactions[0].committed);
+    assert.ok(h.calls.indexOf('claim') < h.calls.indexOf('prepare:DETAIL'));
+    assert.deepEqual(h.state.committed, []); assert.deepEqual(h.failures, []);
+  } finally { barrier.release(); }
+  assert.deepEqual(plain(await pending), { status: 'PENDING', pending: true, revision: '40', phase: 'SUMMARY' });
+  assert.deepEqual(h.job().checkpoint, detailCheckpoint()); assert.equal(h.state.committed.length, 12);
+  assert.equal(h.clock.timers.size, 0);
 });
 
 test('DETAIL publica los doce reportes y conserva hashes exactos y fastSourcePin en SUMMARY', async () => {

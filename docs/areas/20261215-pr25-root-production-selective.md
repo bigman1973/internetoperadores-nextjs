@@ -28,7 +28,7 @@ No se ejecutó aún regresión de alta nocturna en la copia ni humo HTTP Next Pr
 
 ## Parada de validación
 
-Los tests específicos de worker, permiso y gate durable pasan 46/46 después de corregir dobles VM y Prisma. Los dos arneses Production de Conciliación pasan 42/42, sin cambiar producto.
+Los tests específicos de worker, permiso y gate durable pasan 46/46 después de corregir dobles VM y Prisma. Los dos arneses Production de Conciliación pasan 42/42, sin cambiar producto. Este apartado conserva el primer cierre de validación, anterior a las autorizaciones de continuación.
 
 La batería integrada sobre el perfil Main termina en rojo: 879 pruebas, 839 PASS, 37 FAIL y 3 SKIP. Varios arneses conservan imports/expectativas de staging o del lector anterior; se conservan sus fallos y no se eliminan para declarar verde.
 
@@ -86,7 +86,7 @@ Pendientes para esta preparación: regresión de alta nocturna exclusivamente en
 
 ## Auditoría previa · publicación detenida
 
-La auditoría independiente readonly encuentra tres bloqueos adicionales fuera de los 37 fallos del TAP. No se corrigen después de detectar este nuevo cierre rojo ni se publica el candidato:
+La auditoría independiente readonly de las 18:52 encontró tres bloqueos adicionales fuera de los 37 fallos del TAP. Se detuvo sin corregirlos ni publicar. La nueva autorización escrita de las 18:58 permite ahora corregir los tres; esta parada se conserva como evidencia histórica:
 
 1. `assembly.ts:508–518`: el añadido exige el principal literal3 y la instalación/escritura de derivados antes del turno P2. Un actor P2 originalmente válido distinto de 3, una guarda readonly o instalación ausente pueden lanzar al catch y evitar `runBudgetedWorker`. La cola opcional no debe bloquear el sincronizador nativo.
 2. `derived-publication-jobs.ts:71–82`: el botón encola con `runtime_invalidated=false`; un job COMPLETED devuelve `pending:false` sin comparar la fuente. El pin nativo incluye datos bancarios de Dacast (`runtime-presentation-production.ts:89–99`), pero los nuevos AFTER cubren sólo revisión/eventos/contexto/Red. Un cambio de esa fuente sin revisión nueva deja aviso pendiente sin reencolado efectivo; el cron excluye COMPLETED. Falta una recuperación consistente dentro de la misma revisión, sin modificar productores ni guardas.
@@ -95,3 +95,19 @@ La auditoría independiente readonly encuentra tres bloqueos adicionales fuera d
 La auditoría confirma intactos los productores y lectores nativos, tipos, proxy, next.config y prisma/schema frente a main. También PASS de binding SUMMARY `bloques-reader`, budgets/leases/CAS, paquete nativo preservado, OWNER literal3 sin fallback y segunda TX RR/RO independiente.
 
 Baseline TypeScript medida de main exacto, con las mismas dependencias: 125 diagnósticos. Los 127 del candidato anterior eran esos 125 más los dos propios; no se usa la cifra informativa de 176 como sustituto de una comparación. Se cerrarán batería/tipos/build del mismo SHA local y el ensayo COPY ya iniciado, conservando los recibos; un resultado verde de esas pruebas no levantaría los tres bloqueos funcionales de auditoría. Sin push, PR, merge, DDL o despliegue en Production. Las asignaciones siguen paradas.
+
+## Continuación autorizada · 18:58
+
+Víctor autoriza expresamente corregir los tres bloqueos auditados, cada uno con su regresión. Sustituye la parada de las 18:52 para este alcance. La publicación sigue condicionada a batería completa y build del mismo SHA sin FAIL, SKIP justificados, cero diagnósticos nuevos frente a main medido, copia verificada de menos de dos horas, inversa ensayada y despliegue de vuelta atrás identificado. Si aparece otro problema no trivial, detenerse y avisar. Las asignaciones de noviembre permanecen PARADAS.
+
+La regresión de alta nocturna en COPY terminó PASS: revisión 29 → 31, rollback íntegro de alta+enqueue, última publicación completa con aviso pendiente, DETAIL → SUMMARY → runtime, doce informes y cuatro proveedores finales vigentes. Noviembre, enero–noviembre y la decisión original quedan exactos; 258 tablas no derivadas preservadas. No se repite la alta ni se ejecuta en Production.
+
+P2: el añadido durable sólo se intenta para el actor 3 ya autorizado por P2. La excepción local de imports, guards, instalación, turno o worker no evita el `runBudgetedWorker` original. Un SUPER_ADMIN P2 distinto de 3 no importa ni reclama la cola durable. El log contiene exclusivamente el código fijo `DERIVED_OPPORTUNITY_UNAVAILABLE`; Bearer, actor vivo, guardas, alternancia y parámetros originales siguen intactos.
+
+Fuente dentro de la misma revisión: un job COMPLETED Production compara su checkpoint runtime con el pin nativo vigente bajo el lock corto de la cola. Si cambia, encola una nueva generación RUNTIME; los duplicados pendientes no comparan fuentes ni reinician attempts o lease. No prepara ni publica en el botón, no escribe fuentes y no introduce un motor en GET/cron. El nuevo AFTER INSERT/UPDATE/DELETE de movimientos bancarios afecta sólo Dacast de 2026 y los ocho campos exactos del pin nativo; cambios irrelevantes o no-op no reencolan. Conserva las funciones y guardas originales.
+
+Worker Production: el gate síncrono de configuración precede el claim. STAGING o entorno ausente rechazan antes de importar Prisma o modificar supersesión, attempts, lease o timers. Se mantiene la defensa sobre la identidad del lease y el presupuesto de 215 s / lease de 245 s.
+
+Regresiones offline específicas: 83 PASS, cero FAIL/SKIP (38 P2, 38 worker/adaptador y 7 fuente). Todos los tests originales se conservan. El nuevo SQL se aplicó en COPY con cinco triggers ALWAYS; su inversa real dejó las 261 tablas y funciones públicas exactas. Siete casos bancarios validaron cambios relevantes, cambio de pertenencia al pin, insert/delete y ausencia de invalidación en campos irrelevantes; cada cambio de fuente se revirtió íntegramente. La recuperación posterior se reanuda desde el error local de export del doble Prisma, sin repetir DDL ni movimientos.
+
+Al congelar este candidato siguen pendientes el cierre de recuperación runtime COPY, auditoría focal, batería integrada/TypeScript/build del mismo SHA y humo HTTP Next con sesión doblada y permisos reales COPY. Los recibos finales privados fijan el SHA validado y no se atribuirá ese humo a la sesión autenticada real de Víctor. No hay nuevo push, PR, merge, DDL ni despliegue Production en esta preparación.

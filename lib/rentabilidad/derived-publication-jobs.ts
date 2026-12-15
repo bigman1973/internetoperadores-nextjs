@@ -56,8 +56,10 @@ export async function currentDerivedRevision(tx: DerivedTx, environment: DetailE
 async function queueLock(tx: DerivedTx, environment: DetailEnvironment) {
   await tx.$queryRawUnsafe('SELECT pg_advisory_xact_lock(hashtextextended($1,0))::text AS locked LIMIT 1', `rentabilidad:derived-jobs:${environment}`);
 }
-/** Button contract. Queue only; no source/engine/provider imports. Duplicate
- * pending OR completed current work never increments desired_generation.
+/** Button contract. No preparation/publication/provider calls or source writes.
+ * Pending duplicates and unchanged completed work never increment generation.
+ * Completed Production compares the native source pin under the queue lock:
+ * source AFTER triggers hold this same lock until their transaction commits.
  * Explicit click resumes ERROR/no live lease (including attempts=4), preserving
  * checkpoint/resume phase and generation, with a new four-attempt window.
  * Pending duplicate clicks cannot erase retries. Neither cron nor source triggers
@@ -70,6 +72,21 @@ export async function requestDerivedPublication(actorId: number, principal: Deta
     await queueLock(tx, environment);
     const revision = await currentDerivedRevision(tx, environment, graph);
     await tx.$queryRawUnsafe('SELECT rentabilidad_derived.enqueue($1::bigint,false) AS id LIMIT 1', revision);
+    if (environment === 'PRODUCTION') {
+      const completed = await tx.$queryRawUnsafe<{ sourceHash: string | null }[]>(`SELECT checkpoint#>>'{runtime,sourceHash}' AS "sourceHash"
+        FROM ${DERIVED_JOB_TABLE} WHERE environment=$1 AND graph=$2 AND revision=$3::bigint
+          AND NOT superseded AND phase='COMPLETED' AND generation=desired_generation
+          AND lease_token IS NULL AND lease_expires_at IS NULL LIMIT 1`, environment, graph, revision);
+      if (completed.length === 1) {
+        const { loadProductionRuntimeAdapter } = await import('./production-runtime-adapter');
+        const adapter = await loadProductionRuntimeAdapter();
+        const source = await adapter.readProductionRuntimeSource((sql, args = []) => tx.$queryRawUnsafe(sql, ...args));
+        if (source.revision !== revision || !/^[a-f0-9]{64}$/.test(source.sourceHash)) throw Error('DERIVED_SOURCE_CHANGED');
+        if (completed[0].sourceHash !== source.sourceHash) {
+          await tx.$queryRawUnsafe('SELECT rentabilidad_derived.enqueue($1::bigint,true) AS id LIMIT 1', revision);
+        }
+      }
+    }
     // Manual-only CAS: first click changes ERROR to committed resume_phase;
     // duplicate clicks see pending and cannot reset its attempts again.
     await tx.$executeRawUnsafe(`UPDATE ${DERIVED_JOB_TABLE} SET phase=resume_phase,

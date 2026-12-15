@@ -19,9 +19,13 @@ BEGIN
   FOREACH t IN ARRAY ARRAY['rentabilidad_reconciliation_events','rentabilidad_pr25_panel_context',red] LOOP
     EXECUTE format('DROP TRIGGER IF EXISTS rentabilidad_derived_runtime_source ON public.%I',t);
   END LOOP;
+  IF env='PRODUCTION' THEN
+    DROP TRIGGER IF EXISTS rentabilidad_derived_dacast_bank ON public.movimientos_bancarios;
+  END IF;
 END $$;
 DROP FUNCTION IF EXISTS rentabilidad_derived.after_revision_insert();
 DROP FUNCTION IF EXISTS rentabilidad_derived.after_runtime_source_insert();
+DROP FUNCTION IF EXISTS rentabilidad_derived.after_dacast_bank_change();
 DROP FUNCTION IF EXISTS rentabilidad_derived.enqueue(bigint,boolean);
 DROP FUNCTION IF EXISTS rentabilidad_derived.assert_identity();
 DROP TABLE IF EXISTS rentabilidad_derived.publication_jobs;
