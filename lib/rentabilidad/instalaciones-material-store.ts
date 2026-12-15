@@ -180,25 +180,67 @@ async function readSource(query: InstallationMaterialQuery): Promise<Installatio
       WHERE c->>'status'='REAL' AND (c->>'sourceId' IS NOT NULL OR c->>'source' IS NOT NULL)) AS sources
     FROM rentabilidad_snapshots s ORDER BY s.kind,s.month,s.version DESC`);
   const reservationRows = [...links.map(r => ({ ...r, route: 'LINK' })), ...imputations.map(r => ({ ...r, route: 'CLIENT' })), ...splits.map(r => ({ ...r, route: 'SPLIT' })), ...documents.map(r => ({ ...r, route: 'SOURCE_DOCUMENT' }))];
+  // Per-read indexes only. Positions (not row IDs) preserve duplicate rows and
+  // the original filter order; each own document still appends its full evidence.
+  const appendPosition = (index: Map<any, number[]>, key: any, position: number) => {
+    // Map uses SameValueZero; the legacy relations use strict equality.
+    if (typeof key === 'number' && Number.isNaN(key)) return;
+    const positions = index.get(key);
+    if (positions) positions.push(position); else index.set(key, [position]);
+  };
+  const documentsByPurchase = new Map<any, number[]>(), documentsBySource = new Map<any, number[]>();
+  documents.forEach((d, i) => { appendPosition(documentsByPurchase, d.purchaseId, i); appendPosition(documentsBySource, d.sourceId, i); });
+  const reservationsByPurchase = new Map<any, number[]>(), reservationsBySource = new Map<any, number[]>();
+  reservationRows.forEach((r, i) => { appendPosition(reservationsByPurchase, r.purchaseId, i); appendPosition(reservationsBySource, r.sourceId, i); });
+  const relatedReservations = new Map<any, number[]>();
+  const reservationsForSource = (sourceId: any): number[] => {
+    const cached = relatedReservations.get(sourceId);
+    if (cached) return cached;
+    const positions = new Set(reservationsBySource.get(sourceId) ?? []);
+    for (const i of documentsBySource.get(sourceId) ?? []) {
+      for (const j of reservationsByPurchase.get(documents[i].purchaseId) ?? []) positions.add(j);
+    }
+    const ordered = [...positions].sort((a, b) => a - b);
+    relatedReservations.set(sourceId, ordered);
+    return ordered;
+  };
+  const aliasIndex = (rows: any[], valuesOf: (row: any) => unknown[]) => {
+    const exact = new Map<any, number[]>(), linePrefixes = new Map<any, number[]>();
+    rows.forEach((row, i) => {
+      const values = new Set<string>(), prefixes = new Set<string>();
+      for (const value of valuesOf(row)) {
+        if (typeof value !== 'string') continue;
+        values.add(value);
+        // Every occurrence matters: an alias may itself contain ':linea:'.
+        for (let at = value.indexOf(':linea:'); at !== -1; at = value.indexOf(':linea:', at + 1)) prefixes.add(value.slice(0, at + 7));
+      }
+      for (const value of values) appendPosition(exact, value, i);
+      for (const prefix of prefixes) appendPosition(linePrefixes, prefix, i);
+    });
+    return (aliases: Set<string>): any[] => {
+      const positions = new Set<number>();
+      for (const alias of aliases) {
+        for (const i of exact.get(alias) ?? []) positions.add(i);
+        for (const i of linePrefixes.get(`${alias}:linea:`) ?? []) positions.add(i);
+      }
+      return [...positions].sort((a, b) => a - b).map(i => rows[i]);
+    };
+  };
+  const costsForAliases = aliasIndex(costs, c => Object.values(c.aliases ?? {}));
+  const snapshotsForAliases = aliasIndex(snapshotSources, s => (s.sources ?? []).flatMap((c: any) => [c.sourceId, c.source]));
   const purchases: MaterialPurchase[] = purchaseRows.map(p => {
     const reasons: string[] = [];
-    const evidence: any[] = reservationRows.filter(r => r.purchaseId === p.id);
+    const evidence: any[] = (reservationsByPurchase.get(p.id) ?? []).map(i => reservationRows[i]);
     if (p.imputed !== false) reasons.push('PURCHASE_ALREADY_IMPUTED');
     if (p.hasCopies !== false) reasons.push('PURCHASE_COPY_FAMILY');
     if (p.confirmingEvidence !== false) reasons.push('PURCHASE_CONFIRMING_EVIDENCE');
-    const ownDocs = documents.filter(d => d.purchaseId === p.id);
+    const ownDocs = (documentsByPurchase.get(p.id) ?? []).map(i => documents[i]);
     const aliases = new Set<string>([p.id, `factura:${p.id}`, `recibida:${p.id}`, ...ownDocs.map(d => d.sourceId)]);
     for (const d of ownDocs) {
       // Any document/source relation reserves the whole invoice; no invented remainder.
-      evidence.push(...reservationRows.filter(r => r.sourceId === d.sourceId || documents.some(other => other.sourceId === d.sourceId && other.purchaseId === r.purchaseId)));
+      evidence.push(...reservationsForSource(d.sourceId).map(i => reservationRows[i]));
     }
-    for (const c of costs) {
-      const values = Object.values(c.aliases ?? {}).filter((v): v is string => typeof v === 'string');
-      if (values.some(v => [...aliases].some(a => v === a || v.startsWith(`${a}:linea:`)))) evidence.push(c);
-    }
-    for (const s of snapshotSources) {
-      if ((s.sources ?? []).some((c: any) => [c.sourceId, c.source].some(v => typeof v === 'string' && [...aliases].some(a => v === a || v.startsWith(`${a}:linea:`))))) evidence.push(s);
-    }
+    evidence.push(...costsForAliases(aliases), ...snapshotsForAliases(aliases));
     if (evidence.length) reasons.push('PURCHASE_RESERVED_OTHER_ROUTE', `RESERVATION_HASH_${sourceHash(evidence)}`);
     if (!['VALIDADA', 'CONTABILIZADA'].includes(p.state)) reasons.push('PURCHASE_NOT_VALIDATED');
     if (p.quality !== 'VALIDA') reasons.push('PURCHASE_QUALITY_PENDING');

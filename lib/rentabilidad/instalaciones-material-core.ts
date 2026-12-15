@@ -318,18 +318,33 @@ function decisionsMap(decisions: InstallationDecision[]): Map<string, Installati
   }
   return assertUnique(decisions, d => d.saleId, 'DUPLICATE_LATEST_DECISION');
 }
-function sourceMatches(d: Pick<InstallationDecision, 'saleFingerprint' | 'purchaseFingerprints' | 'allocations'>, s: InstallationSale, purchases: Map<string, MaterialPurchase>): boolean {
-  return !!d.purchaseFingerprints && d.saleFingerprint === saleFingerprint(s) && d.allocations.every(a => {
-    const p = purchases.get(a.purchaseId); return !!p && d.purchaseFingerprints[a.purchaseId] === purchaseFingerprint(p);
+/** Object-keyed memoization lives only for one public call. Separate source objects
+ * (including local/global copies of the same ID) retain independent proofs. */
+function materialCallContext() {
+  const memo = <T extends object, V>(compute: (value: T) => V) => {
+    const values = new Map<T, V>();
+    return (value: T): V => {
+      if (!values.has(value)) values.set(value, compute(value));
+      return values.get(value)!;
+    };
+  };
+  return {
+    saleLines: memo((s: InstallationSale) => parseMaterialLines(s.rawLines, s.baseCents)),
+    purchaseLines: memo((p: MaterialPurchase) => parseMaterialLines(p.rawLines, p.baseCents)),
+    saleFingerprint: memo(saleFingerprint), purchaseFingerprint: memo(purchaseFingerprint),
+  };
+}
+type MaterialCallContext = ReturnType<typeof materialCallContext>;
+function sourceMatches(d: Pick<InstallationDecision, 'saleFingerprint' | 'purchaseFingerprints' | 'allocations'>, s: InstallationSale, purchases: Map<string, MaterialPurchase>, context: MaterialCallContext): boolean {
+  return !!d.purchaseFingerprints && d.saleFingerprint === context.saleFingerprint(s) && d.allocations.every(a => {
+    const p = purchases.get(a.purchaseId); return !!p && d.purchaseFingerprints[a.purchaseId] === context.purchaseFingerprint(p);
   });
 }
 type GraphRow = { saleId: string; allocation: MaterialAllocation };
 type Usage = { amount: bigint; lineAmounts: Map<string, bigint>; lineQuantities: Map<string, bigint>; unknownQuantityLines: Set<string>; headerQuantity: boolean };
-function allocationGraph(rows: GraphRow[], purchases: Map<string, MaterialPurchase>, sales: Map<string, InstallationSale>): Map<string, Usage> {
+function allocationGraph(rows: GraphRow[], purchases: Map<string, MaterialPurchase>, sales: Map<string, InstallationSale>, context: MaterialCallContext): Map<string, Usage> {
   const usage = new Map<string, Usage>();
   const saleQuantities = new Map<string, bigint>();
-  const parsedPurchases = new Map<string, ParsedMaterialLines>();
-  const parsedSales = new Map<string, ParsedMaterialLines>();
   const seen = new Set<string>();
   for (const { saleId, allocation: a } of rows) {
     if (!a || typeof a !== 'object') fail('ALLOCATION_INVALID');
@@ -347,8 +362,7 @@ function allocationGraph(rows: GraphRow[], purchases: Map<string, MaterialPurcha
     if (!u) { u = { amount: ZERO, lineAmounts: new Map(), lineQuantities: new Map(), unknownQuantityLines: new Set(), headerQuantity: false }; usage.set(p.id, u); }
     u.amount += BigInt(a.amountCents);
     if (a.purchaseLineKey !== null) {
-      let parsed = parsedPurchases.get(p.id);
-      if (!parsed) { parsed = parseMaterialLines(p.rawLines, p.baseCents); parsedPurchases.set(p.id, parsed); }
+      const parsed = context.purchaseLines(p);
       const line = parsed.lines.find(l => l.key === a.purchaseLineKey);
       if (!line) fail('PURCHASE_LINE_NOT_FOUND');
       if (line.amountCents === null || line.issues.length) fail('PURCHASE_LINE_UNKNOWN');
@@ -367,8 +381,7 @@ function allocationGraph(rows: GraphRow[], purchases: Map<string, MaterialPurcha
     else u.headerQuantity = true;
     if (a.saleLineKey !== null) {
       const sale = sales.get(saleId); if (!sale) fail('SALE_NOT_FOUND_FOR_LINE');
-      let parsed = parsedSales.get(saleId);
-      if (!parsed) { parsed = parseMaterialLines(sale.rawLines, sale.baseCents); parsedSales.set(saleId, parsed); }
+      const parsed = context.saleLines(sale);
       const line = parsed.lines.find(l => l.key === a.saleLineKey);
       if (!line) fail('SALE_LINE_NOT_FOUND');
       if (q !== null) {
@@ -398,6 +411,9 @@ function allocationGraph(rows: GraphRow[], purchases: Map<string, MaterialPurcha
  * the configured native owner ID, never a display name. No session/DB access.
  */
 export function validateMaterialPlan(input: MaterialPlanInput): MaterialPlanValidation {
+  return validateMaterialPlanWithContext(input, materialCallContext());
+}
+function validateMaterialPlanWithContext(input: MaterialPlanInput, context: MaterialCallContext): MaterialPlanValidation {
   const { sale, allocations } = input;
   if (!sale.saleId || sale.identityConflict) fail('SALE_IDENTITY_CONFLICT');
   if (!safeInt(sale.baseCents) || sale.baseCents <= 0) fail('SALE_BASE_UNKNOWN');
@@ -414,7 +430,7 @@ export function validateMaterialPlan(input: MaterialPlanInput): MaterialPlanVali
   const purchases = assertUnique(input.purchases, p => p.id, 'DUPLICATE_PURCHASE');
   const decisions = decisionsMap(input.decisions);
   if (allocations.some(a => !a || typeof a !== 'object')) fail('ALLOCATION_INVALID');
-  if (!sourceMatches(input, sale, purchases)) fail('SOURCE_FINGERPRINT_STALE');
+  if (!sourceMatches(input, sale, purchases, context)) fail('SOURCE_FINGERPRINT_STALE');
   const saleDay = dateDay(sale.date); if (saleDay === null) fail('SALE_DATE_INVALID');
   for (const a of allocations) {
     const p = purchases.get(a.purchaseId); if (!p) fail('PURCHASE_NOT_FOUND');
@@ -428,7 +444,7 @@ export function validateMaterialPlan(input: MaterialPlanInput): MaterialPlanVali
   const rows: GraphRow[] = [...decisions.values()].filter(d => d.saleId !== sale.saleId)
     .flatMap(d => d.allocations.map(allocation => ({ saleId: d.saleId, allocation })));
   rows.push(...allocations.map(allocation => ({ saleId: sale.saleId, allocation })));
-  const usage = allocationGraph(rows, purchases, sales);
+  const usage = allocationGraph(rows, purchases, sales, context);
   return { valid: true, knownCostCents: sumCents(allocations.map(a => a.amountCents)), materialComplete: input.materialComplete,
     purchaseUsage: [...usage].sort(([a], [b]) => a.localeCompare(b)).map(([id, u]) => {
       const p = purchases.get(id)!;
@@ -437,37 +453,43 @@ export function validateMaterialPlan(input: MaterialPlanInput): MaterialPlanVali
     }) };
 }
 
-function similarity(a: string | null, b: string | null): number {
-  const tokens = (s: string | null) => new Set(norm(s ?? '').split(/[^A-Z0-9]+/).filter(t => t.length > 2));
-  const x = tokens(a), y = tokens(b), union = new Set([...x, ...y]);
-  return union.size ? [...x].filter(t => y.has(t)).length / union.size : 0;
+type CandidateLine = { line: MaterialLine; tokens: Set<string>; quantity: bigint | null };
+function candidateLine(line: MaterialLine): CandidateLine {
+  return { line, tokens: new Set(norm(line.description ?? '').split(/[^A-Z0-9]+/).filter(t => t.length > 2)),
+    quantity: units(line.quantity) };
 }
-function reasonableUnitCost(s: MaterialLine, p: MaterialLine): boolean {
-  const sq = units(s.quantity), pq = units(p.quantity);
+function similarity(x: Set<string>, y: Set<string>): number {
+  let intersection = 0;
+  for (const token of x) if (y.has(token)) intersection++;
+  const union = x.size + y.size - intersection;
+  return union ? intersection / union : 0;
+}
+function reasonableUnitCost(s: MaterialLine, p: MaterialLine, sq: bigint | null, pq: bigint | null): boolean {
   if (sq === null || pq === null || sq <= ZERO || pq <= ZERO || !s.amountCents || !p.amountCents) return false;
   const cost = BigInt(p.amountCents) * sq, revenue = BigInt(s.amountCents) * pq;
   // A deliberately broad sanity band, not a rule that cost must equal revenue.
   return cost * BigInt(100) >= revenue && cost <= revenue * BigInt(4);
 }
-function candidateFor(s: InstallationSale, sl: MaterialLine, p: MaterialPurchase, pl: MaterialLine,
-  saleLines: ParsedMaterialLines, purchaseLines: ParsedMaterialLines, global: boolean, used: Set<string>): MaterialCandidate | null {
+function candidateFor(s: InstallationSale, saleLine: CandidateLine, p: MaterialPurchase, purchaseLine: CandidateLine,
+  saleLines: ParsedMaterialLines, purchaseLines: ParsedMaterialLines, global: boolean, days: number | null,
+  blocks: () => string[]): MaterialCandidate | null {
+  const sl = saleLine.line, pl = purchaseLine.line;
   const exact = !!sl.reference && sl.reference === pl.reference;
-  const sim = similarity(sl.description, pl.description);
+  const sim = similarity(saleLine.tokens, purchaseLine.tokens);
   if (!exact && sim < 0.2) return null;
   if (p.materialLabel === false || !(p.materialLabel === true || pl.reference || pl.kind === 'MATERIAL')) return null;
-  const sd = dateDay(s.date), pd = dateDay(p.date), days = sd !== null && pd !== null ? sd - pd : null;
   if (days !== null && days > 120) return null;
   const evidence: string[] = [], missing: string[] = [];
   let score = 0;
   if (exact && sl.specificReference && pl.specificReference) { score += 45; evidence.push('REFERENCIA_ESPECIFICA_EXACTA'); }
   else missing.push(exact ? 'REFERENCIA_GENERICA' : 'REFERENCIA_EXACTA_AUSENTE');
   if (sim > 0) { score += Math.round(sim * 20); evidence.push(`SIMILITUD_DESCRIPCION_${Math.round(sim * 100)}PCT`); }
-  const q = units(sl.quantity), pq = units(pl.quantity), quantityExact = q !== null && q > ZERO && q === pq;
+  const q = saleLine.quantity, pq = purchaseLine.quantity, quantityExact = q !== null && q > ZERO && q === pq;
   if (quantityExact) { score += 15; evidence.push('CANTIDAD_DOCUMENTADA_EXACTA'); }
   else missing.push('CANTIDAD_EXACTA_NO_ACREDITADA');
   if (days !== null && days >= 0 && days <= 60) { score += 10; evidence.push('COMPRA_ANTERIOR_0_60_DIAS'); }
   else missing.push(days !== null && days < 0 ? 'COMPRA_FUTURA' : days !== null && days <= 120 ? 'VENTANA_61_120_SOLO_MANUAL' : 'FECHA_DESCONOCIDA');
-  if (reasonableUnitCost(sl, pl)) { score += 10; evidence.push('COSTE_UNITARIO_RAZONABLE_NO_IGUALDAD_VENTA'); }
+  if (reasonableUnitCost(sl, pl, q, pq)) { score += 10; evidence.push('COSTE_UNITARIO_RAZONABLE_NO_IGUALDAD_VENTA'); }
   else missing.push('COSTE_UNITARIO_NO_VERIFICADO');
   if (!purchaseLines.reconciled || purchaseLines.status !== 'KNOWN') missing.push('DETALLE_COMPRA_NO_RECONCILIADO');
   else evidence.push('DETALLE_COMPRA_RECONCILIADO_BASE');
@@ -477,9 +499,7 @@ function candidateFor(s: InstallationSale, sl: MaterialLine, p: MaterialPurchase
   if (sl.issues.length || pl.issues.length) missing.push('LINEA_CONTRADICTORIA');
   if (!global) missing.push('UNIVERSO_GLOBAL_NO_APORTADO');
   if (s.identityConflict) missing.push('VENTA_CONFLICTO_IDENTIDAD');
-  const blocked = purchaseBlocks(p);
-  if (p.reservedCents > 0) blocked.push('RESERVA_NATIVA');
-  if (used.has(p.id)) blocked.push('COMPRA_YA_ASIGNADA_DECISION_GLOBAL');
+  const blocked = blocks();
   if (blocked.length) missing.push('COMPRA_BLOQUEADA');
   if (!blocked.length) evidence.push('COMPRA_VALIDADA_SIN_CONFLICTOS_RESERVAS');
   return { saleId: s.saleId, saleLineKey: sl.key, purchaseId: p.id, purchaseLineKey: pl.key,
@@ -487,22 +507,48 @@ function candidateFor(s: InstallationSale, sl: MaterialLine, p: MaterialPurchase
     amountCents: quantityExact ? pl.amountCents : null, daysBeforeSale: days,
     evidence, missingEvidence: missing, blockedReasons: [...new Set(blocked)].sort() };
 }
-function globalCandidates(sales: InstallationSale[], purchases: MaterialPurchase[], decisions: InstallationDecision[], global: boolean): MaterialCandidate[] {
+function globalCandidates(sales: InstallationSale[], purchases: MaterialPurchase[], decisions: InstallationDecision[], global: boolean,
+  context: MaterialCallContext): MaterialCandidate[] {
   const used = new Set(decisions.flatMap(d => d.allocations.map(a => a.purchaseId)));
-  const details = new Map(purchases.map(p => [p.id, parseMaterialLines(p.rawLines, p.baseCents)]));
+  // Inverted indices only skip pairs which cannot have an exact reference or
+  // any shared description token. Never filter on score, quality or evidence:
+  // ambiguous/pending rivals must still compete, in the original line order.
+  const details = purchases.map(p => {
+    const parsed = context.purchaseLines(p), lines = parsed.lines.map(candidateLine);
+    const references = new Map<string, number[]>(), tokens = new Map<string, number[]>();
+    const holes: number[] = [];
+    for (let position = 0; position < lines.length; position++) if (!(position in lines)) holes.push(position);
+    const add = (index: Map<string, number[]>, key: string, position: number) => {
+      const positions = index.get(key);
+      if (positions) positions.push(position); else index.set(key, [position]);
+    };
+    lines.forEach((item, position) => {
+      if (item.line.reference) add(references, item.line.reference, position);
+      for (const token of item.tokens) add(tokens, token, position);
+    });
+    let blocked: string[] | undefined;
+    const blocks = () => {
+      if (!blocked) {
+        blocked = purchaseBlocks(p);
+        if (p.reservedCents > 0) blocked.push('RESERVA_NATIVA');
+        if (used.has(p.id)) blocked.push('COMPRA_YA_ASIGNADA_DECISION_GLOBAL');
+      }
+      return blocked;
+    };
+    return { purchase: p, parsed, lines, references, tokens, holes, blocks, day: dateDay(p.date),
+      hasReference: parsed.lines.some(l => l.kind !== 'SERVICE' && !!l.reference) };
+  });
   const candidates: MaterialCandidate[] = [];
   for (const s of sales) {
-    const sd = parseMaterialLines(s.rawLines, s.baseCents);
-    const saleLines = sd.lines.filter(l => l.kind !== 'SERVICE');
-    for (const p of purchases) {
-      const pd = details.get(p.id)!;
+    const sd = context.saleLines(s);
+    const saleLines = sd.lines.filter(l => l.kind !== 'SERVICE').map(candidateLine), saleDay = dateDay(s.date);
+    for (const detail of details) {
+      const p = detail.purchase, pd = detail.parsed;
+      const days = saleDay !== null && detail.day !== null ? saleDay - detail.day : null;
       if (!saleLines.length && !sd.lines.length && p.materialLabel !== false
-        && (p.materialLabel === true || pd.lines.some(l => l.kind !== 'SERVICE' && !!l.reference))) {
-        const dayS = dateDay(s.date), dayP = dateDay(p.date), days = dayS !== null && dayP !== null ? dayS - dayP : null;
+        && (p.materialLabel === true || detail.hasReference)) {
         if (days === null || days <= 120) {
-          const blocked = purchaseBlocks(p);
-          if (p.reservedCents > 0) blocked.push('RESERVA_NATIVA');
-          if (used.has(p.id)) blocked.push('COMPRA_YA_ASIGNADA_DECISION_GLOBAL');
+          const blocked = detail.blocks();
           candidates.push({ saleId: s.saleId, saleLineKey: null, purchaseId: p.id, purchaseLineKey: null,
             level: 'BAJA', score: days !== null && days >= 0 && days <= 60 ? 10 : 0, quantity: null, amountCents: null, daysBeforeSale: days,
             evidence: [p.materialLabel === true ? 'ETIQUETA_MATERIAL_EXPLICITA' : 'REFERENCIA_LINEA_COMPRA_DOCUMENTADA'],
@@ -510,12 +556,18 @@ function globalCandidates(sales: InstallationSale[], purchases: MaterialPurchase
             blockedReasons: [...new Set(blocked)].sort() });
         }
       }
-      for (const sl of saleLines) for (const pl of pd.lines) {
-        const candidate = candidateFor(s, sl, p, pl, sd, pd, global, used);
-        if (candidate) candidates.push(candidate);
+      for (const sl of saleLines) {
+        const positions = new Set<number>([...detail.holes, ...(sl.line.reference ? detail.references.get(sl.line.reference) ?? [] : [])]);
+        for (const token of sl.tokens) for (const position of detail.tokens.get(token) ?? []) positions.add(position);
+        for (const position of [...positions].sort((a, b) => a - b)) {
+          // Sparse detail must retain the original pair's rejection, not vanish from the index.
+          const pl = detail.lines[position] ?? { line: pd.lines[position],
+            get tokens() { return candidateLine(pd.lines[position]).tokens; }, quantity: null };
+          const candidate = candidateFor(s, sl, p, pl, sd, pd, global, days, detail.blocks);
+          if (candidate) candidates.push(candidate);
+        }
       }
       if (!pd.lines.length && p.materialLabel === true && saleLines.length) {
-        const dayS = dateDay(s.date), dayP = dateDay(p.date), days = dayS !== null && dayP !== null ? dayS - dayP : null;
         if (days !== null && days > 120) continue;
         candidates.push({ saleId: s.saleId, saleLineKey: null, purchaseId: p.id, purchaseLineKey: null,
           level: 'BAJA', score: 0, quantity: null, amountCents: null, daysBeforeSale: days,
@@ -562,11 +614,11 @@ function coverage(detail: ParsedMaterialLines, allocations: MaterialAllocation[]
 }
 function isInst(s: InstallationSale): boolean { return /^INST(?:26|2026)?$/.test(s.series) || /^INST(?:26|2026)\//.test(s.number); }
 function isMayorista(s: InstallationSale): boolean { return s.idCliente === 1969 || s.idCliente === 1851 || s.idCliente === 1967; }
-function unionSales(input: InstallationMaterialPilotInput): InstallationSale[] {
+function unionSales(input: InstallationMaterialPilotInput, context: MaterialCallContext): InstallationSale[] {
   const local = assertUnique(input.sales, s => s.saleId, 'DUPLICATE_SALE');
   const global = assertUnique(input.allSales ?? [], s => s.saleId, 'DUPLICATE_GLOBAL_SALE');
   for (const [id, s] of local) {
-    const other = global.get(id); if (other && saleFingerprint(other) !== saleFingerprint(s)) fail('GLOBAL_SALE_SOURCE_MISMATCH');
+    const other = global.get(id); if (other && context.saleFingerprint(other) !== context.saleFingerprint(s)) fail('GLOBAL_SALE_SOURCE_MISMATCH');
     global.set(id, s);
   }
   const issued = new Set<string>(), native = new Set<number>();
@@ -584,7 +636,8 @@ function unionSales(input: InstallationMaterialPilotInput): InstallationSale[] {
  */
 export function buildInstallationMaterialPilot(input: InstallationMaterialPilotInput): InstallationMaterialPilot {
   if (input.year !== 2026 || input.limit !== 15) fail('PILOT_SCOPE_INVALID');
-  const globalSales = unionSales(input), globalMap = new Map(globalSales.map(s => [s.saleId, s]));
+  const context = materialCallContext();
+  const globalSales = unionSales(input, context), globalMap = new Map(globalSales.map(s => [s.saleId, s]));
   const purchases = assertUnique(input.purchases, p => p.id, 'DUPLICATE_PURCHASE');
   const decisions = decisionsMap(input.decisions);
   const excluded = new Set(input.excludedSaleIds ?? []);
@@ -592,24 +645,24 @@ export function buildInstallationMaterialPilot(input: InstallationMaterialPilotI
   const eligible = input.sales.filter(s => isInst(s) && (mayoristaResolved || !isMayorista(s)) && !s.identityConflict && !excluded.has(s.saleId)
     && s.baseCents > 0 && dateDay(s.date) !== null && s.date.startsWith('2026-'))
     .slice().sort((a, b) => b.baseCents - a.baseCents || a.saleId.localeCompare(b.saleId));
-  const candidates = globalCandidates(globalSales, [...purchases.values()].sort((a, b) => a.id.localeCompare(b.id)), input.decisions, input.allSales !== undefined);
+  const candidates = globalCandidates(globalSales, [...purchases.values()].sort((a, b) => a.id.localeCompare(b.id)), input.decisions, input.allSales !== undefined, context);
   const manualResults = new Map<string, { valid: boolean; warning: string | null; stale: boolean }>();
   const graphRows = input.decisions.flatMap(d => d.allocations.map(allocation => ({ saleId: d.saleId, allocation })));
   let graphError: string | null = null;
-  try { allocationGraph(graphRows, purchases, globalMap); } catch (e) { graphError = e instanceof RentabilidadError ? e.code : 'INSTALLATION_MATERIAL_GRAPH_INVALID'; }
+  try { allocationGraph(graphRows, purchases, globalMap, context); } catch (e) { graphError = e instanceof RentabilidadError ? e.code : 'INSTALLATION_MATERIAL_GRAPH_INVALID'; }
   if (graphError) for (const c of candidates) if (c.level === 'AUTO_INEQUIVOCO') {
     c.level = 'MEDIA'; c.missingEvidence.push(graphError);
   }
   for (const d of decisions.values()) {
     const sale = globalMap.get(d.saleId);
     if (!sale) { manualResults.set(d.saleId, { valid: false, stale: true, warning: 'INSTALLATION_MATERIAL_SALE_SOURCE_UNAVAILABLE' }); continue; }
-    const stale = !sourceMatches(d, sale, purchases);
+    const stale = !sourceMatches(d, sale, purchases, context);
     if (stale) { manualResults.set(d.saleId, { valid: false, stale: true, warning: 'INSTALLATION_MATERIAL_SOURCE_FINGERPRINT_STALE' }); continue; }
     if (graphError) { manualResults.set(d.saleId, { valid: false, stale: false, warning: graphError }); continue; }
     try {
-      validateMaterialPlan({ sale, purchases: input.purchases, allocations: d.allocations, materialComplete: d.materialComplete,
+      validateMaterialPlanWithContext({ sale, purchases: input.purchases, allocations: d.allocations, materialComplete: d.materialComplete,
         reason: d.reason, actorId: d.actorId, saleCostCoverage: d.saleCostCoverage, decisions: input.decisions, allSales: globalSales,
-        saleFingerprint: d.saleFingerprint, purchaseFingerprints: d.purchaseFingerprints });
+        saleFingerprint: d.saleFingerprint, purchaseFingerprints: d.purchaseFingerprints }, context);
       manualResults.set(d.saleId, { valid: true, stale: false, warning: null });
     } catch (e) { manualResults.set(d.saleId, { valid: false, stale: false, warning: e instanceof RentabilidadError ? e.code : 'INSTALLATION_MATERIAL_MANUAL_PLAN_INVALID' }); }
   }
@@ -623,7 +676,7 @@ export function buildInstallationMaterialPilot(input: InstallationMaterialPilotI
       saleLineKey: c.saleLineKey, amountCents: c.amountCents!, quantity: c.quantity };
     const proposed = [...acceptedRows, { saleId: c.saleId, allocation }];
     try {
-      allocationGraph(proposed, purchases, globalMap); acceptedRows = proposed;
+      allocationGraph(proposed, purchases, globalMap, context); acceptedRows = proposed;
       autoBySale.set(c.saleId, [...(autoBySale.get(c.saleId) ?? []), allocation]);
     } catch (e) {
       c.level = 'MEDIA'; c.missingEvidence.push(e instanceof RentabilidadError ? e.code : 'GLOBAL_ALLOCATION_INVALID');
@@ -631,7 +684,7 @@ export function buildInstallationMaterialPilot(input: InstallationMaterialPilotI
   }
   const pilot15: InstallationMaterialRow[] = eligible.slice(0, 15).map(sale => {
     const decision = decisions.get(sale.saleId), validation = manualResults.get(sale.saleId);
-    const lines = parseMaterialLines(sale.rawLines, sale.baseCents);
+    const lines = context.saleLines(sale);
     const warnings: string[] = [];
     if (graphError) warnings.push(graphError);
     if (validation?.warning) warnings.push(validation.warning);
@@ -646,7 +699,7 @@ export function buildInstallationMaterialPilot(input: InstallationMaterialPilotI
     const status: InstallationMaterialRow['status'] = manual ? 'MANUAL' : allocations.length ? 'AUTO_INEQUIVOCO' : 'PENDIENTE';
     const { rawLines: _raw, ...saleDTO } = sale;
     const margin = complete ? integer(BigInt(sale.baseCents) - BigInt(knownCostCents)) : null;
-    return { sale: saleDTO, saleFingerprint: saleFingerprint(sale), lines, revenueCents: sale.baseCents,
+    return { sale: saleDTO, saleFingerprint: context.saleFingerprint(sale), lines, revenueCents: sale.baseCents,
       knownCostCents, fullMaterialCostCents: complete ? knownCostCents : null, costCents: complete ? knownCostCents : null,
       marginAfterMaterialCents: margin, marginAfterMaterialPct: margin === null ? null : percentage(BigInt(margin), BigInt(sale.baseCents)),
       materialComplete: complete, status, costStatus: complete ? manual ? 'MANUAL' : 'AUTO_INEQUIVOCO' : 'PENDIENTE',
@@ -660,8 +713,8 @@ export function buildInstallationMaterialPilot(input: InstallationMaterialPilotI
   const pilotRevenueCents = sumCents(pilot15.map(r => r.revenueCents)), knownCostCents = sumCents(pilot15.map(r => r.knownCostCents));
   const pendingCount = pilot15.filter(r => !r.materialComplete).length, allComplete = pilot15.length > 0 && pendingCount === 0;
   const references: InstallationMaterialPilot['references'] = {
-    sales: globalSales.map(s => ({ saleId: s.saleId, fingerprint: saleFingerprint(s) })),
-    purchases: [...purchases.values()].map(p => ({ purchaseId: p.id, fingerprint: purchaseFingerprint(p) })).sort((a, b) => a.purchaseId.localeCompare(b.purchaseId)),
+    sales: globalSales.map(s => ({ saleId: s.saleId, fingerprint: context.saleFingerprint(s) })),
+    purchases: [...purchases.values()].map(p => ({ purchaseId: p.id, fingerprint: context.purchaseFingerprint(p) })).sort((a, b) => a.purchaseId.localeCompare(b.purchaseId)),
     decisions: [...decisions.values()].map(d => ({ saleId: d.saleId, version: d.version, hash: d.hash })).sort((a, b) => a.saleId.localeCompare(b.saleId)), analyticalHash: '' };
   references.analyticalHash = sourceHash({ schema: INSTALLATION_MATERIAL_SCHEMA, references, excluded: [...excluded].sort(),
     pilot: pilot15.map(r => ({ saleId: r.sale.saleId, knownCostCents: r.knownCostCents, complete: r.materialComplete,
