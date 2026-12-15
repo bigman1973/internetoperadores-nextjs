@@ -425,7 +425,10 @@ test('readers and publisher fences/budgets unchanged; transport has its own diff
     oldPublisher.slice(oldPublisher.indexOf(transaction), oldPublisher.indexOf('for(const r of p.rows) {\n      await tx.$executeRawUnsafe')));
   const budget = "},{isolationLevel:'ReadCommitted',timeout:p.environment==='STAGING'?60_000:120_000,maxWait:15_000});";
   assert.ok(oldPublisher.includes(budget)); assert.ok(newPublisher.includes(budget));
-  assert.match(newPublisher, /const old=validateDetailCacheRow\(stored\[0\]\?\.payload\)/);
+  assert.match(newPublisher, /const validated=validateDetailCacheRow\(r\)/);
+  assert.match(newPublisher, /stored\[0\]\.hash===r\.reportHash&&sourceHash\(stored\[0\]\.metadata\)===prepared\.metadataHash/);
+  assert.match(newPublisher, /if\(exact\)proven=prepared\.validated/);
+  assert.match(newPublisher, /const old=proven\?\?validateDetailCacheRow\(stored\[0\]\?\.payload\)/);
   const prepare = 'export async function prepareDetailCacheYear';
   assert.equal(newDetail.slice(0, newDetail.indexOf('async function publicationHeads(')), oldDetail.slice(0, oldDetail.indexOf('async function sourcePins(')));
   assert.equal(newDetail.slice(newDetail.indexOf('function pin('), newDetail.indexOf(prepare)), oldDetail.slice(oldDetail.indexOf('function pin('), oldDetail.indexOf(prepare)));

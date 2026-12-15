@@ -296,8 +296,9 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
   // Pure, operation-local work on the detached, fully validated package only.
   // Production keeps its original transport and in-TX comparison unchanged.
   const stageRows=p.environment==='STAGING'?p.rows.map(r=>{
-    const {preparedAt:_at,seal:_seal,...body}=r;
-    return {payload:JSON.stringify(r),bodyHash:sourceHash(body)};
+    const validated=validateDetailCacheRow(r);
+    const {preparedAt:_at,seal:_seal,...body}=validated,{report:_report,...metadata}=validated;
+    return {payload:JSON.stringify(validated),bodyHash:sourceHash(body),metadataHash:sourceHash(metadata),validated};
   }):null;
   const db=await database();
   return db.$transaction(async tx=>{
@@ -314,7 +315,7 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
     await owner(tx,principal,true);assertDetailCacheWrite(p.environment,principal);
     if (beforeInsert) await beforeInsert(tx);
     for(const [index,r] of p.rows.entries()) {
-      const prepared=stageRows?.[index];let stored:any[];
+      const prepared=stageRows?.[index];let stored:any[],proven:typeof r|undefined;
       if(prepared) {
         stored=await tx.$queryRawUnsafe<any[]>(`INSERT INTO ${TABLE}
           (environment,scope_hash,revision,period,mode,head_id,head_version,head_hash,source_pin,engine,schema_version,conversion_version,report_hash,payload,prepared_at,actor_id)
@@ -330,7 +331,15 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
         // SQL equality is a sufficient proof, not a replacement replay rule:
         // jsonb numeric precision can differ from JSON.parse. A false/absent
         // result therefore takes the original full-payload validation path.
-        if(stored[0]?.bodyMatches===true)stored=[{payload:{...stored[0].metadata,report:r.report},hash:stored[0].hash}];
+        if(stored[0]?.bodyMatches===true) {
+          // Reuse the SAME validator's detached result only if every stored
+          // metadata field (including preparedAt/seal) and hash is identical.
+          // Invalid/different metadata retains the original error precedence.
+          let exact=false;
+          try { exact=stored[0].hash===r.reportHash&&sourceHash(stored[0].metadata)===prepared.metadataHash; } catch { /* original validator below */ }
+          if(exact)proven=prepared.validated;
+          stored=[{payload:proven??{...stored[0].metadata,report:r.report},hash:stored[0].hash}];
+        }
         else stored=await tx.$queryRawUnsafe<any[]>(`SELECT payload,report_hash AS hash FROM ${TABLE}
           WHERE environment=$1 AND scope_hash=$2 AND revision=$3::bigint AND period=$4 AND mode=$5 AND engine=$6 AND schema_version=$7 AND conversion_version=$8 LIMIT 1`,
           r.environment,r.scope,r.head.revision,r.period,r.mode,r.engine,r.schema,r.conversion);
@@ -343,9 +352,9 @@ export async function publishDetailCacheYear(raw:PreparedDetailCacheYear,princip
         WHERE environment=$1 AND scope_hash=$2 AND revision=$3::bigint AND period=$4 AND mode=$5 AND engine=$6 AND schema_version=$7 AND conversion_version=$8 LIMIT 1`,
           r.environment,r.scope,r.head.revision,r.period,r.mode,r.engine,r.schema,r.conversion);
       }
-      const old=validateDetailCacheRow(stored[0]?.payload);
+      const old=proven??validateDetailCacheRow(stored[0]?.payload);
       const {preparedAt:_oldAt,seal:_oldSeal,...oldBody}=old,{preparedAt:_newAt,seal:_newSeal,...newBody}=r;
-      if(stored[0].hash!==r.reportHash||sourceHash(oldBody)!==(prepared?prepared.bodyHash:sourceHash(newBody)))throw Error('DETAIL_CACHE_PUBLICATION_CONFLICT');
+      if(stored[0].hash!==r.reportHash||(proven?prepared!.bodyHash:sourceHash(oldBody))!==(prepared?prepared.bodyHash:sourceHash(newBody)))throw Error('DETAIL_CACHE_PUBLICATION_CONFLICT');
     }
     return {published:true,revision:p.revision,mode:p.mode,periods:p.rows.map(r=>r.period),parityHashes:p.rows.map(r=>({period:r.period,hash:r.parityHash}))};
   },{isolationLevel:'ReadCommitted',timeout:p.environment==='STAGING'?60_000:120_000,maxWait:15_000});

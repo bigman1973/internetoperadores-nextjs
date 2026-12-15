@@ -15,6 +15,8 @@ const root=path.resolve(__dirname,'..');
 const baseline='4d1a752cd34c573117fb50af0d7bb537b79f22d4';
 const file='lib/rentabilidad/detail-cache-store.ts';
 const oldSource=execFileSync('git',['show',`${baseline}:${file}`],{cwd:root,encoding:'utf8',maxBuffer:256*1024});
+const transportBaseline='d823061e';
+const transportSource=execFileSync('git',['show',`${transportBaseline}:${file}`],{cwd:root,encoding:'utf8',maxBuffer:256*1024});
 const newSource=fs.readFileSync(path.join(root,file),'utf8');
 const read=(name:string)=>fs.readFileSync(path.join(root,'lib/rentabilidad',name),'utf8');
 function compile(source:string,imports:Record<string,any>,env:Record<string,string>={}) {
@@ -85,7 +87,7 @@ const equalBody=(a:string,b:string)=>jsonbCanonical(a,new Set(['preparedAt','sea
 function body(v:any){const {preparedAt:_at,seal:_seal,...out}=v;return out;}
 type Scenario={environment?:string;replay?:boolean;mutate?:(row:any,i:number)=>any;rawText?:(text:string,i:number)=>string;
   hashMismatch?:boolean;headMismatch?:boolean;pinMismatch?:boolean;installed?:boolean;owner?:boolean;identity?:boolean;fence?:boolean;invalidPrincipal?:boolean;
-  proof?:unknown;missingStored?:boolean};
+  proof?:unknown;omitProof?:boolean;missingStored?:boolean};
 function harness(source:string,p:any,scenario:Scenario={}) {
   const environment=scenario.environment??p.environment;
   const env:Record<string,string>={RENTABILIDAD_ENABLED:'1',AREA4_OWNER_USER_ID:'3',VERCEL_ENV:environment==='STAGING'?'preview':'production',
@@ -98,6 +100,9 @@ function harness(source:string,p:any,scenario:Scenario={}) {
   }
   const initial=[...rows].map(([key,r])=>[key,{...r}] as const);
   const sql:Array<{method:string;sql:string;args:any[]}>=[];const phases:Array<{inTx:boolean;replayBody:boolean}>=[];
+  // Instrument ONLY the export supplied to the store. Whole-package validation
+  // still calls the frozen module's private validator, without monkey-patching it.
+  const validations:Array<{inTx:boolean}>=[];
   let inTx=false,connected=0,committed=false,rolledBack=false,options:any;
   const tx:any={
     $executeRawUnsafe:async(s:string,...args:any[])=>{sql.push({method:'execute',sql:s,args});assert.match(s,/^INSERT INTO /);insert(args);return scenario.replay?0:1;},
@@ -140,7 +145,8 @@ function harness(source:string,p:any,scenario:Scenario={}) {
   function compact(stored:{text:string;hash:string},expected:string) {
     // Remove report from the actual stored object, keeping every metadata key and type.
     const metadata=JSON.parse(stored.text);delete metadata.report;
-    return [{bodyMatches:Object.hasOwn(scenario,'proof')?scenario.proof:equalBody(stored.text,expected),metadata,hash:stored.hash}];
+    const proof=scenario.omitProof?{}:{bodyMatches:Object.hasOwn(scenario,'proof')?scenario.proof:equalBody(stored.text,expected)};
+    return [{...proof,metadata,hash:stored.hash}];
   }
   function insert(args:any[]) {
     const period=args[3];if(rows.has(period))return;
@@ -157,42 +163,81 @@ function harness(source:string,p:any,scenario:Scenario={}) {
   const store=compile(source,{'./bloques':{BUSINESS_BLOCKS_ENGINE:engine},'./bloques-reader':{businessBlocksStageConfigured:(e:any)=>e.FINANCE_STAGING_SANDBOX==='1'&&e.VERCEL_ENV==='preview',assertBusinessBlocksSelect:()=>{}},
     './detail-cache-stage':{GET_DEPENDENCIES:['source_a'],FAST_HEAD_SQL:`SELECT r.revision::text AS revision,s.id,s.version,s.source_hash AS hash\n  FROM rentabilidad_get_revisions r CROSS JOIN LATERAL (\n    SELECT id,version,source_hash FROM rentabilidad_snapshots WHERE month=$1\n    ORDER BY CASE WHEN kind='PROYECCION' THEN 0 ELSE 1 END,kind ASC,version DESC LIMIT 1\n  ) s WHERE r.graph=$2 ORDER BY r.revision DESC LIMIT 1`},'./fast-summary':{GET_GRAPH:'graph',PRODUCTION_GET_GRAPH:'prodgraph',memoizeSnapshotQueries:(q:any)=>q},
     './types':{...types,sourceHash:(v:any)=>{phases.push({inTx,replayBody:!!v?.report&&!!v?.period&&!Object.hasOwn(v,'seal')&&!Object.hasOwn(v,'preparedAt')});return hash(v);}},
-    './detail-cache':detail,'./detail-cache-production':adapter,'../prisma':{prisma}},env);
+    './detail-cache':{...detail,validateDetailCacheRow:(raw:unknown)=>{validations.push({inTx});return detail.validateDetailCacheRow(raw);}},
+    './detail-cache-production':adapter,'../prisma':{prisma}},env);
   const actor=scenario.invalidPrincipal?{...principal,actorId:4}:principal;
   async function run() {
     try{return {ok:true,result:await store.publishDetailCacheYear(p,actor,async()=>{if(scenario.fence)throw Error('DERIVED_FENCE_FAILED');})};}
     catch(e:any){return {ok:false,error:{name:e.name,message:e.message,code:e.code,issues:clone(e.issues??null)}};}
   }
-  return {run,sql,phases,rows,state:()=>({connected,committed,rolledBack,options})};
+  return {run,sql,phases,validations,rows,state:()=>({connected,committed,rolledBack,options})};
 }
 async function equivalent(p:any,scenario:Scenario={}) {
   const old=harness(oldSource,p,scenario),current=harness(newSource,p,scenario);
   const expected=await old.run(),actual=await current.run();assert.deepEqual(actual,expected);
   assert.deepEqual([...current.rows], [...old.rows]);assert.deepEqual(current.state(),old.state());
+  assert.deepEqual(inserts(current).map(q=>q.args),inserts(old).map(q=>q.args));
+  for(const q of [...fullReads(current),...compactReads(current)]) {
+    const original=fullReads(old).find(r=>r.args[3]===q.args[3]);assert(original);
+    assert.deepEqual(q.args.slice(0,8),original.args);
+    if(q.args.length===9)assert.equal(q.args[8],JSON.stringify(p.rows.find((r:any)=>r.period===q.args[3])));
+  }
   return {old,current,result:actual};
 }
 const inserts=(h:ReturnType<typeof harness>)=>h.sql.filter(q=>q.sql.startsWith('INSERT INTO '));
 const fullReads=(h:ReturnType<typeof harness>)=>h.sql.filter(q=>q.sql.includes('SELECT payload,report_hash AS hash'));
 const compactReads=(h:ReturnType<typeof harness>)=>h.sql.filter(q=>q.sql.includes('AS "bodyMatches"')&&!q.sql.startsWith('INSERT INTO '));
+const phaseCounts=(events:Array<{inTx:boolean}>)=>events.reduce((counts,event)=>{counts[event.inTx?'inside':'before']++;return counts;},{before:0,inside:0});
+const bodyHashCounts=(h:ReturnType<typeof harness>)=>phaseCounts(h.phases.filter(event=>event.replayBody));
+const validationCounts=(h:ReturnType<typeof harness>)=>phaseCounts(h.validations);
 
 test('fresh STAGING: exact results, 12 INSERT RETURNING, zero full-payload SELECT, hashes before TX',async()=>{
   const p=pack(),before=JSON.stringify(p);const {old,current,result}=await equivalent(p);assert.equal(result.ok,true);
   assert.equal(inserts(current).length,12);assert(inserts(current).every(q=>q.method==='query'));
   assert.equal(fullReads(old).length,12);assert.equal(fullReads(current).length,0);assert.equal(compactReads(current).length,0);
   assert.equal(current.sql.length,old.sql.length-23);
-  assert.deepEqual(current.phases.filter(q=>q.replayBody).reduce((a,q)=>{a[q.inTx?'inside':'before']++;return a;},{before:0,inside:0}),{before:12,inside:12});
+  assert.deepEqual(validationCounts(current),{before:12,inside:0});assert.deepEqual(validationCounts(old),{before:0,inside:12});
+  assert.deepEqual(bodyHashCounts(current),{before:12,inside:0});assert.deepEqual(bodyHashCounts(old),{before:0,inside:24});
   assert.equal(JSON.stringify(p),before);assert.deepEqual(current.state().options,{isolationLevel:'ReadCommitted',timeout:60_000,maxWait:15_000});
 });
-test('exact replay with changed preparedAt and valid old seal: small SELECT, original validation',async()=>{
+test('exact replay: small SELECT, same prevalidated rows, no in-TX validation or body hashing',async()=>{
+  const {old,current,result}=await equivalent(pack(),{replay:true});assert.equal(result.ok,true);
+  assert.equal(inserts(current).length,12);assert.equal(compactReads(current).length,12);assert.equal(fullReads(current).length,0);
+  assert.deepEqual(validationCounts(current),{before:12,inside:0});assert.deepEqual(bodyHashCounts(current),{before:12,inside:0});
+  assert.deepEqual(validationCounts(old),{before:0,inside:12});assert.deepEqual(bodyHashCounts(old),{before:0,inside:24});
+});
+test('replay with changed preparedAt and valid old seal: small SELECT, 12 original in-TX validations and hashes',async()=>{
   const {current,result}=await equivalent(pack(),{replay:true,mutate:r=>sign({...r,preparedAt:'2026-12-07T15:01:02+01:00'})});
   assert.equal(result.ok,true);assert.equal(compactReads(current).length,12);assert.equal(fullReads(current).length,0);
+  assert.deepEqual(validationCounts(current),{before:12,inside:12});assert.deepEqual(bodyHashCounts(current),{before:12,inside:12});
 });
 test('metadata corruption, extra keys, missing/null fields and stored hash produce identical rejection',async()=>{
   const cases:Array<(r:any)=>any>=[r=>({...r,seal:'f'.repeat(64)}),r=>({...r,preparedAt:'invalid'}),r=>({...r,preparedAt:null}),r=>({...r,preparedAt:123}),
-    r=>({...r,seal:null}),r=>({...r,seal:['f'.repeat(64)]}),r=>({...r,extra:1}),r=>{delete r.preparedAt;return r;},r=>{delete r.seal;return r;}];
-  for(const mutate of cases){const {result}=await equivalent(pack(),{replay:true,mutate});assert.equal(result.ok,false);}
+    r=>({...r,preparedAt:{value:r.preparedAt}}),r=>({...r,preparedAt:[r.preparedAt]}),r=>({...r,preparedAt:true}),
+    r=>({...r,seal:null}),r=>({...r,seal:['f'.repeat(64)]}),r=>({...r,seal:123}),r=>({...r,seal:true}),r=>({...r,seal:{value:r.seal}}),
+    r=>({...r,extra:1}),r=>({...r,extra:null}),r=>({...r,extra:{nested:true}}),r=>({...r,head:{...r.head,extra:1}}),
+    r=>({...r,scope:null}),r=>({...r,parityHash:123}),r=>{delete r.preparedAt;return r;},r=>{delete r.seal;return r;},
+    r=>{delete r.scope;return r;},r=>{delete r.head;return r;}];
+  for(const mutate of cases){
+    const p=pack(),changed=mutate(clone(p.rows[0]));
+    const {result,current}=await equivalent(p,{replay:true,mutate});assert.equal(result.ok,false);
+    assert.equal(fullReads(current).length,equalBody(JSON.stringify(changed),JSON.stringify(p.rows[0]))?0:1);
+    assert.deepEqual(validationCounts(current),{before:12,inside:1});assert.deepEqual(bodyHashCounts(current),{before:12,inside:0});
+  }
   const {result,current}=await equivalent(pack(),{replay:true,hashMismatch:true});assert.equal(result.ok,false);assert.equal(fullReads(current).length,0);
+  assert.equal(result.error?.message,'DETAIL_CACHE_PUBLICATION_CONFLICT');
+  assert.deepEqual(validationCounts(current),{before:12,inside:1});assert.deepEqual(bodyHashCounts(current),{before:12,inside:0});
   console.log('DETAIL_PUBLICATION_METADATA_REJECTIONS_PASS',cases.length+1);
+});
+test('stored hash mismatch plus corrupt metadata preserves original validation-error precedence against 4d',async()=>{
+  const cases:Array<(r:any)=>any>=[r=>({...r,seal:'f'.repeat(64)}),r=>({...r,preparedAt:'invalid'}),r=>({...r,preparedAt:null}),
+    r=>({...r,seal:null}),r=>({...r,extra:1}),r=>{delete r.preparedAt;return r;},r=>{delete r.seal;return r;}];
+  for(const mutate of cases) {
+    const {old,current,result}=await equivalent(pack(),{replay:true,hashMismatch:true,mutate});assert.equal(result.ok,false);
+    assert.notEqual(result.error?.message,'DETAIL_CACHE_PUBLICATION_CONFLICT');
+    assert.deepEqual(validationCounts(current),{before:12,inside:1});assert.deepEqual(validationCounts(old),{before:0,inside:1});
+    assert.deepEqual(bodyHashCounts(current),{before:12,inside:0});
+  }
 });
 test('body false: full original fallback for changed body, private report, reportHash or schema',async()=>{
   const cases=[(r:any)=>sign({...r,report:{...r.report,summary:{...r.report.summary,income:999}}}),
@@ -203,12 +248,18 @@ test('SQL false must preserve legacy JSON.parse rounding acceptance, not reject 
   const p=pack('STAGING',r=>{r.report.controls.large=9007199254740992;});
   const {current,result}=await equivalent(p,{replay:true,rawText:text=>text.replace('"large":9007199254740992','"large":9007199254740993')});
   assert.equal(result.ok,true);assert.equal(fullReads(current).length,12);assert.equal(compactReads(current).length,12);
+  assert.deepEqual(validationCounts(current),{before:12,inside:12});assert.deepEqual(bodyHashCounts(current),{before:12,inside:12});
 });
 test('only boolean true is a proof; null/absent/false/string results use the original payload',async()=>{
-  for(const proof of [false,null,undefined,'true',1]) {
-    const {current,result}=await equivalent(pack(),{replay:true,proof});assert.equal(result.ok,true);assert.equal(fullReads(current).length,12);
+  const scenarios:Scenario[]=[false,null,undefined,'true','false',0,1,[],{},new Boolean(true)].map(proof=>({proof}));
+  scenarios.push({omitProof:true});
+  for(const replay of [false,true])for(const scenario of scenarios) {
+    const {current,result}=await equivalent(pack(),{...scenario,replay});assert.equal(result.ok,true);
+    assert.equal(fullReads(current).length,12);assert.equal(compactReads(current).length,replay?12:0);
+    assert.deepEqual(validationCounts(current),{before:12,inside:12});assert.deepEqual(bodyHashCounts(current),{before:12,inside:12});
   }
   const {current,result}=await equivalent(pack(),{replay:true,missingStored:true});assert.equal(result.ok,false);assert.equal(fullReads(current).length,1);
+  assert.deepEqual(validationCounts(current),{before:12,inside:1});assert.deepEqual(bodyHashCounts(current),{before:12,inside:0});
 });
 test('JSONB model: decimal/exponent/-0, keys, duplicate keys, escaping, arrays and nulls',async()=>{
   assert.equal(jsonbCanonical('{"n":1.2300,"a":null}'),jsonbCanonical('{"a":null,"n":123e-2}'));
@@ -239,6 +290,7 @@ test('caller package remains detached across first await; no precomputation on i
   assert.deepEqual(await b,await a);assert.deepEqual([...current.rows],[...old.rows]);
   const invalid=pack();invalid.rows[11].seal='f'.repeat(64);const checked=await equivalent(invalid);assert.equal(checked.current.state().connected,0);
   assert.equal(checked.current.phases.filter(p=>p.replayBody).length,0);
+  assert.deepEqual(validationCounts(checked.current),{before:0,inside:0});
 });
 test('identical validator/normalization contracts are imported and all non-publisher code stays frozen',()=>{
   const marker='export async function publishDetailCacheYear';
@@ -251,12 +303,35 @@ test('identical validator/normalization contracts are imported and all non-publi
   const frozenTypes=execFileSync('git',['show',`${baseline}:lib/rentabilidad/types.ts`],{cwd:root,encoding:'utf8'});
   assert.equal(read('detail-cache.ts'),frozenDetail);assert.equal(read('types.ts'),frozenTypes);
   assert.match(read('detail-cache.ts'),/Buffer\.byteLength\(JSON\.stringify\(r\),'utf8'\) >= DETAIL_CACHE_MAX_BYTES/);
-  assert.match(newSource,/const old=validateDetailCacheRow\(stored\[0\]\?\.payload\)/);
+  assert.match(newSource,/const validated=validateDetailCacheRow\(r\)/);
+  assert.match(newSource,/const \{preparedAt:_at,seal:_seal,\.\.\.body\}=validated,\{report:_report,\.\.\.metadata\}=validated/);
+  assert.match(newSource,/bodyHash:sourceHash\(body\),metadataHash:sourceHash\(metadata\),validated/);
+  assert.match(newSource,/if\(stored\[0\]\?\.bodyMatches===true\)/);
+  assert.match(newSource,/stored\[0\]\.hash===r\.reportHash&&sourceHash\(stored\[0\]\.metadata\)===prepared\.metadataHash/);
+  assert.match(newSource,/if\(exact\)proven=prepared\.validated/);
+  assert.match(newSource,/const old=proven\?\?validateDetailCacheRow\(stored\[0\]\?\.payload\)/);
+  assert.match(newSource,/\(proven\?prepared!\.bodyHash:sourceHash\(oldBody\)\)/);
+});
+test('STAGING RETURNING and compact/fallback SELECT SQL stay literal-equal to d823061e; Production branch equals 4d',()=>{
+  const stagingSql=(s:string)=>[...s.slice(s.indexOf('export async function publishDetailCacheYear')).matchAll(/stored=await tx\.\$queryRawUnsafe<any\[\]>\(`([\s\S]*?)`/g)].map(m=>m[1]);
+  const currentSql=stagingSql(newSource),previousSql=stagingSql(transportSource);
+  assert.equal(currentSql.length,4);assert.deepEqual(currentSql,previousSql);
+  const production=(s:string)=>s.match(/await tx\.\$executeRawUnsafe\(`INSERT INTO \$\{TABLE\}[\s\S]*?r\.environment,r\.scope,r\.head\.revision,r\.period,r\.mode,r\.engine,r\.schema,r\.conversion\);/)?.[0];
+  const oldProduction=production(oldSource),currentProduction=production(newSource);assert(oldProduction);assert(currentProduction);
+  assert.equal(currentProduction,production(transportSource));
+  // Compare SQL bytes and argument expressions, not the surrounding assignment
+  // or indentation that moved when STAGING gained its own transport branch.
+  const calls=(s:string)=>[...s.matchAll(/await tx\.\$(executeRawUnsafe|queryRawUnsafe)(?:<any\[\]>)?\(`([\s\S]*?)`,\s*([^\n]+)\);/g)]
+    .map(m=>({method:m[1],sql:m[2],args:m[3]}));
+  assert.equal(calls(currentProduction).length,2);assert.deepEqual(calls(currentProduction),calls(oldProduction));
 });
 test('Production unchanged: identical SQL, arguments, hash phase counts, results and errors',async()=>{
-  for(const scenario of [{},{replay:true,mutate:(r:any)=>sign({...r,preparedAt:'2026-12-07T15:01:02+01:00'})},{replay:true,hashMismatch:true},{fence:true}]) {
+  for(const scenario of [{},{replay:true},{replay:true,mutate:(r:any)=>sign({...r,preparedAt:'2026-12-07T15:01:02+01:00'})},
+    {replay:true,hashMismatch:true},{replay:true,hashMismatch:true,mutate:(r:any)=>({...r,seal:null})},{fence:true}]) {
     const {old,current}=await equivalent(pack('PRODUCTION'),scenario);assert.deepEqual(current.sql,old.sql);assert.deepEqual(current.phases,old.phases);
+    assert.deepEqual(current.validations,old.validations);
     assert.equal(current.phases.filter(p=>p.replayBody&&!p.inTx).length,0);
+    assert.equal(validationCounts(current).before,0);
     assert.deepEqual(current.state().options,{isolationLevel:'ReadCommitted',timeout:120_000,maxWait:15_000});
   }
 });
