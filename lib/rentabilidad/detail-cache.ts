@@ -87,7 +87,11 @@ export function sealDetailReport(raw: any, context: { environment: DetailEnviron
   return validateDetailCacheRow({ ...body,seal:sourceHash(body) });
 }
 export function validateDetailCacheRow(raw: unknown): DetailCacheRow {
-  const r = rowSchema.parse(JSON.parse(JSON.stringify(raw))); assertPublicDetailReport(r.report);
+  return validateNormalizedDetailCacheRow(JSON.parse(JSON.stringify(raw)));
+}
+/** Private: only the external row or whole-package JSON clone may enter here. */
+function validateNormalizedDetailCacheRow(raw: unknown): DetailCacheRow {
+  const r = rowSchema.parse(raw); assertPublicDetailReport(r.report);
   const {seal,...body}=r;
   if (r.scope !== detailCacheScope(r.environment) || r.reportHash !== sourceHash(r.report) || r.parityHash !== r.reportHash
     || seal !== sourceHash(body) || r.report.period !== r.period || r.report.mode !== r.mode
@@ -105,7 +109,7 @@ const packageSchema = z.object({ schema: z.literal(DETAIL_CACHE_PACKAGE), enviro
   sourcePin: sha, pins: z.record(sha), rows: z.array(z.unknown()).length(12), seal: sha }).strict();
 export type PreparedDetailCacheYear = Omit<z.infer<typeof packageSchema>,'rows'> & {rows:DetailCacheRow[]};
 export function validatePreparedDetailCacheYear(raw: unknown): PreparedDetailCacheYear {
-  const p = packageSchema.parse(JSON.parse(JSON.stringify(raw))), rows = p.rows.map(validateDetailCacheRow), {seal,...body}=p;
+  const p = packageSchema.parse(JSON.parse(JSON.stringify(raw))), rows = p.rows.map(validateNormalizedDetailCacheRow), {seal,...body}=p;
   if (seal !== sourceHash(body) || rows.some((r,i) => r.environment !== p.environment || r.mode !== p.mode
     || r.period !== `${p.year}-${String(i+1).padStart(2,'0')}` || r.head.revision !== p.revision || r.sourcePin !== p.sourcePin)) throw Error('DETAIL_CACHE_PACKAGE_MISMATCH');
   return {...p,rows};

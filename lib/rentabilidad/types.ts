@@ -32,52 +32,62 @@ export function canonicalJson(value: unknown): string {
   throw new RentabilidadError('INVALID_JSON')
 }
 /** Same canonical bytes as canonicalJson, without materializing the whole DTO as
- * a second string. Buffer only small tokens; a single scalar/key and the sorted
+ * a second string. Buffer only small tokens per operation; a scalar/key and the sorted
  * keys of the current object remain the irreducible working set. This does not
  * retain reports, memoize sources or change any persisted hash/version. */
 export function sourceHash(value: unknown): string {
   const hash = createHash('sha256')
-  const chunks: string[] = []
-  let length = 0
+  let buffer = ''
   const write = (text: string) => {
-    if (length + text.length > 65_536) {
-      if (length) hash.update(chunks.join(''))
-      chunks.length = 0; length = 0
+    if (buffer.length + text.length > 65_536) {
+      if (buffer.length) hash.update(buffer)
+      buffer = ''
     }
     // Never split a JSON token: in particular a Unicode surrogate pair cannot
     // straddle hash.update calls (each update performs its own UTF-8 encoding).
     if (text.length >= 65_536) hash.update(text)
-    else { chunks.push(text); length += text.length }
+    else buffer += text
   }
-  const visit = (item: unknown): void => {
-    if (item === null || typeof item === 'boolean' || typeof item === 'string') { write(JSON.stringify(item)); return }
-    if (typeof item === 'number' && Number.isFinite(item)) { write(JSON.stringify(item)); return }
-    if (typeof item === 'bigint') { write(JSON.stringify(item.toString())); return }
+  // JSON.stringify emits these strings verbatim between quotes. Keep its
+  // escaping/well-formed-surrogate semantics for every other string and key.
+  const needsEscaping = /["\\\u0000-\u001f\ud800-\udfff]/
+  const quote = (text: string): string => needsEscaping.test(text) ? JSON.stringify(text) : '"' + text + '"'
+  // Group punctuation and keys with the following value, avoiding separate
+  // writes and fragment-array entries for each punctuation mark.
+  const visit = (item: unknown, prefix: string): void => {
+    if (item === null) { write(prefix + 'null'); return }
+    if (typeof item === 'boolean') { write(prefix + (item ? 'true' : 'false')); return }
+    if (typeof item === 'string') { write(prefix + quote(item)); return }
+    // JSON.stringify uses the same number-to-string operation for finite
+    // numbers, including -0 -> "0". Non-finite numbers still reject below.
+    if (typeof item === 'number' && Number.isFinite(item)) { write(prefix + String(item)); return }
+    if (typeof item === 'bigint') { write(prefix + JSON.stringify(item.toString())); return }
     if (Array.isArray(item)) {
-      write('[')
+      write(prefix + '[')
       // Array.map in canonicalJson preserves holes, then join emits empty
       // positions. Do not turn a sparse slot into null or explicit undefined.
       const size = item.length
       for (let index = 0; index < size; index++) {
-        if (index) write(',')
-        if (index in item) visit(item[index])
+        const separator = index ? ',' : ''
+        if (index in item) visit(item[index], separator)
+        else if (index) write(separator)
       }
       write(']'); return
     }
     if (item && typeof item === 'object' && Object.getPrototypeOf(item) === Object.prototype) {
-      write('{')
+      write(prefix + '{')
       const keys = Object.keys(item).sort()
       for (let index = 0; index < keys.length; index++) {
-        if (index) write(',')
         const key = keys[index]
-        write(JSON.stringify(key)); write(':'); visit((item as JsonRecord)[key])
+        const property = (index ? ',' : '') + quote(key) + ':'
+        visit((item as JsonRecord)[key], property)
       }
       write('}'); return
     }
     throw new RentabilidadError('INVALID_JSON')
   }
-  visit(value)
-  if (length) hash.update(chunks.join(''))
+  visit(value, '')
+  if (buffer.length) hash.update(buffer)
   return hash.digest('hex')
 }
 export function safePayload(value: unknown, maxBytes = 128_000): JsonRecord {
