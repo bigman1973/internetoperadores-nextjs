@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import test from 'node:test';
 import { buildPlan, allocateByMobileCurrentIncome, XFERA_MOBILE_TARIFFS } from '../lib/rentabilidad/documentary-xfera-lineas';
 import { XFERA_FIBRE_LINES, YOIGO_REAL_GROUPS } from '../lib/rentabilidad/documentary-carrier-declarations';
 import { CARRIER_DECLARATION_HASH, type CarrierLookupEvidence, type CarrierPhoneLookup } from '../lib/rentabilidad/documentary-carrier-lookup';
@@ -105,8 +106,6 @@ function withoutContract(r: Row, code: string): void {
   }
   r.contracts = r.contracts.filter((c: Row) => c.contractCode !== code);
 }
-let tests = 0;
-function test(name: string, fn: () => void): void { fn(); tests++; console.log(`OK ${name}`); }
 
 test('SYNTHETIC: puro, determinista, presupuesto 329877 y cuatro fuentes una sola vez', () => {
   const r = freeze(fixture()), e = freeze(evidence()), before = JSON.stringify(r), plan = buildPlan(r, e);
@@ -430,5 +429,3 @@ test('sólo noviembre; meses válidos noop y meses contradictorios/inválidos fa
   for (const period of ['', '2026-13', '2026-1', undefined]) assert.throws(() => buildPlan({ period }), /INVALID_MONTH/);
   assert.throws(() => buildPlan({ ...fixture(), month: '2026-12' }), /CONTRADICTORY_MONTH/);
 });
-
-console.log(`PASS documentary-xfera-lineas: ${tests} pruebas; sólo fixtures/evidencias sintéticas, no live ISP.`);

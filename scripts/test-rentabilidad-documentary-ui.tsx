@@ -75,8 +75,10 @@ test('documental wire: inversa privada no llega al runtime y el modelo anual só
 
 test('documental pipeline: entre conciliación+facturado y anual, no en Production', () => {
   const code = fs.readFileSync('lib/rentabilidad/runtime-presentation-stage-producer.ts', 'utf8');
-  assert(code.indexOf('projectStagingDocumentaryReports(income)') > code.indexOf('projectBilledIncomeReport(projectReconciliationReport'));
-  assert(code.indexOf('projectStagingDocumentaryReports(income)') < code.indexOf('const projected = projectAnnualServicesReport'));
+  const call = 'projectStagingDocumentaryReports(income, { carrierLines: true })';
+  assert.equal(code.split(call).length - 1, 1);
+  assert(code.indexOf(call) > code.indexOf('projectBilledIncomeReport(projectReconciliationReport'));
+  assert(code.indexOf(call) < code.indexOf('const projected = projectAnnualServicesReport'));
   for (const file of ['lib/rentabilidad/production-runtime-adapter.ts', 'lib/rentabilidad/derived-publication-worker.ts'])
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /staging-documentary|projectStagingDocumentaryReports/);
 });
