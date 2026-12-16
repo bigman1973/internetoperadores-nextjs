@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto';
 
 /** Pure STAGING cost projection. No readers, native mutations or provider modules. */
 export const DOCUMENTARY_PROJECTION_SCHEMA = 'DOCUMENTARY_ATTRIBUTION_STAGING_V1' as const;
-export interface DocumentaryAllocation { contractCode?: string; structureLabel?: string; amountCents: number }
+export interface DocumentaryAllocation {
+  contractCode?: string; structureLabel?: string; amountCents: number;
+  /** Explicit carrier-map policy: known supplier cost, recipient still unverified. */
+  pendingLabel?: string; pendingProduct?: string;
+}
 export interface DocumentarySourceReservation { product: string; source: string; sourceId?: string; amountCents: number }
 export interface DocumentaryContractSource { contractCode: string; source: string; provider: string; sourceId?: string }
 export interface DocumentaryContractEstimate extends DocumentaryContractSource { product: string }
@@ -170,7 +174,7 @@ export function projectDocumentaryReport<T extends Row>(report: T, plans: readon
   const initialProduct = new Map(products.map(p => [p, money(p)]));
   const sourceEntries = products.flatMap(p => rows(p.sources).map(s => ({ p, s, id: `${p.product}:${identity(s)}` })));
   const taken = new Map<string, { cents: bigint; whole: boolean }>();
-  const touchedContracts = new Set<string>(), structureLines: Row[] = [], poolControls: Row[] = [];
+  const touchedContracts = new Set<string>(), structureLines: Row[] = [], pendingLines: Row[] = [], poolControls: Row[] = [];
   const poolKeys = new Set<string>(), outputIdentities = new Set<string>(), removedContractKeys = new Set<string>();
   const residualReplays = new Map<string, { entry: typeof sourceEntries[number]; replay: DocumentaryResidualReplay }>();
   const adjustProduct = (p: Row, real: bigint, estimate: bigint) => {
@@ -221,8 +225,14 @@ export function projectDocumentaryReport<T extends Row>(report: T, plans: readon
     let allocated = ZERO;
     for (const a of pool.allocations) {
       const n = integer(a.amountCents);
-      if (!!a.contractCode === !!a.structureLabel || a.contractCode && !text(a.contractCode) || a.structureLabel && !text(a.structureLabel)) fail('ALLOCATION_TARGET');
-      const key = a.contractCode ? `contract:${a.contractCode}` : `structure:${a.structureLabel}`;
+      if (Number(!!a.contractCode) + Number(!!a.structureLabel) + Number(!!a.pendingLabel) !== 1
+        || a.contractCode && !text(a.contractCode) || a.structureLabel && !text(a.structureLabel)
+        || a.pendingLabel && (!text(a.pendingLabel) || !text(a.pendingProduct))
+        || !a.pendingLabel && a.pendingProduct !== undefined) fail('ALLOCATION_TARGET');
+      if (a.pendingLabel && (month !== '2026-11' || !['telefonica-lineas', 'xfera-lineas'].includes(plan.id)
+        || pool.status !== 'REAL' || !['Telefónica', 'Cablemóvil/Xfera'].includes(a.pendingProduct!)
+        || !products.some(p => p.product === a.pendingProduct))) fail('PENDING_ALLOCATION_POLICY');
+      const key = a.contractCode ? `contract:${a.contractCode}` : a.pendingLabel ? `pending:${a.pendingProduct}:${a.pendingLabel}` : `structure:${a.structureLabel}`;
       if (allocations.has(key)) fail('DUPLICATE_ALLOCATION'); allocations.add(key);
       if (n !== ZERO && (value === ZERO || (n < ZERO) !== (value < ZERO))) fail('ALLOCATION_SIGN');
       allocated += n;
@@ -304,9 +314,20 @@ export function projectDocumentaryReport<T extends Row>(report: T, plans: readon
       ...(pool.sourceId ? { sourceId: pool.sourceId } : {}), ...(pool.invoiceNumber ? { invoiceNumber: pool.invoiceNumber } : {}),
       sourceMonth: pool.sourceMonth ?? month, description: pool.description, documentary: true, documentaryPoolKey: pool.key, documentaryPlanId: plan.id });
     const productAllocations = new Map<Row, bigint>();
+    const pendingProductAllocations = new Map<Row, bigint>();
     for (const a of pool.allocations) {
       const n = integer(a.amountCents);
       if (a.structureLabel) { structureLines.push({ key: `${pool.key}:structure:${a.structureLabel}`, provider: pool.provider, month, sourceMonth: pool.sourceMonth ?? month, amountCents: n.toString(), state: pool.status, label: a.structureLabel, scope: 'documentary_allocation', source: pool.source, sourceId: pool.sourceId ?? null, invoiceNumber: pool.invoiceNumber ?? null, description: pool.description }); continue; }
+      if (a.pendingLabel) {
+        const product = products.find(p => p.product === a.pendingProduct)!;
+        pendingLines.push({ key: `${pool.key}:pending:${a.pendingProduct}:${a.pendingLabel}`, provider: pool.provider,
+          month, sourceMonth: pool.sourceMonth ?? month, amountCents: n.toString(), state: pool.status,
+          product: a.pendingProduct, label: a.pendingLabel, scope: 'carrier_recipient_pending', source: pool.source,
+          sourceId: pool.sourceId ?? null, invoiceNumber: pool.invoiceNumber ?? null, description: pool.description });
+        productAllocations.set(product, (productAllocations.get(product) ?? ZERO) + n);
+        pendingProductAllocations.set(product, (pendingProductAllocations.get(product) ?? ZERO) + n);
+        continue;
+      }
       const target = contracts.get(a.contractCode!)!;
       if (protectedProduct(target.row.product)) fail('PROTECTED_DRAXTON');
       const product = products.find(p => p.product === target.row.product); if (!product) fail('TARGET_PRODUCT_MISSING');
@@ -320,10 +341,14 @@ export function projectDocumentaryReport<T extends Row>(report: T, plans: readon
     }
     for (const [p, n] of productAllocations) {
       adjustProduct(p, pool.status === 'REAL' ? n : ZERO, pool.status === 'ESTIMADO' ? n : ZERO);
-      set(p, productPaths.get(p)!, { sources: [...rows(p.sources), source(n)] });
+      const pendingAmount = pendingProductAllocations.get(p);
+      set(p, productPaths.get(p)!, { sources: [...rows(p.sources), { ...source(n),
+        ...(pendingAmount === undefined ? {} : { recipientPending: true, recipientPendingCents: pendingAmount.toString() }) }] });
     }
     poolControls.push({ key: pool.key, provider: pool.provider, source: pool.source, sourceId: pool.sourceId ?? null, sourceMonth: pool.sourceMonth ?? month, invoiceNumber: pool.invoiceNumber ?? null, state: pool.status, description: pool.description, nativeBudgetCents: oldBudget.toString(), declaredBudgetCents: value.toString(), financialChangeCents: (value - oldBudget).toString(),
-      financialConservation: value === oldBudget, newDeclaration: refs.length === 0, clientAssignedCents: [...productAllocations.values()].reduce((s, n) => s + n, ZERO).toString(), structureCents: pool.allocations.filter(a => a.structureLabel).reduce((s, a) => s + integer(a.amountCents), ZERO).toString() });
+      financialConservation: value === oldBudget, newDeclaration: refs.length === 0, clientAssignedCents: ([...productAllocations.values()].reduce((s, n) => s + n, ZERO) - [...pendingProductAllocations.values()].reduce((s, n) => s + n, ZERO)).toString(),
+      ...(pendingProductAllocations.size ? { pendingRecipientCents: [...pendingProductAllocations.values()].reduce((s, n) => s + n, ZERO).toString() } : {}),
+      structureCents: pool.allocations.filter(a => a.structureLabel).reduce((s, a) => s + integer(a.amountCents), ZERO).toString() });
   }
   for (const { entry, replay } of residualReplays.values()) {
     const spent = taken.get(entry.id), residual = cents(entry.s.amount) - (spent?.cents ?? ZERO);
@@ -413,7 +438,8 @@ export function projectDocumentaryReport<T extends Row>(report: T, plans: readon
   if (!result.controls) set(result, [], { controls: {} });
   set(result.controls, ['controls'], { documentaryAttribution: { schema: DOCUMENTARY_PROJECTION_SCHEMA, version: DOCUMENTARY_PROJECTION_SCHEMA, policyHash, sourceFingerprint: hash(financialCensus(report)), readOnly: true, ownMonthOnly: true,
     plans: plans.map(p => ({ id: p.id, month: p.month, poolKeys: p.pools.map(v => v.key) })), groupCostDeltaCents: groupDelta.toString(), knownDeltaCents: knownDelta.toString(), groupKnownDeltaCents: groupKnown.toString(),
-    byMonth: { [month]: delta }, productDeltas, groupCostDelta: euro(groupDelta), knownDelta: euro(knownDelta), pools: poolControls, notes: plans.flatMap(p => p.notes), pending: plans.flatMap(p => p.pending) }, documentaryStructure: structure });
+    byMonth: { [month]: delta }, productDeltas, groupCostDelta: euro(groupDelta), knownDelta: euro(knownDelta), pools: poolControls, notes: plans.flatMap(p => p.notes), pending: plans.flatMap(p => p.pending),
+    ...(pendingLines.length ? { pendingLines, pendingRecipientCents: pendingLines.reduce((s, l) => s + BigInt(l.amountCents), ZERO).toString() } : {}) }, documentaryStructure: structure });
   const inverse = [...patches.values()]; for (const p of inverse) p.afterHash = hash(at(result, p.path));
   result.documentaryProjectionBase = { schema: DOCUMENTARY_PROJECTION_SCHEMA, policyHash, sourceFingerprint: hash(financialCensus(report)), projectedFingerprint: hash(financialCensus(result)), patches: inverse, patchHash: hash(inverse) };
   return result as T;

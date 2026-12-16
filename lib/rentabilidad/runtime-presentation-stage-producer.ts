@@ -44,7 +44,7 @@ export function projectStageRuntimePresentations(bases: any[], inputs: StageRunt
       return next;
     }) };
   });
-  const documentary = projectStagingDocumentaryReports(income, { carrierLines: true });
+  const documentary = projectStagingDocumentaryReports(income, { carrierLines: true, carrierContractMap: true });
   const final = documentary.map(report => {
     let result = report;
     if (inputs.annual) {

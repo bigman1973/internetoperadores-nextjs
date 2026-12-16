@@ -1,15 +1,41 @@
 import { CARRIER_TOTALS, TELEFONICA_REAL_LINES } from './documentary-carrier-declarations';
 import { validateCarrierLookup } from './documentary-carrier-lookup';
 import type { CarrierLookupEvidence, CarrierUnknownLine } from './documentary-carrier-lookup';
+import { resolveCarrierContractMap } from './documentary-carrier-contract-map';
 import { restoreDocumentaryProjection } from './documentary-projection';
 import type { DocumentaryAllocation, DocumentaryPlan, DocumentaryPool } from './documentary-projection';
 
 export type { CarrierLookupEvidence, CarrierUnknownLine } from './documentary-carrier-lookup';
+export interface DocumentaryTelefonicaLineasOptions { carrierContractMap: true }
+export interface CarrierPendingLine extends Omit<CarrierUnknownLine, 'structureLabel'> {
+  status: 'PENDING' | 'CANCELLED';
+  pendingLabel: string;
+  pendingProduct: 'Telefónica';
+  provenance: string;
+  structureLabel?: never;
+}
+export interface CarrierMatchedLine {
+  phone: string;
+  group: 'T' | 'M';
+  amountCents: number;
+  contractCode: string;
+  reason: string;
+  candidates: string[];
+  provenance: string;
+}
 export interface DocumentaryTelefonicaLineasPlan extends DocumentaryPlan {
-  unknownLines: CarrierUnknownLine[];
+  unknownLines: Array<CarrierUnknownLine | CarrierPendingLine>;
   blockingPending: string[];
   informationalPending: string[];
   lookupComplete: boolean;
+  /** Only the opt-in contract-map policy exposes these documentary observations. */
+  pendingLines?: CarrierPendingLine[];
+  matchedLines?: CarrierMatchedLine[];
+  documentaryProvenance?: string[];
+}
+
+export interface LegacyDocumentaryTelefonicaLineasPlan extends DocumentaryTelefonicaLineasPlan {
+  unknownLines: CarrierUnknownLine[];
 }
 
 type Row = Record<string, any>;
@@ -137,7 +163,7 @@ function validateSources(products: Row[], contracts: Map<string, Row>): void {
   }
   if (budget !== BigInt(107359)) fail('NATIVE_BUDGET_DRIFT');
 }
-function block(plan: DocumentaryTelefonicaLineasPlan, reason: string): DocumentaryTelefonicaLineasPlan {
+function block<T extends DocumentaryTelefonicaLineasPlan>(plan: T, reason: string): T {
   plan.pools = [];
   plan.blockingPending.push(reason);
   if (reason.startsWith('LOOKUP_REQUIRED') && !plan.lookupComplete) {
@@ -152,12 +178,12 @@ function block(plan: DocumentaryTelefonicaLineasPlan, reason: string): Documenta
  * Native product/client identity wins over a declaration name; no classification is moved.
  * Whole retirement uses existing executor support, never replaceContractEstimates.
  */
-export function buildPlan(report: Row, evidence?: CarrierLookupEvidence): DocumentaryTelefonicaLineasPlan {
+function buildLegacyPlan(report: Row, evidence?: CarrierLookupEvidence): LegacyDocumentaryTelefonicaLineasPlan {
   if (!report || typeof report !== 'object' || Array.isArray(report)) fail('DOCUMENTARY_TELEFONICA_LINEAS_INVALID_REPORT');
   const month = report.period ?? report.month;
   if (typeof month !== 'string' || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(month)
     || report.period !== undefined && report.month !== undefined && report.period !== report.month) fail('DOCUMENTARY_TELEFONICA_LINEAS_INVALID_MONTH');
-  const plan: DocumentaryTelefonicaLineasPlan = { id: 'telefonica-lineas', month, pools: [], notes: [], pending: [],
+  const plan: LegacyDocumentaryTelefonicaLineasPlan = { id: 'telefonica-lineas', month, pools: [], notes: [], pending: [],
     unknownLines: [], blockingPending: [], informationalPending: [], lookupComplete: false };
   if (month !== MONTH) { plan.notes.push('NOOP: sólo noviembre de 2026; sin extensión anual ni inspección de otros meses.'); return plan; }
   plan.notes.push(
@@ -235,4 +261,119 @@ export function buildPlan(report: Row, evidence?: CarrierLookupEvidence): Docume
     return block(plan, `TELEFONICA_LINEAS_PENDING:${(error as Error).message}; no ejecutar sustitución parcial.`);
   }
   return plan;
+}
+
+/** The reviewed contract map is documentary authority, not an ISP export. Financial
+ * replacement remains atomic and exact; unresolved lines keep their known amount
+ * on Telefónica without assigning a client or turning the amount into structure. */
+function buildContractMapPlan(report: Row, evidence?: CarrierLookupEvidence): DocumentaryTelefonicaLineasPlan {
+  if (!report || typeof report !== 'object' || Array.isArray(report)) fail('DOCUMENTARY_TELEFONICA_LINEAS_INVALID_REPORT');
+  const month = report.period ?? report.month;
+  if (typeof month !== 'string' || !/^20\d{2}-(0[1-9]|1[0-2])$/.test(month)
+    || report.period !== undefined && report.month !== undefined && report.period !== report.month) fail('DOCUMENTARY_TELEFONICA_LINEAS_INVALID_MONTH');
+  const pendingLines: CarrierPendingLine[] = [], matchedLines: CarrierMatchedLine[] = [], documentaryProvenance: string[] = [];
+  const plan: DocumentaryTelefonicaLineasPlan = { id: 'telefonica-lineas', month, pools: [], notes: [], pending: [],
+    unknownLines: [], blockingPending: [], informationalPending: [], lookupComplete: false,
+    pendingLines, matchedLines, documentaryProvenance };
+  if (month !== MONTH) { plan.notes.push('NOOP: sólo noviembre de 2026; sin extensión anual ni inspección de otros meses.'); return plan; }
+  plan.notes.push(
+    'Opt-in carrierContractMap: mapa documental de Lorena / Contratos 2026 y clientes declarados; el mapa no acredita una exportación ni un lookup ISP completo. Si hay evidencia ISP válida, ISP manda.',
+    '121 declaraciones literales: T=27/89005c, M=94/170208c; suma REAL 259213c calculada desde las líneas, no un objetivo financiero forzado. Sin factura exacta ni invoice ID.',
+    'Retiro completo una sola vez de las mismas cinco fuentes ESTIMADO IO / Telefónica por 107359c, sólo tras validar fuentes y colocaciones nativas. Sin sustitución parcial ni doble coste del antiguo plan 5022.',
+    'Cada teléfono se aplica una vez: las dos fibras Mont Romies suman 6172c en 5022; móvil 690309730 es independiente y se resuelve a 5025. El producto nativo se conserva salvo protección Draxton / Servicios IT.',
+    'PENDING / CANCELLED conservan el coste conocido en Telefónica pendiente verificar, sin cliente ni estructura. Son pendientes informativos y no bloquean la sustitución documental completa.',
+  );
+  validateDeclaration();
+  if (evidence) {
+    try {
+      const lookup = validateCarrierLookup(evidence);
+      plan.lookupComplete = evidence.complete && TELEFONICA_REAL_LINES.every(line => {
+        const result = lookup.get(line.phone);
+        return result !== undefined && result.status !== 'UNAVAILABLE';
+      });
+    } catch (error) {
+      plan.notes.push(`Evidencia ISP inválida: ${error instanceof Error ? error.message : String(error)}; nunca marcar lookupComplete por el mapa documental.`);
+    }
+  }
+  try {
+    const base = restoreDocumentaryProjection(report);
+    if (base.mode !== undefined && base.mode !== 'real' || base.contractedBasis || base.controls?.runtimePresentation
+      || base.controls?.annualServices || base.controls?.annualServicesFinancial || base.annualServicesProjectionBase) fail('OWN_MONTH_BEFORE_ANNUAL_REQUIRED');
+    const products = rows(base.products, 'PRODUCTS');
+    if (products.filter(p => p.product === PRODUCT).length !== 1) fail('UNIQUE_TELEFONICA_PRODUCT_REQUIRED');
+    const product = products.find(p => p.product === PRODUCT)!;
+    for (const key of ['cost', 'estimatedCost']) if (typeof raw(product, key) !== 'number' || !Number.isFinite(raw(product, key))) fail('NATIVE_PRODUCT_TOTAL_UNPROVEN');
+    const { contracts, clients } = contractIndex(base);
+    const documentary = (s: Row) => typeof s.source === 'string' && (s.source.startsWith(PREFIX) || s.source === OLD_5022);
+    if (products.some(p => rows(p.sources, 'PRODUCT_SOURCES').some(documentary))
+      || [...contracts.values()].some(k => rows(k.costSources, 'COST_SOURCES').some(documentary))
+      || rows(base.controls?.documentaryStructure?.lines, 'STRUCTURE_LINES').some(documentary)
+      || rows(base.controls?.documentaryPending?.lines, 'PENDING_LINES').some(documentary)) fail('DOCUMENT_ALREADY_PRESENT_UNOWNED:restore-own-native-basis');
+    validateSources(products, contracts);
+    const pools: DocumentaryPool[] = [], claimed = new Set<string>(), provenance = new Set<string>();
+    for (const line of TELEFONICA_REAL_LINES) {
+      const resolution = resolveCarrierContractMap(base, line.kind, line.phone, evidence);
+      const code = resolution.status === 'MATCHED' ? resolution.contractCode : undefined;
+      const contract = code === undefined ? undefined : contracts.get(code);
+      let reason: string | undefined;
+      if (resolution.status !== 'MATCHED') reason = resolution.reason;
+      else if (!contract) reason = 'NATIVE_CONTRACT_ABSENT';
+      else if (contract.active !== true) reason = 'NATIVE_CONTRACT_NOT_ACTIVE';
+      else if (typeof contract.clientCode !== 'string' || !contract.clientCode.trim()
+        || base.clients !== undefined && !clients.has(contract.clientCode)) reason = 'NATIVE_CLIENT_UNPROVEN';
+      else if (typeof contract.product !== 'string' || !contract.product.trim()) reason = 'NATIVE_PRODUCT_UNPROVEN';
+      else if (contract.product.startsWith('Draxton') || contract.product === 'Servicios IT') reason = 'NATIVE_PRODUCT_PROTECTED';
+      else if (!products.some(p => p.product === contract.product)) reason = 'NATIVE_PRODUCT_ABSENT';
+      else {
+        if (['cost', 'estimatedCost'].some(key => typeof raw(contract, key) !== 'number' || !Number.isFinite(raw(contract, key)))) fail(`NATIVE_CONTRACT_TOTAL_UNPROVEN:${code}`);
+        const targetProduct = products.find(p => p.product === contract.product)!;
+        if (['cost', 'estimatedCost'].some(key => typeof raw(targetProduct, key) !== 'number' || !Number.isFinite(raw(targetProduct, key)))) fail(`NATIVE_TARGET_PRODUCT_TOTAL_UNPROVEN:${contract.product}`);
+      }
+      let allocation: DocumentaryAllocation;
+      if (reason !== undefined) {
+        const pendingLabel = `Telefónica pendiente verificar — ${line.phone} — ${reason}`;
+        allocation = { pendingLabel, pendingProduct: PRODUCT, amountCents: line.amountCents };
+        const pending: CarrierPendingLine = { phone: line.phone, group: line.kind, amountCents: line.amountCents,
+          status: resolution.status === 'CANCELLED' ? 'CANCELLED' : 'PENDING', reason,
+          candidates: [...resolution.candidates], pendingLabel, pendingProduct: PRODUCT, provenance: resolution.provenance };
+        pendingLines.push(pending); plan.unknownLines.push(pending);
+        plan.informationalPending.push(`TELEFONICA_LINE_PENDING:${line.phone}:${pending.status}:${reason}:candidates=${resolution.candidates.join(',') || 'ninguno'}:${line.amountCents}c conocidos sin cliente ni estructura; ${resolution.provenance}.`);
+      } else {
+        if (code === undefined || contract === undefined) fail('CONTRACT_MAP_MATCH_IDENTITY_INVALID');
+        allocation = { contractCode: code, amountCents: line.amountCents };
+        matchedLines.push({ phone: line.phone, group: line.kind, amountCents: line.amountCents, contractCode: code,
+          reason: resolution.reason, candidates: [...resolution.candidates], provenance: resolution.provenance });
+      }
+      provenance.add(resolution.provenance);
+      const provider = line.kind === 'T' ? ESPANA : MOVILES;
+      const replacements = claimed.has(provider) ? [] : NATIVE.filter(s => s.provider === provider).map(s => s.source);
+      claimed.add(provider);
+      pools.push({ key: `documentary:telefonica-lineas:${MONTH}:${line.phone}`, provider, amountCents: line.amountCents,
+        status: 'REAL', source: sourceFor(line.phone), sourceMonth: MONTH,
+        description: `Declaración documentada de Víctor / Lorena: teléfono ${line.phone}; ${line.kind}; ${line.declaredClient}; importe original ${line.decimal} EUR (${line.amountCents}c). Sin factura exacta ni invoice ID. ${reason !== undefined ? `${allocation.pendingLabel}; candidatos: ${resolution.candidates.join(',') || 'ninguno'}; sin cliente ni estructura.` : `Contrato nativo ${code}, cliente ${contract!.clientCode}, producto nativo ${contract!.product}; sin reclasificar.`} Procedencia documental: ${resolution.provenance}; resolución: ${resolution.status}/${resolution.reason}.`,
+        allocations: [allocation], replaceSourceKeys: replacements });
+    }
+    pools.push({ key: `documentary:telefonica-lineas:${MONTH}:retirada-moviles-sa`, provider: MOVILES_SA,
+      amountCents: 0, status: 'REAL', source: `${PREFIX}retirada-moviles-sa`, sourceMonth: MONTH,
+      description: 'Retiro completo de 2100c ESTIMADO Telefónica Móviles España, S.A.; sin asignación ni gasto REAL adicional. Las líneas M se declaran bajo Telefónica Móviles.',
+      allocations: [], replaceSourceKeys: NATIVE.filter(s => s.provider === MOVILES_SA).map(s => s.source) });
+    if (pools.reduce((total, pool) => total + BigInt(pool.amountCents), ZERO) !== BigInt(CARRIER_TOTALS.telefonica)
+      || pools.flatMap(pool => pool.replaceSourceKeys).length !== 5
+      || new Set(pools.map(pool => pool.source)).size !== pools.length
+      || pendingLines.length + matchedLines.length !== TELEFONICA_REAL_LINES.length
+      || pools.some(pool => pool.allocations.reduce((total, a) => total + BigInt(a.amountCents), ZERO) !== BigInt(pool.amountCents))) fail('PLAN_BUDGET_INVALID');
+    plan.pools = pools;
+    plan.pending = [...plan.informationalPending];
+    documentaryProvenance.push(...provenance);
+    plan.notes.push(`Mapa documental: ${matchedLines.length} líneas casadas, ${pendingLines.length} pendientes por ${pendingLines.reduce((total, line) => total + BigInt(line.amountCents), ZERO)}c; lookup ISP realmente completo=${plan.lookupComplete}. Aplicar sólo con blockingPending vacío.`);
+  } catch (error) {
+    return block(plan, `TELEFONICA_LINEAS_PENDING:${error instanceof Error ? error.message : String(error)}; no ejecutar sustitución parcial.`);
+  }
+  return plan;
+}
+
+export function buildPlan(report: Row, evidence?: CarrierLookupEvidence, options?: undefined): LegacyDocumentaryTelefonicaLineasPlan;
+export function buildPlan(report: Row, evidence: CarrierLookupEvidence | undefined, options: DocumentaryTelefonicaLineasOptions | undefined): DocumentaryTelefonicaLineasPlan;
+export function buildPlan(report: Row, evidence?: CarrierLookupEvidence, options?: DocumentaryTelefonicaLineasOptions): DocumentaryTelefonicaLineasPlan {
+  return options?.carrierContractMap === true ? buildContractMapPlan(report, evidence) : buildLegacyPlan(report, evidence);
 }

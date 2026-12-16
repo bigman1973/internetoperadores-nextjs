@@ -221,3 +221,62 @@ test('partial AUTO reservation is scoped by exact provider even when key collide
   assert.deepEqual(r.products[0].sources.find((s: Row) => s.provider === 'RIPE'), b.products[0].sources[1]);
   assert.equal(r.products[0].sources.find((s: Row) => s.provider === 'Aire Networks').amount, 90);
 });
+
+function pendingPlan(amountCents = 1000): DocumentaryPlan {
+  return { id: 'telefonica-lineas', month: '2026-11', notes: [], pending: ['Destinatario pendiente de verificar'],
+    pools: [pool({ key: 'pending-phone', source: 'declaracion:pending-phone', replaceSourceKeys: [], amountCents,
+      allocations: [{ pendingLabel: 'Telefónica pendiente verificar — 973000001', pendingProduct: 'Telefónica', amountCents }] })] };
+}
+test('carrier pending cost remains known in native product, never client or structure', () => {
+  const b = base(), before = structuredClone(b), r = projectDocumentaryReport(b, [pendingPlan()], opts);
+  assert.deepEqual(b, before); assert.deepEqual(r.clients, b.clients); assert.deepEqual(r.contracts, b.contracts);
+  assert.equal(r.products[1].cost, 10); assert.equal(r.products[1].estimatedCost, 0);
+  assert.equal(r.summary.month.cost, 110); assert.equal(r.summary.ioTelecom.cost, 110);
+  assert.equal(r.controls.documentaryStructure.lines.length, 0);
+  assert.equal(r.controls.documentaryAttribution.pendingRecipientCents, '1000');
+  assert.equal(r.controls.documentaryAttribution.pools[0].clientAssignedCents, '0');
+  assert.equal(r.controls.documentaryAttribution.pools[0].pendingRecipientCents, '1000');
+  assert.equal(r.controls.documentaryAttribution.pools[0].structureCents, '0');
+  assert.equal(r.products[1].sources[0].recipientPending, true);
+  assert.equal(r.controls.documentaryAttribution.pendingLines[0].product, 'Telefónica');
+});
+test('carrier pending allocation restores and replays after JSON serialization', () => {
+  const b = base(), ps = [pendingPlan()], r = JSON.parse(JSON.stringify(projectDocumentaryReport(b, ps, opts)));
+  assert.deepEqual(restoreDocumentaryProjection(r), b);
+  assert.equal(projectDocumentaryReport(r, ps, opts), r);
+  const corrupt = structuredClone(r); corrupt.controls.documentaryAttribution.pendingLines[0].amountCents = '999';
+  error(() => restoreDocumentaryProjection(corrupt), 'PROJECTION_DRIFT');
+});
+test('carrier pending destination has explicit narrow policy, no protected or fabricated product', () => {
+  const invalid = (change: (p: DocumentaryPlan) => void, code: string) => {
+    const p = pendingPlan(); change(p); error(() => projectDocumentaryReport(base(), [p], opts), code);
+  };
+  invalid(p => { p.id = 'test'; }, 'PENDING_ALLOCATION_POLICY');
+  invalid(p => { p.pools[0].status = 'ESTIMADO'; }, 'PENDING_ALLOCATION_POLICY');
+  invalid(p => { p.pools[0].allocations[0].pendingProduct = 'Draxton IT'; }, 'PENDING_ALLOCATION_POLICY');
+  invalid(p => { p.pools[0].allocations[0].pendingProduct = 'Missing'; }, 'PENDING_ALLOCATION_POLICY');
+  invalid(p => { delete p.pools[0].allocations[0].pendingProduct; }, 'ALLOCATION_TARGET');
+  invalid(p => { p.pools[0].allocations[0].contractCode = '1'; }, 'ALLOCATION_TARGET');
+  invalid(p => { p.pools[0].allocations[0].structureLabel = 'Structure'; }, 'ALLOCATION_TARGET');
+  const october = base('2026-10'), p = pendingPlan(); p.month = '2026-10';
+  error(() => projectDocumentaryReport(october, [p], opts), 'PENDING_ALLOCATION_POLICY');
+});
+test('pending supplier pool still withdraws old source exactly once and preserves unrelated suppliers', () => {
+  const b = base(), p = pendingPlan(10000); p.pools[0].replaceSourceKeys = ['factura:native:linea:0'];
+  const unrelated = source(7, { provider: 'Other supplier', sourceId: 'other' }); b.products[1].sources.push(unrelated);
+  const r = projectDocumentaryReport(b, [p], opts);
+  assert.equal(r.products[0].cost, 0); assert.equal(r.products[1].cost, 100);
+  assert.equal(r.contracts[0].cost, 0); assert.equal(r.contracts[1].cost, 0);
+  assert.equal(r.summary.month.cost, 100); assert.equal(r.controls.documentaryAttribution.groupCostDeltaCents, '0');
+  assert.deepEqual(r.products[1].sources[0], unrelated);
+  assert.equal(r.controls.documentaryAttribution.pendingRecipientCents, '10000');
+  assert.equal(r.controls.documentaryStructure.monthly['2026-11'].amountCents, '0');
+});
+test('pending allocation retains sum, sign and duplicate validation', () => {
+  const p = pendingPlan(); p.pools[0].allocations[0].amountCents = 999;
+  error(() => projectDocumentaryReport(base(), [p], opts), 'ALLOCATION_SUM');
+  const duplicate = pendingPlan(); duplicate.pools[0].allocations.push({ ...duplicate.pools[0].allocations[0] });
+  error(() => projectDocumentaryReport(base(), [duplicate], opts), 'DUPLICATE_ALLOCATION');
+  const signed = pendingPlan(); signed.pools[0].allocations[0].amountCents = -1000;
+  error(() => projectDocumentaryReport(base(), [signed], opts), 'ALLOCATION_SIGN');
+});

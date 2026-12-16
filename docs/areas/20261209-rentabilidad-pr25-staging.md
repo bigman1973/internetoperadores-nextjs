@@ -496,3 +496,43 @@ Pruebas dirigidas: 64/64 de la primera integración (builders, lookup, adaptador
 Cierre financiero del encargo PARCIAL: Xfera/Yoigo calculado, Telefónica pendiente de exportación. Se preservan los diez untracked anteriores, PR28 borrador remoto y todos los desarrollos anteriores del historial real. Sólo se registrará allí lo efectivamente preparado y validado, señalando el pendiente. Vuelta atrás: revertir el commit local nuevo o restaurar la proyección con su propia preimagen/sello; no hay datos financieros desplegados, migración, asignación, variable, usuario/sesión ni cron que revertir. Staging conocido `92007e5f` y Production `846c3de6` permanecen intactos; PIN41 no se publica como revisión44 vigente.
 
 La primera batería del candidato `37329daf` termina con 2.018 unidades TAP, 2.016 PASS, un FAIL y una SKIP heredada. El único FAIL es de arnés: la prueba de pipeline UI buscaba literalmente la llamada V2 sin opciones; se actualiza al hunk exacto V3 y se conserva orden conciliación/facturado → documental → anual y ausencia en Production. Además, los 25 casos Xfera se registran individualmente con node:test en lugar del ejecutor síncrono interno que el TAP contaba como un único archivo; se preservan todos sus casos/expectativas, no se añade ni se elimina una prueba financiera. Se repetirá la batería completa del siguiente SHA, con 24 unidades TAP adicionales. El primer TypeScript ya acredita cero propios; áreas conserva rojo local por ausencia de evidencia release, 17/17 puras y migraciones heredadas intactas. El contraste financiero no cambia: sólo se modifican tests y este runbook, con los hashes de cálculo exactos.
+
+## Mapa Lorena · coste real completo con destinatarios pendientes, 16/12, 20:46 CET
+
+Víctor aporta `pasted_content_2.txt`, hoja «Contratos2026» de Lorena, SHA-256 `ccff9999a67fe35de474e28cf7a1b156d8e63684158c9bc21b9cbb37861d0a20`: 134 filas literales, sin deduplicar ni corregir importes. Es autoridad documental, NO una exportación ISP. Sus instrucciones sustituyen para este encargo el envío automático a estructura de los desconocidos Telefónica/Yoigo/5971. Se conserva «Todo en staging» y «sin publicar»; rama local del PR hacia staging, sin main, push, merge o despliegue. Base anterior local `2b364d40576f0f7fad13bb66274f94daf76e6334`.
+
+Resolver puro, sólo noviembre: evidencia ISP completa por `telefono_contrato` tiene prioridad, incluidos NOT_FOUND y AMBIGUOUS; no se usa fallback ante esos negativos. Evidencia inválida falla cerrada; UNAVAILABLE/incompleta válida permite usar únicamente la autoridad documental, nunca inventar ISP_EXPORT. Mapa activo exacto exige contrato nativo activo y cliente probado, sin conflictos entre espejo y censo. Para NO EN HOJA se permiten sólo nombre original normalizado/aliases explícitos y contrato activo compatible único, nunca fuzzy ni precio. Productos Draxton/Servicios IT protegidos; producto y proveedor nativos se conservan. La confirmación explícita de Víctor permite las dos fibras 5022/cliente2509 aun con TRENCALOS30 y proveedor IO, y el móvil 5025 permanece independiente. No se crean ni reactivan contratos. 5033/5855 y 4944/5770 quedan ambiguos.
+
+Nuevo destino financiero estrecho `pendingLabel/pendingProduct`: exclusivamente pools Telefónica/Xfera, noviembre2026 y REAL, sobre producto existente Telefónica/Cablemóvil. Su coste REAL se incluye una vez en producto y consolidado, pero no se atribuye a cliente ni a estructura. Conserva validación de fuente/pool, signos, sumas, duplicados, sello, replay y restauración. La UI presenta la tabla «Coste real pendiente de verificar · fuera de estructura», mensual y acumulado cerrado, con procedencia documental y sin afirmación ISP. Coste financiero completo y destinatarios completos se exponen como controles distintos; con pendientes no se declara aceptación completa.
+
+Contraste NUEVO sobre doce bases propias de la captura inmutable PIN41 de 82.029.976 bytes (`a260941c3d53787eebeda8fe4f5778980df8a5b13918780edef30b86e439e6c2`), antes exacto `.after` del paquete 2b: 89.755 ms offline, entrada y módulos estables; cero conexiones, escrituras y publicaciones. No certifica revisión actual ni navegador/Vercel.
+
+| Fuente · noviembre | Total REAL aplicado | A contratos | Destinatario pendiente · en producto | Estructura |
+|---|---:|---:|---:|---:|
+| Telefónica/Movistar, 121 líneas | 2.592,13 € | 1.922,87 € | 669,26 € | 0,00 € |
+| Xfera, móvil, fijos y Yoigo | 3.298,77 € | 3.074,83 € | 107,78 € | 116,16 € |
+
+Telefónica retira las cinco EST exactas por1.073,59 y sustituye el plan5022 anterior por sus líneas, no lo suma. 5022=61,72 y5025=16,00; total2592,13 entero, ocho importes originales subcéntimo conservados. Todas las atribuciones actuales de esas líneas pertenecen al producto nativo Telefónica. Los669,26 pendientes incluyen ambigüedades, cliente ausente/no compatible y tres bajas documentales: no se cargan a clientes ni se convierten en estructura.
+
+Xfera conserva la retirada exacta de cuatro fuentes por2.568,41. Lleragent3641=60,00, Claveria2800=36,00 y BarTofol4588=80,88 se casan sin cambiar producto/proveedor. El grupo973093609 Vall/Picber+SIC24 de83,00 queda íntegro pendiente: no se fuerza contrato ni reparto41,50 ni estructura sin dos destinos inequívocos. 5971/973094703=24,78 pendiente, ausente de DETAIL/hoja. Fonseca5756/977090118 activo recibe coste directo. Familia5368/5407 conserva57,83 de estructura; alta5881 de50 excluida del mensual.
+
+| Baja Xfera · coste reclamable sin cliente | Teléfono | Baja documental | Coste |
+|---|---|---|---:|
+| Drinkpoint5367 | 973094024 | 30/09/2026 | 20,66 € |
+| Sarroca5883 | 973092245 | 31/10/2026 | 16,19 € |
+| Negre5489 | 973098783 | 31/07/2026 | 21,48 € |
+| Total · marcado reclamar a Xfera | | | 58,33 € |
+
+| Producto · noviembre, PIN41 offline | Ingreso ambos | Coste conocido+EST antes2b → después |
+|---|---:|---:|
+| Red propia | 7.382,78 € | 4.378,33 → 4.378,33 € |
+| Cablemóvil/Xfera | 3.763,52 € | 2.876,47 → 3.182,61 € |
+| Aire Networks | 5.538,59 € | 3.208,98 → 3.208,98 € |
+| Telefónica | 4.799,03 € | 1.135,31 → 2.592,13 € |
+| Dominios | 79,28 € | 0,00 → 0,00 € |
+
+Delta consolidado respecto2b: coste+1.456,82 sólo noviembre, explicado por2592,13−1073,59−61,72. Xfera sólo cambia destinatario/estructura: incremento producto306,14 y reducción estructura306,14, sin gasto nuevo respecto2b. Facturación noviembre63.208,97 y acumulado1.095.847,75 exactos; personal/controles e ingresos intactos. Coste consolidado noviembre40.465,19→41.922,01; margen22.318,30→20.861,48; después de personal13.730,70→12.273,88. Acumulado coste767.001,41→768.458,23; margen317.018,15→315.561,33; después222.554,55→221.097,73. Los otros once meses no cambian productos/coste mensual. Estructura documental noviembre161,64/anual296,64, no aditiva a estructura nativa de otros proveedores. No se declara que todo el consolidado sea REAL: conserva pendientes/EST ajenos.
+
+Pruebas específicas de resolver75/75, Telefónica29/29 y Xfera35/35 PASS. Primera integración de seis suites:205unidades/204PASS/1FAIL, sin SKIP; único fallo del fixture nuevo5022, que carecía de identidad de cliente exigida por el resolver. Se completa exclusivamente el fixture con HotelMontRomies/cliente2509 en los dos espejos y padre, conservando proveedorIO/tarifaTRENCALOS30; no se relaja ningún control ni se borra/salta el caso. Repetición dirigida y batería completa/inventario, tipos propios y pnpm build normal quedan para el SHA congelado nuevo, con recibos freshrootdoc7/typesrootdoc8. Los recibos2b anteriores no validan este código. Tipos globales y áreas heredados se declararán aparte, nunca verde global por ignoreBuildErrors.
+
+Historial real staging: registrar sólo mapa, pendientes/bajas y validación técnica efectivamente completados al terminar la QA fresh; preservar1198–1210. Ningún cambio de fuentes/ledger, contratos/asignaciones, ISP, variables/guardas, usuarios/sesiones, diario o automatización. Diez propuestas untracked previas preservadas. Vuelta atrás: revert del commit local del mapa hacia2b o restauración de la preimagen/sello de esta proyección propia; no restaurar preimágenes sobre capas posteriores. No hay despliegue ni datos financieros nuevos que revertir. Staging desplegado conocido92007e5f y Production846c3de6 permanecen intactos, PR28 remoto borrador sin tocar.

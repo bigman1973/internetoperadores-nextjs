@@ -13,7 +13,8 @@ import { STAGING_CARRIER_LOOKUP } from './documentary-carrier-staging-evidence';
  * already classified/reconciled/billed, BEFORE annual-services and runtime presentation. */
 export const STAGING_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V2' as const;
 export const STAGING_CARRIER_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V3' as const;
-export interface StagingDocumentaryOptions { carrierLines: true; carrierLookup?: CarrierLookupEvidence }
+export const STAGING_CARRIER_MAP_VERSION = 'PR25_STAGING_DOCUMENTARY_LORENA_20261216_V4' as const;
+export interface StagingDocumentaryOptions { carrierLines: true; carrierLookup?: CarrierLookupEvidence; carrierContractMap?: true }
 type Row = Record<string, any>;
 export interface StagingDocumentaryPlan extends DocumentaryPlan {
   blockingPending: string[];
@@ -184,8 +185,9 @@ function buildCarrierPlans(r: Row, options: StagingDocumentaryOptions): StagingD
     try { return wrap(build()); }
     catch (error) { const message = `PLAN_VALIDATION_FAILED:${id}:${(error as Error).message}`; return { id, month: monthOf(r), pools: [], notes: [], pending: [message], blockingPending: [message], informationalPending: [], resolvedPending: [], unknownLines: [], lookupComplete: false }; }
   };
-  const xfera = safe('xfera-lineas', () => xferaLineas(r, options.carrierLookup));
-  const tele = safe('telefonica-lineas', () => telefonicaLineas(r, options.carrierLookup));
+  const mapOptions = options.carrierContractMap ? { carrierContractMap: true } as const : undefined;
+  const xfera = safe('xfera-lineas', () => xferaLineas(r, options.carrierLookup, mapOptions));
+  const tele = safe('telefonica-lineas', () => telefonicaLineas(r, options.carrierLookup, mapOptions));
   const result = traditional.slice();
   if (!xfera.blockingPending.length && xfera.pools.length) {
     const pbx = plain(airePbx(r, { xferaReleaseOwner: 'xfera-lineas' }));
@@ -291,12 +293,21 @@ export function projectStagingDocumentaryReports(reports: readonly Record<string
     structure.yearly = { amountCents: amount.toString(), knownCents: known.toString(), estimatedCents: (amount - known).toString() };
     const blocked = plans.some(ps => ps.some(p => p.blockingPending.length));
     const carrierPlans = plans.flat().filter(p => p.id === 'xfera-lineas' || p.id === 'telefonica-lineas');
+    const pendingLines = own.flatMap(other => array(other.controls?.documentaryAttribution?.pendingLines));
+    const recipientPending = pendingLines.length > 0;
+    if (options?.carrierContractMap) {
+      r.controls.documentaryAttribution.pendingLines = structuredClone(pendingLines);
+      r.controls.documentaryAttribution.pendingRecipientCents = pendingLines.filter(l => l.month === month).reduce((s, l) => s + BigInt(l.amountCents), BigInt(0)).toString();
+      r.controls.documentaryAttribution.pendingRecipientYearlyCents = pendingLines.filter(l => closed(l.month)).reduce((s, l) => s + BigInt(l.amountCents), BigInt(0)).toString();
+    }
     const appliedTele = carrierPlans.some(p => p.id === 'telefonica-lineas' && p.pools.length > 0 && !p.blockingPending.length);
-    r.controls.stagingDocumentary = { version: options ? STAGING_CARRIER_DOCUMENTARY_VERSION : STAGING_DOCUMENTARY_VERSION, environment: 'STAGING', readOnly: true, published: false, ownMonthBeforeAnnual: true, ownMonths: own.map(monthOf), acceptanceComplete: !blocked, partial: blocked,
+    r.controls.stagingDocumentary = { version: options?.carrierContractMap ? STAGING_CARRIER_MAP_VERSION : options ? STAGING_CARRIER_DOCUMENTARY_VERSION : STAGING_DOCUMENTARY_VERSION, environment: 'STAGING', readOnly: true, published: false, ownMonthBeforeAnnual: true, ownMonths: own.map(monthOf), acceptanceComplete: !blocked && !recipientPending, partial: blocked || recipientPending,
       informationalReviewOutstanding: plans.some(ps => ps.some(p => p.informationalPending.length)),
       deferredTelefonicaTotal: { amountCents: '259213', applied: appliedTele, authorized: !!options, reason: options ? appliedTele ? 'Total autorizado de líneas aplicado una vez; el antiguo plan 5022 queda sustituido.' : 'Total autorizado; pendiente de casado acreditado por telefono_contrato, sin inventar resultados de ISP.' : 'Revisión posterior con Víctor; sólo 5022 autorizado ahora.' },
       ...(options ? { carrierLineAttribution: { declaredTelefonicaCents: '259213', declaredCableProviderCents: '329877', lookupComplete: carrierPlans.every(p => p.lookupComplete === true),
         appliedCable: carrierPlans.some(p => p.id === 'xfera-lineas' && p.pools.length > 0 && !p.blockingPending.length), appliedTelefonica: appliedTele,
+        ...(options.carrierContractMap ? { documentaryContractMap: true, provenance: 'LORENA_CONTRACTS_20261216', ispExportClaimed: false,
+          financialCostComplete: !blocked, recipientAssignmentComplete: !recipientPending, pendingLines: structuredClone(pendingLines) } : {}),
         unknownLines: carrierPlans.flatMap(p => p.unknownLines ?? []) } } : {}),
       pendingByMonth: Object.fromEntries(plans.map((ps, i) => [monthOf(originals[i]), ps.flatMap(p => p.pending.map(message => ({ planId: p.id, message, blocksFinancialPool: p.blockingPending.includes(message) })))])), sourceAssignmentsChanged: false, nativeDocumentsChanged: false };
     r.controls.documentaryAttribution.byMonth = Object.fromEntries(own.map(other => [monthOf(other), structuredClone(other.controls.documentaryAttribution.byMonth[monthOf(other)])]));

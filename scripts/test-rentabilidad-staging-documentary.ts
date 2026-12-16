@@ -291,3 +291,44 @@ test('unavailable lookup does not pretend to close Telefonica or erase the appro
   assert.equal(projected[10].controls.stagingDocumentary.acceptanceComplete, false);
   assert.equal(projected[10].contracts.find((k: Row) => k.contractCode === '5022').cost, 61.72);
 });
+
+test('Lorena map opt-in applies total Telefonica once with explicit unassigned costs, never false ISP coverage', () => {
+  const rs = carrierYear(), options = { carrierLines: true, carrierContractMap: true } as const;
+  // Documentary attribution requires native client identity, unlike the old
+  // synthetic ISP-only fixture. Preserve both native mirrors and provider IO.
+  for (const k of [...rs[10].clients.flatMap((c: Row) => c.contracts), ...rs[10].contracts]) {
+    if (k.contractCode === '5022') Object.assign(k, { clientName: 'HOTEL MONT ROMIES, S.L.', tariff: 'TRENCALOS 30' });
+  }
+  rs[10].clients.find((c: Row) => c.clientCode === '2509').clientName = 'HOTEL MONT ROMIES, S.L.';
+  const plans = buildStagingDocumentaryPlans(rs[10], options), tele = plans.find(p => p.id === 'telefonica-lineas')!;
+  assert.equal(tele.blockingPending.length, 0); assert.equal(sum(tele.pools.map(p => p.amountCents)), 259213);
+  assert(!plans.some(p => p.id === 'telefonica-5022'));
+  assert(tele.pools.flatMap(p => p.allocations).some(a => a.pendingLabel && a.pendingProduct === 'Telefónica'));
+  assert(!tele.pools.flatMap(p => p.allocations).some(a => a.structureLabel));
+  const projected = projectStagingDocumentaryReports(rs, options), nov = projected[10];
+  assert.equal(nov.controls.stagingDocumentary.carrierLineAttribution.appliedTelefonica, true);
+  assert.equal(nov.controls.stagingDocumentary.carrierLineAttribution.ispExportClaimed, false);
+  assert.equal(nov.controls.stagingDocumentary.carrierLineAttribution.financialCostComplete, true);
+  assert.equal(nov.controls.stagingDocumentary.carrierLineAttribution.recipientAssignmentComplete, false);
+  assert.equal(nov.controls.stagingDocumentary.acceptanceComplete, false);
+  assert.equal(nov.products.find((p: Row) => p.product === 'Telefónica').estimatedCost, 0);
+  assert(nov.controls.documentaryAttribution.pendingLines.length > 0);
+  assert(!nov.controls.documentaryStructure.lines.some((l: Row) => l.source.startsWith('declaracion:Victor:20261216:telefonica-lineas:')));
+  assert.equal(nov.contracts.find((k: Row) => k.contractCode === '5022').cost, 61.72);
+  assert.deepEqual(restoreDocumentaryProjection(nov), rs[10]);
+});
+test('Lorena map pending costs have sealed own-month and annual mirrors without duplicate group cost', () => {
+  const options = { carrierLines: true, carrierContractMap: true } as const, bs = carrierYear();
+  const rs = projectStagingDocumentaryReports(bs, options), nov = rs[10];
+  const pending = nov.controls.documentaryAttribution.pendingLines;
+  assert(pending.every((l: Row) => l.month === '2026-11'));
+  for (const r of rs) {
+    assert.deepEqual(r.controls.documentaryAttribution.pendingLines, pending);
+    assert.deepEqual(restoreDocumentaryProjection(r), bs.find(b => b.period === r.period));
+    assert.deepEqual(r.controls.reconciliation, bs.find(b => b.period === r.period)!.controls.reconciliation);
+    assert.deepEqual(r.controls.billedIncome, bs.find(b => b.period === r.period)!.controls.billedIncome);
+  }
+  assert.deepEqual(projectStagingDocumentaryReports(JSON.parse(JSON.stringify(rs)), options), rs);
+  const corrupt = JSON.parse(JSON.stringify(nov)); corrupt.controls.documentaryAttribution.pendingLines[0].amountCents = '0';
+  assert.throws(() => restoreDocumentaryProjection(corrupt), /PROJECTION_DRIFT/);
+});

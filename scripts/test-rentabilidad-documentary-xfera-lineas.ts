@@ -429,3 +429,206 @@ test('sólo noviembre; meses válidos noop y meses contradictorios/inválidos fa
   for (const period of ['', '2026-13', '2026-1', undefined]) assert.throws(() => buildPlan({ period }), /INVALID_MONTH/);
   assert.throws(() => buildPlan({ ...fixture(), month: '2026-12' }), /CONTRADICTORY_MONTH/);
 });
+
+// New policy fixtures remain SYNTHETIC; the names/codes model the reviewed native
+// identities, not live ISP captures. Opt-in never fabricates phone evidence.
+const mapOptions = { carrierContractMap: true as const };
+function mapFixture(): Row {
+  const r = fixture();
+  const put = (code: string, extra: Row): void => {
+    const existing = get(r, code);
+    if (existing) Object.assign(existing, extra); else r.contracts.push(native(code, extra));
+  };
+  put('5756', { clientCode: 'fonseca-native', clientName: 'FONSECA & SATORRA, LDA.' });
+  put('3641', { clientCode: '25', clientName: 'LLERAGENT INVERSIONES, S.L.', tariff: 'CONVERGENTE F.O. YOIGO' });
+  put('2800', { clientCode: '95', clientName: 'CLAVERIA ALCALA BINEFAR SL', tariff: 'CONVERGENTE F.O. MASMOVIL' });
+  put('4588', { clientCode: '37', clientName: 'BAR TOFOL SL', tariff: 'CONVERGENTE F.O. MASMOVIL' });
+  put('3923', { clientCode: '108', clientName: 'SIC24 SL', tariff: 'CONVERGENTE F.O. YOIGO', operatorLineId: '722446773' });
+  // More than one active Vall contract prevents name-only contract selection.
+  put('8600', { clientCode: 'vall-native', clientName: 'VALL COMPANYS', tariff: 'CONVERGENTE F.O. YOIGO', operatorLineId: '973093609', clientGroupCode: '7' });
+  put('8601', { clientCode: 'vall-native', clientName: 'VALL COMPANYS', tariff: 'CONVERGENTE F.O. MASMOVIL', clientGroupCode: '7' });
+  return r;
+}
+function mapEvidence(): CarrierLookupEvidence {
+  return { ...evidence(), lookups: [
+    matched('977090118', '5756'), matched('973829553', '3641'), matched('974096460', '2800'),
+    matched('877651091', '4588'), matched('973093609', '8600'), matched('722446773', '3923'),
+  ] };
+}
+const phonePool = (plan: ReturnType<typeof buildPlan>, phone: string) => plan.pools.find(p => p.key.endsWith(`:${phone}`))!;
+const yoigoPools = (plan: ReturnType<typeof buildPlan>) => plan.pools.filter(p => p.key.includes(':yoigo:'));
+
+test('OPT-IN: tres bajas reclamables con teléfono/contrato/fecha; jamás cliente ni contrato creado', () => {
+  const r = mapFixture(), plan = buildPlan(r, undefined, mapOptions);
+  assert.deepEqual(plan.blockingPending, []);
+  assert.equal(plan.cancelledLines!.length, 3);
+  const expected = [
+    ['973094024', '5367', '2026-09-30', 2066],
+    ['973092245', '5883', '2026-10-31', 1619],
+    ['973098783', '5489', '2026-07-31', 2148],
+  ] as const;
+  for (const [phone, contractCode, cancellationDate, amountCents] of expected) {
+    const line = plan.cancelledLines!.find(l => l.phone === phone)!;
+    assert.equal(line.contractCode, contractCode); assert.equal(line.cancellationDate, cancellationDate);
+    assert.equal(line.amountCents, amountCents); assert(line.provenance.includes('Contratos 2026'));
+    assert(line.structureLabel.startsWith('coste de línea dada de baja – reclamar a Xfera'));
+    assert(line.structureLabel.includes(phone) && line.structureLabel.includes(contractCode) && line.structureLabel.includes(cancellationDate));
+    assert.deepEqual(phonePool(plan, phone).allocations, [{ structureLabel: line.structureLabel, amountCents }]);
+    assert(!plan.pools.flatMap(p => p.allocations).some(a => a.contractCode === contractCode));
+  }
+  assert.equal(sum(plan.cancelledLines!.map(l => l.amountCents)), 5833);
+  const projected = projectDocumentaryReport(r, [plan], opts);
+  assert.equal(projected.contracts.length, r.contracts.length);
+  for (const [, code] of expected) assert.equal(get(projected, code), undefined);
+  assert(plan.notes.some(n => n.includes('5833c')));
+});
+
+test('OPT-IN: cuatro grupos Yoigo canónicos completos, nunca diez teléfonos ni estructura', () => {
+  const plan = buildPlan(mapFixture(), undefined, mapOptions);
+  assert.deepEqual(plan.blockingPending, []); assert.equal(plan.pools.length, 114);
+  const pools = yoigoPools(plan);
+  assert.equal(pools.length, 4);
+  assert.deepEqual(pools.map(p => [p.key.split(':').at(-1), p.amountCents]), [
+    ['973829553', 6000], ['974096460', 3600], ['973093609', 8300], ['877651091', 8088],
+  ]);
+  assert.deepEqual(pools[0].allocations, [{ contractCode: '3641', amountCents: 6000 }]);
+  assert.deepEqual(pools[1].allocations, [{ contractCode: '2800', amountCents: 3600 }]);
+  assert.deepEqual(pools[3].allocations, [{ contractCode: '4588', amountCents: 8088 }]);
+  assert(pools.every(p => p.allocations.every(a => !a.structureLabel)));
+  assert.equal(sum(pools.map(p => p.amountCents)), 25988);
+  for (const phone of ['629188662', '722446773', '633869500', '633559039', '633423566', '622566792']) {
+    assert(!pools.some(p => p.key.endsWith(phone)));
+    assert(!plan.pendingLines!.some(l => l.phone === phone));
+  }
+});
+
+test('OPT-IN: Fonseca 5756 nativo directo; 5971 sin hoja/censo pendiente en producto sin falso ISP', () => {
+  const r = mapFixture(), plan = buildPlan(r, undefined, mapOptions);
+  assert.deepEqual(phonePool(plan, '977090118').allocations, [{ contractCode: '5756', amountCents: 2148 }]);
+  const a = phonePool(plan, '973094703').allocations[0];
+  assert.equal(a.contractCode, undefined); assert.equal(a.structureLabel, undefined);
+  assert.equal(a.pendingProduct, PRODUCT); assert.equal(a.amountCents, 2478);
+  assert(a.pendingLabel?.startsWith('pendiente verificar'));
+  const pending = plan.pendingLines!.find(l => l.phone === '973094703')!;
+  assert.equal(pending.declaredCode, '5971'); assert.equal(pending.pendingProduct, PRODUCT);
+  assert(!pending.reason.includes('ISP_NOT_FOUND')); assert(!pending.provenance.startsWith('ISP'));
+  assert.deepEqual(plan.unknownLines, []); assert.equal(plan.lookupComplete, false);
+  const p = projectDocumentaryReport(r, [plan], opts);
+  assert.equal(get(p, '5971'), undefined); assert.equal(get(p, '5756').rawCost, 21.48);
+  assert(!p.controls.documentaryStructure.lines.some((l: Row) => l.source.endsWith('973094703')));
+  const cable = p.products.find((product: Row) => product.product === PRODUCT);
+  assert(cable.sources.some((s: Row) => s.source.endsWith('973094703') && s.amount === 24.78));
+});
+
+test('OPT-IN: 83 compartidos quedan enteros pendientes si Vall ambiguo o SIC24 sólo operatorLineId', () => {
+  const r = mapFixture();
+  const plan = buildPlan(r, undefined, mapOptions), pool = phonePool(plan, '973093609');
+  assert.deepEqual(plan.blockingPending, []); assert.equal(pool.allocations.length, 1);
+  assert.equal(pool.allocations[0].amountCents, 8300); assert.equal(pool.allocations[0].pendingProduct, PRODUCT);
+  assert.equal(pool.allocations[0].contractCode, undefined); assert.equal(pool.allocations[0].structureLabel, undefined);
+  assert.equal(plan.pendingLines!.find(l => l.phone === '973093609')!.amountCents, 8300);
+  assert(!plan.pools.flatMap(p => p.allocations).some(a => a.contractCode === '3923' || a.contractCode === '8600' || a.contractCode === '8601'));
+  assert.equal(get(r, '3923').operatorLineId, '722446773');
+  assert(plan.notes.every(n => !n.startsWith('YOIGO_SHARED_TWO_KNOWN_CLIENTS')));
+});
+
+test('OPT-IN: 83 sólo 4150+4150 con los dos clientes inequívocos activos y evidencia exacta original', () => {
+  const r = freeze(mapFixture()), e = freeze(mapEvidence()), before = JSON.stringify(r);
+  const plan = buildPlan(r, e, mapOptions);
+  assert.deepEqual(plan.blockingPending, []); assert.equal(JSON.stringify(r), before);
+  assert.deepEqual(phonePool(plan, '973093609').allocations, [
+    { contractCode: '8600', amountCents: 4150 }, { contractCode: '3923', amountCents: 4150 },
+  ]);
+  assert(!plan.pendingLines!.some(l => l.phone === '973093609'));
+  assert(plan.notes.some(n => n.startsWith('YOIGO_SHARED_TWO_KNOWN_CLIENTS')));
+  assert.equal(plan.cancelledLines!.length, 3); assert.equal(plan.pendingLines!.length, 1);
+});
+
+test('OPT-IN: reparto compartido falla cerrado con contrato inactivo, identidad errónea o sólo un match', () => {
+  for (const mutate of [
+    (r: Row, _e: CarrierLookupEvidence) => { get(r, '3923').active = false; },
+    (r: Row, _e: CarrierLookupEvidence) => { get(r, '8600').active = false; },
+    (r: Row, _e: CarrierLookupEvidence) => { get(r, '3923').clientCode = 'not-108'; },
+    (r: Row, _e: CarrierLookupEvidence) => { get(r, '8600').clientName = 'Unrelated native client'; },
+    (_r: Row, e: CarrierLookupEvidence) => { e.lookups = e.lookups.filter(l => l.phone !== '722446773'); },
+    (_r: Row, e: CarrierLookupEvidence) => { e.lookups = e.lookups.map(l => l.phone === '722446773' ? matched(l.phone, '8600') : l); },
+  ]) {
+    const r = mapFixture(), e = mapEvidence(); mutate(r, e);
+    const plan = buildPlan(r, e, mapOptions); assert.deepEqual(plan.blockingPending, []);
+    const a = phonePool(plan, '973093609').allocations;
+    assert.equal(a.length, 1); assert.equal(a[0].amountCents, 8300); assert.equal(a[0].pendingProduct, PRODUCT);
+    assert.equal(a[0].contractCode, undefined); assert.equal(a[0].structureLabel, undefined);
+  }
+});
+
+test('OPT-IN: Yoigo no resuelto pendiente conocido en Cablemóvil; nativo Telefónica preservado si MATCHED', () => {
+  const r = mapFixture(), e = mapEvidence();
+  Object.assign(get(r, '3641'), { product: 'Telefónica', provider: 'Telefónica de España' });
+  r.products.push({ product: 'Telefónica', income: 10, rawIncome: 10, cost: 0, rawCost: 0, estimatedCost: 0, rawEstimatedCost: 0, sources: [] });
+  e.lookups = e.lookups.filter(l => l.phone !== '974096460');
+  const plan = buildPlan(r, e, mapOptions); assert.deepEqual(plan.blockingPending, []);
+  assert.deepEqual(phonePool(plan, '973829553').allocations, [{ contractCode: '3641', amountCents: 6000 }]);
+  assert.equal(phonePool(plan, '974096460').allocations[0].pendingProduct, PRODUCT);
+  assert(yoigoPools(plan).every(p => p.allocations.every(a => !a.structureLabel)));
+  const p = projectDocumentaryReport(r, [plan], opts);
+  assert.equal(get(p, '3641').rawCost, 60); assert.equal(get(p, '3641').product, 'Telefónica');
+  assert.equal(get(p, '3641').provider, 'Telefónica de España');
+  assert(p.products.find((product: Row) => product.product === PRODUCT).sources.some((s: Row) => s.source.endsWith('974096460') && s.amount === 36));
+});
+
+test('OPT-IN: 329877c, cuatro fuentes enteras únicas, familia/a cuenta/alta y RIPE sin cambios', () => {
+  const r = mapFixture(); r.products.push({ product: 'Aire Networks', income: 0, rawIncome: 0, cost: 0, rawCost: 0, estimatedCost: 0, rawEstimatedCost: 0, sources: [] });
+  AIRE_PBX_MOVED_CODES.forEach(code => { get(r, code).product = 'Aire Networks'; });
+  const plan = buildPlan(r, undefined, mapOptions); assert.deepEqual(plan.blockingPending, []);
+  assert.equal(sum(plan.pools.map(p => p.amountCents)), 329877);
+  assert(plan.pools.every(p => sum(p.allocations.map(a => a.amountCents)) === p.amountCents));
+  const claims = plan.pools.flatMap(p => p.replaceSourceKeys.map(source => ({ source, provider: p.provider })));
+  assert.equal(claims.length, 4);
+  for (const old of OLD) assert.equal(claims.filter(c => c.source === old.source && c.provider === old.provider).length, 1);
+  assert.equal(sum(plan.pools.flatMap(p => p.allocations).filter(a => a.structureLabel === 'familia').map(a => a.amountCents)), 5783);
+  for (const [code, amountCents] of [['5497', 3305], ['5499', 2727], ['5881', 1647], ['5363', 2478]] as const) {
+    assert.deepEqual(linePool(plan, code).allocations, [{ contractCode: code, amountCents }]); assert.equal(get(r, code).rawIncome, 0);
+  }
+  const p = projectDocumentaryReport(r, [plan], opts);
+  assert.equal(p.controls.documentaryAttribution.groupCostDeltaCents, '73036');
+  assert.equal(sum(p.controls.documentaryStructure.lines.map((l: Row) => Number(l.amountCents))), 11616);
+  assert.equal(get(p, '5881').rawCost, 16.47);
+  assert(p.contracts.every((c: Row) => c.costSources.every((s: Row) => !OLD.some(old => old.provider === s.provider && old.source === s.source))));
+  assert.equal(p.controls.documentaryAttribution.pools.filter((pool: Row) => pool.nativeBudgetCents !== '0').length, 4);
+  for (const code of AIRE_PBX_MOVED_CODES) { assert.deepEqual(get(p, code).costSources, []); assert.equal(get(p, code).rawCost, 0); }
+  assert.deepEqual(p.products.find((product: Row) => product.product === 'Red'), r.products.find((product: Row) => product.product === 'Red'));
+});
+
+test('OPT-IN: idempotencia JSON/proyección, datos nativos intactos y ruta sin options idéntica', () => {
+  const r = freeze(mapFixture()), e = freeze(mapEvidence()), plan = buildPlan(r, e, mapOptions);
+  assert.deepEqual(buildPlan(r, e, mapOptions), plan);
+  const p = projectDocumentaryReport(r, [plan], opts), roundtrip = clone(p);
+  assert.deepEqual(restoreDocumentaryProjection(roundtrip), r);
+  assert.deepEqual(buildPlan(roundtrip, e, mapOptions), plan);
+  assert.deepEqual(projectDocumentaryReport(roundtrip, [plan], opts), roundtrip);
+  for (const row of p.contracts) {
+    const original = get(r, row.contractCode);
+    for (const field of ['income', 'rawIncome', 'product', 'provider', 'tariff', 'active']) assert.equal(row[field], original[field]);
+  }
+  const legacy = buildPlan(fixture(), evidence());
+  assert.deepEqual(legacy, buildPlan(fixture(), evidence(), undefined));
+  assert(!Object.hasOwn(legacy, 'cancelledLines')); assert(!Object.hasOwn(legacy, 'pendingLines'));
+  assert(!legacy.pools.flatMap(p => p.allocations).some(a => a.pendingLabel || a.pendingProduct));
+  assert.equal(legacy.unknownLines.length, 1);
+});
+
+test('OPT-IN: guardas financieras y evidencia inválida siguen atómicas, sin doble fuente ni listas parciales', () => {
+  for (const mutate of [
+    (r: Row) => { r.products[0].sources.push(clone(r.products[0].sources[0])); },
+    (r: Row) => { r.contracts[0].costSources[0].amount = 0; },
+    (r: Row) => { r.externalCosts[0].payer = 'IO'; },
+  ]) {
+    const r = mapFixture(); mutate(r);
+    const plan = buildPlan(r, undefined, mapOptions);
+    assert(plan.blockingPending.length > 0); assert.deepEqual(plan.pools, []);
+    assert.deepEqual(plan.cancelledLines, []); assert.deepEqual(plan.pendingLines, []);
+  }
+  const bad = mapEvidence(); bad.declarationHash = 'invalid';
+  const plan = buildPlan(mapFixture(), bad, mapOptions);
+  assert(plan.blockingPending.length > 0); assert.deepEqual(plan.pools, []);
+});

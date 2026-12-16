@@ -75,10 +75,38 @@ test('documental wire: inversa privada no llega al runtime y el modelo anual só
 
 test('documental pipeline: entre conciliación+facturado y anual, no en Production', () => {
   const code = fs.readFileSync('lib/rentabilidad/runtime-presentation-stage-producer.ts', 'utf8');
-  const call = 'projectStagingDocumentaryReports(income, { carrierLines: true })';
+  const call = 'projectStagingDocumentaryReports(income, { carrierLines: true, carrierContractMap: true })';
   assert.equal(code.split(call).length - 1, 1);
   assert(code.indexOf(call) > code.indexOf('projectBilledIncomeReport(projectReconciliationReport'));
   assert(code.indexOf(call) < code.indexOf('const projected = projectAnnualServicesReport'));
   for (const file of ['lib/rentabilidad/production-runtime-adapter.ts', 'lib/rentabilidad/derived-publication-worker.ts'])
     assert.doesNotMatch(fs.readFileSync(file, 'utf8'), /staging-documentary|projectStagingDocumentaryReports/);
+});
+
+const pendingLine = { key: 'tele-pending-1', provider: 'Telefónica Móviles', month: '2026-11', product: 'Telefónica',
+  label: 'Telefónica pendiente verificar — 690359527 — dos contratos activos', amountCents: '1850',
+  description: 'Mapa documental de Lorena; no exportación ISP', state: 'REAL', scope: 'carrier_recipient_pending' };
+test('documental UI: pendientes son coste conocido fuera de estructura y sólo campos públicos', () => {
+  const model = documentaryPresentation(structure, { ...attribution, pendingLines: [{ ...pendingLine, secretEvidence: 'NO_TRANSPORTAR' }] })!;
+  assert.equal(model.pendingLines?.[0].amountCents, '1850');
+  assert.equal(model.pendingLines?.[0].product, 'Telefónica');
+  assert(!JSON.stringify(model).includes('NO_TRANSPORTAR'));
+  assert.deepEqual(model.structure, documentaryPresentation(structure)!.structure);
+  const html = renderToStaticMarkup(<DocumentaryStructurePanel presentation={model} period="2026-11" />);
+  assert.match(html, /Coste real pendiente de verificar/); assert.match(html, /fuera de estructura/);
+  assert.match(html, /690359527/); assert.match(html, /no equivale a comprobación ISP/);
+});
+test('documental UI: no admite pendientes sin importe exacto, duplicados o estado incorrecto', () => {
+  for (const patch of [{ amountCents: null }, { amountCents: '18.5' }, { scope: 'documentary_allocation' },
+    { month: '2026-13' }, { state: 'ESTIMADO' }, { product: undefined }]) {
+    assert.equal(documentaryPresentation(structure, { pendingLines: [{ ...pendingLine, ...patch }] }), null);
+  }
+  assert.equal(documentaryPresentation(structure, { pendingLines: [pendingLine, pendingLine] }), null);
+});
+test('documental UI: pendientes anuales excluyen diciembre y mensual no arrastra otros meses', () => {
+  const a = { pendingLines: [pendingLine, { ...pendingLine, key: 'open-pending', month: '2026-12', label: 'ABIERTO_EXCLUIDO' }] };
+  const annual = renderToStaticMarkup(<DocumentaryStructurePanel structure={structure} attribution={a} period="2026-12" annual />);
+  assert.match(annual, /690359527/); assert.doesNotMatch(annual, /ABIERTO_EXCLUIDO/);
+  const october = renderToStaticMarkup(<DocumentaryStructurePanel structure={structure} attribution={a} period="2026-10" />);
+  assert.doesNotMatch(october, /690359527|ABIERTO_EXCLUIDO/);
 });

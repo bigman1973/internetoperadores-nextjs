@@ -430,3 +430,250 @@ test('base/censo/producto inválidos: bloqueo financiero y sin cambio de executo
   ];
   for (const mutate of mutations) { const { report, evidence } = fixture(); mutate(report); blocked(buildPlan(report, evidence), 'TELEFONICA_LINEAS_PENDING'); }
 });
+
+// Nueva autoridad exclusivamente opt-in. El censo sigue siendo sintético; el mapa
+// literal de Lorena no se presenta como una búsqueda ISP realizada en estos tests.
+const MAP_OPTIONS = { carrierContractMap: true } as const;
+function mapContract(code: string, clientCode: string, clientName: string, product = PRODUCT, active = true): Row {
+  return financial({ contractCode: code, codigoContratoIsp: code, clientCode, clientName, product, active,
+    costSources: [], tariff: code === '5022' ? 'T-FIBRA 300 SL 2024' : 'T-INFINITO 2024', name: 'SYNTHETIC_NOT_AUTHORITY' });
+}
+function mapFixture(): Row {
+  const { report } = fixture();
+  report.contracts = report.contracts.filter((k: Row) => [OWNER, '9100'].includes(k.contractCode));
+  report.contracts.push(
+    mapContract('5022', '2509', 'HOTEL MONT ROMIES, S.L.'),
+    mapContract('5025', '2509', 'HOTEL MONT ROMIES, S.L.'),
+    mapContract('5807', 'TEST_SORT', 'AJUNTAMENT DE SORT'),
+  );
+  rebuildMapClients(report);
+  return report;
+}
+function rebuildMapClients(report: Row): void {
+  const clients = new Map<string, Row>();
+  for (const contract of report.contracts) {
+    let client = clients.get(contract.clientCode);
+    if (!client) {
+      client = financial({ clientCode: contract.clientCode,
+        ...(typeof contract.clientName === 'string' ? { clientName: contract.clientName } : {}), contracts: [] });
+      clients.set(contract.clientCode, client);
+    }
+    client.contracts.push(structuredClone(contract));
+  }
+  report.clients = [...clients.values()];
+}
+function mapPlan(report: Row, evidence?: CarrierLookupEvidence): DocumentaryTelefonicaLineasPlan {
+  const before = structuredClone(report), beforeEvidence = evidence === undefined ? undefined : structuredClone(evidence);
+  const plan = buildPlan(freeze(report), evidence === undefined ? undefined : freeze(evidence), MAP_OPTIONS);
+  assert.deepEqual(report, before); assert.deepEqual(evidence, beforeEvidence);
+  assert.deepEqual(plan.blockingPending, []); assert.equal(plan.pools.length, 122);
+  assert.ok(plan.pendingLines); assert.ok(plan.matchedLines); assert.ok(plan.documentaryProvenance);
+  return plan;
+}
+
+test('opt-in: 121 declaraciones y total 259213c con las cinco retiradas exactas; mapa no es ISP completo', () => {
+  const report = mapFixture(), plan = mapPlan(report);
+  assert.equal(plan.lookupComplete, false);
+  assert.equal(sum(plan.pools.map(pool => pool.amountCents)), BigInt(259213));
+  assert.equal(plan.pools.filter(pool => pool.provider === ESPANA).length, 27);
+  assert.equal(plan.pools.filter(pool => pool.provider === MOVILES).length, 94);
+  assert.equal(sum(plan.pools.filter(pool => pool.provider === ESPANA).map(pool => pool.amountCents)), BigInt(89005));
+  assert.equal(sum(plan.pools.filter(pool => pool.provider === MOVILES).map(pool => pool.amountCents)), BigInt(170208));
+  assert.deepEqual(plan.pools.flatMap(pool => pool.replaceSourceKeys).sort(), nativeSources().map(source => source.source).sort());
+  assert.equal(new Set(plan.pools.map(pool => pool.source)).size, 122);
+  assert.equal(plan.pendingLines!.length + plan.matchedLines!.length, 121);
+  assert.deepEqual(plan.unknownLines, plan.pendingLines);
+  assert.deepEqual(plan.pending, plan.informationalPending);
+  assert.ok(plan.documentaryProvenance!.length > 0);
+  for (const pool of plan.pools) {
+    assert.equal(sum(pool.allocations.map(allocation => allocation.amountCents)), BigInt(pool.amountCents));
+    assert.ok(pool.description.includes('Sin factura exacta ni invoice ID') || pool.amountCents === 0);
+    assert.equal('replaceContractEstimates' in pool, false);
+    assert.ok(pool.allocations.every(allocation => !('structureLabel' in allocation)));
+  }
+  assert.ok(plan.unknownLines.every(line => line.reason !== 'NOT_FOUND'));
+  assert.ok(plan.matchedLines!.every(line => line.provenance && line.candidates.length > 0));
+});
+
+test('opt-in Mont Romies: dos fibras a 5022/6172c, móvil 690309730 a 5025/1600c una sola vez', () => {
+  const report = mapFixture(), plan = mapPlan(report);
+  assert.deepEqual(PAIR.map(phone => poolFor(plan, phone).allocations), [
+    [{ contractCode: '5022', amountCents: 3086 }], [{ contractCode: '5022', amountCents: 3086 }],
+  ]);
+  assert.deepEqual(poolFor(plan, '690309730').allocations, [{ contractCode: '5025', amountCents: 1600 }]);
+  const output = projectDocumentaryReport(report, [plan], OPTS);
+  assert.equal(output.contracts.find((contract: Row) => contract.contractCode === '5022').cost, 61.72);
+  assert.equal(output.contracts.find((contract: Row) => contract.contractCode === '5025').cost, 16);
+  assert.equal(output.contracts.find((contract: Row) => contract.contractCode === '5022').costSources.length, 2);
+  assert.equal(output.contracts.find((contract: Row) => contract.contractCode === '5025').costSources.length, 1);
+  assert.equal(output.products[0].cost, 2592.13);
+  assert.equal(output.products[0].estimatedCost, 0);
+  assert.equal(output.controls.documentaryAttribution.groupCostDeltaCents, '151854');
+  assert.equal(output.controls.documentaryStructure.monthly[MONTH].amountCents, '0');
+});
+
+test('opt-in faltante / ambiguo / baja: coste conocido pendiente sin estructura ni cliente, sin bloquear total', () => {
+  const report = mapFixture();
+  report.contracts.push(
+    mapContract('5033', 'TEST_FONSECA', 'FONSECA & SATORRA, LDA.'),
+    mapContract('5855', 'TEST_FONSECA', 'FONSECA & SATORRA, LDA.'),
+    mapContract('4864', 'TEST_SVENDBORG', 'SVENDBORG PV VI SLU', PRODUCT, false),
+  );
+  rebuildMapClients(report);
+  const plan = mapPlan(report), phones = ['973443349', '690359527', '669811576'];
+  for (const phone of phones) {
+    const line = plan.pendingLines!.find(candidate => candidate.phone === phone);
+    assert.ok(line, `${phone} debe estar pendiente`);
+    assert.ok(['PENDING', 'CANCELLED'].includes(line.status));
+    assert.notEqual(line.reason, 'NOT_FOUND'); assert.ok(line.provenance);
+    assert.equal('structureLabel' in line, false);
+    assert.deepEqual(poolFor(plan, phone).allocations, [{ pendingLabel: line.pendingLabel,
+      pendingProduct: PRODUCT, amountCents: line.amountCents }]);
+    assert.equal(line.pendingLabel, `Telefónica pendiente verificar — ${phone} — ${line.reason}`);
+    assert.equal('contractCode' in poolFor(plan, phone).allocations[0], false);
+  }
+  assert.equal(plan.pendingLines!.find(line => line.phone === '669811576')!.status, 'CANCELLED');
+  assert.deepEqual(plan.pendingLines!.find(line => line.phone === '690359527')!.candidates.sort(), ['5033', '5855']);
+  const output = projectDocumentaryReport(report, [plan], OPTS);
+  assert.equal(output.controls.documentaryStructure.monthly[MONTH].amountCents, '0');
+  assert.equal(output.products[0].cost, 2592.13);
+  assert.equal(output.products[0].estimatedCost, 0);
+  assert.equal(output.contracts.find((contract: Row) => contract.contractCode === '4864').cost, 0);
+  // 690359527 ambiguo no se carga a 5033; 696664609 sí es otra línea
+  // explícita del contrato 5033 (6688c), que no debe perderse por la ambigüedad.
+  assert.equal(output.contracts.find((contract: Row) => contract.contractCode === '5033').cost, 66.88);
+  assert.ok(output.contracts.find((contract: Row) => contract.contractCode === '5033').costSources.every((source: Row) => source.source !== `${PREFIX}690359527`));
+  assert.equal(output.contracts.find((contract: Row) => contract.contractCode === '5855').cost, 0);
+});
+
+test('opt-in conserva otro producto nativo: coste a Red propia, sin reclasificar a Tele ni tocar IT/Draxton', () => {
+  const report = mapFixture();
+  mutateContract(report, '5807', contract => { contract.product = 'Red propia'; });
+  const before = structuredClone(report), plan = mapPlan(report);
+  assert.deepEqual(poolFor(plan, '973133288').allocations, [{ contractCode: '5807', amountCents: 5565 }]);
+  const output = projectDocumentaryReport(report, [plan], OPTS);
+  const contract = output.contracts.find((row: Row) => row.contractCode === '5807');
+  assert.equal(contract.product, 'Red propia'); assert.equal(contract.cost, 55.65);
+  assert.equal(output.products.find((product: Row) => product.product === 'Red propia').cost, 64.65);
+  assert.equal(output.products[0].cost, 2536.48);
+  for (const product of ['Servicios IT', 'Draxton telecomunicaciones']) {
+    assert.deepEqual(output.products.find((row: Row) => row.product === product), before.products.find((row: Row) => row.product === product));
+  }
+  assert.equal(output.controls.documentaryAttribution.groupCostDeltaCents, '151854');
+});
+
+test('opt-in activos/clientes correctos y productos protegidos: nunca asignar línea a identidad inadmisible', () => {
+  for (const product of ['Servicios IT', 'Draxton telecomunicaciones', 'Draxton plazas']) {
+    const report = mapFixture();
+    if (!report.products.some((row: Row) => row.product === product)) report.products.push(financial({ product, sources: [] }));
+    mutateContract(report, '5807', contract => { contract.product = product; });
+    const before = structuredClone(report), plan = mapPlan(report);
+    assert.equal(poolFor(plan, '973133288').allocations[0].pendingProduct, PRODUCT);
+    assert.equal('structureLabel' in poolFor(plan, '973133288').allocations[0], false);
+    const output = projectDocumentaryReport(report, [plan], OPTS);
+    assert.deepEqual(output.contracts.find((contract: Row) => contract.contractCode === '5807'), before.contracts.find((contract: Row) => contract.contractCode === '5807'));
+    assert.deepEqual(output.products.find((row: Row) => row.product === product), before.products.find((row: Row) => row.product === product));
+  }
+  for (const variant of ['inactive', 'wrong-client', 'missing-client']) {
+    const report = mapFixture();
+    mutateContract(report, '5807', contract => {
+      if (variant === 'inactive') contract.active = false;
+      if (variant === 'wrong-client') contract.clientName = 'SYNTHETIC_DIFFERENT_CLIENT';
+      if (variant === 'missing-client') contract.clientCode = '';
+    });
+    if (variant === 'missing-client') delete report.clients;
+    const plan = mapPlan(report);
+    assert.equal(poolFor(plan, '973133288').allocations[0].pendingProduct, PRODUCT, variant);
+    assert.equal('contractCode' in poolFor(plan, '973133288').allocations[0], false);
+  }
+});
+
+test('opt-in JSON replay / restore: identidad financiera y pendientes, sin duplicar ni mutar ingreso/personal', () => {
+  const report = mapFixture(), before = structuredClone(report), plan = mapPlan(report);
+  const output = projectDocumentaryReport(report, [plan], OPTS), json = JSON.parse(JSON.stringify(output));
+  assert.deepEqual(restoreDocumentaryProjection(json), before);
+  assert.deepEqual(buildPlan(json, undefined, MAP_OPTIONS), plan);
+  assert.deepEqual(projectDocumentaryReport(json, [buildPlan(json, undefined, MAP_OPTIONS)], OPTS), json);
+  assert.deepEqual(projectDocumentaryReport(restoreDocumentaryProjection(json), [plan], OPTS), output);
+  assert.deepEqual(report, before);
+  for (const key of ['contracts', 'clients', 'products']) for (let index = 0; index < before[key].length; index += 1) {
+    for (const field of ['income', 'rawIncome', 'incomePending', 'personal', 'personalCost', 'personalPending', 'allocatedPersonalCents']) {
+      assert.deepEqual(output[key][index][field], before[key][index][field]);
+    }
+  }
+  const drift = JSON.parse(JSON.stringify(output)); drift.products[0].cost += 1;
+  blocked(buildPlan(drift, undefined, MAP_OPTIONS), 'DOCUMENTARY_PROJECTION_DRIFT');
+});
+
+test('opt-in source drift en cualquiera de las cinco fuentes bloquea TODO incluso con mapa y pendientes', () => {
+  for (let index = 0; index < 5; index += 1) {
+    const mutations: Array<(report: Row) => void> = [
+      report => { report.products[0].sources.splice(index, 1); },
+      report => { report.products[0].sources[index].amount += 0.01; },
+      report => { report.products[0].sources[index].provider += ':DRIFT'; },
+      report => { report.products[0].sources[index].sourceId = 'SYNTHETIC_DRIFT'; },
+      report => { report.products[0].sources[index].status = 'REAL'; },
+      report => { report.products[0].sources[index].payer = 'Vola'; },
+      report => { report.products[0].sources.push(structuredClone(report.products[0].sources[index])); },
+      report => { mutateContract(report, OWNER, contract => { contract.costSources[index].amount -= 0.01; }); },
+    ];
+    for (const mutate of mutations) {
+      const report = mapFixture(); mutate(report);
+      const before = structuredClone(report), plan = buildPlan(freeze(report), undefined, MAP_OPTIONS);
+      blocked(plan, 'TELEFONICA_LINEAS_PENDING'); assert.deepEqual(report, before);
+      assert.equal(plan.lookupComplete, false);
+    }
+  }
+});
+
+test('opt-in lookupComplete sólo con evidencia ISP válida real completa; mapa, filas faltantes y errores no lo acreditan', () => {
+  const report = mapFixture();
+  assert.equal(mapPlan(report).lookupComplete, false);
+  const incomplete = fixture().evidence; incomplete.complete = false;
+  incomplete.lookups = incomplete.lookups.map(row => ({ ...row, status: 'UNAVAILABLE', matches: [] }));
+  const partial = fixture().evidence; partial.lookups = partial.lookups.slice(1);
+  const invalid = fixture().evidence; invalid.declarationHash = 'SYNTHETIC_BAD_HASH';
+  for (const evidence of [incomplete, partial, invalid]) {
+    const plan = mapPlan(mapFixture(), evidence);
+    assert.equal(plan.lookupComplete, false);
+    assert.ok(plan.unknownLines.every(line => line.reason !== 'NOT_FOUND'));
+  }
+  const complete = fixture().evidence;
+  complete.lookups = complete.lookups.map(row => ({ ...row, status: 'NOT_FOUND', matches: [] }));
+  assert.equal(mapPlan(mapFixture(), complete).lookupComplete, true);
+});
+
+test('ausencia de options: comportamiento legado idéntico, sin nuevos campos ni autoridad Lorena implícita', () => {
+  const { report, evidence } = fixture();
+  assert.deepEqual(buildPlan(report, evidence), buildPlan(report, evidence, undefined));
+  const legacy = buildPlan(report, evidence);
+  for (const field of ['pendingLines', 'matchedLines', 'documentaryProvenance']) assert.equal(field in legacy, false);
+  assert.deepEqual(legacy.pending, []);
+  assert.deepEqual(poolFor(legacy, '690309730').allocations, [{ contractCode: '6099', amountCents: 1600 }]);
+  blocked(buildPlan(mapFixture()), 'LOOKUP_REQUIRED');
+  replaceLookup(evidence, PAIR[0], { status: 'NOT_FOUND', matches: [] });
+  assert.deepEqual(poolFor(buildPlan(report, evidence), PAIR[0]).allocations,
+    [{ structureLabel: 'Telefónica sin identificar', amountCents: 3086 }]);
+});
+
+test('opt-in todas pendientes: 259213c conocidos en Tele, clientes 0 y estructura 0; no obliga contratos para cuadrar', () => {
+  const report = mapFixture();
+  report.contracts = report.contracts.filter((contract: Row) => [OWNER, '9100'].includes(contract.contractCode));
+  rebuildMapClients(report);
+  const before = structuredClone(report), plan = mapPlan(report);
+  assert.equal(plan.pendingLines!.length, 121); assert.deepEqual(plan.matchedLines, []);
+  assert.equal(sum(plan.pendingLines!.map(line => line.amountCents)), BigInt(259213));
+  assert.equal(plan.lookupComplete, false); assert.deepEqual(plan.blockingPending, []);
+  const output = projectDocumentaryReport(report, [plan], OPTS);
+  assert.equal(output.products[0].cost, 2592.13); assert.equal(output.products[0].estimatedCost, 0);
+  assert.equal(output.controls.documentaryStructure.monthly[MONTH].amountCents, '0');
+  assert.equal(output.controls.documentaryAttribution.pendingRecipientCents, '259213');
+  assert.equal(output.controls.documentaryAttribution.pendingLines.length, 121);
+  assert.equal(output.controls.documentaryAttribution.groupCostDeltaCents, '151854');
+  assert.equal(sum(output.controls.documentaryAttribution.pools.map((pool: Row) => Number(pool.nativeBudgetCents))), BigInt(107359));
+  assert.ok(output.controls.documentaryAttribution.pools.every((pool: Row) => pool.clientAssignedCents === '0' && pool.structureCents === '0'));
+  assert.equal(output.contracts.find((contract: Row) => contract.contractCode === OWNER).cost, 0);
+  assert.equal(output.contracts.find((contract: Row) => contract.contractCode === OWNER).estimatedCost, 0);
+  assert.deepEqual(output.contracts.find((contract: Row) => contract.contractCode === '9100'), before.contracts.find((contract: Row) => contract.contractCode === '9100'));
+  assert.deepEqual(restoreDocumentaryProjection(JSON.parse(JSON.stringify(output))), before);
+});
