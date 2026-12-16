@@ -224,3 +224,28 @@ test('corpus Zoom anual nativo: 10 ventas, 11 compras, meses PR18, pendientes y 
   assert.deepEqual(april.recurring.draxtonTelecomSubgroups?.map(s => s.income),[3027.07,137]);
   assert.equal(corpusModel.draxton.recurring.income,corpusModel.summary.blocks.find(b => b.id === 'DRAXTON_RECURRENTE')?.income);
 });
+
+test('clasificación trazada: un contrato en dos productos conserva sus meses y cuenta una vez por cliente', () => {
+  const input = fixture(), next = input.reports[1];
+  next.clients[0].contracts[0].product = 'Telefónica';
+  next.clients[0].contracts[0].classificationAdjustment = { schema: 'CLASSIFICATION_PROJECTION_STAGING_V1', sourceProduct: 'Acens', targetProduct: 'Telefónica' };
+  next.products[0].product = 'Telefónica';
+  const before = JSON.stringify(input), model = buildPublishedPeriodModel(input);
+  assert.equal(model.clients[0].contractCount, 1);
+  assert.equal(model.clients[0].contracts.length, 2);
+  assert.equal(model.products.find(p => p.product === 'Acens')?.income, 100);
+  assert.equal(model.products.find(p => p.product === 'Telefónica')?.income, 300);
+  assert.equal(model.summary.total.income, 400);
+  assert.deepEqual(model.clients[0].contracts.map(k => k.monthly.map(m => m[0])), [['2026-01'], ['2026-02']]);
+  assert.equal(JSON.stringify(input), before);
+});
+
+test('clasificación anual: cambio de producto sin traza o con procedencia incorrecta sigue rechazado', () => {
+  for (const trace of [undefined, { schema: 'CLASSIFICATION_PROJECTION_STAGING_V1', sourceProduct: 'Otro producto', targetProduct: 'Telefónica' }, { schema: 'Otra versión', sourceProduct: 'Acens', targetProduct: 'Telefónica' }]) {
+    const input = fixture();
+    input.reports[1].clients[0].contracts[0].product = 'Telefónica';
+    input.reports[1].clients[0].contracts[0].classificationAdjustment = trace;
+    input.reports[1].products[0].product = 'Telefónica';
+    assert.throws(() => buildPublishedPeriodModel(input), /CONTRACT_IDENTITY_AMBIGUOUS/);
+  }
+});

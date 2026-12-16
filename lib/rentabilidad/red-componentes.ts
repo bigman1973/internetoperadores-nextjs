@@ -97,7 +97,8 @@ export function redComponent(cost: Partial<RedComponentCost> | string): NetworkC
 export const RED_COMPONENT_WEIGHT_BASIS: Readonly<Record<NetworkComponent, 'templusWeight' | 'xocCircuits' | 'mb' | 'ips'>> = {
   TEMPLUS: 'templusWeight', XOC: 'xocCircuits', COGENT: 'mb', RIPE: 'ips',
 };
-export interface RedComponentCandidate { key?: string; contractCode?: string; codigoContratoIsp?: string; tariff?: unknown; tarifa?: unknown; active?: boolean; [key: string]: unknown }
+/** Explicit false is a caller-validated contractual exclusion, never an inferred tariff/price rule. */
+export interface RedComponentCandidate { key?: string; contractCode?: string; codigoContratoIsp?: string; tariff?: unknown; tarifa?: unknown; active?: boolean; componentUsage?: Partial<Record<NetworkComponent, boolean>>; [key: string]: unknown }
 export interface RedComponentAllocation { key: string; amount: number }
 export function redComponentesTariff(config: RedComponentesConfig, tariff: unknown): RedComponentesRow | null {
   return config.rows.find(row => row.tariff === tariffKey(tariff)) ?? null;
@@ -135,6 +136,9 @@ export function allocateRedComponent(cost: RedComponentCost, candidates: readonl
     const key = String(candidate.key ?? candidate.contractCode ?? candidate.codigoContratoIsp ?? '');
     if (!key || seen.has(key)) throw new Error('Identidad de contrato ausente o duplicada');
     seen.add(key);
+    // STAGING composition alone emits this field. Excluded unknown tariffs do not
+    // poison this component's denominator; true/absent never bypass native policy.
+    if (candidate.componentUsage?.[component] === false) continue;
     const row = redComponentesTariff(config, candidate.tariff ?? candidate.tarifa);
     // An unmapped active tariff is an unknown denominator, not a non-consumer.
     if (!row) return [];

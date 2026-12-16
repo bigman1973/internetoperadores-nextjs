@@ -8,6 +8,8 @@ import type { PublishedPeriodModel, PublishedMetrics, PublishedProduct, Publishe
 import RedProviderTable from './RedProviderTable';
 import StructureGroupPanel from './StructureGroupPanel';
 import AnnualServicesPanel from './AnnualServicesPanel';
+import AnnualRegistryPanel from './AnnualRegistryPanel';
+import DocumentaryStructurePanel from './DocumentaryStructurePanel';
 
 const money = (value: number | null | undefined) => eur(value, 2);
 const cents = (n: number) => Math.sign(n) * Math.round((Math.abs(n) + Number.EPSILON) * 100);
@@ -159,7 +161,7 @@ export function selectedClients(model: PublishedPeriodModel, category = '', prod
   const accepted = new Set(model.products.filter(p => (!category || p.category === category) && (!product || p.product === product)).map(p => p.product));
   return model.clients.flatMap(c => {
     const contracts = c.contracts.filter(k => accepted.has(k.product));
-    return contracts.length ? [{ ...c, ...publishedSelection(contracts), ...scopeMetrics(model, contracts), contracts, contractCount: contracts.length }] : [];
+    return contracts.length ? [{ ...c, ...publishedSelection(contracts), ...scopeMetrics(model, contracts), contracts, contractCount: new Set(contracts.map(k => k.contractCode)).size }] : [];
   });
 }
 function Clients({ model }: { model: PublishedPeriodModel }) {
@@ -187,5 +189,5 @@ function Draxton({ model }: { model: PublishedPeriodModel }) {
 }
 
 export default function PublishedPeriodDetails({ model, view }: { model: PublishedPeriodModel; view: 'productos' | 'clientes' | 'draxton' }) {
-  return <>{view === 'productos' ? <Products model={model} /> : view === 'clientes' ? <Clients model={model} /> : <Draxton model={model} />}<StructureGroupPanel report={model.structure} period={`${model.year}-12`} annual />{view === 'clientes' && model.annualServices && <AnnualServicesPanel services={model.annualServices} />}</>;
+  return <>{view === 'productos' ? <Products model={model} /> : view === 'clientes' ? <Clients model={model} /> : <Draxton model={model} />}<StructureGroupPanel report={model.structure} period={`${model.year}-12`} annual />{view !== 'draxton' && model.documentary && <DocumentaryStructurePanel presentation={model.documentary} period={`${model.year}-12`} annual />}{view === 'clientes' && model.annualServices && <AnnualServicesPanel services={model.annualServices} />}{view !== 'draxton' && model.classificationAnnual && <AnnualRegistryPanel registry={model.classificationAnnual} />}</>;
 }

@@ -17,6 +17,8 @@ import { readRedComponentesVersions, networkReferences } from './red-componentes
 import { effectiveRedComponentesConfig } from './red-componentes';
 import { decorateRedCostPresentation, redPresentationRuleHash } from './red-cost-presentation';
 import type { ReconciliationResponse } from './reconciliation-types';
+import { projectStagingClassifications } from './staging-classification';
+import { projectStagingDocumentaryReports } from './staging-documentary';
 
 export const STAGE_RUNTIME_PERIODS = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
 export type StageRuntimeInputs = { context: Pr25PanelContext | null; annual: AnnualServiceSource | null;
@@ -25,9 +27,14 @@ export type StageRuntimeInputs = { context: Pr25PanelContext | null; annual: Ann
  * source graph duplication, source writes, provider clients or interactive auth. */
 export function projectStageRuntimePresentations(bases: any[], inputs: StageRuntimeInputs, source: RuntimeSource): RuntimePresentation[] {
   if (bases.length !== 12 || bases.some((r, i) => r.period !== STAGE_RUNTIME_PERIODS[i]) || inputs.summaries.length !== 12) throw Error('RUNTIME_PRESENTATION_COVERAGE_REQUIRED');
-  const income = bases.map(base => {
+  const classified = bases.map(base => {
+    if (!inputs.red.length) return base;
+    const native = { ...base, monthly: (base.monthly ?? []).map((m: any) => m.month === base.period ? { ...m, products: base.products } : m) };
+    return projectStagingClassifications(native, effectiveRedComponentesConfig(networkReferences(inputs.red), base.period));
+  });
+  const income = classified.map(base => {
     const composed = { ...base, monthly: (base.monthly ?? []).map((m: any) => {
-      const own = bases.find(r => r.period === m.month);
+      const own = classified.find(r => r.period === m.month);
       return own ? { ...m, products: own.products, clients: own.clients, serviceDevengo: own.serviceDevengo } : m;
     }) };
     const projected: any = projectBilledIncomeReport(projectReconciliationReport(composed, inputs.responses), inputs.context?.income ?? null);
@@ -37,7 +44,8 @@ export function projectStageRuntimePresentations(bases: any[], inputs: StageRunt
       return next;
     }) };
   });
-  const final = income.map(report => {
+  const documentary = projectStagingDocumentaryReports(income);
+  const final = documentary.map(report => {
     let result = report;
     if (inputs.annual) {
       const contracts = (report.clients ?? []).flatMap((c: any) => c.contracts ?? []);
@@ -47,7 +55,7 @@ export function projectStageRuntimePresentations(bases: any[], inputs: StageRunt
         return [code, values.length && values.every((v: any) => typeof v === 'number' && Number.isFinite(v)) ? values.reduce((a: number, b: number) => a + b, 0) : null];
       }));
       const dto = buildAnnualServices({ ...inputs.annual, selectedMonth: report.period, templus });
-      const projected = projectAnnualServicesReport(report, dto, { environment: 'STAGING', sourceHash: dto.controls.sourceHash, monthlyReports: income });
+      const projected = projectAnnualServicesReport(report, dto, { environment: 'STAGING', sourceHash: dto.controls.sourceHash, monthlyReports: documentary });
       dto.controls.financialProjectionApplied = projected.controls?.annualServicesFinancial?.version === 'PR25_DACAST_FINANCIAL_V1';
       if (dto.controls.financialProjectionApplied) dto.notes[0] = 'Proyección financiera staging aplicada: licencia y coste en octubre, sin mensualizar. Esta tarjeta anual no se suma de nuevo a los bloques.';
       result = readAnnualServiceReport(projected, dto);

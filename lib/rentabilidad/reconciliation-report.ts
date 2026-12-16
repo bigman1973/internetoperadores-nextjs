@@ -1,4 +1,4 @@
-import { applyReconciliationOverlay } from './reconciliation';
+import { applyReconciliationOverlay, reconciliationProvider } from './reconciliation';
 import { assertReconciliationSharedTarget, reconciliationLogicalDestinations, splitReconciliationTarget } from './reconciliation-destinations';
 import { buildStructureReport, hasCurrentAssignment, type StructureBudgetPool } from './structure-report';
 import { PROVIDERS, type ReconciliationLine, type ReconciliationResponse, type ReconciliationProvider } from './reconciliation-types';
@@ -8,7 +8,7 @@ import { RentabilidadError, sourceHash } from './types';
 import type { FastSummary } from './fast-summary';
 
 /** Post-read only. Never changes a snapshot, a native source, income or staff weights. */
-export const RECONCILIATION_REPORT_VERSION = 'PR25_LFGD_STRUCTURE_V4';
+export const RECONCILIATION_REPORT_VERSION = 'PR25_LFGD_STRUCTURE_V5_SOURCE_ISOLATION';
 type Row = Record<string, any>;
 const list = (v: any): Row[] => Array.isArray(v) ? v : [];
 const product: Record<ReconciliationProvider, string> = { ZOOM: 'Zoom', CLOUD_101: 'Cloud 101', ACENS: 'Acens', GOOGLE_WORKSPACE: 'Google Workspace' };
@@ -120,9 +120,43 @@ function adjustMetric(row: Row | undefined, cost: bigint, known: bigint) {
   percentages(row, changes);
   set(row, changes);
 }
-function sourceMatches(source: Row, line: ReconciliationLine): boolean {
+const identified = (value: any) => value !== undefined && value !== null && value !== '';
+const sourceProviderMatches = (source: Row, provider: ReconciliationProvider) => source.provider === provider || source.provider === product[provider] || reconciliationProvider(source.provider) === provider;
+const compatibleSourceDetails = (source: Row, reference: Row) => ['component', 'sourceId', 'payer'].every(key => !identified(source[key]) || !identified(reference[key]) || source[key] === reference[key]);
+const documentarySourceId = (source: Row, id: string) => source.sourceId === id && (!identified(source.source) || source.source === `factura:${id}` || source.source === `factura:${id}:cabecera`
+  || typeof source.source === 'string' && source.source.startsWith(`factura:${id}:linea:`) && /^\d+$/.test(source.source.slice(`factura:${id}:linea:`.length)));
+/** Absence is allowed only against an invocation-local, sealed Zoom reference.
+ * A generic key, another supplier or a different signed budget is never covered. */
+function provenZoomIdentity(source: Row, reference: Row, proven: WeakSet<Row>): boolean {
+  return proven.has(reference) && !identified(reference.provider) && (!identified(source.provider) || sourceProviderMatches(source, 'ZOOM'))
+    && identified(reference.sourceId) && documentarySourceId(source, reference.sourceId) && compatibleSourceDetails(source, reference)
+    && numeric(source.amount) && numeric(reference.amount) && cents(source.amount) === cents(reference.amount) && source.status === reference.status;
+}
+/** Generic estimate keys are not identities: retain the exact supplier from the
+ * sealed source rows, plus every available documentary discriminator. */
+function sameSourceIdentity(source: Row, reference: Row, proven: WeakSet<Row>): boolean {
+  return provenZoomIdentity(source, reference, proven) || identified(source.provider) && source.provider === reference.provider && compatibleSourceDetails(source, reference)
+    && (identified(source.source) && source.source === reference.source || !identified(source.source) && !identified(reference.source) && identified(source.sourceId) && source.sourceId === reference.sourceId);
+}
+function sourceDocumentMatches(source: Row, line: ReconciliationLine): boolean {
+  if (identified(source.sourceId) && source.sourceId !== line.invoice.id) return false;
   return source.source === line.key || source.source === `factura:${line.invoice.id}:cabecera` || source.source === `factura:${line.invoice.id}:linea:0`
     || source.source === `factura:${line.invoice.id}` || source.sourceId === line.invoice.id && !source.source;
+}
+function sourceMatches(source: Row, line: ReconciliationLine, references?: Row[], proven?: WeakSet<Row>): boolean {
+  if (!sourceDocumentMatches(source, line)) return false;
+  // Native supplier aliases use only the existing provider normalizer. A
+  // documentary fallback cannot override a conflicting component/sourceId.
+  return references?.length ? references.some(reference => sourceDocumentMatches(reference, line) && compatibleSourceDetails(source, reference)
+    && (line.provider === 'ZOOM' && proven && provenZoomIdentity(source, reference, proven) || identified(source.provider) && source.provider === reference.provider || sourceProviderMatches(source, line.provider) && sourceProviderMatches(reference, line.provider))) : sourceProviderMatches(source, line.provider);
+}
+/** A sealed Zoom purchase ID can prove legacy source-row supplier labels even
+ * when they differ from the product display. It is not a provider wildcard. */
+function sourceMatchesProduct(source: Row, line: ReconciliationLine, p: Row, proven: WeakSet<Row>): boolean {
+  return line.provider === 'ZOOM' && proven.has(source) && sourceDocumentMatches(source, line) || sourceMatches(source, line) || line.provider === 'ZOOM' && sourceProviderMatches(source, 'CLOUD_101') && sourceDocumentMatches(source, line)
+    && list(p.customerInvoices).some(row => list(row.purchases).some(purchase => purchase.sourceId === line.invoice.id && source.sourceId === purchase.sourceId
+      && (!identified(purchase.provider) || purchase.provider === source.provider)))
+    && sourcesFor(p, undefined).filter(reference => sourceDocumentMatches(reference, line)).every(reference => reference.provider === source.provider && compatibleSourceDetails(source, reference));
 }
 function sourcesFor(p: Row, service: Row | undefined): Row[] {
   if (list(p.sources).length) return list(p.sources);
@@ -212,6 +246,23 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
   const result: Row = restore(restoreBilledIncomeProjection(restoreAnnualServicesProjection(report)));
   const monthly = list(result.monthly);
   const months = [...new Set([...monthly.map(m => m.month), result.period])].sort();
+  const provenZoomReferences = new WeakSet<Row>();
+  // Exclude the selected-month mirror: it is the same sealed base, not a second
+  // source identity. Never write proof markers onto financial rows or inputs.
+  const zoomViews = [...monthly.filter(m => m.month !== result.period).map(m => list(m.products)), list(result.products)]
+    .flatMap(ps => ps.filter(p => p.product === 'Zoom').map(p => ({ p, sources: sourcesFor(p, undefined) })));
+  for (const id of new Set(lines.filter(l => l.provider === 'ZOOM').map(l => l.invoice.id))) {
+    const own = lines.filter(l => l.provider === 'ZOOM' && l.invoice.id === id);
+    const purchases = zoomViews.flatMap(v => list(v.p.customerInvoices).flatMap(row => list(row.purchases).filter(p => p.sourceId === id).map(purchase => ({ v, purchase }))));
+    const sources = zoomViews.flatMap(v => v.sources.filter(s => s.sourceId === id || own.some(l => sourceDocumentMatches(s, l))).map(source => ({ v, source })));
+    if (purchases.length !== 1 || sources.length !== 1 || purchases[0].v !== sources[0].v || own.some(l => l.amountCents === null)) continue;
+    const { source } = sources[0], { purchase } = purchases[0];
+    if (identified(source.provider) || identified(purchase.provider) && !sourceProviderMatches(purchase, 'ZOOM') || !documentarySourceId(source, id)
+      || !compatibleSourceDetails(source, purchase) || !numeric(source.amount) || !numeric(purchase.cost) || source.status !== purchase.status
+      || !['REAL', 'ESTIMADO'].includes(source.status) || cents(source.amount) !== cents(purchase.cost)
+      || cents(source.amount) !== own.reduce((sum, l) => sum + BigInt(l.amountCents!), ZERO)) continue;
+    provenZoomReferences.add(source);
+  }
   const deltas = new Map<string, { cost: bigint; known: bigint; groupCost: bigint; groupKnown: bigint }>();
   const structurePools: StructureBudgetPool[] = [];
   let changed = false;
@@ -222,28 +273,32 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
   // Purchase placement is found in the sealed source itself, NOT guessed from date proximity.
   const zoomPlacements = new Map<string, ReconciliationLine[]>();
   const movedZoomSources = new Set<string>();
+  const movedZoomReferences = new Map<string, Row[]>();
   for (const l of lines.filter(l => l.provider === 'ZOOM' && active(l))) zoomPlacements.set(l.invoice.id, [...(zoomPlacements.get(l.invoice.id) ?? []), l]);
   for (const assigned of zoomPlacements.values()) {
     const l = assigned[0];
     if (new Set(assigned.map(l => l.month)).size !== 1) throw new RentabilidadError('RECONCILIATION_ZOOM_PLACEMENT_AMBIGUOUS', 409);
     const candidates = monthly.flatMap(m => list(m.products).filter(p => p.product === 'Zoom').map(p => ({ month: m.month, p, sources: sourcesFor(p, undefined) })))
-      .filter(m => m.sources.some(s => assigned.some(l => sourceMatches(s, l))));
+      .filter(m => m.sources.some(s => assigned.some(l => sourceMatchesProduct(s, l, m.p, provenZoomReferences))));
     const old = candidates.find(m => m.month !== l.month);
     if (!old) continue;
     if (candidates.length !== 1) throw new RentabilidadError('RECONCILIATION_ZOOM_PLACEMENT_AMBIGUOUS', 409);
-    const source = old.sources.find(s => assigned.some(l => sourceMatches(s, l)))!;
+    const source = old.sources.find(s => assigned.some(l => sourceMatchesProduct(s, l, old.p, provenZoomReferences)))!;
     const value = assigned.reduce((s, l) => s + BigInt(l.amountCents!), ZERO);
     if (!numeric(source.amount) || cents(source.amount) !== value) throw new RentabilidadError('RECONCILIATION_ZOOM_PLACEMENT_BUDGET', 409);
     const destination = l.month === result.period ? list(result.products).find(p => p.product === 'Zoom') : list(monthly.find(m => m.month === l.month)?.products).find(p => p.product === 'Zoom');
     if (!destination) throw new RentabilidadError('RECONCILIATION_PRODUCT_MISSING', 409);
     const wasReal = source.status === 'REAL', known = wasReal ? value : ZERO;
+    const movedSource = { ...source, source: l.key, sourceId: l.invoice.id, amount: euro(value), status: 'REAL' };
+    if (provenZoomReferences.has(source)) provenZoomReferences.add(movedSource);
     set(old.p, { ...costFields(old.p, amount(old.p, 'cost') - known, amount(old.p, 'estimatedCost') - (wasReal ? ZERO : value), true), sources: old.sources.filter(s => s !== source) });
-    set(destination, { ...costFields(destination, amount(destination, 'cost') + value, amount(destination, 'estimatedCost'), true), sources: [...list(destination.sources), { ...source, source: l.key, sourceId: l.invoice.id, amount: euro(value), status: 'REAL' }] });
+    set(destination, { ...costFields(destination, amount(destination, 'cost') + value, amount(destination, 'estimatedCost'), true), sources: [...list(destination.sources), movedSource] });
     if (old.month === result.period) {
       const selected = list(result.products).find(p => p.product === 'Zoom');
       if (selected) set(selected, { ...costFields(selected, amount(selected, 'cost') - known, amount(selected, 'estimatedCost') - (wasReal ? ZERO : value), true), sources: old.sources.filter(s => s !== source) });
     }
     movedZoomSources.add(`${old.month}:${l.invoice.id}`);
+    movedZoomReferences.set(l.invoice.id, [source]);
     addDelta(old.month, -value, -known); addDelta(l.month, value, known);
   }
   for (const month of months) {
@@ -274,14 +329,15 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
         && (isManual ? manual(l) : l.invoice.table === first.invoice.table && l.invoice.id === first.invoice.id));
       if (new Set(all.map(l => l.key)).size !== all.length) throw new RentabilidadError('RECONCILIATION_DUPLICATE_LINE', 409);
       const sourceRows = sourcesFor(p, services.find(s => s.product === p.product));
-      const matched = sourceRows.filter(s => all.some(l => sourceMatches(s, l)));
+      // Zoom customer purchases are sealed documentary evidence too. Preserve
+      // their exact source-row supplier label; never infer it from product text.
+      const matched = sourceRows.filter(s => all.some(l => sourceMatchesProduct(s, l, p, provenZoomReferences) || l.provider === 'ZOOM' && movedZoomReferences.has(l.invoice.id) && sourceMatches(s, l, movedZoomReferences.get(l.invoice.id), provenZoomReferences)));
       if (matched.some(s => !numeric(s.amount))) throw new RentabilidadError('RECONCILIATION_SOURCE_POOL_UNPROVEN', 409);
       const total = isManual || !matched.length ? all.reduce((s, l) => s + BigInt(l.amountCents ?? '0'), ZERO) : matched.reduce((s, r) => s + cents(r.amount), ZERO);
       if (!matched.length && !isManual && assigned.some(active)) throw new RentabilidadError('RECONCILIATION_SOURCE_POOL_UNPROVEN', 409);
-      const identities = new Set(matched.map(s => s.source).filter(Boolean));
-      const estimateRows = isManual ? sourceRows.filter(s => s.status !== 'REAL' && !matched.includes(s)) : [];
-      const estimateIdentities = new Set(estimateRows.map(s => s.source).filter(Boolean));
-      const oldSources = (k: Row) => list(k.costSources).filter(s => identities.has(s.source) || isManual && estimateIdentities.has(s.source) || all.some(l => sourceMatches(s, l)));
+      const estimateRows = isManual ? sourceRows.filter(s => sourceProviderMatches(s, first.provider) && s.status !== 'REAL' && !matched.includes(s)) : [];
+      const replacedSources = [...matched, ...estimateRows];
+      const oldSources = (k: Row) => list(k.costSources).filter(s => replacedSources.some(reference => sameSourceIdentity(s, reference, provenZoomReferences)) || all.some(l => sourceMatches(s, l, matched, provenZoomReferences)));
       const effective = assigned.filter(active);
       const clientEffective = effective.filter(l => l.assignment!.target.kind === 'contract' || l.assignment!.target.kind === 'native_sale' || l.assignment!.target.kind === 'shared');
       for (const l of effective) if (l.assignment!.target.kind === 'contract') {
@@ -377,7 +433,7 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
       const p = ps.find(p => p.product === product[provider]); if (!p) continue;
       const sourceRows = nativeSources.get(p.product) ?? [];
       const taken = consumed.get(p.product) ?? new Set<string>();
-      const remaining = sourceRows.filter(s => !taken.has(JSON.stringify(s)) && !s.reconciliation);
+      const remaining = sourceRows.filter(s => sourceProviderMatches(s, provider) && !taken.has(JSON.stringify(s)) && !s.reconciliation);
       if (!remaining.length && consumed.has(p.product)) continue;
       const real = remaining.filter(s => s.status === 'REAL' && numeric(s.amount)).reduce((sum, s) => sum + cents(s.amount), ZERO);
       const estimate = remaining.filter(s => s.status !== 'REAL' && numeric(s.amount)).reduce((sum, s) => sum + cents(s.amount), ZERO);
@@ -391,7 +447,7 @@ export function projectReconciliationReport<T extends Row>(report: T, responses:
         monthCost -= native; monthKnown -= known;
         set(p, { ...costFields(p, list(p.sources).filter(s => s.reconciliation && s.status === 'REAL').reduce((sum, s) => sum + cents(s.amount), ZERO), ZERO, true), ...(unknown ? { cost: null, rawCost: null, knownCost: 0, estimatedCost: null, rawEstimatedCost: null, margin: null, marginPct: null, hasCost: false } : {}), sources: list(p.sources).filter(s => s.reconciliation), reconciliation: { ...p.reconciliation, version: RECONCILIATION_REPORT_VERSION, provider, proportional: false, noClientProductAllocation: true } });
         for (const k of contracts) {
-          const old = list(k.costSources).filter(s => !s.reconciliation && (remaining.some(r => s.source === r.source && s.provider === r.provider) || s.provider === p.product));
+          const old = list(k.costSources).filter(s => !s.reconciliation && remaining.some(reference => sameSourceIdentity(s, reference, provenZoomReferences)));
           if (!old.length) continue;
           set(k, { ...costFields(k, amount(k, 'cost') - old.filter(s => s.status === 'REAL').reduce((sum, s) => sum + cents(s.amount), ZERO), amount(k, 'estimatedCost') - old.filter(s => s.status !== 'REAL').reduce((sum, s) => sum + cents(s.amount), ZERO), !!k.incomePending || !!k.personalPending), costSources: list(k.costSources).filter(s => !old.includes(s)), reconciliation: { version: RECONCILIATION_REPORT_VERSION, realCents: '0', proportionalResidualCents: '0', costCents: '0' } });
         }

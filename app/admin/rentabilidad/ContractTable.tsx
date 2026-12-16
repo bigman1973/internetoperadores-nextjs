@@ -84,10 +84,12 @@ export function ContractIdentity({ contract: k, real, provider = '', children }:
   const code = String(k.contractCode ?? 'sin nº');
   return <><span>{/^AUTO/i.test(code) ? 'Contrato' : `Nº ${code}`}</span>{k.redCensusPending === true && <span className="contract-pending">por verificar en ISP</span>}<ContractInfo label={`Información del contrato ${code}`} contracts={[k]} real={real} provider={provider}>
     <div>Código: <code>{code}</code></div><div>Producto: {String(k.product ?? 'sin dato')}</div><div>Proveedor contrato: {String(k.provider ?? 'sin dato')}</div>
+    {real && k.classificationAdjustment && <div>Ajuste analítico: {String(k.classificationAdjustment.sourceProduct)} → {String(k.classificationAdjustment.targetProduct)}. Fuentes originales conservadas.</div>}
+    {real && k.classificationCostBasis?.status === 'PENDING_DOCUMENTARY_PROVIDER_MATCH' && <div>Coste del proveedor de destino pendiente de vínculo documental. El coste conocido conserva su proveedor original.</div>}
     {k.redCensusNoIncome === true && <div>sin ingreso en el mes</div>}
     {k.redCensusDecision && <div>Decisión de censo: {String(k.redCensusDecision)}</div>}
     <div>Cuota mensual: {eur(k.contractedIncomePending ? null : numeric(k.rawContractedIncome ?? k.contractedIncome), 2)}</div>{children}
-  </ContractInfo>{real && <><ReconciliationSourceNote row={k} contractCode={code} /><BilledIncomeNote row={k} /></>}</>;
+  </ContractInfo>{real && (k.accountLabel === 'a cuenta' || k.accountLabel === 'familia') && <span className="contract-pending">{k.accountLabel} · sin cobro declarado</span>}{real && <><ReconciliationSourceNote row={k} contractCode={code} /><BilledIncomeNote row={k} /></>}</>;
 }
 export function ProvisionalCost({ estimated }: { estimated: boolean }) {
   return estimated ? <span className="contract-provisional" title="Incluye coste estimado; no acredita cierre">Provisional</span> : null;

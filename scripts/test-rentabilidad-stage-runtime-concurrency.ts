@@ -27,6 +27,28 @@ const concurrentLoop = `  const providers = ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOG
 const serialSource = currentSource.replace(concurrentLoop, serialLoop);
 const originalSHA = 'eee67866df24d453a371843d20cc1b46a9bb7746ba5cb185e8a81a2a19c76571';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+// Reverse only the explicit classification/documentary integration hunks for the
+// byte-pinned historical oracle. The functional concurrency comparison below
+// still executes the CURRENT pipeline in both serial and parallel modes.
+const classifiedHunk = `  const classified = bases.map(base => {
+    if (!inputs.red.length) return base;
+    const native = { ...base, monthly: (base.monthly ?? []).map((m: any) => m.month === base.period ? { ...m, products: base.products } : m) };
+    return projectStagingClassifications(native, effectiveRedComponentesConfig(networkReferences(inputs.red), base.period));
+  });
+  const income = classified.map(base => {`;
+const inverseHunks: Array<[string, string]> = [
+  ["import { projectStagingClassifications } from './staging-classification';\n", ''],
+  ["import { projectStagingDocumentaryReports } from './staging-documentary';\n", ''],
+  [classifiedHunk, '  const income = bases.map(base => {'],
+  ['const own = classified.find(r => r.period === m.month);', 'const own = bases.find(r => r.period === m.month);'],
+  ['  const documentary = projectStagingDocumentaryReports(income);\n  const final = documentary.map(report => {', '  const final = income.map(report => {'],
+  ['monthlyReports: documentary', 'monthlyReports: income'],
+];
+let frozenSerialSource = serialSource;
+for (const [after, before] of inverseHunks) {
+  assert.equal(frozenSerialSource.split(after).length - 1, 1, 'EXACT_INTENTIONAL_INTEGRATION_HUNK');
+  frozenSerialSource = frozenSerialSource.replace(after, before);
+}
 const providers = ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'] as const;
 type Provider = typeof providers[number];
 const periods = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
@@ -58,7 +80,7 @@ function fixtures(revision: string) {
 // its root source, in memory; no reference file, process env or DB is written.
 function loadProducer(mocks: Record<string, any>, serial: boolean) {
   if (!serial) return loadVM(file, mocks, undefined, { Date: FrozenDate });
-  assert.equal(sha256(serialSource), originalSHA, 'SERIAL source must be byte-identical to the original HEAD97 producer');
+  assert.equal(sha256(frozenSerialSource), originalSHA, 'Original HEAD97 producer remains byte-identical outside explicit integration');
   const read = fs.readFileSync;
   try {
     fs.readFileSync = ((target: any, ...args: any[]) => {
@@ -200,6 +222,9 @@ function harness(serial = false) {
     './billed-income-projection': { projectBilledIncomeReport: (report: any, income: any) => {
       touch('project:billed'); assert.deepEqual(json(income), d.context?.income ?? null); return { ...report, billed: income };
     } },
+    './staging-documentary': { projectStagingDocumentaryReports: (reports: any[]) => {
+      touch('project:documentary'); assert.equal(reports.length, 12); return reports;
+    } },
     './annual-services': { buildAnnualServices: (annual: any) => { touch('project:annual-build');
       return { selectedMonth: annual.selectedMonth, controls: { sourceHash: hash(annual) }, notes: ['original'] }; },
       readAnnualServiceReport: (report: any, annual: any) => { touch('project:annual-read'); return { ...report, annual }; } },
@@ -224,8 +249,8 @@ function harness(serial = false) {
 }
 const starts = (h: ReturnType<typeof harness>) => h.events.filter(e => e.startsWith('start:'));
 
-test('only the reconciliation loop differs from HEAD97; original fences, timeouts and budgets remain', () => {
-  assert.notEqual(serialSource, currentSource); assert.equal(sha256(serialSource), originalSHA);
+test('outside explicit integrations only reconciliation concurrency differs from HEAD97; original fences and budgets remain', () => {
+  assert.notEqual(serialSource, currentSource); assert.equal(sha256(frozenSerialSource), originalSHA);
   assert.match(currentSource, /Promise\.allSettled/);
   const worker = fs.readFileSync(path.join(root, 'lib/rentabilidad/derived-publication-worker.ts'), 'utf8');
   assert.match(worker, /BUDGET_MS = 215_000/); assert.match(worker, /PUBLICATION_MARGIN_MS = 5_000/);
@@ -318,7 +343,7 @@ test('successive invocations on the same module reread sources, twelve reports/r
 test('pipeline errors preserve their original object and stop all subsequent stages and reads', async () => {
   for (const event of ['database', 'readonly:1', 'guard:1', 'identity:1', 'owner:1', 'installed:1', 'source:1',
     'context', 'annual', 'red', 'summaries', 'details', 'project:reconciliation', 'project:billed', 'project:annual-build',
-    'project:annual', 'project:annual-read', 'project:fast', 'seal', 'readonly:2', 'guard:2', 'identity:2', 'owner:2', 'installed:2', 'source:2']) {
+    'project:documentary', 'project:annual', 'project:annual-read', 'project:fast', 'seal', 'readonly:2', 'guard:2', 'identity:2', 'owner:2', 'installed:2', 'source:2']) {
     const h = harness(); h.d.failAt = event;
     await assert.rejects(h.run(), (error: any) => error === h.d.failure, event);
     assert.equal(h.events.at(-1), event, `no reads/stages after ${event}`); assert.equal(h.d.inFlight, 0);

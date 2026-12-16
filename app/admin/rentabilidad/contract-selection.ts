@@ -92,9 +92,13 @@ export type ContractPresentation = RowTotals & {
 };
 /** Keep monthly/native cents and canonical margins; only the accredited-zero exception supplies a zero. */
 export function contractPresentation(contract: Row, mode: Mode): ContractPresentation {
-  const t = rowTotals(contract, mode), costBasis = redCostBasis(contract, mode), note = redCostNote(contract, mode);
+  const native = rowTotals(contract, mode);
+  const accountZero = mode === 'real' && contract.accountIncomeDeclaration?.displayIncome === 0 && native.income !== null && r2(native.income) === 0;
+  const t = accountZero ? { ...native, income: 0, marginPct: null } : native;
+  const accountPending = mode === 'real' && contract.accountCostBasis?.status === 'PENDING_NO_DOCUMENTARY_SOURCE';
+  const costBasis = accountPending ? 'PENDING' : redCostBasis(contract, mode), note = redCostNote(contract, mode);
   const basis = mode === 'real' && !nativeAmounts(contract) ? numeric(contract.rawIncome) ?? t.income : numeric(contract.marginIncome) ?? t.income;
-  const noIncome = costBasis !== null && t.income === 0;
+  const noIncome = accountZero || costBasis !== null && t.income === 0;
   if (costBasis === 'VALIDATED_ZERO') {
     const margin = nativeAmounts(contract) ? t.margin ?? t.income : basis === null ? null : r2(basis);
     return { ...t, cost: 0, costReal: 0, costEst: 0, estimated: false, margin,

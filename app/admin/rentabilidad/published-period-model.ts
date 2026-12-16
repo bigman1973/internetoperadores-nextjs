@@ -2,9 +2,11 @@ import type { FastSummary, PublicStructureReport } from '@/lib/rentabilidad/fast
 import type { PublicBlocksSummary } from '@/lib/rentabilidad/fast-summary-projection';
 import type { ZoomCustomerAllocation } from '@/lib/rentabilidad/pr18-zoom';
 import type { AnnualServicesDTO } from '@/lib/rentabilidad/annual-services';
+import type { AnnualYearView } from '@/lib/rentabilidad/classification-anuales';
 import { amount, array, isPending, type Report, type Row } from './view-model';
 import { contractCostInDraxtonGroup, productCostAttribution, PROPORTIONAL_COST_LABEL, type ProductAttribution } from './product-cost-attribution';
 import { productCategory } from './contract-selection';
+import { documentaryPresentation, type DocumentaryPresentation } from './documentary-view';
 
 /** Presentation aggregation version, NOT a new engine/report DTO version. */
 export const PUBLISHED_PERIOD_VERSION = 'published-period-20261207-v2' as const;
@@ -71,6 +73,8 @@ export type PublishedPeriodModel = {
     monthly: { month: string; recurring: PublicMetric; projects: PublicMetric | null }[] };
   structure?: PublicStructureReport;
   annualServices?: AnnualServicesDTO;
+  classificationAnnual?: AnnualYearView;
+  documentary?: DocumentaryPresentation;
 };
 
 const fail = (reason: string): never => { throw Error(`PUBLISHED_PERIOD_${reason}`); };
@@ -318,12 +322,16 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
       for (const contract of client.contracts) {
         const contractCode = identity(contract.contractCode), product = identity(contract.product);
         const owner = JSON.stringify([code, product]);
-        if (seenContracts.has(contractCode) || contractOwners.has(contractCode) && contractOwners.get(contractCode) !== owner
+        const previousOwner = contractOwners.get(contractCode);
+        const trace = contract.classificationAdjustment;
+        const approved = trace?.schema === 'CLASSIFICATION_PROJECTION_STAGING_V1' && previousOwner === JSON.stringify([code, trace.sourceProduct]) && trace.targetProduct === product;
+        if (seenContracts.has(contractCode) || previousOwner !== undefined && previousOwner !== owner && !approved
           || contract.clientCode !== code) fail('CONTRACT_IDENTITY_AMBIGUOUS');
         seenContracts.add(contractCode); contractOwners.set(contractCode, owner);
         census.set(product, (census.get(product) ?? 0) + 1);
         const row = monthlyAmounts(contract, report.period);
-        const previous = acc.contracts.get(contractCode);
+        const key = JSON.stringify([contractCode, product]);
+        const previous = acc.contracts.get(key);
         const monthly = [...(previous?.monthly ?? []), row];
         const proportionalCost = previous?.proportionalCost === true
           || array(contract.costSources).some(s => s.method === 'peso en ingreso del producto');
@@ -332,7 +340,7 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
         const accountMonths = previous ? addQuantity(previous.accountMonths, quantity(contract.accounts)) : quantity(contract.accounts);
         const licenseMonths = previous ? addQuantity(previous.licenseMonths, quantity(contract.licenses)) : quantity(contract.licenses);
         const details = [...(previous?.details ?? []), encoder.detail(contract)];
-        acc.contracts.set(contractCode, { contractCode, product, ...metrics(monthly), monthly, details, accountMonths, licenseMonths, proportionalCost, costInDraxtonGroup });
+        acc.contracts.set(key, { contractCode, product, ...metrics(monthly), monthly, details, accountMonths, licenseMonths, proportionalCost, costInDraxtonGroup });
       }
     }
     for (const product of report.products) {
@@ -346,7 +354,7 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
     if ([...census.keys()].some(p => !seenProducts.has(p))) fail('PRODUCT_CENSUS_INCOMPLETE');
   }
   const clientList: PublishedClient[] = [...clients].map(([clientCode, a]) => ({ clientCode, clientName: a.clientName,
-    ...metrics(a.rows), contractCount: a.contracts.size, monthly: a.rows, contracts: [...a.contracts.values()] }));
+    ...metrics(a.rows), contractCount: new Set([...a.contracts.values()].map(k => k.contractCode)).size, monthly: a.rows, contracts: [...a.contracts.values()] }));
   const productsList: PublishedProduct[] = [...productRows].map(([product, monthly]) => {
     const productClients = clientList.flatMap(c => {
       const contracts = c.contracts.filter(k => k.product === product);
@@ -359,6 +367,7 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
       attribution: attribution(ordered, product) };
   });
   const annual = publicPeriod(summary.ytd);
+  const documentary = documentaryPresentation(ordered.at(-1)?.controls?.documentaryStructure, ordered.at(-1)?.controls?.documentaryAttribution);
   return { version: PUBLISHED_PERIOD_VERSION, evidence: encoder.evidence, year, from: months[0], through, months, excludedOpenMonths: [...excluded],
     monthly: publicMonths.map(p => ({ month: p.month!, blocks: p.blocks, total: p.total, unclassified: p.unclassified })),
     summary: annual, products: productsList, clients: clientList, zoom: zoomRows(ordered),
@@ -368,5 +377,7 @@ export function buildPublishedPeriodModel({ year, summary, reports }: {
     draxton: { recurring: block(annual, 'DRAXTON_RECURRENTE'), projects: projects(annual),
       monthly: publicMonths.map(p => ({ month: p.month!, recurring: block(p, 'DRAXTON_RECURRENTE'), projects: projects(p) })) },
     ...(summary.structure ? { structure: summary.structure } : {}),
-    ...(ordered.at(-1)?.controls?.annualServices ? { annualServices: ordered.at(-1)!.controls.annualServices } : {}) };
+    ...(ordered.at(-1)?.controls?.annualServices ? { annualServices: ordered.at(-1)!.controls.annualServices } : {}),
+    ...(ordered.at(-1)?.controls?.classificationAnnual ? { classificationAnnual: ordered.at(-1)!.controls.classificationAnnual } : {}),
+    ...(documentary ? { documentary } : {}) };
 }
