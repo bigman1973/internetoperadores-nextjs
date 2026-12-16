@@ -41,7 +41,7 @@ const inverseHunks: Array<[string, string]> = [
   ["import { projectStagingDocumentaryReports } from './staging-documentary';\n", ''],
   [classifiedHunk, '  const income = bases.map(base => {'],
   ['const own = classified.find(r => r.period === m.month);', 'const own = bases.find(r => r.period === m.month);'],
-  ['  const documentary = projectStagingDocumentaryReports(income, { carrierLines: true });\n  const final = documentary.map(report => {', '  const final = income.map(report => {'],
+  ['  const documentary = projectStagingDocumentaryReports(income, { carrierLines: true, carrierContractMap: true });\n  const final = documentary.map(report => {', '  const final = income.map(report => {'],
   ['monthlyReports: documentary', 'monthlyReports: income'],
 ];
 let frozenSerialSource = serialSource;
@@ -222,7 +222,8 @@ function harness(serial = false) {
     './billed-income-projection': { projectBilledIncomeReport: (report: any, income: any) => {
       touch('project:billed'); assert.deepEqual(json(income), d.context?.income ?? null); return { ...report, billed: income };
     } },
-    './staging-documentary': { projectStagingDocumentaryReports: (reports: any[]) => {
+    './staging-documentary': { projectStagingDocumentaryReports: (reports: any[], options: { carrierLines: true; carrierContractMap: true }) => {
+      assert.deepEqual(json(options), { carrierLines: true, carrierContractMap: true });
       touch('project:documentary'); assert.equal(reports.length, 12); return reports;
     } },
     './annual-services': { buildAnnualServices: (annual: any) => { touch('project:annual-build');

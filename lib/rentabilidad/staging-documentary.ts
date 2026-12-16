@@ -6,7 +6,7 @@ import { buildPlan as telefonica } from './documentary-telefonica-5022';
 import { projectDocumentaryReport, restoreDocumentaryProjection, sealDocumentaryRecomposition, type DocumentaryPlan, type DocumentaryPool, type DocumentaryAllocation } from './documentary-projection';
 import { buildPlan as xferaLineas } from './documentary-xfera-lineas';
 import { buildPlan as telefonicaLineas } from './documentary-telefonica-lineas';
-import { type CarrierLookupEvidence, type CarrierUnknownLine } from './documentary-carrier-lookup';
+import { type CarrierLookupEvidence } from './documentary-carrier-lookup';
 import { STAGING_CARRIER_LOOKUP } from './documentary-carrier-staging-evidence';
 
 /** Local pure adapter, never a publication or supplier reader. Input is twelve OWN months,
@@ -15,12 +15,13 @@ export const STAGING_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V2
 export const STAGING_CARRIER_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V3' as const;
 export const STAGING_CARRIER_MAP_VERSION = 'PR25_STAGING_DOCUMENTARY_LORENA_20261216_V4' as const;
 export interface StagingDocumentaryOptions { carrierLines: true; carrierLookup?: CarrierLookupEvidence; carrierContractMap?: true }
+type CarrierPlan = ReturnType<typeof xferaLineas> | ReturnType<typeof telefonicaLineas>;
 type Row = Record<string, any>;
 export interface StagingDocumentaryPlan extends DocumentaryPlan {
   blockingPending: string[];
   informationalPending: string[];
   resolvedPending: Array<{ original: string; resolution: string }>;
-  unknownLines?: CarrierUnknownLine[];
+  unknownLines?: CarrierPlan['unknownLines'];
   lookupComplete?: boolean;
 }
 const array = (v: any): Row[] => Array.isArray(v) ? v : [];
@@ -180,8 +181,8 @@ export function buildStagingDocumentaryPlans(report: Record<string, any>, option
 function buildCarrierPlans(r: Row, options: StagingDocumentaryOptions): StagingDocumentaryPlan[] {
   const traditional = buildStagingDocumentaryPlans(r);
   if (monthOf(r) !== '2026-11') return traditional;
-  const wrap = (p: DocumentaryPlan & { blockingPending: string[]; informationalPending: string[]; unknownLines: CarrierUnknownLine[]; lookupComplete: boolean }): StagingDocumentaryPlan => ({ ...p, resolvedPending: [] });
-  const safe = (id: string, build: () => ReturnType<typeof xferaLineas>): StagingDocumentaryPlan => {
+  const wrap = (p: CarrierPlan): StagingDocumentaryPlan => ({ ...p, resolvedPending: [] });
+  const safe = (id: string, build: () => CarrierPlan): StagingDocumentaryPlan => {
     try { return wrap(build()); }
     catch (error) { const message = `PLAN_VALIDATION_FAILED:${id}:${(error as Error).message}`; return { id, month: monthOf(r), pools: [], notes: [], pending: [message], blockingPending: [message], informationalPending: [], resolvedPending: [], unknownLines: [], lookupComplete: false }; }
   };
