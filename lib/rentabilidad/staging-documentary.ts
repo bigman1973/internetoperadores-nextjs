@@ -13,7 +13,7 @@ import { STAGING_CARRIER_LOOKUP } from './documentary-carrier-staging-evidence';
  * already classified/reconciled/billed, BEFORE annual-services and runtime presentation. */
 export const STAGING_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V2' as const;
 export const STAGING_CARRIER_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V3' as const;
-export const STAGING_CARRIER_MAP_VERSION = 'PR25_STAGING_DOCUMENTARY_LORENA_20261216_V4' as const;
+export const STAGING_CARRIER_MAP_VERSION = 'PR25_STAGING_DOCUMENTARY_LORENA_20261216_V5' as const;
 export interface StagingDocumentaryOptions { carrierLines: true; carrierLookup?: CarrierLookupEvidence; carrierContractMap?: true }
 type CarrierPlan = ReturnType<typeof xferaLineas> | ReturnType<typeof telefonicaLineas>;
 type Row = Record<string, any>;
@@ -22,6 +22,7 @@ export interface StagingDocumentaryPlan extends DocumentaryPlan {
   informationalPending: string[];
   resolvedPending: Array<{ original: string; resolution: string }>;
   unknownLines?: CarrierPlan['unknownLines'];
+  cancelledLines?: CarrierPlan['cancelledLines'];
   lookupComplete?: boolean;
 }
 const array = (v: any): Row[] => Array.isArray(v) ? v : [];
@@ -308,7 +309,10 @@ export function projectStagingDocumentaryReports(reports: readonly Record<string
       ...(options ? { carrierLineAttribution: { declaredTelefonicaCents: '259213', declaredCableProviderCents: '329877', lookupComplete: carrierPlans.every(p => p.lookupComplete === true),
         appliedCable: carrierPlans.some(p => p.id === 'xfera-lineas' && p.pools.length > 0 && !p.blockingPending.length), appliedTelefonica: appliedTele,
         ...(options.carrierContractMap ? { documentaryContractMap: true, provenance: 'LORENA_CONTRACTS_20261216', ispExportClaimed: false,
-          financialCostComplete: !blocked, recipientAssignmentComplete: !recipientPending, pendingLines: structuredClone(pendingLines) } : {}),
+          reviewProvenance: 'VICTOR_LORENA_ASSIGNMENTS_20261216',
+          financialCostComplete: !blocked, recipientAssignmentComplete: !recipientPending, pendingLines: structuredClone(pendingLines),
+          reclaimMovistarCents: annualStructureLines.filter(l => l.month === month && l.label.startsWith('línea de baja – reclamar a Movistar')).reduce((s, l) => s + BigInt(l.amountCents), BigInt(0)).toString(),
+          reclaimXferaCents: annualStructureLines.filter(l => l.month === month && l.label.includes('reclamar a Xfera')).reduce((s, l) => s + BigInt(l.amountCents), BigInt(0)).toString() } : {}),
         unknownLines: carrierPlans.flatMap(p => p.unknownLines ?? []) } } : {}),
       pendingByMonth: Object.fromEntries(plans.map((ps, i) => [monthOf(originals[i]), ps.flatMap(p => p.pending.map(message => ({ planId: p.id, message, blocksFinancialPool: p.blockingPending.includes(message) })))])), sourceAssignmentsChanged: false, nativeDocumentsChanged: false };
     r.controls.documentaryAttribution.byMonth = Object.fromEntries(own.map(other => [monthOf(other), structuredClone(other.controls.documentaryAttribution.byMonth[monthOf(other)])]));

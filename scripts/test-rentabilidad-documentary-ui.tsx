@@ -110,3 +110,24 @@ test('documental UI: pendientes anuales excluyen diciembre y mensual no arrastra
   const october = renderToStaticMarkup(<DocumentaryStructurePanel structure={structure} attribution={a} period="2026-10" />);
   assert.doesNotMatch(october, /690359527|ABIERTO_EXCLUIDO/);
 });
+
+test('documental UI: bajas Movistar reclamables fuera de clientes/productos, mensual y anual sin doble suma', () => {
+  const claims = ['669811576', '649053436', '693487894'].map((phone, index) => ({
+    key: `movistar-reclaim-${phone}`, provider: 'Telefónica Móviles', month: '2026-11',
+    amountCents: index === 2 ? '1300' : '1600', state: 'REAL', sourceMonth: '2026-11', invoiceNumber: null,
+    label: `línea de baja – reclamar a Movistar — ${phone}`,
+    description: 'Baja documental validada por Víctor; sin cargo a cliente',
+  }));
+  const reclaimStructure = { ...structure, lines: claims,
+    monthly: { '2026-11': { amountCents: '4500', knownCents: '4500', estimatedCents: '0', pending: false } },
+    yearly: { amountCents: '4500', knownCents: '4500', estimatedCents: '0' } };
+  for (const annual of [false, true]) {
+    const model = documentaryPresentation(reclaimStructure, { pendingLines: [] })!;
+    assert.ok(model); assert.equal(model.pendingLines?.length ?? 0, 0);
+    const html = renderToStaticMarkup(<DocumentaryStructurePanel presentation={model} period="2026-11" annual={annual} />);
+    for (const phone of ['669811576', '649053436', '693487894']) assert.match(html, new RegExp(phone));
+    assert.match(html, /reclamar a Movistar/); assert.match(html, /no se suma de nuevo/);
+    assert.doesNotMatch(html, /Coste real pendiente de verificar/);
+    assert.equal(model.structure.yearly.amountCents, '4500');
+  }
+});

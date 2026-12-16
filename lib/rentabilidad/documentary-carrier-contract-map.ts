@@ -17,6 +17,52 @@ type Native = { row: Row; names: string[]; conflict: boolean; clientProven: bool
 const MONTH = '2026-11';
 const DOCUMENTARY = CARRIER_CONTRACT_MAP_PROVENANCE;
 const kindFor: Record<string, CarrierMapKind> = { Telefónica: 'T', Movistar: 'M', 'Xfera fibra': 'XFERA', Yoigo: 'YOIGO' };
+/** Explicit follow-up decisions supplied by Víctor on 16/12/2026, November 2026
+ * only. Separate from Lorena's immutable 134-row attachment and from ISP evidence.
+ * Codes identify existing contracts, never permission to create/reactivate them.
+ * Expected legal names are decision-local, NOT additions to NAME_EQUIVALENTS. */
+export const CARRIER_CONTRACT_DECISIONS_PROVENANCE = 'VICTOR_CARRIER_CONTRACT_DECISIONS_20261216';
+type CarrierDecision = { kind: 'T' | 'M'; phone: string } & (
+  | { status: 'MATCHED'; code: string; names: readonly string[] }
+  | { status: 'PENDING'; reason: string }
+  | { status: 'CANCELLED'; code: string }
+);
+const VICTOR_DECISIONS: readonly CarrierDecision[] = [
+  // Castillo y Gaspar sites: Les Basses, Lamolla, Coso Real, Binéfar, Montcada,
+  // Collserola. 5506 is not the Collserola fibre; it is never a substitute.
+  { kind: 'T', phone: '973187178', status: 'MATCHED', code: '4801', names: ['CASTILLO Y GASPAR SL'] },
+  { kind: 'T', phone: '973662295', status: 'MATCHED', code: '5227', names: ['CASTILLO Y GASPAR SL'] },
+  { kind: 'T', phone: '974352076', status: 'MATCHED', code: '5228', names: ['CASTILLO Y GASPAR SL'] },
+  { kind: 'T', phone: '974352689', status: 'MATCHED', code: '5229', names: ['CASTILLO Y GASPAR SL'] },
+  { kind: 'T', phone: '934940043', status: 'MATCHED', code: '5230', names: ['CASTILLO Y GASPAR SL'] },
+  { kind: 'T', phone: '935909760', status: 'MATCHED', code: '5231', names: ['CASTILLO Y GASPAR SL'] },
+  // Tofol bar, Casa Pallars, Rovira; Asocro fibre is 5136, never 1502.
+  { kind: 'T', phone: '973694080', status: 'MATCHED', code: '5259', names: ['BAR TOFOL SL'] },
+  { kind: 'T', phone: '973670961', status: 'MATCHED', code: '5063', names: ['BAR TOFOL SL'] },
+  { kind: 'T', phone: '973301746', status: 'MATCHED', code: '4851', names: ['BAR TOFOL SL'] },
+  { kind: 'T', phone: '973642477', status: 'MATCHED', code: '5136', names: ['ASOCRO RESTAURACION SL'] },
+  { kind: 'T', phone: '973208760', status: 'MATCHED', code: '5278', names: ['BANDIDO LLEIDA 2025 SL'] },
+  { kind: 'T', phone: '973278298', status: 'MATCHED', code: '3863', names: ['HABIT DE NEGOCIOS 2019 SL'] },
+  { kind: 'T', phone: '973200428', status: 'MATCHED', code: '5070', names: ['EL BARRI 2020 SL'] },
+  { kind: 'T', phone: '973347051', status: 'MATCHED', code: '5073', names: ['GRUP ISIDRE 2022 SL'] },
+  { kind: 'M', phone: '690359527', status: 'MATCHED', code: '5855', names: ['FONSECA & SATORRA, LDA.'] },
+  { kind: 'M', phone: '639116168', status: 'MATCHED', code: '4944', names: ['EXCLUSIVAS ISMA S.A.U.'] },
+  { kind: 'M', phone: '639157330', status: 'MATCHED', code: '5770', names: ['FIBERTANK IBERICA DEPOSITOS DE POLIESTER SL.'] },
+  { kind: 'T', phone: '973473715', status: 'PENDING', reason: 'DOCUMENTARY_VICTOR_PENDING_NO_FIBRE_CONTRACT' },
+  // Rosalía 973834828 is explicitly unconfirmed: neither 4971 nor 5914.
+  { kind: 'T', phone: '973834828', status: 'PENDING', reason: 'DOCUMENTARY_VICTOR_PENDING_ROSALIA_UNCONFIRMED' },
+  // 5774 is only a possibility for 618109948, not an authorized assignment.
+  { kind: 'M', phone: '618109948', status: 'PENDING', reason: 'DOCUMENTARY_VICTOR_PENDING_MOBILE_UNCONFIRMED' },
+  { kind: 'M', phone: '616207939', status: 'PENDING', reason: 'DOCUMENTARY_VICTOR_PENDING_MOBILE_UNCONFIRMED' },
+  { kind: 'M', phone: '676836763', status: 'PENDING', reason: 'DOCUMENTARY_VICTOR_PENDING_MOBILE_UNCONFIRMED' },
+  { kind: 'M', phone: '690255292', status: 'PENDING', reason: 'DOCUMENTARY_VICTOR_PENDING_MOBILE_UNCONFIRMED' },
+  { kind: 'M', phone: '629545834', status: 'PENDING', reason: 'DOCUMENTARY_VICTOR_PENDING_MOBILE_UNCONFIRMED' },
+  { kind: 'M', phone: '681124612', status: 'PENDING', reason: 'DOCUMENTARY_VICTOR_PENDING_MOBILE_UNCONFIRMED' },
+  // Documentary cancellations are reclaimable from Movistar, never client charges.
+  { kind: 'M', phone: '669811576', status: 'CANCELLED', code: '4864' },
+  { kind: 'M', phone: '649053436', status: 'CANCELLED', code: '4865' },
+  { kind: 'M', phone: '693487894', status: 'CANCELLED', code: '5276' },
+];
 /** Only case, accents and punctuation are normalized, never words, prices or substrings. */
 const normalize = (value: unknown): string => typeof value === 'string'
   ? value.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]/g, '') : '';
@@ -145,6 +191,23 @@ function byName(index: Map<string, Native>, kind: CarrierMapKind, names: readonl
   return result('PENDING', identity.length ? 'DOCUMENTARY_CLIENT_NO_UNIQUE_ACTIVE_COMPATIBLE_CONTRACT' : 'DOCUMENTARY_CLIENT_ABSENT', compatible.map(([code]) => code));
 }
 
+function resolveDecision(index: Map<string, Native>, kind: CarrierMapKind, decision: CarrierDecision): CarrierMapResolution {
+  const provenance = CARRIER_CONTRACT_DECISIONS_PROVENANCE;
+  if (decision.status === 'PENDING') return result('PENDING', decision.reason, [], provenance);
+  const candidates = [decision.code];
+  if (decision.status === 'CANCELLED') return result('CANCELLED',
+    'DOCUMENTED_CANCELLED_COST_RECLAIM_MOVISTAR_NO_CLIENT_CHARGE', candidates, provenance);
+  const native = index.get(decision.code), reason = nativeReason(native, kind);
+  if (reason) return result('PENDING', reason, candidates, provenance);
+  // Exact decision-local legal names. In particular, old Bandido/Blasi labels do
+  // not prove the new native legal entity or become global aliases elsewhere.
+  if (!native || !native.names.every(name => decision.names.some(expected => normalize(name) === normalize(expected))))
+    return result('PENDING', 'DOCUMENTARY_NATIVE_CLIENT_CONFLICT', candidates, provenance);
+  if (nativeCancelled(native.row)) return result('PENDING', 'DOCUMENTARY_ACTIVE_NATIVE_CANCELLED_CONFLICT', candidates, provenance);
+  if (native.row.active !== true) return result('PENDING', 'NATIVE_ACTIVE_UNPROVEN', candidates, provenance);
+  return result('MATCHED', 'DOCUMENTARY_VICTOR_EXPLICIT_ACTIVE_NATIVE_CONTRACT', candidates, provenance, decision.code);
+}
+
 /** Pure, November-only resolution. It never queries ISP, creates/reactivates contracts,
  * changes native classification, or allocates the 83 EUR Yoigo group. operatorLineId
  * is not phone evidence. A complete ISP lookup is authoritative, including negatives. */
@@ -152,7 +215,8 @@ export function resolveCarrierContractMap(report: Record<string, any>, kind: Car
   evidence?: CarrierLookupEvidence): CarrierMapResolution {
   if (!report || typeof report !== 'object' || Array.isArray(report) || !['T', 'M', 'XFERA', 'YOIGO'].includes(kind)
     || typeof phone !== 'string' || !/^\d{9}$/.test(phone)) return result('PENDING', 'CARRIER_MAP_INPUT_INVALID');
-  if (report.month !== undefined && report.month !== MONTH || report.period !== undefined && report.period !== MONTH)
+  if (report.month !== MONTH && report.period !== MONTH
+    || report.month !== undefined && report.month !== MONTH || report.period !== undefined && report.period !== MONTH)
     return result('PENDING', 'CARRIER_MAP_MONTH_OUT_OF_SCOPE');
   let isp: ReturnType<typeof validateCarrierLookup> extends Map<string, infer V> ? V : never;
   if (evidence !== undefined) {
@@ -168,9 +232,12 @@ export function resolveCarrierContractMap(report: Record<string, any>, kind: Car
       return result('PENDING', 'ISP_EVIDENCE_INVALID');
     }
   }
+  const decision = VICTOR_DECISIONS.find(row => row.kind === kind && row.phone === phone);
   let index: Map<string, Native>;
   try { index = census(report); } catch (error) {
-    return result('PENDING', (error as Error).message, isp?.matches.map(match => match.contractCode) ?? [], isp ? evidence!.provenance : DOCUMENTARY);
+    return result('PENDING', error instanceof Error ? error.message : 'NATIVE_CENSUS_INVALID',
+      isp?.matches.map(match => match.contractCode) ?? [],
+      isp ? evidence!.provenance : decision ? CARRIER_CONTRACT_DECISIONS_PROVENANCE : DOCUMENTARY);
   }
   if (isp) {
     const code = isp.matches[0].contractCode, native = index.get(code), provenance = evidence!.provenance;
@@ -180,6 +247,7 @@ export function resolveCarrierContractMap(report: Record<string, any>, kind: Car
     if (native!.row.active !== true) return result('PENDING', 'NATIVE_ACTIVE_UNPROVEN', [code], provenance);
     return result('MATCHED', 'ISP_TELEFONO_CONTRATO_EXACT', [code], provenance, code);
   }
+  if (decision) return resolveDecision(index, kind, decision);
   const rows = CARRIER_CONTRACT_MAP_ROWS.filter(row => row.telefono === phone && kindFor[row.tipo] === kind);
   const coded = rows.filter(row => row.contrato);
   const active = coded.filter(row => !mappedCancelled(row) && normalize(row.estado) === 'ACTIVO');
