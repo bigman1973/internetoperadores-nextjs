@@ -4,15 +4,23 @@ import { buildPlan as xferaFamilia, allocateByCurrentIncome } from './documentar
 import { buildPlan as nominalia } from './documentary-nominalia-domains';
 import { buildPlan as telefonica } from './documentary-telefonica-5022';
 import { projectDocumentaryReport, restoreDocumentaryProjection, sealDocumentaryRecomposition, type DocumentaryPlan, type DocumentaryPool, type DocumentaryAllocation } from './documentary-projection';
+import { buildPlan as xferaLineas } from './documentary-xfera-lineas';
+import { buildPlan as telefonicaLineas } from './documentary-telefonica-lineas';
+import { type CarrierLookupEvidence, type CarrierUnknownLine } from './documentary-carrier-lookup';
+import { STAGING_CARRIER_LOOKUP } from './documentary-carrier-staging-evidence';
 
 /** Local pure adapter, never a publication or supplier reader. Input is twelve OWN months,
  * already classified/reconciled/billed, BEFORE annual-services and runtime presentation. */
 export const STAGING_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V2' as const;
+export const STAGING_CARRIER_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V3' as const;
+export interface StagingDocumentaryOptions { carrierLines: true; carrierLookup?: CarrierLookupEvidence }
 type Row = Record<string, any>;
 export interface StagingDocumentaryPlan extends DocumentaryPlan {
   blockingPending: string[];
   informationalPending: string[];
   resolvedPending: Array<{ original: string; resolution: string }>;
+  unknownLines?: CarrierUnknownLine[];
+  lookupComplete?: boolean;
 }
 const array = (v: any): Row[] => Array.isArray(v) ? v : [];
 const monthOf = (r: Row): string => r.period ?? r.month;
@@ -144,9 +152,13 @@ function finish(p: StagingDocumentaryPlan): StagingDocumentaryPlan {
 /** UI/test API: exactly five plans for this own report; pending != global execution veto.
  * `pending` preserves unresolved questions; blockingPending concerns only associated pools.
  * Missing invoiceId is never itself a blocker: user declarations are financial authority. */
-export function buildStagingDocumentaryPlans(report: Record<string, any>): StagingDocumentaryPlan[] {
+export function buildStagingDocumentaryPlans(report: Record<string, any>, options?: StagingDocumentaryOptions): StagingDocumentaryPlan[] {
   const r = restoreDocumentaryProjection(report), month = monthOf(r);
   if (!/^2026-(0[1-9]|1[0-2])$/.test(month)) throw Error('STAGING_DOCUMENTARY_MONTH_REQUIRED');
+  if (options) {
+    if (options.carrierLines !== true) throw Error('STAGING_CARRIER_POLICY_REQUIRED');
+    return buildCarrierPlans(r, { ...options, carrierLookup: options.carrierLookup ?? STAGING_CARRIER_LOOKUP });
+  }
   const make = (id: string, build: (r: Row) => DocumentaryPlan): StagingDocumentaryPlan => {
     if (id !== 'nominalia-domains' && month !== '2026-11') return plain({ id, month, pools: [], notes: ['NOOP: noviembre exclusivamente.'], pending: [] });
     try { return plain(build(r)); } catch (e) { return plain({ id, month, pools: [], notes: [], pending: [`PLAN_VALIDATION_FAILED:${id}:${(e as Error).message}`] }); }
@@ -159,6 +171,37 @@ export function buildStagingDocumentaryPlans(report: Record<string, any>): Stagi
   }
   try { adaptNominalia(r, plans[3]); } catch (e) { plans[3].pools = []; block(plans[3], `NOMINALIA_RESIDUAL_REPLAY_BLOCKED:${(e as Error).message}`); }
   return plans.map(finish);
+}
+
+/** A complete new source policy supersedes the former one; they never both spend
+ * the same source. An unavailable Telefonica lookup keeps the approved 5022
+ * policy only, with an explicit blocking plan for the newly authorized total. */
+function buildCarrierPlans(r: Row, options: StagingDocumentaryOptions): StagingDocumentaryPlan[] {
+  const traditional = buildStagingDocumentaryPlans(r);
+  if (monthOf(r) !== '2026-11') return traditional;
+  const wrap = (p: DocumentaryPlan & { blockingPending: string[]; informationalPending: string[]; unknownLines: CarrierUnknownLine[]; lookupComplete: boolean }): StagingDocumentaryPlan => ({ ...p, resolvedPending: [] });
+  const safe = (id: string, build: () => ReturnType<typeof xferaLineas>): StagingDocumentaryPlan => {
+    try { return wrap(build()); }
+    catch (error) { const message = `PLAN_VALIDATION_FAILED:${id}:${(error as Error).message}`; return { id, month: monthOf(r), pools: [], notes: [], pending: [message], blockingPending: [message], informationalPending: [], resolvedPending: [], unknownLines: [], lookupComplete: false }; }
+  };
+  const xfera = safe('xfera-lineas', () => xferaLineas(r, options.carrierLookup));
+  const tele = safe('telefonica-lineas', () => telefonicaLineas(r, options.carrierLookup));
+  const result = traditional.slice();
+  if (!xfera.blockingPending.length && xfera.pools.length) {
+    const pbx = plain(airePbx(r, { xferaReleaseOwner: 'xfera-lineas' }));
+    const pbxFinished = finish(pbx);
+    if (pbxFinished.blockingPending.length) {
+      const message = 'XFERA_PBX_COORDINATION_REQUIRED: exact PBX must validate before the four-source owner changes.';
+      xfera.pools = []; xfera.pending.push(message); xfera.blockingPending.push(message); result.push(xfera);
+    } else {
+      result[0] = pbxFinished; result[2] = xfera;
+      xfera.informationalPending.push('CACATUA_1025_PENDING: mantener clasificación nativa y revisión, sin nuevo importe.');
+      xfera.pending.push(xfera.informationalPending[xfera.informationalPending.length - 1]);
+    }
+  } else result.push(xfera);
+  if (!tele.blockingPending.length && tele.pools.length) result[4] = tele;
+  else result.push(tele);
+  return result;
 }
 
 type Delta = { product: number; productKnown: number; group: number; groupKnown: number };
@@ -197,10 +240,10 @@ function serviceMirror(r: Row): any {
 /** No IO. Full-year mirrors use delta[mirror.month], never the selected-month delta.
  * Annual/YTD totals receive the sum of applicable OWN-month deltas over the original
  * classified+billed baseline. Documentary structure is not added a second time. */
-export function projectStagingDocumentaryReports(reports: readonly Record<string, any>[]): Record<string, any>[] {
+export function projectStagingDocumentaryReports(reports: readonly Record<string, any>[], options?: StagingDocumentaryOptions): Record<string, any>[] {
   if (reports.length !== 12 || new Set(reports.map(monthOf)).size !== 12 || reports.some(r => !/^2026-(0[1-9]|1[0-2])$/.test(monthOf(r)))) throw Error('STAGING_DOCUMENTARY_TWELVE_OWN_MONTHS_REQUIRED');
   const originals = reports.map(restoreDocumentaryProjection).sort((a, b) => monthOf(a).localeCompare(monthOf(b)));
-  const plans = originals.map(buildStagingDocumentaryPlans);
+  const plans = originals.map(r => buildStagingDocumentaryPlans(r, options));
   const own = originals.map((r, i) => projectDocumentaryReport(r, plans[i], { enabled: true, environment: 'STAGING', basis: 'OWN_MONTH_AFTER_RECONCILIATION_AND_BILLED_BEFORE_ANNUAL' }));
   const byMonth = new Map(own.map(r => [monthOf(r), r]));
   const deltas = new Map(own.map(r => [monthOf(r), ownDelta(r)]));
@@ -247,9 +290,14 @@ export function projectStagingDocumentaryReports(reports: readonly Record<string
     const known = closedLines.filter(l => l.state === 'REAL').reduce((n, l) => n + BigInt(l.amountCents), BigInt(0));
     structure.yearly = { amountCents: amount.toString(), knownCents: known.toString(), estimatedCents: (amount - known).toString() };
     const blocked = plans.some(ps => ps.some(p => p.blockingPending.length));
-    r.controls.stagingDocumentary = { version: STAGING_DOCUMENTARY_VERSION, environment: 'STAGING', readOnly: true, published: false, ownMonthBeforeAnnual: true, ownMonths: own.map(monthOf), acceptanceComplete: !blocked, partial: blocked,
+    const carrierPlans = plans.flat().filter(p => p.id === 'xfera-lineas' || p.id === 'telefonica-lineas');
+    const appliedTele = carrierPlans.some(p => p.id === 'telefonica-lineas' && p.pools.length > 0 && !p.blockingPending.length);
+    r.controls.stagingDocumentary = { version: options ? STAGING_CARRIER_DOCUMENTARY_VERSION : STAGING_DOCUMENTARY_VERSION, environment: 'STAGING', readOnly: true, published: false, ownMonthBeforeAnnual: true, ownMonths: own.map(monthOf), acceptanceComplete: !blocked, partial: blocked,
       informationalReviewOutstanding: plans.some(ps => ps.some(p => p.informationalPending.length)),
-      deferredTelefonicaTotal: { amountCents: '259213', applied: false, reason: 'Revisión posterior con Víctor; sólo 5022 autorizado ahora.' },
+      deferredTelefonicaTotal: { amountCents: '259213', applied: appliedTele, authorized: !!options, reason: options ? appliedTele ? 'Total autorizado de líneas aplicado una vez; el antiguo plan 5022 queda sustituido.' : 'Total autorizado; pendiente de casado acreditado por telefono_contrato, sin inventar resultados de ISP.' : 'Revisión posterior con Víctor; sólo 5022 autorizado ahora.' },
+      ...(options ? { carrierLineAttribution: { declaredTelefonicaCents: '259213', declaredCableProviderCents: '329877', lookupComplete: carrierPlans.every(p => p.lookupComplete === true),
+        appliedCable: carrierPlans.some(p => p.id === 'xfera-lineas' && p.pools.length > 0 && !p.blockingPending.length), appliedTelefonica: appliedTele,
+        unknownLines: carrierPlans.flatMap(p => p.unknownLines ?? []) } } : {}),
       pendingByMonth: Object.fromEntries(plans.map((ps, i) => [monthOf(originals[i]), ps.flatMap(p => p.pending.map(message => ({ planId: p.id, message, blocksFinancialPool: p.blockingPending.includes(message) })))])), sourceAssignmentsChanged: false, nativeDocumentsChanged: false };
     r.controls.documentaryAttribution.byMonth = Object.fromEntries(own.map(other => [monthOf(other), structuredClone(other.controls.documentaryAttribution.byMonth[monthOf(other)])]));
     return sealDocumentaryRecomposition(projected, r);

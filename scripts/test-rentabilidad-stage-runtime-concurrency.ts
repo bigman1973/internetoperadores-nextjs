@@ -41,7 +41,7 @@ const inverseHunks: Array<[string, string]> = [
   ["import { projectStagingDocumentaryReports } from './staging-documentary';\n", ''],
   [classifiedHunk, '  const income = bases.map(base => {'],
   ['const own = classified.find(r => r.period === m.month);', 'const own = bases.find(r => r.period === m.month);'],
-  ['  const documentary = projectStagingDocumentaryReports(income);\n  const final = documentary.map(report => {', '  const final = income.map(report => {'],
+  ['  const documentary = projectStagingDocumentaryReports(income, { carrierLines: true });\n  const final = documentary.map(report => {', '  const final = income.map(report => {'],
   ['monthlyReports: documentary', 'monthlyReports: income'],
 ];
 let frozenSerialSource = serialSource;

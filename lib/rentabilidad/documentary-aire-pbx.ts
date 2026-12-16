@@ -111,7 +111,8 @@ function fail(plan: DocumentaryPlan, message: string): void { plan.pending.push(
  * delete that exact source from all old placements, then install its allocations.
  * A missing/ambiguous source is pending, never an additive fabricated invoice.
  */
-export function buildPlan(report: Record<string, any>): DocumentaryPlan {
+export function buildPlan(report: Record<string, any>, options: Readonly<{ xferaReleaseOwner: 'aire-pbx' | 'xfera-lineas' }> = { xferaReleaseOwner: 'aire-pbx' }): DocumentaryPlan {
+  if (!options || !['aire-pbx', 'xfera-lineas'].includes(options.xferaReleaseOwner)) throw Error('AIRE_PBX_RELEASE_OWNER_INVALID');
   const plan: DocumentaryPlan = { id: 'aire-pbx', month: typeof report?.period === 'string' ? report.period : '', pools: [], notes: [], pending: [] };
   if (report?.period !== MONTH) {
     fail(plan, 'OUTSIDE_AUTHORIZED_MONTH: only 2026-11; no annual or service-month extrapolation.');
@@ -180,7 +181,7 @@ export function buildPlan(report: Record<string, any>): DocumentaryPlan {
       { source: 'factura:990b8736-ffd5-45e7-84a7-d9e10bb8f01f:linea:0', id: '990b8736-ffd5-45e7-84a7-d9e10bb8f01f', number: 'YC260015378199', provider: 'XFERA MÓVILES, S.A.U.', status: 'REAL' as const, total: 8088 },
       { source: 'estimacion:2026-11:xfera:referencia', id: undefined, number: undefined, provider: 'Xfera', status: 'ESTIMADO' as const, total: 178800 },
     ];
-    for (const spec of xfera) {
+    for (const spec of options.xferaReleaseOwner === 'aire-pbx' ? xfera : []) {
       try {
         const source = poolSource(products, spec.source, spec.provider, spec.status, spec.total, spec.id);
         if (!source) throw Error('EXACT_POOL_NOT_FOUND');
@@ -208,9 +209,10 @@ export function buildPlan(report: Record<string, any>): DocumentaryPlan {
     const vola = contracts.flatMap(row => array(row.costSources).filter(source => source.source === AUTO && source.provider === VOLA_PROVIDER && moved.has(row.contractCode))
       .map(source => nonnegative(source.amount)));
     const volaReleased = safeSum(vola);
-    if (volaReleased > 0) {
+    if (volaReleased > 0 && options.xferaReleaseOwner === 'aire-pbx') {
       fail(plan, `SCOPED_SOURCE_SPLIT_REQUIRED:${AUTO}; provider=${VOLA_PROVIDER}; payer=Vola; product=Cablemóvil/Xfera; month=${MONTH}; exact externalCosts.key=${VOLA_IDENTITY}; moved portions=${volaReleased} cents. Generic source key is shared by unrelated providers. Parent must first isolate this exact identity; do not replace AUTO_LAST_KNOWN_EXTERNAL globally or delete a provider wildcard. Keep EUR 293.00 ESTIMADO budget; released residual must remain on other source clients or structure, never disappear.`);
     }
+    if (options.xferaReleaseOwner === 'xfera-lineas') plan.notes.push('XFERA_RELEASE_OWNER:xfera-lineas; the adapter must validate its complete exact four-source replacement before ceding ownership. PBX invoice and allocations remain unchanged.');
     plan.notes.push('Preserve estimacion:2026-11:aire networks:referencia EUR 3027.83 ESTIMADO unchanged: its fixed/mobile scope is unresolved; PBX confirmation is not permission to mark that estimate REAL or erase it.');
     if (byCode.has('4491')) plan.notes.push('4491 is not authorized: native product Cablemóvil/Xfera and provider Cablemóvil despite tariff CACATUA EMPRESA (Aire). Excluded without fuzzy reclassification; 2038/2815/3208/3862/1025 and all mobile/IP/fibre lines are not PBX recipients.');
     plan.notes.push('replaceSourceKeys means whole exact source replay, not an additive expense. No replaceProviderOnContractCodes wildcard is emitted. Apply source deletion and allocations atomically; maintain pending costs and all income.');

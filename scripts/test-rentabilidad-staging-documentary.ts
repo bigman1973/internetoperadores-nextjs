@@ -4,6 +4,8 @@ import { buildStagingDocumentaryPlans, projectStagingDocumentaryReports } from '
 import { projectDocumentaryReport, restoreDocumentaryProjection } from '../lib/rentabilidad/documentary-projection';
 import { AIRE_PBX_MOVED_CODES, AIRE_PBX_NATIVE_GROUPS } from '../lib/rentabilidad/documentary-aire-pbx';
 import { IP_AIRE_CLASSIFICATION_POLICY } from '../lib/rentabilidad/classification-ip-aire';
+import { TELEFONICA_REAL_LINES, XFERA_FIBRE_LINES, YOIGO_REAL_GROUPS } from '../lib/rentabilidad/documentary-carrier-declarations';
+import { CARRIER_DECLARATION_HASH, type CarrierLookupEvidence } from '../lib/rentabilidad/documentary-carrier-lookup';
 type Row = Record<string, any>;
 const euro = (n: number) => n / 100;
 const cents = (n: number) => Math.round(n * 100);
@@ -220,4 +222,72 @@ test('financial closure preserves accepted 1025 review and fails on altered mont
   assert.equal(r.controls.stagingDocumentary.acceptanceComplete, true);
   const m = r.monthly.find((m: Row) => m.month === '2026-05'); m.products.find((p: Row) => p.product === 'Dominios').cost++;
   assert.throws(() => restoreDocumentaryProjection(r), /DOCUMENTARY_PROJECTION_DRIFT/);
+});
+
+/** Synthetic carrier integration fixtures: never real ISP lookup evidence. */
+function carrierYear(): Row[] {
+  const rs = year(), nov = rs[10];
+  for (const k of [...nov.clients.flatMap((c: Row) => c.contracts), ...nov.contracts]) {
+    if (k.contractCode === '7000') k.tariff = 'CM- 30';
+  }
+  const specs = [
+    { from: 'fixed-1', source: 'estimacion:2026-11:factura:7f1190af-718a-452f-a487-c2633c4d3874:linea:0', sourceId: '7f1190af-718a-452f-a487-c2633c4d3874' },
+    { from: 'fixed-2', source: 'estimacion:2026-11:factura:8fd5449b-6bd8-47b6-869c-0d0c8f0f54b9:linea:0', sourceId: '8fd5449b-6bd8-47b6-869c-0d0c8f0f54b9' },
+    { from: 'fixed-3', source: 'estimacion:2026-11:telefonica de espana:referencia' },
+  ];
+  const product = nov.products.find((p: Row) => p.product === 'Telefónica');
+  for (const source of [product.sources, ...nov.clients.flatMap((c: Row) => c.contracts.map((k: Row) => k.costSources)), ...nov.contracts.map((k: Row) => k.costSources)]) {
+    for (const s of source) {
+      const spec = specs.find(spec => s.source === `estimacion:2026-11:${spec.from}`);
+      if (spec) Object.assign(s, spec.sourceId ? { source: spec.source, sourceId: spec.sourceId, payer: 'IO' } : { source: spec.source, payer: 'IO' });
+      if (s.provider === 'Xfera' || s.provider === 'XFERA MÓVILES, S.A.U.') s.payer = 'IO';
+    }
+  }
+  for (const s of nov.products.flatMap((p: Row) => p.sources)) if (s.provider === 'Xfera' || s.provider === 'XFERA MÓVILES, S.A.U.') s.payer = 'IO';
+  const additions = [
+    { source: 'estimacion:2026-11:factura:3a4c0b36-74be-438b-a183-a6a840ba33cb:linea:0', sourceId: '3a4c0b36-74be-438b-a183-a6a840ba33cb', provider: 'Telefónica Móviles España, S.A.', amount: 21, status: 'ESTIMADO', payer: 'IO' },
+    { source: 'estimacion:2026-11:telefonica moviles:referencia', provider: 'Telefónica Móviles', amount: 685.04, status: 'ESTIMADO', payer: 'IO' },
+  ];
+  product.sources.push(...structuredClone(additions));
+  for (const field of ['estimatedCost', 'rawEstimatedCost']) product[field] += 706.04;
+  for (const k of [...nov.clients.flatMap((c: Row) => c.contracts), ...nov.contracts].filter((k: Row) => k.contractCode === '5022')) {
+    k.costSources.push(...structuredClone(additions)); k.estimatedCost += 706.04; k.rawEstimatedCost += 706.04;
+  }
+  for (const r of rs) {
+    r.monthly = rs.map(other => ({ month: other.period, products: structuredClone(other.products), clients: structuredClone(other.clients), contracts: structuredClone(other.contracts), consolidated: metric(), serviceDevengo: structuredClone(other.serviceDevengo) }));
+  }
+  return rs;
+}
+function syntheticLookup(): CarrierLookupEvidence {
+  const phones = [...new Set([...TELEFONICA_REAL_LINES.map(l => l.phone), ...XFERA_FIBRE_LINES.filter(l => l.declaredCode.includes('?')).map(l => l.phone), ...YOIGO_REAL_GROUPS.flatMap(g => [...g.phones])])];
+  return { schema: 'ISP_PHONE_LOOKUP_20261216_V1', month: '2026-11', declarationHash: CARRIER_DECLARATION_HASH, readOnly: true, provenance: 'ISP_EXPORT', capturedAt: '2026-12-16T17:00:00Z', complete: true,
+    lookups: phones.map(phone => ({ phone, field: 'telefono_contrato', status: 'MATCHED', matches: [{ contractCode: TELEFONICA_REAL_LINES.some(l => l.phone === phone) ? '5022' : '7000', telefonoContrato: phone }], locator: 'synthetic-integration-test:' + phone })) };
+}
+test('carrier policy supersedes family, cedes Xfera claims once and preserves PBX 18403', () => {
+  const rs = carrierYear(), plans = buildStagingDocumentaryPlans(rs[10], { carrierLines: true, carrierLookup: syntheticLookup() });
+  const xfera = plans.find(p => p.id === 'xfera-lineas')!, tele = plans.find(p => p.id === 'telefonica-lineas')!;
+  assert.equal(xfera.blockingPending.length, 0); assert.equal(tele.blockingPending.length, 0);
+  assert.equal(plans.some(p => p.id === 'xfera-familia' || p.id === 'telefonica-5022'), false);
+  assert.equal(plans.length, 5);
+  const pbx = plans.find(p => p.id === 'aire-pbx')!;
+  assert.equal(pbx.pools.length, 1); assert.equal(pbx.pools[0].amountCents, 18403);
+  assert.equal(sum(xfera.pools.map(p => p.amountCents)), 329877); assert.equal(sum(tele.pools.map(p => p.amountCents)), 259213);
+  const projected = projectStagingDocumentaryReports(rs, { carrierLines: true, carrierLookup: syntheticLookup() });
+  assert.equal(projected[10].controls.stagingDocumentary.deferredTelefonicaTotal.applied, true);
+  assert.equal(projected[10].controls.stagingDocumentary.acceptanceComplete, true);
+  assert.equal(projected[10].products.find((p: Row) => p.product === 'Telefónica').estimatedCost, 0);
+  assert.deepEqual(projected[10].products.find((p: Row) => p.product === 'Red propia'), rs[10].products.find((p: Row) => p.product === 'Red propia'));
+  assert.deepEqual(restoreDocumentaryProjection(projected[10]), rs[10]);
+  assert.deepEqual(projectStagingDocumentaryReports(JSON.parse(JSON.stringify(projected)), { carrierLines: true, carrierLookup: syntheticLookup() }), projected);
+});
+test('unavailable lookup does not pretend to close Telefonica or erase the approved 5022', () => {
+  const rs = carrierYear(), plans = buildStagingDocumentaryPlans(rs[10], { carrierLines: true });
+  assert.equal(plans.find(p => p.id === 'telefonica-lineas')!.pools.length, 0);
+  assert.ok(plans.find(p => p.id === 'telefonica-lineas')!.blockingPending.length > 0);
+  assert.ok(plans.some(p => p.id === 'telefonica-5022'));
+  const projected = projectStagingDocumentaryReports(rs, { carrierLines: true });
+  assert.equal(projected[10].controls.stagingDocumentary.deferredTelefonicaTotal.authorized, true);
+  assert.equal(projected[10].controls.stagingDocumentary.deferredTelefonicaTotal.applied, false);
+  assert.equal(projected[10].controls.stagingDocumentary.acceptanceComplete, false);
+  assert.equal(projected[10].contracts.find((k: Row) => k.contractCode === '5022').cost, 61.72);
 });
