@@ -21,6 +21,11 @@ function report(month: string): Row {
   for (const [tariff, codes] of Object.entries(AIRE_PBX_NATIVE_GROUPS)) for (const code of codes) add(code, 'Aire Networks', { tariff });
   for (const code of AIRE_PBX_MOVED_CODES) add(code, 'Aire Networks', { provider: 'Cablemóvil', tariff: code === '2755' ? 'CACATUA EMPRESA (Cablemóvil)' : 'CACATUA (Cablemóvil)' });
   for (const code of IP_AIRE_CLASSIFICATION_POLICY.contractCodes) add(code, 'Aire Networks', { tariff: 'IP FIJA' });
+  add('7001', 'Aire Networks', { tariff: 'CANARIO 15' });
+  add('7002', 'Aire Networks', { tariff: 'AN-FIBRA 300' });
+  add('5754', 'Aire Networks', { clientCode: '68', tariff: 'AN-DATA PRO 500GB' });
+  add('5218', 'Aire Networks', { clientCode: '68', tariff: 'SERVICIOS VARIOS' });
+  add('5220', 'Aire Networks', { clientCode: '68', tariff: 'SERVICIOS VARIOS' });
   for (const code of ['2038', '2815', '3208', '3862', '1025', '7000']) add(code, 'Cablemóvil/Xfera', { provider: 'Cablemóvil' });
   for (const [code, clientCode] of [['5497', '2587'], ['5499', '2587'], ['5881', '2587'], ['5363', '13']]) add(code, 'Cablemóvil/Xfera', { provider: 'Cablemóvil', clientCode, accountLabel: 'a cuenta', income: 0, rawIncome: 0, contractedIncome: 0, rawContractedIncome: 0 });
   add('5022', 'Telefónica', { clientCode: '2509', provider: 'IO' });
@@ -65,13 +70,13 @@ function year(): Row[] {
 const plan = (r: Row, id: string) => buildStagingDocumentaryPlans(r).find(p => p.id === id)!;
 const opts = { enabled: true, environment: 'STAGING' } as const;
 
-test('five adapted plans: IP unknown coverage blocks only IP, extra IP and 1025 remain visible', () => {
+test('five adapted plans: new Aire and 5022 declarations close former financial blocks; 1025 remains visible', () => {
   const r = report('2026-11'), plans = buildStagingDocumentaryPlans(r);
   assert.equal(plans.length, 5);
-  assert.equal(plans.find(p => p.id === 'aire-ip')!.pools.length, 0);
-  assert.ok(plans.find(p => p.id === 'aire-ip')!.informationalPending.some(p => p.startsWith('EXTRA_4_IP:')));
-  assert.ok(plans.find(p => p.id === 'aire-ip')!.blockingPending.some(p => p.startsWith('SPLIT_REQUIRED:')));
-  assert.equal(plans.find(p => p.id === 'telefonica-5022')!.pools.length, 0);
+  assert.equal(plans.find(p => p.id === 'aire-real')!.blockingPending.length, 0);
+  assert.equal(plans.find(p => p.id === 'aire-real')!.pending.length, 0);
+  assert.equal(plans.find(p => p.id === 'telefonica-5022')!.pools.length, 1);
+  assert.equal(plans.find(p => p.id === 'telefonica-5022')!.blockingPending.length, 0);
   assert.ok(plans.find(p => p.id === 'aire-pbx')!.pools.length > 0);
   assert.equal(plans.find(p => p.id === 'xfera-familia')!.pools[0].status, 'REAL');
   assert.ok(plans.find(p => p.id === 'xfera-familia')!.informationalPending.some(s => s.startsWith('CACATUA_1025_PENDING:')));
@@ -131,14 +136,15 @@ test('twelve own months: products/clients/contracts/devengo mirrors use own mont
     assert.deepEqual(r.businessBlocks.selected.blocks[1], bs[i].businessBlocks.selected.blocks[1]);
     assert.equal(r.controls.documentaryStructure.monthly['2026-01'].amountCents, '0');
     assert.equal(r.controls.documentaryStructure.monthly['2026-05'].amountCents, '4165');
-    assert.equal(r.controls.stagingDocumentary.acceptanceComplete, false);
+    assert.equal(r.controls.stagingDocumentary.acceptanceComplete, true);
+    assert.equal(r.controls.stagingDocumentary.informationalReviewOutstanding, true);
   }
   assert.equal(rs[0].summary.month.cost, bs[0].summary.month.cost);
-  assert.equal(rs[10].summary.month.cost, bs[10].summary.month.cost - 61.15);
+  assert.equal(cents(rs[10].summary.month.cost), cents(bs[10].summary.month.cost) - 34113);
   assert.equal(rs[0].summary.ytd.cost, bs[0].summary.ytd.cost);
-  assert.equal(rs[11].summary.ytd.cost, bs[11].summary.ytd.cost - 61.15);
+  assert.equal(cents(rs[11].summary.ytd.cost), cents(bs[11].summary.ytd.cost) - 34113);
   assert.equal(rs[11].consolidated.byMonth['2026-01'].cost, bs[11].consolidated.byMonth['2026-01'].cost);
-  assert.equal(rs[0].consolidated.byMonth['2026-11'].cost, bs[0].consolidated.byMonth['2026-11'].cost - 61.15);
+  assert.equal(cents(rs[0].consolidated.byMonth['2026-11'].cost), cents(bs[0].consolidated.byMonth['2026-11'].cost) - 34113);
 });
 test('all income, personnel, reconciliation and four-provider controls are intact', () => {
   const bs = year(), rs = projectStagingDocumentaryReports(bs);
@@ -161,14 +167,17 @@ test('batch replay after JSON and reversed input order is financially idempotent
   const reversed = projectStagingDocumentaryReports([...bs].reverse());
   assert.deepEqual(reversed, [...first].reverse());
 });
-test('no capacity-based partition of unknown Telefonica or Aire estimated pools', () => {
+test('Aire whole-source replacement and Telefonica exact contract shares do not apply later supplier total', () => {
   const r = report('2026-11'), plans = buildStagingDocumentaryPlans(r);
-  assert.equal(plans.find(p => p.id === 'telefonica-5022')!.pools.length, 0);
-  assert.equal(plans.find(p => p.id === 'aire-ip')!.pools.length, 0);
-  assert.ok(plans.find(p => p.id === 'telefonica-5022')!.notes.filter(s => s.includes('Pool candidato')).length === 3);
+  assert.equal(plans.find(p => p.id === 'telefonica-5022')!.pools.length, 1);
+  assert.equal(plans.find(p => p.id === 'telefonica-5022')!.pools[0].replaceContractEstimates!.length, 3);
+  assert.ok(plans.find(p => p.id === 'aire-real')!.pools.length > 0);
   const rs = projectStagingDocumentaryReports(year()), november = rs[10];
-  assert.equal(november.products.find((p: Row) => p.product === 'Telefónica').estimatedCost, r.products.find((p: Row) => p.product === 'Telefónica').estimatedCost);
-  assert.equal(november.products.find((p: Row) => p.product === 'Aire Networks').sources.find((s: Row) => s.source === 'estimacion:2026-11:aire networks:referencia').amount, 3027.83);
+  assert.equal(november.products.find((p: Row) => p.product === 'Telefónica').estimatedCost, 0);
+  assert.equal(november.contracts.find((k: Row) => k.contractCode === '5022').cost, 61.72);
+  assert.equal(november.products.find((p: Row) => p.product === 'Aire Networks').estimatedCost, 0);
+  assert.equal(november.products.find((p: Row) => p.product === 'Aire Networks').sources.some((s: Row) => s.source === 'estimacion:2026-11:aire networks:referencia'), false);
+  assert.equal(november.controls.stagingDocumentary.deferredTelefonicaTotal.applied, false);
 });
 test('generic AUTO for RIPE and other providers is never consumed with Vola', () => {
   const b = report('2026-11'), r = projectDocumentaryReport(b, buildStagingDocumentaryPlans(b), opts);
@@ -183,12 +192,12 @@ test('missing native identity fails only affected Vola plans, no invented source
   assert.ok(ps.find(p => p.id === 'aire-pbx')!.pools.length > 0);
   assert.ok(ps.find(p => p.id === 'xfera-familia')!.pending.some(s => s.startsWith('VOLA_EXACT_IDENTITY_REQUIRED:')));
 });
-test('only extra IP remains when exact IP documentary line exists; informational pending does not block pool', () => {
+test('unknown native real Aire source cannot be duplicated by full declared replacement', () => {
   const r = report('2026-11'), p = r.products.find((p: Row) => p.product === 'Aire Networks');
   p.sources = [{ provider: 'Aire Networks', source: 'factura:actual-ip-id:linea:0', sourceId: 'actual-ip-id', amount: 172.39, status: 'REAL' }];
   r.nativeSourceData = { purchaseDescriptors: [{ id: 'actual-ip-id', provider: 'Aire Networks', number: 'FA 2026/0098594', lineDescriptors: [{ descripcion: 'IP estática', importeNeto: 172.39 }] }] };
-  const ip = plan(r, 'aire-ip');
-  assert.equal(ip.pools.length, 1); assert.equal(ip.blockingPending.length, 0); assert.equal(ip.pending.length, 1); assert.ok(ip.pending[0].startsWith('EXTRA_4_IP:'));
+  const aire = plan(r, 'aire-real');
+  assert.equal(aire.pools.length, 0); assert.ok(aire.blockingPending.length > 0);
 });
 test('reject incomplete year, duplicate month, annual/runtime/contracted layers', () => {
   assert.throws(() => projectStagingDocumentaryReports([report('2026-11')]), /TWELVE_OWN_MONTHS/);
@@ -203,11 +212,12 @@ test('Joel unknown extra Nominalia source blocks only new Joel purchase, not exa
   assert.deepEqual(p.pools.map(p => p.amountCents), [-3895, -3895]);
   assert.ok(p.blockingPending.some(s => s.startsWith('JOEL_NON_DUPLICATION_UNPROVEN:')));
 });
-test('partial receipt preserves all unresolved questions and fails on altered monthly mirror', () => {
+test('financial closure preserves accepted 1025 review and fails on altered monthly mirror', () => {
   const rs = projectStagingDocumentaryReports(year()), r = rs[0];
   const pending = r.controls.stagingDocumentary.pendingByMonth['2026-11'];
-  assert.ok(pending.some((p: Row) => p.message.startsWith('EXTRA_4_IP:') && p.blocksFinancialPool === false));
-  assert.ok(pending.some((p: Row) => p.message.startsWith('SPLIT_REQUIRED:') && p.blocksFinancialPool === true));
+  assert.ok(pending.some((p: Row) => p.message.startsWith('CACATUA_1025_PENDING:') && p.blocksFinancialPool === false));
+  assert.equal(pending.some((p: Row) => p.blocksFinancialPool), false);
+  assert.equal(r.controls.stagingDocumentary.acceptanceComplete, true);
   const m = r.monthly.find((m: Row) => m.month === '2026-05'); m.products.find((p: Row) => p.product === 'Dominios').cost++;
   assert.throws(() => restoreDocumentaryProjection(r), /DOCUMENTARY_PROJECTION_DRIFT/);
 });

@@ -1,5 +1,5 @@
 import { buildPlan as airePbx, AIRE_PBX_MOVED_CODES } from './documentary-aire-pbx';
-import { buildPlan as aireIp } from './documentary-aire-ip';
+import { buildPlan as aireReal } from './documentary-aire-real';
 import { buildPlan as xferaFamilia, allocateByCurrentIncome } from './documentary-xfera-familia';
 import { buildPlan as nominalia } from './documentary-nominalia-domains';
 import { buildPlan as telefonica } from './documentary-telefonica-5022';
@@ -7,7 +7,7 @@ import { projectDocumentaryReport, restoreDocumentaryProjection, sealDocumentary
 
 /** Local pure adapter, never a publication or supplier reader. Input is twelve OWN months,
  * already classified/reconciled/billed, BEFORE annual-services and runtime presentation. */
-export const STAGING_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V1' as const;
+export const STAGING_DOCUMENTARY_VERSION = 'PR25_STAGING_DOCUMENTARY_20261216_V2' as const;
 type Row = Record<string, any>;
 export interface StagingDocumentaryPlan extends DocumentaryPlan {
   blockingPending: string[];
@@ -136,7 +136,7 @@ function finish(p: StagingDocumentaryPlan): StagingDocumentaryPlan {
   p.informationalPending = p.pending.filter(s => s.startsWith('EXTRA_4_IP:') || s.startsWith('CACATUA_1025_PENDING:'));
   p.blockingPending = p.pending.filter(s => !p.informationalPending.includes(s));
   // Never execute an additive proposal whose own unresolved text requires partition.
-  if (p.id === 'aire-ip' && p.blockingPending.length || p.id === 'telefonica-5022' && p.blockingPending.length) p.pools = [];
+  if (p.id === 'aire-real' && p.blockingPending.length || p.id === 'telefonica-5022' && p.blockingPending.length) p.pools = [];
   if (p.id === 'xfera-familia' && p.blockingPending.length) p.pools = [];
   if (p.id === 'nominalia-domains') p.pools = p.pools.filter(pool => !p.blockingPending.some(s => s.includes(pool.invoiceNumber ?? '\u0000') || pool.reserveFromSource?.some(ref => s.includes(ref.source))));
   return p;
@@ -151,11 +151,10 @@ export function buildStagingDocumentaryPlans(report: Record<string, any>): Stagi
     if (id !== 'nominalia-domains' && month !== '2026-11') return plain({ id, month, pools: [], notes: ['NOOP: noviembre exclusivamente.'], pending: [] });
     try { return plain(build(r)); } catch (e) { return plain({ id, month, pools: [], notes: [], pending: [`PLAN_VALIDATION_FAILED:${id}:${(e as Error).message}`] }); }
   };
-  const plans = [make('aire-pbx', airePbx), make('aire-ip', aireIp), make('xfera-familia', xferaFamilia), make('nominalia-domains', nominalia), make('telefonica-5022', telefonica)];
+  const plans = [make('aire-pbx', airePbx), make('aire-real', aireReal), make('xfera-familia', xferaFamilia), make('nominalia-domains', nominalia), make('telefonica-5022', telefonica)];
   if (month === '2026-11') {
-    // Supplier attachment is not a second permission gate. An unresolved duplicate
-    // or source scope remains blocking; merely lacking a native line does not.
-    resolved(plans[1], s => s.startsWith('DOCUMENT_LINE_REQUIRED:'), 'DECLARED_IP_LINE_AUTHORITY: Víctor acredita concepto y 17239c aunque no haya invoiceId/línea nativa. Resolver sólo colisión/cobertura financiera; no solicitar otra factura ni permiso.');
+    // The explicit 17:30 declaration replaces the whole Aire estimate and includes
+    // the four surplus IPs. It does not authorise changing the later Telefonica total.
     try { adaptVola(r, plans[0], plans[2]); } catch (e) { plans[2].pools = []; block(plans[2], `VOLA_RESIDUAL_REPLAY_BLOCKED:${(e as Error).message}`); }
   }
   try { adaptNominalia(r, plans[3]); } catch (e) { plans[3].pools = []; block(plans[3], `NOMINALIA_RESIDUAL_REPLAY_BLOCKED:${(e as Error).message}`); }
@@ -247,7 +246,11 @@ export function projectStagingDocumentaryReports(reports: readonly Record<string
     const amount = closedLines.reduce((n, l) => n + BigInt(l.amountCents), BigInt(0));
     const known = closedLines.filter(l => l.state === 'REAL').reduce((n, l) => n + BigInt(l.amountCents), BigInt(0));
     structure.yearly = { amountCents: amount.toString(), knownCents: known.toString(), estimatedCents: (amount - known).toString() };
-    r.controls.stagingDocumentary = { version: STAGING_DOCUMENTARY_VERSION, environment: 'STAGING', readOnly: true, published: false, ownMonthBeforeAnnual: true, ownMonths: own.map(monthOf), acceptanceComplete: !plans.some(ps => ps.some(p => p.pending.length)), partial: plans.some(ps => ps.some(p => p.pending.length)), pendingByMonth: Object.fromEntries(plans.map((ps, i) => [monthOf(originals[i]), ps.flatMap(p => p.pending.map(message => ({ planId: p.id, message, blocksFinancialPool: p.blockingPending.includes(message) })))])), sourceAssignmentsChanged: false, nativeDocumentsChanged: false };
+    const blocked = plans.some(ps => ps.some(p => p.blockingPending.length));
+    r.controls.stagingDocumentary = { version: STAGING_DOCUMENTARY_VERSION, environment: 'STAGING', readOnly: true, published: false, ownMonthBeforeAnnual: true, ownMonths: own.map(monthOf), acceptanceComplete: !blocked, partial: blocked,
+      informationalReviewOutstanding: plans.some(ps => ps.some(p => p.informationalPending.length)),
+      deferredTelefonicaTotal: { amountCents: '259213', applied: false, reason: 'Revisión posterior con Víctor; sólo 5022 autorizado ahora.' },
+      pendingByMonth: Object.fromEntries(plans.map((ps, i) => [monthOf(originals[i]), ps.flatMap(p => p.pending.map(message => ({ planId: p.id, message, blocksFinancialPool: p.blockingPending.includes(message) })))])), sourceAssignmentsChanged: false, nativeDocumentsChanged: false };
     r.controls.documentaryAttribution.byMonth = Object.fromEntries(own.map(other => [monthOf(other), structuredClone(other.controls.documentaryAttribution.byMonth[monthOf(other)])]));
     return sealDocumentaryRecomposition(projected, r);
   });

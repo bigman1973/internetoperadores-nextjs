@@ -16,6 +16,9 @@ export type DocumentaryPlan = {
     allocations: Array<{ contractCode?: string; structureLabel?: string; amountCents: number }>;
     replaceSourceKeys: string[];
     replaceProviderOnContractCodes?: string[];
+    replaceContractEstimates?: Array<{
+      contractCode: string; source: string; provider: string; sourceId?: string; product: string;
+    }>;
   }>;
   notes: string[];
   pending: string[];
@@ -26,8 +29,8 @@ const ID = 'telefonica-5022';
 const MONTH = '2026-11';
 const PROVIDER = 'Telefónica de España';
 const DOCUMENT = 'declaracion:Victor:20261216:telefonica-5022:2026-11';
-const FIBERS = ['973280500', '973500477'];
 const TOTAL = 6172;
+const POLICY = 'Víctor 2026-12-16 17:30: sustituir toda estimación exclusivamente de 5022 por 6172 céntimos REAL; conservar otros contratos y todas las fuentes REAL. Total Telefónica global aparcado, no autorizado.';
 const ZERO = BigInt(0);
 const ONE = BigInt(1);
 const own = (v: Row, key: string) => Object.prototype.hasOwnProperty.call(v, key);
@@ -90,7 +93,8 @@ export function allocateTelefonica5022Cents(
 
 function contractIndex(report: Row): Map<string, Row> {
   const index = new Map<string, Row>();
-  const mirrors = ['clientCode', 'product', 'active', 'incomePending', 'income', 'rawIncome', 'contractedIncome', 'rawContractedIncome'];
+  const mirrors = ['clientCode', 'product', 'active', 'incomePending', 'income', 'rawIncome', 'contractedIncome', 'rawContractedIncome',
+    'cost', 'rawCost', 'estimatedCost', 'rawEstimatedCost'];
   const visit = (values: Row[], parent?: string) => {
     const seen = new Set<string>();
     for (const row of values) {
@@ -100,7 +104,8 @@ function contractIndex(report: Row): Map<string, Row> {
       if (typeof row.clientCode !== 'string' || !row.clientCode || parent !== undefined && row.clientCode !== parent
         || row.codigoContratoIsp !== undefined && row.codigoContratoIsp !== code) fail('CONTRACT_IDENTITY');
       const old = index.get(code);
-      if (old && mirrors.some(key => old[key] !== row[key])) fail('CONFLICTING_CENSUS');
+      if (old && (mirrors.some(key => old[key] !== row[key])
+        || JSON.stringify(old.costSources) !== JSON.stringify(row.costSources))) fail('CONFLICTING_CENSUS');
       if (!old) index.set(code, row);
     }
   };
@@ -124,29 +129,52 @@ function currentIncome(contract: Row): number {
   if (decimal(value).units <= ZERO) fail('NO_POSITIVE_CURRENT_INCOME');
   return value;
 }
-function scoped(source: Row): boolean {
-  return source.directContract === '5022'
-    && (source.directClient === undefined || source.directClient === null || source.directClient === '2509');
+function exactSum(total: unknown, amounts: unknown[]): boolean {
+  const values = [decimal(total), ...amounts.map(decimal)];
+  const scale = Math.max(...values.map(v => v.scale));
+  const units = values.map(v => v.units * BigInt(10) ** BigInt(scale - v.scale));
+  return units[0] === units.slice(1).reduce((sum, value) => sum + value, ZERO);
 }
-function sourceKey(source: Row): boolean {
-  return typeof source.source === 'string' && source.source.length > 0 && !/[\r\n*]/.test(source.source)
-    && (source.source.startsWith(`estimacion:${MONTH}:`)
+function total(contract: Row, raw: string, displayed: string): unknown {
+  return own(contract, raw) ? contract[raw] : contract[displayed];
+}
+function concrete(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.trim() === value && !/[\r\n*]/.test(value);
+}
+function sameIdentity(a: Row, b: Row): boolean {
+  return a.source === b.source && a.provider === b.provider && (a.sourceId ?? undefined) === (b.sourceId ?? undefined);
+}
+function sourceMetadataValid(source: Row): boolean {
+  return concrete(source.source) && concrete(source.provider)
+    && (source.sourceId == null || concrete(source.sourceId))
+    && (source.source === 'AUTO_LAST_KNOWN_EXTERNAL'
+      || source.source.startsWith(`estimacion:${MONTH}:`)
       || source.source.startsWith('factura:') && (source.sourceMonth === MONTH
-        || typeof source.sourceDate === 'string' && source.sourceDate.startsWith(`${MONTH}-`)));
+        || typeof source.sourceDate === 'string' && source.sourceDate.startsWith(`${MONTH}-`)))
+    && source.status === 'ESTIMADO' && source.commonCost !== true && source.operatorLineIdConflict !== true
+    && (source.directContract == null || source.directContract === '5022')
+    && (source.directClient == null || source.directClient === '2509');
+}
+function shareWithinBudget(share: number, budget: number): boolean {
+  const a = decimal(share), b = decimal(budget), scale = Math.max(a.scale, b.scale);
+  const x = a.units * BigInt(10) ** BigInt(scale - a.scale), y = b.units * BigInt(10) ** BigInt(scale - b.scale);
+  return x === ZERO || (y > ZERO ? x > ZERO && x <= y : y < ZERO && x < ZERO && x >= y);
 }
 
 /**
- * Noviembre de 2026 solamente. Declaración autorizada por Víctor: Lorena,
- * RELACIÓN TOTAL_CONVERGENTES+LINEAS/CONSUMOS2026, two fibres at 30.86 EUR.
- * REAL means that declaration, not a discovered supplier invoice.
- * No split of a larger/unspecified pool: return pending and exact candidates.
- * The caller must not apply a plan with pending entries.
+ * Política opt-in local, autorizada por Víctor el 16/12/2026 a las 17:30 y
+ * predeterminada sólo en este módulo/mes/contrato. REAL acredita la declaración,
+ * no una factura encontrada. No consume fuentes globales ni elimina fuentes REAL.
+ * El ejecutor debe consumir únicamente la cuota ESTIMADO exacta de 5022 (incluida
+ * su fracción con signo) y conservar metadatos, residuales y todos los demás contratos.
+ * El caller nunca debe aplicar un plan con pending.
  */
 export function buildPlan(report: Record<string, any>): DocumentaryPlan {
   const month = typeof report?.period === 'string' ? report.period : '';
   const plan: DocumentaryPlan = { id: ID, month, pools: [], notes: [
     'Declaración documentada de Víctor: hoja Lorena RELACIÓN TOTAL_CONVERGENTES+LINEAS/CONSUMOS2026; 5022, cliente 2509; fibras 973280500 y 973500477, 30,86 EUR cada una; total mensual 61,72 EUR.',
     'No se ha encontrado factura exacta. La declaración no aporta invoice ID ni número de factura; no inferir IVA, ISR ni otro coste. El plan no modifica report ni ejecuta financieros.',
+    POLICY,
   ], pending: [] };
   if (!/^(?!0000)[0-9]{4}-(0[1-9]|1[0-2])$/.test(month) || month.length !== 7) fail('INVALID_MONTH');
   if (month !== MONTH) { plan.notes.push('NO_OP: sólo noviembre de 2026 está autorizado; sin extensión anual implícita.'); return plan; }
@@ -157,55 +185,71 @@ export function buildPlan(report: Record<string, any>): DocumentaryPlan {
   if (contract.product !== 'Telefónica') { plan.pending.push('CLASSIFICATION_5022_TO_TELEFONICA_REQUIRED'); return plan; }
   const products = rows(report.products), ownProducts = products.filter(p => p.product === 'Telefónica');
   if (ownProducts.length !== 1) { plan.pending.push('UNIQUE_TELEFONICA_PRODUCT_REQUIRED'); return plan; }
-  const sources = rows(ownProducts[0].sources);
-  const documented = sources.filter(s => s.source === DOCUMENT);
-  const allDocuments = products.flatMap(p => rows(p.sources).filter(s => s.source === DOCUMENT));
-  const contractDocuments = rows(contract.costSources).filter(s => s.source === DOCUMENT);
+  const productSources = products.flatMap(product => rows(product.sources).map(source => ({ product, source })));
+  const contractSources = rows(contract.costSources);
+  const realTotal = total(contract, 'rawCost', 'cost'), estimatedTotal = total(contract, 'rawEstimatedCost', 'estimatedCost');
+  const allDocuments = productSources.filter(s => s.source.source === DOCUMENT);
+  const contractDocuments = contractSources.filter(s => s.source === DOCUMENT);
   const elsewhere = [...index.values()].some(k => k.contractCode !== '5022'
     && rows(k.costSources).some(s => s.source === DOCUMENT));
   if (allDocuments.length || contractDocuments.length || elsewhere) {
     const valid = (s: Row) => s.provider === PROVIDER && s.status === 'REAL' && cents(s.amount) === TOTAL;
-    if (allDocuments.length === 1 && documented.length === 1 && contractDocuments.length === 1 && documented.every(valid)
-      && contractDocuments.every(valid) && !elsewhere) plan.notes.push('NO_OP: declaración exacta ya incluida una sola vez en producto y contrato 5022.');
-    else plan.pending.push('EXISTING_DECLARATION_CONFLICT_OR_INCOMPLETE: no añadir otro coste.');
+    if (allDocuments.length === 1 && allDocuments[0].product === ownProducts[0]
+      && contractDocuments.length === 1 && contractSources.length === 1
+      && valid(allDocuments[0].source) && valid(contractDocuments[0])
+      && sameIdentity(allDocuments[0].source, contractDocuments[0])
+      && exactSum(realTotal, [TOTAL / 100]) && exactSum(estimatedTotal, []) && !elsewhere) {
+      if ((!own(contract, 'cost') || exactSum(contract.cost, [TOTAL / 100]))
+        && (!own(contract, 'estimatedCost') || exactSum(contract.estimatedCost, [])))
+        plan.notes.push('NO_OP: declaración exacta ya incluida una sola vez y como único coste de 5022.');
+      else plan.pending.push('EXISTING_DECLARATION_CONFLICT_OR_INCOMPLETE: totales visibles incompatibles.');
+    } else plan.pending.push('EXISTING_DECLARATION_CONFLICT_OR_INCOMPLETE: no añadir otro coste.');
     return plan;
   }
-  const fixed = sources.filter(s => s.provider === PROVIDER);
-  for (const s of fixed) cents(s.amount);
-  const direct = fixed.filter(s => scoped(s) && cents(s.amount) === TOTAL);
-  const fiberSources = FIBERS.map(line => fixed.filter(s => s.directLineId === line && cents(s.amount) === 3086
-    && (s.directContract === undefined || s.directContract === null || s.directContract === '5022')
-    && (s.directClient === undefined || s.directClient === null || s.directClient === '2509')));
-  let selected: Row[] = [];
-  if (direct.length === 1 && fiberSources.every(matches => matches.length === 0)) selected = direct;
-  else if (direct.length === 0 && fiberSources.every(matches => matches.length === 1)) selected = fiberSources.map(matches => matches[0]);
-  if (!selected.length) {
-    plan.pending.push('EXACT_SOURCE_SCOPE_UNPROVEN: 61,72 EUR aceptados por declaración, pero no está identificada la parte concreta del pool existente. No sumar ni convertir todo el estimado a REAL.');
-    for (const s of fixed) plan.notes.push(`Pool candidato (no cobertura acreditada): provider=${PROVIDER}; source=${String(s.source)}; amountCents=${cents(s.amount)}; status=${String(s.status)}; sourceId=${String(s.sourceId ?? 'ausente')}. Requiere vínculo exacto con 5022/fibras antes de partir o sustituir.`);
-    return plan;
+  if (!own(contract, 'rawCost') && !own(contract, 'cost')
+    || !own(contract, 'rawEstimatedCost') && !own(contract, 'estimatedCost')) {
+    plan.pending.push('CONTRACT_COST_TOTALS_UNPROVEN'); return plan;
   }
-  if (selected.some(s => !sourceKey(s) || !['REAL', 'ESTIMADO'].includes(s.status)
-    || s.component != null || s.commonCost === true || s.operatorLineIdConflict === true
-    || s.allocation !== undefined && !['REVENUE', 'DIRECT'].includes(s.allocation))) {
-    plan.pending.push('EXACT_SOURCE_METADATA_INVALID'); return plan;
+  if (decimal(realTotal).units !== ZERO || own(contract, 'cost') && decimal(contract.cost).units !== ZERO
+    || contractSources.some(s => s.status === 'REAL' && decimal(s.amount).units !== ZERO)) {
+    plan.pending.push('UNEXPECTED_REAL_COST_5022: sólo se autoriza sustituir ESTIMADO; no borrar ni duplicar costes REAL existentes.'); return plan;
   }
-  const keys = selected.map(s => s.source);
-  if (new Set(keys).size !== keys.length
-    || keys.some(key => products.reduce((sum, p) => sum + rows(p.sources).filter(s => s.source === key).length, 0) !== 1)) {
-    plan.pending.push('SOURCE_KEY_COLLISION: no usar borrado por proveedor.'); return plan;
+  if (contractSources.some(s => !['REAL', 'ESTIMADO'].includes(s.status))) {
+    plan.pending.push('CONTRACT_SOURCE_STATUS_UNPROVEN'); return plan;
   }
-  // A key may have old proportional shares, but never another provider/component.
-  for (const k of index.values()) for (const s of rows(k.costSources)) {
-    if (keys.includes(s.source) && (s.provider !== PROVIDER || s.component != null
-      || s.operatorLineIdConflict === true || !['REAL', 'ESTIMADO'].includes(s.status))) {
-      plan.pending.push('CONTRACT_SOURCE_COLLISION'); return plan;
+  const estimates = contractSources.filter(s => s.status === 'ESTIMADO');
+  if (!exactSum(estimatedTotal, estimates.map(s => s.amount))) {
+    plan.pending.push('CONTRACT_ESTIMATED_TOTAL_MISMATCH: falta cobertura exacta de todas las estimaciones de 5022.'); return plan;
+  }
+  const replacements: NonNullable<DocumentaryPlan['pools'][number]['replaceContractEstimates']> = [];
+  const seen = new Set<string>();
+  for (const share of estimates) {
+    if (!sourceMetadataValid(share)) { plan.pending.push('EXACT_SOURCE_METADATA_INVALID'); return plan; }
+    const identity = JSON.stringify([share.source, share.provider, share.sourceId ?? null]);
+    if (seen.has(identity)) { plan.pending.push('DUPLICATE_CONTRACT_ESTIMATE_IDENTITY'); return plan; }
+    seen.add(identity);
+    const matches = productSources.filter(s => sameIdentity(s.source, share));
+    if (matches.length !== 1) {
+      plan.pending.push(matches.length ? 'EXACT_PRODUCT_SOURCE_DUPLICATE' : 'EXACT_PRODUCT_SOURCE_ABSENT'); return plan;
     }
+    const { product, source: budget } = matches[0];
+    if (!concrete(product.product) || products.filter(p => p.product === product.product).length !== 1
+      || !sourceMetadataValid(budget) || (share.component ?? null) !== (budget.component ?? null)) {
+      plan.pending.push('EXACT_PRODUCT_SOURCE_METADATA_CONFLICT'); return plan;
+    }
+    const budgetCents = cents(budget.amount);
+    if (!shareWithinBudget(share.amount, budget.amount)) { plan.pending.push('EXACT_ESTIMATE_SHARE_OUTSIDE_SIGNED_BUDGET'); return plan; }
+    replacements.push({ contractCode: '5022', source: share.source, provider: share.provider,
+      ...(share.sourceId == null ? {} : { sourceId: share.sourceId }), product: product.product });
+    plan.notes.push(`Cuota ESTIMADO exacta: contrato=5022; product=${product.product}; provider=${share.provider}; source=${share.source}; sourceId=${String(share.sourceId ?? 'ausente')}; shareEUR=${share.amount}; budgetCents=${budgetCents}. Retirar sólo esa fracción con signo; preservar metadatos, residual, fuentes REAL y cuotas de otros contratos.`);
   }
+  replacements.sort((a, b) => compare(JSON.stringify([a.product, a.provider, a.source, a.sourceId ?? null]),
+    JSON.stringify([b.product, b.provider, b.source, b.sourceId ?? null])));
   plan.pools.push({ key: DOCUMENT, provider: PROVIDER, amountCents: TOTAL, status: 'REAL', source: DOCUMENT,
     sourceMonth: MONTH,
-    description: 'Declaración documentada de Víctor / Lorena: 5022 Mont Romies, fibras 973280500 y 973500477 (30,86 EUR cada una). Sin factura exacta encontrada.',
+    description: 'Declaración documentada de Víctor / Lorena: 5022 Mont Romies, fibras 973280500 y 973500477 (30,86 EUR cada una). Sin factura exacta encontrada. Política 16/12/2026 17:30: sólo sustituye estimaciones de 5022.',
     allocations: allocateTelefonica5022Cents(TOTAL, [{ contractCode: '5022', income }]),
-    replaceSourceKeys: [...keys].sort(compare) });
-  plan.notes.push('Sustitución íntegra de fuentes con alcance exacto; no añadir al pool antiguo. Mantener otras fuentes, documentos originales y cualquier residual ESTIMADO sin cambios.');
+    replaceSourceKeys: [], replaceContractEstimates: replacements });
+  plan.notes.push(`Nuevo presupuesto REAL exclusivo 5022: 6172 céntimos. Estimación anterior exacta EUR=${String(estimatedTotal)}; no retirar fuentes completas ni aplicar el total Telefónica global.`);
   return plan;
 }

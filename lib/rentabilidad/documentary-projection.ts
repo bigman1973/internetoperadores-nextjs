@@ -5,6 +5,7 @@ export const DOCUMENTARY_PROJECTION_SCHEMA = 'DOCUMENTARY_ATTRIBUTION_STAGING_V1
 export interface DocumentaryAllocation { contractCode?: string; structureLabel?: string; amountCents: number }
 export interface DocumentarySourceReservation { product: string; source: string; sourceId?: string; amountCents: number }
 export interface DocumentaryContractSource { contractCode: string; source: string; provider: string; sourceId?: string }
+export interface DocumentaryContractEstimate extends DocumentaryContractSource { product: string }
 export interface DocumentaryResidualReplay extends DocumentarySourceReservation { allocations: DocumentaryAllocation[] }
 export interface DocumentaryPool {
   key: string; provider: string; amountCents: number; status: 'REAL' | 'ESTIMADO'; source: string;
@@ -14,6 +15,8 @@ export interface DocumentaryPool {
   replaceProviderOnContractCodes?: string[];
   reserveFromSource?: DocumentarySourceReservation[];
   removeContractSources?: DocumentaryContractSource[];
+  /** Explicit November 5022 declaration: cancel only this contract's exact EST shares. */
+  replaceContractEstimates?: DocumentaryContractEstimate[];
   /** Explicit residual replay after exact old placements are withdrawn; no new product budget. */
   replayResidual?: DocumentaryResidualReplay[];
 }
@@ -239,10 +242,30 @@ export function projectDocumentaryReport<T extends Row>(report: T, plans: readon
       refs.push({ entry, value: integer(reservation.amountCents), whole: false });
     }
     if (pool.reserveFromSource?.length && refs.reduce((s, r) => s + r.value, ZERO) !== value) fail('RESERVATION_BUDGET');
+    const scopedRemovals: DocumentaryContractSource[] = [];
+    if (pool.replaceContractEstimates !== undefined) {
+      if (!Array.isArray(pool.replaceContractEstimates) || plan.id !== 'telefonica-5022' || month !== '2026-11'
+        || pool.status !== 'REAL' || value !== BigInt(6172) || pool.provider !== 'Telefónica de España'
+        || pool.allocations.length !== 1 || pool.allocations[0].contractCode !== '5022'
+        || pool.replaceSourceKeys.length || pool.reserveFromSource?.length || pool.replayResidual?.length) fail('CONTRACT_ESTIMATE_POLICY');
+      const target = contracts.get('5022');
+      if (!target || target.row.clientCode !== '2509' || target.row.product !== 'Telefónica') fail('CONTRACT_ESTIMATE_TARGET');
+      const seen = new Set<string>();
+      for (const ref of pool.replaceContractEstimates) {
+        if (ref.contractCode !== '5022' || !text(ref.product) || !text(ref.provider) || !text(ref.source)) fail('CONTRACT_ESTIMATE_IDENTITY');
+        const matches = rows(target.row.costSources).filter(s => same(s, ref));
+        if (matches.length !== 1 || matches[0].status !== 'ESTIMADO') fail('CONTRACT_ESTIMATE_SOURCE');
+        const entry = findEntry(ref, ref.product), n = cents(matches[0].amount);
+        if (entry.s.status !== 'ESTIMADO' || seen.has(entry.id)) fail('CONTRACT_ESTIMATE_SOURCE');
+        seen.add(entry.id);
+        refs.push({ entry, value: n, whole: false });
+        scopedRemovals.push(ref);
+      }
+    }
     const existingDocument = sourceEntries.filter(e => e.s.source === pool.source && e.s.provider === pool.provider && (e.s.sourceId ?? null) === (pool.sourceId ?? null));
     if (existingDocument.some(e => !refs.some(r => r.entry.id === e.id && r.whole))) fail('DOCUMENT_ALREADY_PRESENT_REQUIRES_EXACT_REPLACEMENT');
     const oldBudget = refs.reduce((s, r) => s + r.value, ZERO);
-    const removals: DocumentaryContractSource[] = [...(pool.removeContractSources ?? [])];
+    const removals: DocumentaryContractSource[] = [...(pool.removeContractSources ?? []), ...scopedRemovals];
     // Whole-source replacement withdraws exact old attribution everywhere, never a provider wildcard.
     for (const r of refs.filter(r => r.whole)) for (const [code, k] of contracts) for (const s of rows(k.row.costSources).filter(s => same(s, r.entry.s))) {
       if (!removals.some(v => v.contractCode === code && same(v, s))) removals.push({ contractCode: code, source: s.source, provider: s.provider, ...(s.sourceId ? { sourceId: s.sourceId } : {}) });
