@@ -42,6 +42,15 @@ test('documental UI: líneas duplicadas, mes inválido e importe inseguro no pas
   assert.equal(documentaryPresentation({ ...structure, lines: [{ ...structure.lines[0], amountCents: '9999999999999999999' }] }), null);
 });
 
+test('documental UI: referencias y cierre nulos se conservan, no acepta estados por coerción', () => {
+  const result = documentaryPresentation({ ...structure, closedThrough: null,
+    lines: [{ ...structure.lines[0], invoiceNumber: null }] });
+  assert.equal(result?.structure.closedThrough, null);
+  assert.equal(result?.structure.lines[0].invoiceNumber, null);
+  for (const state of [undefined, null, 0, { toString: () => 'REAL' }])
+    assert.equal(documentaryPresentation({ ...structure, lines: [{ ...structure.lines[0], state }] }), null);
+});
+
 test('documental UI: mensual conserva origen septiembre, estimación y aviso de no doble suma', () => {
   const html = renderToStaticMarkup(<DocumentaryStructurePanel structure={structure} attribution={attribution} period="2026-11" />);
   assert.match(html, /no se suma de nuevo/); assert.match(html, /no equivale a coste cero/);

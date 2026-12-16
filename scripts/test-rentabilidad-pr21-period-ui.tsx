@@ -23,6 +23,7 @@ const files = [
   'PublishedPeriodClient.tsx', 'PublishedPeriodDetails.tsx', 'PeriodModeSelector.tsx',
   'published-period-query.ts', 'FastSummaryClient.tsx', 'CompactBusinessSummary.tsx',
   'summary-format.ts', 'CostReviewPanel.tsx', 'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx',
+  'AnnualRegistryPanel.tsx', 'DocumentaryStructurePanel.tsx', 'documentary-view.ts',
   'DerivedPublicationNotice.tsx',
 ].map(file => app + file).concat('components/io-ui/kit.tsx');
 let networkCalls = 0;

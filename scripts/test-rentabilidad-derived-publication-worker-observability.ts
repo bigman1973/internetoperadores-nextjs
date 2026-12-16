@@ -95,5 +95,8 @@ test('critical budget/fence/timer text remains byte-identical to staging 92007e5
   const config = JSON.parse(fs.readFileSync(path.join(root, 'vercel.json'), 'utf8'));
   const baseConfig = JSON.parse(execFileSync('git', ['show', '92007e5f:vercel.json'], { cwd: root, encoding: 'utf8' }));
   assert.deepEqual(config.crons, baseConfig.crons);
-  assert.deepEqual(config.git.deploymentEnabled, { 'feat/pr25-clasificacion-memoria-20261215': false });
+  assert.deepEqual(config.git.deploymentEnabled, {
+    'feat/pr25-clasificacion-memoria-20261215': false,
+    'feat/pr25-clasificaciones-20261216': false,
+  });
 });

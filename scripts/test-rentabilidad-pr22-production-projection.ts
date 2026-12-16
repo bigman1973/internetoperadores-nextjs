@@ -225,6 +225,7 @@ function pureAnnualModel(){
  const cache=new Map<string,any>();
  function load(file:string):any{
    assert(['app/admin/rentabilidad/published-period-model.ts','app/admin/rentabilidad/view-model.ts',
+     'app/admin/rentabilidad/documentary-view.ts',
      'app/admin/rentabilidad/product-cost-attribution.ts','app/admin/rentabilidad/contract-selection.ts',
      'app/admin/rentabilidad/io-model.ts','lib/subida-precios/calc.ts','lib/rentabilidad/red-network-classification.ts'].includes(file),'PURE_MODEL_MODULE '+file);
    if(cache.has(file))return cache.get(file).exports;const module={exports:{} as any};cache.set(file,module);

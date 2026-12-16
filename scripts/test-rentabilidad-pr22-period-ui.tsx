@@ -15,7 +15,8 @@ import type { Report } from '../app/admin/rentabilidad/view-model';
 const root = path.resolve(__dirname, '..'), app = 'app/admin/rentabilidad/';
 // Pure PR25 siblings are executed, not their server readers or financial engine.
 const allowed = ['PublishedPeriodDetails.tsx', 'CompactBusinessSummary.tsx', 'summary-format.ts', 'CostReviewPanel.tsx',
-  'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx']
+  'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx', 'AnnualRegistryPanel.tsx',
+  'DocumentaryStructurePanel.tsx', 'documentary-view.ts']
   .map(p => app + p).concat('components/io-ui/kit.tsx');
 function harness() {
   const modules = new Map<string, any>(), states: any[] = []; let active = false, index = 0;

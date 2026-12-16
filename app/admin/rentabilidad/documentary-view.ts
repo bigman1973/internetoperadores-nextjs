@@ -38,15 +38,17 @@ export function documentaryPresentation(structure: unknown, attribution?: unknow
   for (const value of s.lines) {
     const l = row(value);
     if (!l || typeof l.key !== 'string' || !l.key || keys.has(l.key) || typeof l.provider !== 'string'
-      || !month(l.month) || !cents(l.amountCents) || !['REAL', 'ESTIMADO'].includes(String(l.state))
+      || !month(l.month) || !cents(l.amountCents) || l.state !== 'REAL' && l.state !== 'ESTIMADO'
       || typeof l.label !== 'string' || l.invoiceNumber !== null && typeof l.invoiceNumber !== 'string'
       || !month(l.sourceMonth) || typeof l.description !== 'string') return null;
     keys.add(l.key);
     lines.push({ key: l.key, provider: l.provider, month: l.month, amountCents: l.amountCents,
-      state: l.state === 'REAL' ? 'REAL' : 'ESTIMADO', label: l.label, invoiceNumber: l.invoiceNumber,
+      state: l.state === 'REAL' ? 'REAL' : 'ESTIMADO', label: l.label,
+      invoiceNumber: typeof l.invoiceNumber === 'string' ? l.invoiceNumber : null,
       sourceMonth: l.sourceMonth, description: l.description });
   }
   const pending = a && Array.isArray(a.pending) && a.pending.every(v => typeof v === 'string') ? [...new Set(a.pending)] as string[] : [];
   return { structure: { version: 'DOCUMENTARY_ATTRIBUTION_STAGING_V1', label: s.label, scope: 'documentary-providers',
-    noClientProductAllocation: true, lines, monthly, yearly, closedThrough: s.closedThrough }, pending };
+    noClientProductAllocation: true, lines, monthly, yearly,
+    closedThrough: month(s.closedThrough) ? s.closedThrough : null }, pending };
 }

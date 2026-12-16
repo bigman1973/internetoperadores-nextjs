@@ -7,7 +7,7 @@ import ts from 'typescript';
 import { createRequire } from 'node:module';
 import { RentabilidadError, sourceHash } from '../lib/rentabilidad/types';
 import { projectReconciliationReport, projectReconciliationFastSummary } from '../lib/rentabilidad/reconciliation-report';
-import { applyReconciliationOverlay } from '../lib/rentabilidad/reconciliation';
+import { applyReconciliationOverlay, reconciliationProvider } from '../lib/rentabilidad/reconciliation';
 import { buildStructureReport, hasCurrentAssignment } from '../lib/rentabilidad/structure-report';
 import { restoreAnnualServicesProjection } from '../lib/rentabilidad/annual-services-projection';
 import * as destinations from '../lib/rentabilidad/reconciliation-destinations';
@@ -44,7 +44,7 @@ function harness() {
   };
   const mocks: any = {
     './structure-report': { buildStructureReport: (r: any, year: any, options: any) => buildStructureReport(JSON.parse(JSON.stringify(r)), year, JSON.parse(JSON.stringify(options))), hasCurrentAssignment },
-    './reconciliation': { applyReconciliationOverlay: (v: any) => applyReconciliationOverlay(JSON.parse(JSON.stringify(v))) },
+    './reconciliation': { applyReconciliationOverlay: (v: any) => applyReconciliationOverlay(JSON.parse(JSON.stringify(v))), reconciliationProvider },
     './reconciliation-destinations': destinations,
     './billed-income-projection': billedIncome,
     './annual-services-projection': { restoreAnnualServicesProjection },
