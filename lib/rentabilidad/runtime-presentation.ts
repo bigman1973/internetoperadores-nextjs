@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { sourceHash } from './types';
 import { assertPublicDetailReport, projectPublicDetailReport } from './detail-cache';
+import { compactReportPresentation } from './presentation';
 import { validateFastSummary, type FastSummary } from './fast-summary';
 
 export const RUNTIME_PRESENTATION_SCHEMA = 'PR25_RUNTIME_PRESENTATION_V1' as const;
@@ -16,7 +17,7 @@ function strip(value: any): any {
  * Copies every metric, sign, null and source. Only engine inverse patches and opaque
  * repeated matching keys are omitted; normalized invoice/quantity evidence remains. */
 export function compactRuntimeReport(report: any): Record<string, any> {
-  const result = projectPublicDetailReport(strip(report));
+  const result = projectPublicDetailReport(strip(compactReportPresentation(report)));
   assertPublicDetailReport(result);
   return result;
 }

@@ -154,7 +154,7 @@ function harness(production = false, productionSupported = false) {
     }) }],
   ]);
   const allowed = new Set(['lib/rentabilidad/durable-runtime-read', 'lib/rentabilidad/derived-publication-status',
-    'lib/rentabilidad/runtime-presentation', 'lib/rentabilidad/runtime-presentation-store', 'lib/rentabilidad/detail-cache-store', 'lib/rentabilidad/detail-cache-stage']);
+    'lib/rentabilidad/runtime-presentation', 'lib/rentabilidad/presentation', 'lib/rentabilidad/runtime-presentation-store', 'lib/rentabilidad/detail-cache-store', 'lib/rentabilidad/detail-cache-stage']);
   function load(relative: string): any {
     const absolute = path.resolve(root, relative); if (cache.has(absolute)) return cache.get(absolute).exports;
     const module = { exports: {} as any }; cache.set(absolute, module);

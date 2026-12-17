@@ -76,8 +76,16 @@ export function restoreBilledIncomeProjection<T extends Row>(report: T): T {
   function restore(value: any): any {
     if (Array.isArray(value)) return value.map(restore);
     if (!value || typeof value !== 'object') return value;
-    const { [BASE]: base, ...rest } = value;
-    const next = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, restore(v)]));
+    const base = value[BASE], next: Row = {};
+    // Snapshot all enumerable values before descending, including symbol getters.
+    for (const key of Reflect.ownKeys(value)) {
+      if (key === BASE || !Object.prototype.propertyIsEnumerable.call(value, key)) continue;
+      const child = value[key];
+      if (typeof key !== 'string') continue;
+      if (key in Object.prototype) Object.defineProperty(next, key, { value: child, enumerable: true, configurable: true, writable: true });
+      else next[key] = child;
+    }
+    for (const key of Object.keys(next)) next[key] = restore(next[key]);
     if (base) { if (!base.values || !Array.isArray(base.absent)) throw Error('BILLED_INCOME_INVERSE_INVALID'); Object.assign(next, structuredClone(base.values)); for (const k of base.absent) delete next[k]; }
     return next;
   }

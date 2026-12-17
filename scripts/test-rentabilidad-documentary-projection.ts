@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { projectDocumentaryReport, projectDocumentaryReports, restoreDocumentaryProjection, type DocumentaryPlan, type DocumentaryPool } from '../lib/rentabilidad/documentary-projection';
+import { createHash } from 'node:crypto';
+import { projectDocumentaryReport, projectDocumentaryReports, restoreDocumentaryProjection, sealDocumentaryRecomposition, type DocumentaryPlan, type DocumentaryPool } from '../lib/rentabilidad/documentary-projection';
 
 type Row = Record<string, any>;
 const opts = { enabled: true, environment: 'STAGING' } as const;
@@ -279,4 +280,55 @@ test('pending allocation retains sum, sign and duplicate validation', () => {
   error(() => projectDocumentaryReport(base(), [duplicate], opts), 'DUPLICATE_ALLOCATION');
   const signed = pendingPlan(); signed.pools[0].allocations[0].amountCents = -1000;
   error(() => projectDocumentaryReport(base(), [signed], opts), 'ALLOCATION_SIGN');
+});
+
+// Independent oracle: preserve the pre-optimization serializer and diff order.
+function legacyCpuStable(value: unknown): string {
+  if (value === undefined) return 'undefined';
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(legacyCpuStable).join(',')}]`;
+  const row = value as Record<string, unknown>;
+  return `{${Object.keys(row).filter(key => row[key] !== undefined).sort().map(key => `${JSON.stringify(key)}:${legacyCpuStable(row[key])}`).join(',')}}`;
+}
+const legacyCpuHash = (value: unknown) => createHash('sha256').update(legacyCpuStable(value)).digest('hex');
+type CpuPatch = { path: Array<string | number>; present: boolean; value?: unknown; afterHash: string };
+function legacyCpuPatches(before: Row, after: Row): CpuPatch[] {
+  const patches: CpuPatch[] = [];
+  const diff = (left: unknown, right: unknown, path: Array<string | number>, present = true) => {
+    if (legacyCpuHash(left) === legacyCpuHash(right)) return;
+    if (left && right && typeof left === 'object' && typeof right === 'object' && Array.isArray(left) === Array.isArray(right)
+      && (!Array.isArray(left) || left.length === (right as unknown[]).length)) {
+      const l = left as Record<string, unknown>, r = right as Record<string, unknown>;
+      for (const key of new Set([...Object.keys(l), ...Object.keys(r)])) diff(l[key], r[key], [...path, Array.isArray(left) ? Number(key) : key], Object.prototype.hasOwnProperty.call(l, key));
+    } else patches.push({ path, present, ...(present ? { value: structuredClone(left) } : {}), afterHash: legacyCpuHash(right) });
+  };
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) if (key !== 'documentaryProjectionBase') diff(before[key], after[key], [key], Object.prototype.hasOwnProperty.call(before, key));
+  return patches;
+}
+function assertCpuRecomposition(projected: Row, recomposed: Row) {
+  const original = restoreDocumentaryProjection(projected), expected = legacyCpuPatches(original, recomposed);
+  const result = sealDocumentaryRecomposition(projected, recomposed);
+  assert.equal(JSON.stringify(result.documentaryProjectionBase.patches), JSON.stringify(expected));
+  assert.equal(result.documentaryProjectionBase.patchHash, legacyCpuHash(expected));
+  assert.deepEqual(JSON.parse(JSON.stringify(restoreDocumentaryProjection(result))), JSON.parse(JSON.stringify(original)));
+}
+test('CPU recomposition keeps full legacy patches for large JSON containers', () => {
+  const b = base(); b.cpuMirror = { rows: Array.from({ length: 2000 }, (_, i) => ({ id: i, nested: { value: i / 100, absent: undefined }, labels: ['A', 'B'] })) };
+  const projected = projectDocumentaryReport(b, [plan()], opts), recomposed = structuredClone(projected);
+  recomposed.cpuMirror.rows[1999].nested.value = -5.25;
+  recomposed.cpuMirror.rows[123].labels[1] = 'C';
+  assertCpuRecomposition(projected, recomposed);
+});
+test('CPU recomposition keeps absent/null, -0 and dense-array legacy semantics', () => {
+  const b = base(); b.cpuMirror = { a: undefined, b: null, zero: -0, rows: [{ value: null }, { value: 5 }] };
+  const projected = projectDocumentaryReport(b, [plan()], opts), recomposed = structuredClone(projected);
+  delete recomposed.cpuMirror.a; recomposed.cpuMirror.zero = 0; recomposed.cpuMirror.rows[0].value = -3;
+  recomposed.cpuMirror.newValue = null;
+  assertCpuRecomposition(projected, recomposed);
+});
+test('CPU recomposition retains legacy fallback for sparse arrays and dates', () => {
+  const b = base(); b.cpuMirror = { sparse: [, 5], date: new Date('2026-01-01T00:00:00Z') };
+  const projected = projectDocumentaryReport(b, [plan()], opts), recomposed = structuredClone(projected);
+  recomposed.cpuMirror.sparse[1] = 6; recomposed.cpuMirror.date = new Date('2026-01-01T00:00:00Z');
+  assertCpuRecomposition(projected, recomposed);
 });

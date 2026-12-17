@@ -196,7 +196,7 @@ function harness() {
         assert(resolved, `External import forbidden: ${name}`);
         if (mocks.has(resolved)) return mocks.get(resolved);
         assert(['lib/rentabilidad/runtime-presentation', 'lib/rentabilidad/runtime-presentation-store',
-          'lib/rentabilidad/detail-cache-store', 'lib/rentabilidad/detail-cache-stage', 'app/admin/rentabilidad/published-period-query'].includes(resolved!), `Unreviewed import: ${name}`);
+          'lib/rentabilidad/presentation', 'lib/rentabilidad/detail-cache-store', 'lib/rentabilidad/detail-cache-stage', 'app/admin/rentabilidad/published-period-query'].includes(resolved!), `Unreviewed import: ${name}`);
         return load(`${resolved}.ts`);
       },
     }, { filename: absolute, timeout: 10_000 });
@@ -228,6 +228,46 @@ test('compact copies exact figures/nulls/signs and normalized invoice/quantity e
   assert(!Object.hasOwn(output.monthly[0].products[0], 'sources'));
   assert.doesNotMatch(JSON.stringify(output), /SYNTH-INVERSE|SYNTH-OPAQUE|reconciliationBase|billedIncomeProjectionBase|annualServicesProjectionBase|contentKey|contractReferenceKeys/);
   Detail.assertPublicDetailReport(output);
+});
+
+test('compact runtime JSON is byte-identical to legacy strip then public projection; selected and contract sources remain visible', () => {
+  // Independent pre-compaction oracle: keep the legacy key list and strip here,
+  // not an import of the candidate compactRuntimeReport or its presentation step.
+  const internal = new Set(['reconciliationBase', 'billedIncomeProjectionBase', 'annualServicesProjectionBase', 'classificationProjectionBase', 'documentaryProjectionBase', 'contentKey', 'contractReferenceKeys']);
+  function legacyStrip(value: any): any {
+    if (Array.isArray(value)) return value.map(legacyStrip);
+    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([key]) => !internal.has(key)).map(([key, item]) => [key, legacyStrip(item)]));
+    return value;
+  }
+  const input: Row = structuredClone(fixtures.get('2026-11')!.report);
+  input.contracts = input.clients.flatMap((client: Row) => client.contracts);
+  input.controls.evidence.absent = undefined;
+  input.controls.evidence.samples = [null, undefined, { amount: -12.34, pending: true, absent: undefined }];
+  input.products[0].sources[0].quantityEvidence.absent = undefined;
+  for (const key of internal) {
+    input.controls.evidence[key] = { inverse: 'SYNTH-LEGACY-INTERNAL', nullable: null, absent: undefined };
+    input.clients[0].contracts[0].sources[0][key] = 'SYNTH-LEGACY-INTERNAL';
+    input.monthly[0].products[0].sources[0][key] = 'SYNTH-MATRIX-INTERNAL';
+  }
+  const before = structuredClone(input);
+  const expected = Detail.projectPublicDetailReport(legacyStrip(input));
+  const actual = Runtime.compactRuntimeReport(input);
+  assert.equal(JSON.stringify(actual), JSON.stringify(expected), 'Literal JSON, including field/array order, must match the legacy pipeline');
+  assert.deepEqual(input, before, 'Compaction must not mutate the fixture or erase undefined inputs');
+  assert(Object.hasOwn(input.controls.evidence, 'absent')); assert.equal(input.controls.evidence.absent, undefined);
+  assert.equal(actual.controls.evidence.nullable, null);
+  assert.deepEqual(actual.controls.evidence.samples, [null, null, { amount: -12.34, pending: true }]);
+  assert(!Object.hasOwn(actual.controls.evidence, 'absent'));
+  assert.deepEqual(actual.products[0].sources, copy(legacyStrip(input.products[0].sources)));
+  assert.deepEqual(actual.clients[0].contracts[0].sources, copy(legacyStrip(input.clients[0].contracts[0].sources)));
+  assert.equal(actual.products[0].sources[0].sourceId, 'SYNTH-INVOICE');
+  assert.equal(actual.products[0].sources[0].amount, -12.34);
+  assert.equal(actual.products[0].sources[0].quantityEvidence.unitPrice, null);
+  assert.equal(actual.clients[0].contracts[0].sources[0].amount, -12.34);
+  assert(!Object.hasOwn(actual, 'contracts')); assert.equal(actual.clients[0].contracts.length, 1);
+  assert(!Object.hasOwn(actual.monthly[0].products[0], 'sources'));
+  assert.doesNotMatch(JSON.stringify(actual), new RegExp([...internal].join('|')));
+  Detail.assertPublicDetailReport(actual);
 });
 
 test('summary HIT uses exact actor3, RR/RO, hashes only and one summary JSON; no DETAIL JSON/graph/providers/publisher', async () => {

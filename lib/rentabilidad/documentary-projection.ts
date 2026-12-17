@@ -455,7 +455,20 @@ export function sealDocumentaryRecomposition<T extends Row>(projected: T, recomp
   const original = restoreDocumentaryProjection(projected), base = projected.documentaryProjectionBase;
   if (!base || recomposed.period !== projected.period) fail('RECOMPOSITION_BASIS');
   const patches: Patch[] = [];
+  const plain = (value: any) => value && typeof value === 'object'
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+  const dense = (value: any) => Array.isArray(value) && Object.keys(value).length === value.length
+    && Object.keys(value).every(key => /^(0|[1-9]\d*)$/.test(key));
   const diff = (before: any, after: any, path: Path, present = true) => {
+    if (before === after && (before === null || ['undefined', 'string', 'number', 'boolean'].includes(typeof before))) return;
+    // JSON-compatible containers are visited once. Their leaves still use the
+    // original serializer/hash, including -0, null and absent-field semantics.
+    const compatible = plain(before) && plain(after)
+      || dense(before) && dense(after) && before.length === after.length;
+    if (compatible) {
+      for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) diff(before[key], after[key], [...path, Array.isArray(before) ? Number(key) : key], own(before, key));
+      return;
+    }
     if (hash(before) === hash(after)) return;
     if (before && after && typeof before === 'object' && typeof after === 'object' && Array.isArray(before) === Array.isArray(after) && (!Array.isArray(before) || before.length === after.length)) {
       for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) diff(before[key], after[key], [...path, Array.isArray(before) ? Number(key) : key], own(before, key));

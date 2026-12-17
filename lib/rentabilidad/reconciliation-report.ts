@@ -61,8 +61,16 @@ function set(row: Row, values: Row) {
 function restore(value: any): any {
   if (Array.isArray(value)) return value.map(restore);
   if (!value || typeof value !== 'object') return value;
-  const { reconciliationBase: b, ...rest } = value;
-  const r: Row = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, restore(v)]));
+  const b = value.reconciliationBase, r: Row = {};
+  // Snapshot all enumerable values before descending, including symbol getters.
+  for (const key of Reflect.ownKeys(value)) {
+    if (key === 'reconciliationBase' || !Object.prototype.propertyIsEnumerable.call(value, key)) continue;
+    const child = value[key];
+    if (typeof key !== 'string') continue;
+    if (key in Object.prototype) Object.defineProperty(r, key, { value: child, enumerable: true, configurable: true, writable: true });
+    else r[key] = child;
+  }
+  for (const key of Object.keys(r)) r[key] = restore(r[key]);
   if (b) { Object.assign(r, b.values); for (const key of b.absent) delete r[key]; }
   return r;
 }
