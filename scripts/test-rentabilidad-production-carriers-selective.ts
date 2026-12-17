@@ -16,6 +16,11 @@ const BASE = '846c3de6a6905156e3602ac1ecd8594aaeaf683e';
 const native = (code: string, product: string, extras: Row = {}): Row => ({ contractCode: code, codigoContratoIsp: code, clientCode: `synthetic-${code}`, clientName: `Synthetic ${code}`, product, provider: product === 'Cablemóvil/Xfera' ? 'Cablemóvil' : 'IO', tariff: product === 'Cablemóvil/Xfera' ? 'CM- FIBRA 300' : 'T-INFINITO 2024', active: true, income: 10, rawIncome: 10, incomePending: false, contractedIncome: 20, rawContractedIncome: 20, contractedIncomePending: false, cost: 0, rawCost: 0, estimatedCost: 0, rawEstimatedCost: 0, costSources: [], ...extras });
 const metric = (): Row => ({ income: 10000, rawIncome: 10000, cost: 5000, rawCost: 5000, knownCost: 500, estimatedCost: 4500, rawEstimatedCost: 4500, margin: 5000, provisionalMargin: 9500, afterPersonal: 4800, personal: 200 });
 const VOLA = 'Xfera, Yoigo y Xtra pagados por Vola';
+function reclaimTotal(lines: readonly { amountCents: number }[] | undefined): number {
+  let total = 0;
+  for (const line of lines ?? []) total += line.amountCents;
+  return total;
+}
 function november(): Row {
   const contracts = new Map<string, Row>();
   for (const line of XFERA_FIBRE_LINES) if (!line.declaredCode.includes('?') && !['5368','5407','5971'].includes(line.declaredCode)) contracts.set(line.declaredCode, native(line.declaredCode, 'Cablemóvil/Xfera'));
@@ -71,8 +76,8 @@ test('only two exact-source plans; 121 declarations, recipient-pending and six r
   assert.equal(plans[0].pools.reduce((n,p)=>n+p.amountCents,0),329877);
   assert.equal(plans[1].pools.reduce((n,p)=>n+p.amountCents,0),259213);
   assert.equal(plans[0].pools.flatMap(p=>p.replaceSourceKeys).length,4); assert.equal(plans[1].pools.flatMap(p=>p.replaceSourceKeys).length,5);
-  assert.equal(plans[0].cancelledLines?.length,3); assert.equal(plans[0].cancelledLines?.reduce<number>((n,l)=>n+l.amountCents,0),5833);
-  assert.equal(plans[1].cancelledLines?.length,3); assert.equal(plans[1].cancelledLines?.reduce<number>((n,l)=>n+l.amountCents,0),4500);
+  assert.equal(plans[0].cancelledLines?.length,3); assert.equal(reclaimTotal(plans[0].cancelledLines),5833);
+  assert.equal(plans[1].cancelledLines?.length,3); assert.equal(reclaimTotal(plans[1].cancelledLines),4500);
   assert.equal(plans[1].pendingLines?.length,118); assert.equal(TELEFONICA_REAL_LINES.length,121);
   const corrupt=november();corrupt.products[1].sources[0].amount+=0.01;assert.throws(()=>buildProductionCarrierPlans(corrupt),/SOURCE_PENDING/);
 });
