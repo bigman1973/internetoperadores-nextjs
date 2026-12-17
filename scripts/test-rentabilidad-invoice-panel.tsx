@@ -26,3 +26,20 @@ test('native SQL reads TEXT metadata safely and retains exact supplier restricti
   assert.doesNotMatch(s,/jsonb_typeof\(datos_ocr_raw\)/);
   assert.ok(s.includes("AND (lower(proveedor) ~ '(west[[:space:]]*telco|westelco|datos[[:space:]]*101|cloud[[:space:]]*101|acens|telef[oó]nica[[:space:]]+soluciones|google)' OR btrim(lower(proveedor))='zoom')"));
 });
+test('another selection cannot abandon an uncertain receipt or regenerate its request key',()=>{
+  const s=fs.readFileSync(new URL('../app/admin/rentabilidad/InvoiceMissingPanel.tsx',import.meta.url),'utf8');
+  const body=s.match(/function choose\(row: InvoiceMissingRow\) \{([\s\S]*?)\n  \}\n  async function upload/)?.[1];assert(body);
+  const choose=new Function('row','busy','lock','retry','setSelected','setReplacement','setError',body);
+  for(const mode of ['busy','locked','uncertain']){
+    const receipt={signature:'same-pdf-and-fields',requestId:'same-request'};const retry={current:mode==='uncertain'?receipt:null};let selections=0,replacements=0,message='';
+    choose(row,mode==='busy',{current:mode==='locked'},retry,()=>selections++,()=>replacements++,(x:string)=>{message=x;});
+    assert.equal(selections,0);assert.equal(replacements,0);assert.match(message,/subida no confirmada/);assert.equal(retry.current,mode==='uncertain'?receipt:null);
+  }
+  assert.equal((s.match(/disabled=\{!data\?\.canUpload \|\| busy \|\| retry\.current !== null\}/g)??[]).length,2);
+  let selections=0;choose(row,false,{current:false},{current:null},()=>selections++,()=>{},()=>{});assert.equal(selections,1);
+});
+test('recoverable failure does not claim that a reserved PDF is already stored',()=>{
+  const s=fs.readFileSync(new URL('../lib/rentabilidad/invoice-permissions.ts',import.meta.url),'utf8');
+  assert.match(s,/Se conserva la reserva de la operación/);assert.match(s,/almacenamiento del PDF puede no estar confirmado/);
+  assert.doesNotMatch(s,/El archivo se conserva en la reserva/);
+});

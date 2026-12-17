@@ -32,7 +32,7 @@ export async function invoiceLiveAccess(q:InvoiceQuery,actorId:number,lock=false
 export const invoiceHeaders={'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff'};
 export function invoiceFailure(e:unknown):NextResponse {
   const err=e instanceof InvoiceIntakeError?e:new InvoiceIntakeError('INVOICE_OPERATION_FAILED',503);
-  return NextResponse.json({ok:false,code:err.code,error:err.recoverable?'El archivo se conserva en la reserva; reintenta con el mismo requestId o solicita revisión.':'No se pudo completar la operación. Revisa los permisos, el entorno y los campos.',recoverable:err.recoverable,...(err.receiptId?{receiptId:err.receiptId}:{})},{status:err.status,headers:invoiceHeaders});
+  return NextResponse.json({ok:false,code:err.code,error:err.recoverable?'Se conserva la reserva de la operación; el almacenamiento del PDF puede no estar confirmado. Reintenta el mismo PDF y metadatos con el mismo requestId o solicita revisión.':'No se pudo completar la operación. Revisa los permisos, el entorno y los campos.',recoverable:err.recoverable,...(err.receiptId?{receiptId:err.receiptId}:{})},{status:err.status,headers:invoiceHeaders});
 }
 export async function requireInvoiceAccess({write=false}:{write?:boolean}={}):Promise<InvoiceAccess|{error:NextResponse}> {
   try {

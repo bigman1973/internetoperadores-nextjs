@@ -55,7 +55,10 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [year]);
   const rows = (data?.rows ?? []).filter(row => (!selectedMonth || row.serviceMonth === selectedMonth) && (!onlyMissing || row.missing || row.status === 'ESTIMADO' || row.status === 'PENDIENTE_PUBLICACION'));
-  function choose(row: InvoiceMissingRow) { setSelected(row); setReplacement(''); retry.current = null; setError(''); }
+  function choose(row: InvoiceMissingRow) {
+    if (busy || lock.current || retry.current !== null) { setError('Hay una subida no confirmada. Reintenta el mismo PDF y metadatos o recarga para revisar la reserva antes de iniciar otra operación.'); return; }
+    setSelected(row); setReplacement(''); setError('');
+  }
   async function upload(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault(); if (!selected || !data?.canUpload || lock.current) return;
     const form = new FormData(event.currentTarget), file = form.get('file');
@@ -117,11 +120,11 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
     {!loading && data && rows.length === 0 && <p className="small">No hay avisos en este filtro.</p>}
     {compact ? <>{rows.slice(0, 6).map(row => <div key={`${row.providerKey}:${row.serviceMonth}`} className="row" style={{ justifyContent: 'space-between', padding: '8px 0', gap: 12 }}>
       <div><b>{invoiceMissingMessage(row)}</b><div className="small">{row.status} · {invoiceEstimateLabel(row.estimatedAmountCents)}{row.estimateBasis ? ` · ${row.estimateBasis}` : ''}</div></div>
-      <button type="button" className="btn small" disabled={!data?.canUpload || busy} onClick={() => choose(row)}>Adjuntar factura</button>
+      <button type="button" className="btn small" disabled={!data?.canUpload || busy || retry.current !== null} onClick={() => choose(row)}>Adjuntar factura</button>
     </div>)}{rows.length > 6 && <a href={`/admin/rentabilidad/facturas-faltantes?year=${year}`}>Ver los {rows.length} avisos del filtro</a>}</> : <div style={{ overflowX: 'auto' }}><table className="tbl"><thead><tr><th>Proveedor</th>{months.map((month, i) => <th key={month}>{monthNames[i]}{i === 11 ? ' · abierto' : ''}</th>)}</tr></thead><tbody>
       {[...new Map((data?.rows ?? []).map(row => [row.providerKey, row.providerLabel])).entries()].map(([key, label]) => <tr key={key}><th>{label}</th>{months.map(month => {
         const row = rows.find(item => item.providerKey === key && item.serviceMonth === month);
-        return <td key={month}>{row ? <><span className="small">{row.status}</span><div className="small" title={row.estimateBasis ?? undefined}>{invoiceEstimateLabel(row.estimatedAmountCents)}</div><div className="small">{invoiceMissingMessage(row)}</div>{row.status !== 'NO_APLICA' && <button className="btn small" type="button" disabled={!data?.canUpload || busy} onClick={() => choose(row)}>Adjuntar factura</button>}</> : '—'}</td>;
+        return <td key={month}>{row ? <><span className="small">{row.status}</span><div className="small" title={row.estimateBasis ?? undefined}>{invoiceEstimateLabel(row.estimatedAmountCents)}</div><div className="small">{invoiceMissingMessage(row)}</div>{row.status !== 'NO_APLICA' && <button className="btn small" type="button" disabled={!data?.canUpload || busy || retry.current !== null} onClick={() => choose(row)}>Adjuntar factura</button>}</> : '—'}</td>;
       })}</tr>)}
     </tbody></table></div>}
     {selected && <form onSubmit={upload} className="panel" aria-label="Adjuntar factura" style={{ marginTop: 16 }}>
