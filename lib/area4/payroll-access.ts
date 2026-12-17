@@ -25,9 +25,9 @@ export function area4OwnPayrollDownload(path: string, method: string): string | 
 }
 
 type OwnDocumentDatabase = {
-  empleado: { findFirst: (args: any) => Promise<{ id: number } | null> }
-  nominaDocumento: { findUnique: (args: any) => Promise<{ nomina: { empleadoId: number } } | null> }
-  nomina: { findFirst: (args: any) => Promise<{ empleadoId: number } | null> }
+  empleado: { findFirst: (args: any) => Promise<{ id: string } | null> }
+  nominaDocumento: { findUnique: (args: any) => Promise<{ nomina: { empleadoId: string } } | null> }
+  nomina: { findFirst: (args: any) => Promise<{ empleadoId: string } | null> }
 }
 /** The legacy download route is also used by the own portal. Never grant its parent. */
 export async function area4CanReadOwnPayrollDocument(db: OwnDocumentDatabase, email: string | null | undefined, fileId: string): Promise<boolean> {

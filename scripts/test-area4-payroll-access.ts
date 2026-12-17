@@ -24,14 +24,14 @@ test('superficies salariales cerradas; lista y ficha RRHH quedan al contrato seg
   assert.equal(area4OwnPayrollDownload('/api/admin/nominas/download/FILE-1', 'POST'), null)
 })
 test('descarga solo de documento relacionado con empleado propio, incluido legado', async () => {
-  let employeeId = 28, documentEmployeeId = 28, legacy = false
+  let employeeId = 'employee-28', documentEmployeeId = 'employee-28', legacy = false
   const db = { empleado: { findFirst: async () => ({ id: employeeId }) }, nominaDocumento: { findUnique: async () => legacy ? null : ({ nomina: { empleadoId: documentEmployeeId } }) }, nomina: { findFirst: async () => ({ empleadoId: documentEmployeeId }) } }
   assert.equal(await area4CanReadOwnPayrollDocument(db, accounting.email, 'FILE-1'), true)
-  documentEmployeeId = 29
+  documentEmployeeId = 'employee-29'
   assert.equal(await area4CanReadOwnPayrollDocument(db, accounting.email, 'FILE-1'), false)
   legacy = true
   assert.equal(await area4CanReadOwnPayrollDocument(db, accounting.email, 'FILE-1'), false)
-  employeeId = 29
+  employeeId = 'employee-29'
   assert.equal(await area4CanReadOwnPayrollDocument(db, accounting.email, 'FILE-1'), true)
   assert.equal(await area4CanReadOwnPayrollDocument(db, null, 'FILE-1'), false)
   assert.equal(await area4CanReadOwnPayrollDocument(db, accounting.email, '../FILE'), false)
