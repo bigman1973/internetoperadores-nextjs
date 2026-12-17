@@ -55,7 +55,7 @@ function harness(initialData = data) {
   function find(predicate: (node: Element) => boolean) { render(); const node = children(tree).find(predicate); assert(node, 'Expected a matching actual UI element'); return node; }
   function button(label: string) { return find(node => node.type === 'button' && text(node) === label); }
   function form(label: string) { return find(node => node.type === 'form' && node.props['aria-label'] === label); }
-  function open() { button('Anular recepción').props.onClick(); render(); }
+  function open() { button('Anular factura').props.onClick(); render(); }
   function reason(value: string) { find(node => node.type === 'textarea' && node.props.name === 'annulmentReason').props.onChange({ target: { value } }); render(); }
   function confirm(value = true) { find(node => node.type === 'input' && node.props.type === 'checkbox' && 'required' in node.props).props.onChange({ target: { checked: value } }); render(); }
   const event = { preventDefault() {} };
@@ -76,28 +76,28 @@ function success(init?: RequestInit, extra = {}) {
 
 test('real SSR shows receipts and authenticated PDF, including native non-imputable 231001', () => {
   const html = renderToStaticMarkup(<Panel initialData={{ ...data, rows: [{ ...row, invoices: [invoice, { id: 'native', number: '231001', date: '2026-10-01', imputable: false }] }] }} />);
-  assert.match(html, /Documentos y recepciones/); assert.match(html, /receipt\/new/); assert.match(html, /Ver PDF autenticado/); assert.match(html, /231001/); assert.match(html, /no imputable/); assert.match(html, /nativo\/legado sin recepción: no anulable/);
-  assert.equal((html.match(/>Anular recepción<\/button>/g) ?? []).length, 1);
+  assert.match(html, /Ver facturas y documentos/); assert.match(html, /Factura activa/); assert.match(html, /Ver PDF autenticado/); assert.match(html, /231001/); assert.match(html, /No cuenta en el coste/); assert.match(html, /Documento anterior: no se puede anular desde aquí/);
+  assert.equal((html.match(/>Anular factura<\/button>/g) ?? []).length, 1);
 });
 test('canUpload gates annulment independently from permission management; inactive and legacy receipts cannot be annulled', () => {
   for (const canManagePermissions of [false, true]) {
-    assert.doesNotMatch(renderToStaticMarkup(<Panel initialData={{ ...data, canUpload: false, canManagePermissions }} />), />Anular recepción<\/button>/);
-    assert.match(renderToStaticMarkup(<Panel initialData={{ ...data, canUpload: true, canManagePermissions }} />), />Anular recepción<\/button>/);
+    assert.doesNotMatch(renderToStaticMarkup(<Panel initialData={{ ...data, canUpload: false, canManagePermissions }} />), />Anular factura<\/button>/);
+    assert.match(renderToStaticMarkup(<Panel initialData={{ ...data, canUpload: true, canManagePermissions }} />), />Anular factura<\/button>/);
   }
   const html = renderToStaticMarkup(<Panel compact initialData={{ ...data, rows: [{ ...row, invoices: [
     { ...invoice, id: 'pending', receiptState: 'ANULACION_PENDIENTE' },
     { ...invoice, id: 'annulled', receiptState: 'ANULADA', annulmentReason: 'Duplicada', annulmentActorId: 3, annulmentAt: '2026-12-17' },
     { id: 'legacy', number: '231001', date: '2026-10-01', imputable: false },
   ] }] }} />);
-  assert.doesNotMatch(html, />Anular recepción<\/button>/); assert.match(html, /Anulación pendiente de revisión/); assert.match(html, /Actor 3/); assert.match(html, /Duplicada/); assert.match(html, /_anuladas/); assert.match(html, /derivados pendientes/);
+  assert.doesNotMatch(html, />Anular factura<\/button>/); assert.match(html, /Anulación pendiente de revisión/); assert.match(html, /Anulación registrada/); assert.match(html, /Duplicada/); assert.match(html, /El PDF se conserva/); assert.match(html, /Actualiza el informe/);
 });
 test('real annulment form explains no deletion, prior-state restoration and pending derivatives; validation rejects short, long or unconfirmed reason', async () => {
   await withFetch(async calls => {
     const ui = harness(); ui.open();
-    assert.match(ui.html(), /He comprobado que esta recepción debe anularse; el PDF se conservará en _anuladas\./);
-    assert.match(ui.html(), /231001 puede seguir no imputable/); assert.match(ui.html(), /no certifica REAL/);
+    assert.match(ui.html(), /He comprobado que esta factura debe anularse; el PDF se conservará\./);
+    assert.match(ui.html(), /puede seguir sin contar en el coste/); assert.match(ui.html(), /anular no verifica importes/);
     for (const [value, confirmed] of [['ab', true], ['a'.repeat(1001), true], ['Motivo correcto', false]] as const) {
-      ui.reason(value); ui.confirm(confirmed); await ui.form('Anular recepción').props.onSubmit(ui.event);
+      ui.reason(value); ui.confirm(confirmed); await ui.form('Anular factura').props.onSubmit(ui.event);
       assert.equal(calls.length, 0); assert.match(ui.html(), /3 a 1000 caracteres/);
     }
   });
@@ -106,7 +106,7 @@ test('real form sends exact JSON UUID protocol, validates acknowledgement and re
   await withFetch(async (calls, reply) => {
     reply(async (url, init) => init?.method === 'POST' ? success(init, { restoredInvoiceId: '231001' }) : { ok: true, json: async () => ({ ...data, rows: [{ ...row, invoices: [{ ...invoice, receiptState: 'ANULADA' }] }] }) });
     const ui = harness(); ui.open(); ui.reason('  Documento duplicado  '); ui.confirm();
-    await ui.form('Anular recepción').props.onSubmit(ui.event);
+    await ui.form('Anular factura').props.onSubmit(ui.event);
     assert.equal(calls.length, 2); const post = calls[0];
     assert.equal(post.url, '/api/admin/rentabilidad/invoices/receipt%2Fnew/annul');
     assert.equal(post.init?.credentials, 'same-origin'); assert.equal(post.init?.cache, 'no-store');
@@ -114,29 +114,29 @@ test('real form sends exact JSON UUID protocol, validates acknowledgement and re
     const body = JSON.parse(String(post.init?.body)); assert.deepEqual(Object.keys(body).sort(), ['reason', 'requestId']);
     assert.match(body.requestId, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i); assert.equal(body.reason, 'Documento duplicado');
     assert.equal(calls[1].url, '/api/admin/rentabilidad/invoices?year=2026');
-    assert.match(ui.html(), /Recepción ANULADA, sin borrado/); assert.match(ui.html(), /restaurado la factura sustituida 231001 a su estado anterior, no necesariamente imputable/); assert.match(ui.html(), /Ver PDF conservado en _anuladas/);
-    assert.doesNotMatch(ui.html(), /aria-label="Anular recepción"/);
+    assert.match(ui.html(), /Factura anulada; el PDF se conserva/); assert.match(ui.html(), /factura sustituida vuelve a su estado anterior; puede seguir sin contar en el coste/); assert.match(ui.html(), /Ver PDF de la factura anulada/);
+    assert.doesNotMatch(ui.html(), /aria-label="Anular factura"/);
   });
 });
 test('confirmed annulment remains locally ANULADA and cannot be repeated if subsequent matrix reload fails', async () => {
   await withFetch(async (calls, reply) => {
     reply(async (_url, init) => { if (init?.method === 'POST') return success(init); throw new Error('Cobertura temporalmente no disponible'); });
     const ui = harness(); ui.open(); ui.reason('Duplicado'); ui.confirm();
-    await ui.form('Anular recepción').props.onSubmit(ui.event);
-    assert.equal(calls.length, 2); assert.match(ui.html(), /Recepción ANULADA, sin borrado/);
-    assert.match(ui.html(), /Cobertura temporalmente no disponible/); assert.doesNotMatch(ui.html(), />Anular recepción<\/button>/);
+    await ui.form('Anular factura').props.onSubmit(ui.event);
+    assert.equal(calls.length, 2); assert.match(ui.html(), /Factura anulada; el PDF se conserva/);
+    assert.match(ui.html(), /Cobertura temporalmente no disponible/); assert.doesNotMatch(ui.html(), />Anular factura<\/button>/);
     assert.doesNotMatch(ui.html(), /Reintentar la misma anulación/);
-    assert.match(ui.html(), /no imputable/);
+    assert.match(ui.html(), /No cuenta en el coste/);
     assert.match(ui.html(), /https:\/\/example\.invalid\/_anuladas\/document\.pdf/);
     assert.doesNotMatch(ui.html(), /https:\/\/example\.invalid\/authenticated\.pdf/);
-    assert.match(ui.html(), /cobertura pendiente de refrescar y derivados pendientes de publicación/);
+    assert.match(ui.html(), /Factura anulada\. Actualiza el informe para revisar los importes/);
   });
 });
 test('an open unsubmitted annulment cannot coexist with uploading another PDF and can be cancelled before reservation', () => {
   const ui = harness(); ui.open(); ui.button('Adjuntar factura').props.onClick();
   assert.match(ui.html(), /Hay una anulación abierta/); assert.doesNotMatch(ui.html(), /aria-label="Adjuntar factura"/);
   assert.equal(ui.button('Cancelar').props.disabled, false); ui.button('Cancelar').props.onClick();
-  assert.doesNotMatch(ui.html(), /aria-label="Anular recepción"/);
+  assert.doesNotMatch(ui.html(), /aria-label="Anular factura"/);
   ui.button('Adjuntar factura').props.onClick(); assert.match(ui.html(), /aria-label="Adjuntar factura"/);
 });
 test('ambiguous transport and recoverable response retain exact UUID/reason and block cancellation, upload, grants and alternate actions', async () => {
@@ -150,18 +150,18 @@ test('ambiguous transport and recoverable response retain exact UUID/reason and 
       return { ok: true, json: async () => data };
     });
     const ui = harness(); ui.open(); ui.reason('Duplicado confirmado'); ui.confirm();
-    await ui.form('Anular recepción').props.onSubmit(ui.event);
+    await ui.form('Anular factura').props.onSubmit(ui.event);
     const original = calls[0].init?.body;
-    assert.match(ui.html(), /recuperable o pendiente de revisión/); assert.match(ui.html(), /Reintentar la misma anulación/);
-    assert.equal(ui.button('Cancelar').props.disabled, true); ui.button('Cancelar').props.onClick(); assert(ui.form('Anular recepción'));
+    assert.match(ui.html(), /No se ha confirmado la operación/); assert.match(ui.html(), /Reintentar la misma anulación/);
+    assert.equal(ui.button('Cancelar').props.disabled, true); ui.button('Cancelar').props.onClick(); assert(ui.form('Anular factura'));
     assert.equal(ui.find(node => node.type === 'textarea' && node.props.name === 'annulmentReason').props.readOnly, true);
-    assert.doesNotMatch(ui.html(), />Anular recepción<\/button>/);
+    assert.doesNotMatch(ui.html(), />Anular factura<\/button>/);
     ui.button('Adjuntar factura').props.onClick(); assert.doesNotMatch(ui.html(), /aria-label="Adjuntar factura"/);
     const permissionForm = ui.find(node => node.type === 'form' && !node.props['aria-label']);
     await permissionForm.props.onSubmit(ui.event); assert.equal(calls.length, 1);
-    ui.reason('Otro motivo'); await ui.form('Anular recepción').props.onSubmit(ui.event); assert.equal(calls.length, 1);
-    ui.reason('Duplicado confirmado'); await ui.form('Anular recepción').props.onSubmit(ui.event); assert.equal(calls[1].init?.body, original);
-    await ui.form('Anular recepción').props.onSubmit(ui.event); assert.equal(calls[2].init?.body, original); assert.equal(calls.length, 4);
+    ui.reason('Otro motivo'); await ui.form('Anular factura').props.onSubmit(ui.event); assert.equal(calls.length, 1);
+    ui.reason('Duplicado confirmado'); await ui.form('Anular factura').props.onSubmit(ui.event); assert.equal(calls[1].init?.body, original);
+    await ui.form('Anular factura').props.onSubmit(ui.event); assert.equal(calls[2].init?.body, original); assert.equal(calls.length, 4);
   });
 });
 test('incompatible success never marks ANULADA or discards the retry key', async () => {
@@ -169,9 +169,9 @@ test('incompatible success never marks ANULADA or discards the retry key', async
     await withFetch(async (calls, reply) => {
       reply(async (_url, init) => success(init, override));
       const ui = harness(); ui.open(); ui.reason('Duplicado'); ui.confirm();
-      await ui.form('Anular recepción').props.onSubmit(ui.event);
-      assert.equal(calls.length, 1); assert.match(ui.html(), /recuperable o pendiente de revisión/); assert.doesNotMatch(ui.html(), /Recepción ANULADA, sin borrado/);
-      await ui.form('Anular recepción').props.onSubmit(ui.event); assert.equal(calls[1].init?.body, calls[0].init?.body);
+      await ui.form('Anular factura').props.onSubmit(ui.event);
+      assert.equal(calls.length, 1); assert.match(ui.html(), /No se ha confirmado la operación/); assert.doesNotMatch(ui.html(), /Factura anulada; el PDF se conserva/);
+      await ui.form('Anular factura').props.onSubmit(ui.event); assert.equal(calls[1].init?.body, calls[0].init?.body);
     });
   }
 });
@@ -179,9 +179,9 @@ test('synchronous shared lock suppresses duplicate submissions; unmount aborts w
   await withFetch(async (calls, reply) => {
     reply(async (_url, init) => new Promise((_resolve, reject) => init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true })));
     const ui = harness(); ui.open(); ui.reason('Duplicado'); ui.confirm();
-    const submit = ui.form('Anular recepción').props.onSubmit;
+    const submit = ui.form('Anular factura').props.onSubmit;
     const pending = submit(ui.event); await submit(ui.event); assert.equal(calls.length, 1);
-    assert.match(ui.html(), /Anulando recepción/); assert.equal(ui.button('Cancelar').props.disabled, true); assert.doesNotMatch(ui.html(), />Anular recepción<\/button>/);
+    assert.match(ui.html(), /Anulando factura/); assert.equal(ui.button('Cancelar').props.disabled, true); assert.doesNotMatch(ui.html(), />Anular factura<\/button>/);
     ui.unmount(); await pending; assert.equal(calls[0].init?.signal?.aborted, true); assert.equal(calls.length, 1);
   });
 });

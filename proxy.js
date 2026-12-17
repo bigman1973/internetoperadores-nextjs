@@ -665,7 +665,10 @@ async function area4RegisteredAdminApiBoundary(request) {
     }
     // Fase 1: invoice delegation is a separate, live, append-only permission.
     // It never grants profitability, payroll, reconciliation or other Area 4 access.
-    if (['/admin/rentabilidad/facturas-faltantes', '/api/admin/rentabilidad/invoices', '/api/admin/rentabilidad/invoices/permissions'].includes(pathname)) {
+    if (['/admin/rentabilidad/facturas-faltantes', '/api/admin/rentabilidad/invoices', '/api/admin/rentabilidad/invoices/permissions', '/api/admin/rentabilidad/invoices/destination'].includes(pathname)) {
+      const destination = pathname === '/api/admin/rentabilidad/invoices/destination';
+      if (destination && request.method !== 'GET') return privateBoundary({ error: 'Solo se puede consultar la carpeta.' }, 405);
+      if (destination && request.nextUrl.search) return privateBoundary({ error: 'La consulta de carpeta no admite parámetros.' }, 400);
       const invoices = await import('@/lib/rentabilidad/invoice-permissions');
       const write = request.method === 'POST';
       invoices.assertInvoiceRuntime(write);

@@ -34,18 +34,18 @@ export default function DerivedPublicationNotice({ publicationStatus, readOnly =
       }
       setRequested(true);
       setMessage(result.pending
-        ? 'Actualización solicitada. Se mantiene el último paquete coherente; recarga la página más tarde para comprobar la publicación.'
-        : 'La publicación ya está actualizada. Recarga la página para leerla.');
+        ? 'Actualización solicitada. Sigues viendo las últimas cifras disponibles; recarga la página más tarde para comprobarlo.'
+        : 'El informe ya está actualizado. Recarga la página para verlo.');
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : 'No se pudo confirmar la solicitud.');
     } finally { lock.current = false; setRequesting(false); }
   }
 
-  return <aside className="note" aria-label="Estado de publicación derivada">
-    <p role="status"><strong>{`pendiente de actualizar (revisión ${publicationStatus.servedRevision} → ${publicationStatus.currentRevision})`}</strong></p>
-    <p className="small">Las cifras corresponden al último paquete coherente publicado. Consultar esta página no lo reconstruye ni lo marca como vigente.</p>
+  return <aside className="note" aria-label="Estado del informe">
+    <p role="status"><strong>Hay datos pendientes de actualizar</strong></p>
+    <p className="small">Estás viendo las últimas cifras disponibles. Pulsa Actualizar para incorporar los datos nuevos.</p>
     <button type="button" className="btn" disabled={readOnly || requesting || requested} onClick={() => void requestPublication()}>
-      {requesting ? 'Solicitando actualización…' : requested ? 'Actualización solicitada' : 'Actualizar publicación'}
+      {requesting ? 'Solicitando actualización…' : requested ? 'Actualización solicitada' : 'Actualizar'}
     </button>
     {readOnly && <p className="small">Solo lectura: no se pueden solicitar actualizaciones desde esta sesión.</p>}
     {message && <p role="status" className="small">{message}</p>}

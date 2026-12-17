@@ -214,22 +214,22 @@ test('PR21 02 selector anual seleccionado y regreso al mes publicado, no al dici
   assert.match(html, /Rentabilidad · Año 2026 \(acumulado\)/);
 });
 
-test('PR21 03 siete cards proceden de YTD, jamás selected diciembre', () => {
+test('PR21 03 cuatro cards proceden de YTD, jamás selected diciembre', () => {
   const data = fixture(), html = annual(data);
-  assert.equal((html.match(/class="kpi"/g) ?? []).length, 7);
+  assert.equal((html.match(/class="kpi"/g) ?? []).length, 4);
   const cards = html.slice(html.indexOf('class="kpis"'), html.indexOf('<main'));
   for (const field of ['income', 'cost', 'margin', 'afterPersonal'] as const) assert.ok(cards.includes(ui.load(app + 'summary-format.ts').summaryValue(data.summary.ytd.total[field])));
-  assert.match(cards, /11 meses/);
+  assert.match(html, /11 meses/);
   for (const value of Object.values(data.summary.selected.total).filter(value => typeof value === 'number' && Math.abs(value) > 10000000)) assert.ok(!html.includes(kit.eur(value)), 'selected December must not leak into annual UI');
   assert.doesNotMatch(html, /SELECTED_DECEMBER_ONLY_SENTINEL/);
 });
 
 test('PR21 04 aviso diciembre ABIERTO fuera del acumulado, provisional y sin cierre fiscal', () => {
   const html = annual();
-  assert.match(html, /dic 2026: mes ABIERTO, fuera del acumulado/);
+  assert.match(html, /dic 2026: mes abierto, fuera del acumulado/);
   assert.match(html, /Provisional · incluye estimaciones/);
   assert.match(html, /No es cierre fiscal/);
-  assert.match(html, /Suma de meses ya publicados, sin recalcular el motor/);
+  assert.match(html, /Se suman los meses publicados sin cambiar sus cifras/);
 });
 
 test('PR21 05 comparativa mensual oculta y navegación anual de sólo consulta', () => {
@@ -251,7 +251,7 @@ test('PR21 06 resumen REAL tiene siete columnas, cinco bloques + residual + tota
   const total = content.match(/<tr[^>]*class="[^"]*compact-summary-total[^"]*"[^>]*>[\s\S]*?<\/tr>/g) ?? [];
   assert.equal(total.length, 1);
   assert.equal((total[0].match(/<(?:th|td)\b/g) ?? []).length, 7);
-  assert.match(total[0], /TOTAL · incluye residual/);
+  assert.match(total[0], /Total · incluye sin clasificar/);
   assert.equal(compact.PERSONAL_SCOPE_NOTE, PERSONAL_SCOPE_LITERAL);
   assert.ok(html.indexOf(PERSONAL_SCOPE_LITERAL) > html.indexOf('</table>'));
 });
@@ -423,7 +423,7 @@ test('PR21 18 año completo válido: doce meses publicados, diciembre incluido y
   assert.equal(data.model.months.length, 12);
   assert.equal(data.summary.ytd.closedThrough, '2026-12');
   assert.deepEqual(data.model.excludedOpenMonths, []);
-  assert.equal((html.match(/class="kpi"/g) ?? []).length, 7);
+  assert.equal((html.match(/class="kpi"/g) ?? []).length, 4);
   assert.match(html, /12 meses/);
   assert.match(html, /aria-label="Volver a un mes publicado"[^>]*value="2026-12"/);
   assert.equal(bodyRows(monthly).length, 13);
@@ -432,8 +432,8 @@ test('PR21 18 año completo válido: doce meses publicados, diciembre incluido y
   }
   assert.match(bodyRows(monthly).find(row => row.includes('month=2026-06'))!, /7\.499,00 €/);
   assert.match(bodyRows(monthly).find(row => row.includes('month=2026-12'))!, /611,00 €/);
-  assert.doesNotMatch(html, /mes ABIERTO, fuera del acumulado|SELECTED_DECEMBER_ONLY_SENTINEL|Estado de publicación derivada|Actualizar publicación/);
-  assert.match(html, /Suma de meses ya publicados, sin recalcular el motor/);
+  assert.doesNotMatch(html, /mes abierto, fuera del acumulado|SELECTED_DECEMBER_ONLY_SENTINEL|Estado de publicación derivada|Actualizar publicación/);
+  assert.match(html, /Se suman los meses publicados sin cambiar sus cifras/);
   assert.match(html, /No es cierre fiscal/);
   const content = table(html, 'Acumulado enero–2026-12');
   assert.equal((content.match(/data-business-block=/g) ?? []).length, 6);

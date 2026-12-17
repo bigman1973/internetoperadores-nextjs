@@ -9,6 +9,7 @@ export type InvoiceQuery = (sql:string,args?:unknown[])=>Promise<any[]>;
 export interface InvoiceAccess {actorId:number;canUpload:boolean;canManagePermissions:boolean}
 type InvoiceOperation = 'upload'|'annul';
 const scope = new AsyncLocalStorage<{req:Request;actorId:number;operation:InvoiceOperation}>();
+const destinationScope = new AsyncLocalStorage<{req:Request;actorId:number}>();
 export function assertInvoiceRuntime(write=false,env:Record<string,string|undefined>=process.env):void {
   assertRentabilidadConfiguration(env);
   if(env.VERCEL_ENV!=='preview'||env.VERCEL_GIT_COMMIT_REF!=='staging'||env.RENTABILIDAD_ENABLED!=='1'||env.FINANCE_EXTERNAL_ACTIONS_DISABLED!=='1') throw new InvoiceIntakeError('INVOICE_STAGING_REQUIRED',404);
@@ -61,6 +62,22 @@ export async function withInvoiceEndpoint<T>(req:Request,access:InvoiceAccess,fn
 export async function assertInvoiceProviderAuthority(operation:InvoiceOperation='upload'):Promise<number> {
   assertInvoiceRuntime(true);const s=scope.getStore();if(!s||s.operation!==operation)throw new InvoiceIntakeError('INVOICE_ENDPOINT_REQUIRED',403);
   assertInvoiceRequest(s.req,true);const a=await requireInvoiceAccess({write:true});
+  if('error' in a||a.actorId!==s.actorId||!a.canUpload)throw new InvoiceIntakeError('INVOICE_ACCESS_REVOKED',403);
+  return a.actorId;
+}
+/** Read-only authority is separate: it can never authorize an upload or move. */
+export async function withInvoiceDestinationEndpoint<T>(req:Request,access:InvoiceAccess,fn:()=>Promise<T>):Promise<T> {
+  assertInvoiceRequest(req);
+  const url=new URL(req.url);
+  if(req.method!=='GET'||url.pathname!=='/api/admin/rentabilidad/invoices/destination'||url.search)throw new InvoiceIntakeError('INVOICE_ENDPOINT_REQUIRED',403);
+  return destinationScope.run({req,actorId:access.actorId},fn);
+}
+export async function assertInvoiceDestinationAuthority():Promise<number> {
+  assertInvoiceRuntime();
+  const s=destinationScope.getStore();
+  if(!s)throw new InvoiceIntakeError('INVOICE_ENDPOINT_REQUIRED',403);
+  assertInvoiceRequest(s.req);
+  const a=await requireInvoiceAccess();
   if('error' in a||a.actorId!==s.actorId||!a.canUpload)throw new InvoiceIntakeError('INVOICE_ACCESS_REVOKED',403);
   return a.actorId;
 }

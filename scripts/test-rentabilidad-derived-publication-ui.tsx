@@ -124,40 +124,40 @@ function reconciliationFixture(pending = true) {
 
 test('aviso exacto, metadata inmutable y pending=false/ausente oculto sin HTTP', () => {
   const input = frozen({ ...status }), h = browser('DerivedPublicationNotice.tsx', { publicationStatus: input });
-  assert.match(h.html(), /pendiente de actualizar \(revisión 12 → 13\)/);
+  assert.match(h.html(), /Hay datos pendientes de actualizar/);
   assert.equal(h.requests.length, 0); assert.equal(JSON.stringify(input), JSON.stringify(status));
   for (const publicationStatus of [undefined, null, { ...status, pending: false }]) assert.equal(browser('DerivedPublicationNotice.tsx', { publicationStatus }).html(), '');
 });
 test('POST explícito same-origin/no-store sin rebuild ni polling; doble clic produce una sola solicitud', async () => {
   let finish!: (data: any) => void;
   const h = browser('DerivedPublicationNotice.tsx', { publicationStatus: status }, () => new Promise(resolve => { finish = resolve; }));
-  const click = button(h.render(), 'Actualizar publicación').props.onClick; click(); click();
+  const click = button(h.render(), 'Actualizar').props.onClick; click(); click();
   assert.equal(h.requests.length, 1); const request = h.requests[0];
   assert.equal(request.url, '/api/admin/rentabilidad/derived-publication'); assert.equal(request.init.method, 'POST');
   assert.equal(request.init.credentials, 'same-origin'); assert.equal(request.init.cache, 'no-store'); assert.deepEqual(JSON.parse(String(request.init.body)), { action: 'request' });
   assert.equal(request.init.headers['Content-Type'], 'application/json'); assert.equal(button(h.render(), 'Solicitando actualización…').props.disabled, true);
   finish({ ok: true, json: async () => ({ pending: true, revision: '13', phase: 'QUEUED' }) }); await tick();
-  assert.equal(button(h.render(), 'Actualización solicitada').props.disabled, true); assert.match(h.html(), /último paquete coherente/);
+  assert.equal(button(h.render(), 'Actualización solicitada').props.disabled, true); assert.match(h.html(), /últimas cifras disponibles/);
   assert.equal(h.reloads(), 0); assert.equal(h.requests.length, 1);
 });
 test('solo lectura y ACL 403 no solicitan login ni retry automático; la lectura permanece', async () => {
   const readonly = browser('DerivedPublicationNotice.tsx', { publicationStatus: status, readOnly: true });
-  const b = button(readonly.render(), 'Actualizar publicación'); assert.equal(b.props.disabled, true); b.props.onClick(); await tick(); assert.equal(readonly.requests.length, 0);
+  const b = button(readonly.render(), 'Actualizar'); assert.equal(b.props.disabled, true); b.props.onClick(); await tick(); assert.equal(readonly.requests.length, 0);
   const denied = browser('DerivedPublicationNotice.tsx', { publicationStatus: status }, async () => ({ ok: false, status: 403 }));
-  button(denied.render(), 'Actualizar publicación').props.onClick(); await tick(); assert.match(denied.html(), /No tienes permiso/);
+  button(denied.render(), 'Actualizar').props.onClick(); await tick(); assert.match(denied.html(), /No tienes permiso/);
   assert.equal(denied.requests.length, 1); assert.equal(denied.reloads(), 0); assert.doesNotMatch(denied.html(), /login|Actuar como/);
 });
 test('clientes mensual y anual renderizan el componente real, sin GET implícito y sin tocar resumen sellado', async () => {
   for (const file of ['FastSummaryClient.tsx', 'PublishedPeriodClient.tsx']) {
     const summary = frozen(annualFixture().summary), before = JSON.stringify(summary);
-    const h = browser(file, { initialSummary: summary, publicationStatus: status }); assert.match(h.html(), /pendiente de actualizar \(revisión 12 → 13\)/);
+    const h = browser(file, { initialSummary: summary, publicationStatus: status }); assert.match(h.html(), /Hay datos pendientes de actualizar/);
     await h.effects(); assert.equal(h.requests.length, 0); assert.equal(JSON.stringify(summary), before);
   }
 });
 test('conciliación pending bloquea guardar incluso invocando submit; alerta negativa e historial siguen legibles', async () => {
   const data = frozen(reconciliationFixture()), before = JSON.stringify(data);
   const h = browser('ReconciliationPanel.tsx', { canWrite: true, initialData: data });
-  assert.match(h.html(), /pendiente de actualizar \(revisión 12 → 13\)/); assert.match(h.html(), /Nuevas decisiones y asignaciones bloqueadas/);
+  assert.match(h.html(), /Hay datos pendientes de actualizar/); assert.match(h.html(), /Nuevas decisiones y asignaciones bloqueadas/);
   assert.match(h.html(), /−23,45 €/); assert.match(h.html(), /CLIENT_NEGATIVE_MARGIN/); assert.match(h.html(), /Historial versionado/);
   labelled(h.render(), 'Revisar alerta negative').props.onClick();
   const form = labelled(h.render(), 'Decisión de conciliación'); assert.equal(form.props.children[0].props.disabled, true);

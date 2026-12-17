@@ -3,14 +3,14 @@ import { useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import { IoShell, Kpis, Note, TopBar, monthLabel } from '@/components/io-ui/kit';
 import type { FastSummary } from '@/lib/rentabilidad/fast-summary';
-import { FastSummaryTables } from './FastSummaryClient';
+import { FastSummaryTables, SUMMARY_PLAIN_UI_STYLES } from './FastSummaryClient';
 import PeriodModeSelector from './PeriodModeSelector';
-import { summaryValue, summaryPercentTone } from './summary-format';
+import { summaryValue } from './summary-format';
 import type { PublishedPeriodModel } from './published-period-model';
 import DerivedPublicationNotice from './DerivedPublicationNotice';
 import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
-const Details = dynamic(() => import('./PublishedPeriodDetails'), { loading: () => <p role="status">Abriendo el detalle publicado…</p> });
+const Details = dynamic(() => import('./PublishedPeriodDetails'), { loading: () => <p role="status">Cargando el detalle…</p> });
 const views = ['resumen', 'productos', 'clientes', 'draxton'] as const;
 type View = typeof views[number];
 const labels: Record<View, string> = { resumen: 'Resumen', productos: 'Por producto', clientes: 'Por cliente', draxton: 'Draxton (grupo)' };
@@ -35,10 +35,10 @@ export default function PublishedPeriodClient({ initialSummary, initialModel, in
     const request = new AbortController(); controller.current = request;
     try {
       const response = await fetch(`/api/admin/rentabilidad?${new URLSearchParams({ view: 'published-period', period: year })}`, { cache: 'no-store', credentials: 'same-origin', signal: request.signal });
-      if (!response.ok) throw Error('No se pudo cargar el acumulado publicado. Comprueba el acceso o vuelve a intentarlo; no se ha recalculado ningún mes.');
+      if (!response.ok) throw Error('No se pudo cargar el detalle del año. Vuelve a intentarlo.');
       const data = await response.json();
-      if (data.summary?.revision !== initialSummary.revision || data.summary?.projectionHash !== initialSummary.projectionHash || data.summary?.snapshot?.id !== initialSummary.snapshot.id || data.summary?.snapshot?.version !== initialSummary.snapshot.version || data.summary?.snapshot?.sourceHash !== initialSummary.snapshot.sourceHash || data.model?.year !== year || data.model?.through !== through) throw Error('La publicación ha cambiado. Recarga la página para ver una única foto coherente; no se mezclan revisiones.');
-      if (publicationStatus && (data.publicationStatus?.servedRevision !== publicationStatus.servedRevision || data.publicationStatus?.sourceHash !== publicationStatus.sourceHash)) throw Error('La publicación ha cambiado. Recarga la página para ver una única foto coherente; no se mezclan paquetes.');
+      if (data.summary?.revision !== initialSummary.revision || data.summary?.projectionHash !== initialSummary.projectionHash || data.summary?.snapshot?.id !== initialSummary.snapshot.id || data.summary?.snapshot?.version !== initialSummary.snapshot.version || data.summary?.snapshot?.sourceHash !== initialSummary.snapshot.sourceHash || data.model?.year !== year || data.model?.through !== through) throw Error('Los datos han cambiado. Recarga la página para ver el detalle.');
+      if (publicationStatus && (data.publicationStatus?.servedRevision !== publicationStatus.servedRevision || data.publicationStatus?.sourceHash !== publicationStatus.sourceHash)) throw Error('Los datos han cambiado. Recarga la página para ver el detalle.');
       loaded.current = data.model;
       setModel(data.model);
       setLivePublicationStatus(data.publicationStatus ?? publicationStatus);
@@ -60,35 +60,34 @@ export default function PublishedPeriodClient({ initialSummary, initialModel, in
     return () => { window.removeEventListener('hashchange', read); controller.current?.abort(); };
   }, []);
   return <IoShell>
-    <TopBar eyebrow="Rentabilidad · cinco bloques de negocio" controls={<>
+    <style>{SUMMARY_PLAIN_UI_STYLES}</style>
+    <TopBar eyebrow="Rentabilidad" controls={<>
       <label>Mes <input type="month" aria-label="Volver a un mes publicado" defaultValue={through} min={`${year}-01`} max={`${year}-12`} onChange={event => { if (/^20\d{2}-(0[1-9]|1[0-2])$/.test(event.target.value)) window.location.assign(`/admin/rentabilidad?${new URLSearchParams({ month: event.target.value, mode: 'real' })}${window.location.hash}`); }} /></label>
       <PeriodModeSelector month={through} annual />
       <span className="pill mod">Acumulado publicado · solo consulta</span>
     </>} tabs={<nav className="tabs" aria-label="Vistas del año">{views.map(key => <a href={`#${key}`} key={key} aria-current={view === key ? 'page' : undefined} onClick={event => { event.preventDefault(); go(key); }}>{labels[key]}</a>)}<a href={`/admin/rentabilidad/conciliacion?year=${year}`}>Conciliación por proveedor</a></nav>}>
-      <div className="summary-kpis"><Kpis items={[
-        { label: 'Facturación', value: summaryValue(total.income), sub: `enero–${monthLabel(through)} · incluye residual` },
+      <p className="wrap summary-plain-intro">Consulta los ingresos, costes y resultados del año. Abre una fila para ver su detalle o elige un mes.</p>
+      <div className="summary-plain-kpis"><Kpis items={[
+        { label: 'Facturación', value: summaryValue(total.income), sub: `enero–${monthLabel(through)} · incluye sin clasificar` },
         { label: 'Coste', value: summaryValue(total.cost), sub: 'Suma de los meses cerrados publicados' },
         { label: 'Margen', value: summaryValue(total.margin), sub: 'Antes de personal · acumulado' },
-        { label: 'Margen %', value: <span className={`summary-pct--${summaryPercentTone(total.marginPct)}`}>{summaryValue(total.marginPct, 'marginPct')}</span>, sub: 'Base de ingreso incluida en margen' },
         { label: 'Después de personal', value: summaryValue(total.afterPersonal), sub: 'Suma exacta de los meses publicados' },
-        { label: 'Después de personal %', value: <span className={`summary-pct--${summaryPercentTone(total.afterPersonalMarginPct)}`}>{summaryValue(total.afterPersonalMarginPct, 'afterPersonalMarginPct')}</span>, sub: 'Base de ingreso incluida en margen' },
-        { label: 'Período acumulado', value: `${Number(through.slice(5))} meses`, sub: `enero–${monthLabel(through)}` },
       ]} /></div>
     </TopBar>
     <main className="wrap"><section className="view" aria-label="Rentabilidad acumulada del año">
       <div className="row" style={{ justifyContent: 'space-between' }}><h1>Rentabilidad · Año {year} (acumulado)</h1><span className="pill mod">Provisional · incluye estimaciones</span></div>
       <DerivedPublicationNotice publicationStatus={livePublicationStatus} readOnly={publicationReadOnly} />
-      <Note><strong>Enero–{monthLabel(through)}.</strong> {excluded.length > 0 && <>{excluded.map(month => monthLabel(month)).join(', ')}: mes ABIERTO, fuera del acumulado. </>}Suma de meses ya publicados, sin recalcular el motor. No es cierre fiscal; se mantienen costes pendientes y estimados.</Note>
+      <Note><strong>Enero–{monthLabel(through)} · {Number(through.slice(5))} meses.</strong> {excluded.length > 0 && <>{excluded.map(month => monthLabel(month)).join(', ')}: mes abierto, fuera del acumulado. </>}Se suman los meses publicados sin cambiar sus cifras. No es cierre fiscal; incluye costes pendientes y estimados.</Note>
       <p className="small muted">Sin comparativa con el año anterior: no hay datos publicados de {Number(year) - 1} en esta vista. Reglas, acciones y exportación mensual siguen disponibles en el modo mes.</p>
-      {busy && <p role="status">Agregando el detalle de los meses cerrados publicados…</p>}
-      {error && <Note tone="bad"><span role="alert">{error}</span> <button type="button" className="btn" disabled={busy} onClick={() => void load()}>Reintentar lectura</button></Note>}
+      {busy && <p role="status">Cargando el detalle. El resumen sigue disponible.</p>}
+      {error && <Note tone="bad"><span role="alert">{error.startsWith('Los datos han cambiado.') ? 'Los datos han cambiado. Recarga la página para ver el detalle.' : 'No se pudo cargar el detalle del año.'}</span> <button type="button" className="btn" disabled={busy} onClick={() => void load()}>Volver a intentar</button></Note>}
       {view === 'resumen' ? <>
         <FastSummaryTables summary={initialSummary} annualOnly />
-        <details className="fold" onToggle={event => { if (event.currentTarget.open) void load(); }}><summary>Ver detalle · suma de meses e IO después de personal</summary><div className="foldbody">
-          {model ? <div className="tablewrap"><table aria-label="Meses incluidos en el acumulado"><thead><tr><th>Mes publicado</th><th className="n">IO después de personal</th><th className="n">Consolidado antes</th><th className="n">Consolidado después</th></tr></thead><tbody>{model.monthly.map(row => <tr key={row.month}><th scope="row"><a href={`/admin/rentabilidad?month=${row.month}&mode=real`}>{monthLabel(row.month)}</a></th><td className="n">{summaryValue(row.blocks.find(block => block.id === 'IO_TELECOM')?.afterPersonal, '', 2)}</td><td className="n">{summaryValue(row.total.margin, '', 2)}</td><td className="n">{summaryValue(row.total.afterPersonal, '', 2)}</td></tr>)}</tbody></table></div> : <p className="small">El desglose se lee bajo demanda de la misma publicación; no modifica las tarjetas.</p>}
+        <details className="fold" onToggle={event => { if (event.currentTarget.open) void load(); }}><summary>Ver resultados de cada mes</summary><div className="foldbody">
+          {model ? <div className="tablewrap"><table aria-label="Meses incluidos en el acumulado"><thead><tr><th>Mes publicado</th><th className="n">IO después de personal</th><th className="n">Total antes de personal</th><th className="n">Total después de personal</th></tr></thead><tbody>{model.monthly.map(row => <tr key={row.month}><th scope="row"><a href={`/admin/rentabilidad?month=${row.month}&mode=real`}>{monthLabel(row.month)}</a></th><td className="n">{summaryValue(row.blocks.find(block => block.id === 'IO_TELECOM')?.afterPersonal, '', 2)}</td><td className="n">{summaryValue(row.total.margin, '', 2)}</td><td className="n">{summaryValue(row.total.afterPersonal, '', 2)}</td></tr>)}</tbody></table></div> : <p className="small">Abre este detalle para consultar los meses incluidos. Las cifras del resumen no cambian.</p>}
         </div></details>
-      </> : model ? <Details model={model} view={view} /> : !busy && !error ? <button type="button" className="btn" onClick={() => void load()}>Cargar detalle anual publicado</button> : null}
-      <details className="fold"><summary>Publicación y límites</summary><div className="foldbody"><p className="small">Foto v{initialSummary.snapshot.version} · preparada {initialSummary.preparedAt}. {livePublicationStatus ? `Revisión servida ${livePublicationStatus.servedRevision}; revisión actual ${livePublicationStatus.currentRevision}` : 'Revisión vigente comprobada al cargar'}; el detalle exige los meses cerrados completos y una sola revisión. Una caché ausente o inconsistente no se reconstruye en esta consulta. Los detalles por producto son el contraste analítico publicado y no una fuente adicional a los cinco bloques.</p></div></details>
+      </> : model ? <Details model={model} view={view} /> : !busy && !error ? <button type="button" className="btn" onClick={() => void load()}>Abrir detalle del año</button> : null}
+      <details className="fold"><summary>Sobre los datos del año</summary><div className="foldbody"><p className="small">El detalle corresponde a los mismos meses que el resumen. Los importes por producto ya están incluidos y no se suman otra vez.</p></div></details>
     </section></main>
   </IoShell>;
 }

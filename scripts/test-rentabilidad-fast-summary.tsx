@@ -77,7 +77,7 @@ test('material counts/nulls retained; pilot IDs, arbitrary warnings and raw OCR 
 test('transaction-owned memo queries once and isolates return mutation',async()=>{let n=0;const q=memoizeSnapshotQueries(async()=>{n++;return [{x:1}];});const a=await q('SELECT x LIMIT 1');a[0].x=999;assert.deepEqual(await q('SELECT x LIMIT 1'),[{x:1}]);assert.equal(n,1);});
 test('SSR renders actual fast client and aggregate tables, with no legacy/module HTTP',()=>{
  const load=loader();const Client=load('app/admin/rentabilidad/FastSummaryClient.tsx').default;
- const html=renderToStaticMarkup(<Client initialSummary={seal(fixture())}/>);assert.match(html,/IO telecom/);assert.match(html,/Instalaciones y proyectos/);assert.match(html,/Draxton recurrente/);assert.match(html,/IT fuera de Draxton/);assert.match(html,/MAYORISTA/);assert.match(html,/pendiente/);assert.match(html,/Alertas · cargar/);assert.doesNotMatch(html,/No hay nada pendiente/);
+ const html=renderToStaticMarkup(<Client initialSummary={seal(fixture())}/>);assert.match(html,/IO telecom/);assert.match(html,/Instalaciones y proyectos/);assert.match(html,/Draxton recurrente/);assert.match(html,/IT fuera de Draxton/);assert.match(html,/Mayorista/);assert.match(html,/pendiente/);assert.match(html,/href="#alertas"[^>]*>Alertas<\/a>/);assert.doesNotMatch(html,/No hay nada pendiente/);
 });
 test('page ACL BEFORE durable 2026, exact HIT, publication MISS rejected; legacy 2027 fallback and revoked denied',async()=>{
  let calls:string[]=[],denied=false,hit=true,legacyEnvironment=false;
