@@ -39,6 +39,7 @@ interface AdminSidebarProps {
   initialPermissionSignature?: string
   /** Sólo presentación; los permisos efectivos se recalculan dentro del menú. */
   menuPresentation?: SidebarPresentation
+  payrollAllowed?: boolean
 }
 
 /**
@@ -56,6 +57,7 @@ export default function AdminSidebar({
   initialMenuMode,
   initialPermissionSignature = '',
   menuPresentation = 'historico',
+  payrollAllowed = false,
 }: AdminSidebarProps) {
   const { isOpen, setIsOpen } = useSidebar()
   const pathname = usePathname()
@@ -204,6 +206,7 @@ export default function AdminSidebar({
         conciliarEnabled={conciliarEnabled}
         crmImportacionesCerradas={crmImportacionesCerradas}
         menuPresentation={menuPresentation}
+        payrollAllowed={payrollAllowed}
         onNavigate={onNavigate}
       />
     )

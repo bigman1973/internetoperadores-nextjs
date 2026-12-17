@@ -5,6 +5,7 @@ import { createElement } from 'react'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
+import * as payroll from '../lib/area4/payroll-access'
 import { AREA4_DRAXTON_TECHNICAL_MENU, area4SectionByKey } from '../lib/area4/section-registry'
 import * as sidebarNavigation from '../components/admin/sidebar-navigation'
 import * as sidebarIcons from '../components/admin/presentation/AdminSidebarIcon'
@@ -255,7 +256,7 @@ const ssrHtml = (navigation: SidebarNavigationEntry[]) => renderToStaticMarkup(c
 const clientSource = ts.transpileModule(readFileSync('components/admin/lazy/InteractiveAdminSidebarMenu.tsx', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
 }).outputText
-function clientRender(presentation: 'historico' | 'agrupado', canRead: (section: string) => boolean, opened = true, pathname = financeDraxton) {
+function clientRender(presentation: 'historico' | 'agrupado', canRead: (section: string) => boolean, opened = true, pathname = financeDraxton, options: { payrollAllowed?: boolean; isViewingAs?: boolean } = {}) {
   const navigation = filterAuthorizedSidebarNavigation('staging', canRead, true, presentation)
   const initialOpen = opened ? [...navigation.map(entry => entry.name), ...allNodes(navigation).map(item => `item:${item.href}`)] : []
   let autoOpened: string[] = []
@@ -264,12 +265,13 @@ function clientRender(presentation: 'historico' | 'agrupado', canRead: (section:
     if (id === 'react') return { ...React, useState: () => [initialOpen, (update: (prev: string[]) => string[]) => { autoOpened = update(initialOpen) }], useMemo: (fn: () => unknown) => fn(), useEffect: (fn: () => void) => fn() }
     if (id === 'next/link') return { default: ({ href, children, className, ...props }: any) => createElement('a', { href, className, 'aria-label': props['aria-label'] }, children) }
     if (id === 'next/navigation') return { usePathname: () => pathname }
-    if (id === '../RoleContext') return { useRole: () => ({ hasAccess: canRead, hasSurfaceAccess: () => true, effectiveRole: 'VISOR', isViewingAs: false }) }
+    if (id === '../RoleContext') return { useRole: () => ({ hasAccess: canRead, hasSurfaceAccess: () => true, effectiveRole: 'VISOR', isViewingAs: Boolean(options.isViewingAs) }) }
     if (id === '../sidebar-navigation') return sidebarNavigation
     if (id === '../presentation/AdminSidebarIcon') return sidebarIcons
+    if (id === '@/lib/area4/payroll-access') return payroll
     throw new Error(`Dependencia cliente inesperada: ${id}`)
   } })
-  const html = renderToStaticMarkup(createElement(exports.default, { user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment: 'staging', conciliarEnabled: true, menuPresentation: presentation }))
+  const html = renderToStaticMarkup(createElement(exports.default, { user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment: 'staging', conciliarEnabled: true, menuPresentation: presentation, payrollAllowed: options.payrollAllowed }))
   return { html, autoOpened }
 }
 for (const presentation of ['historico', 'agrupado'] as const) {
@@ -326,3 +328,28 @@ for (const presentation of ['historico', 'agrupado'] as const) {
   assert.ok(clientRender(presentation, ownerAccess, false).autoOpened.includes(`item:${draxtonRoot}`), 'cliente autoabre Draxton para Finanzas, aunque la URL no comparte prefix')
 }
 console.log('Draxton registry tree, SSR/client links, recursive autoopen, exact eight technical ACL and CRM promotion: ok')
+
+// Real pure SSR function, isolated from session/DB. The server boolean is presentation only.
+const layoutText = readFileSync('app/admin/layout.tsx', 'utf8')
+const pureLayoutText = layoutText.slice(layoutText.indexOf('function getSidebarInitialModel('), layoutText.indexOf('export default async function AdminLayout('))
+const pureExports: Record<string, any> = {}
+runInNewContext(ts.transpileModule(pureLayoutText + '\nexports.initial = getSidebarInitialModel', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
+  { exports: pureExports, hasAccess: () => true, filterAuthorizedSidebarNavigation, getEasyOnlySidebarNavigation, permissionSignature,
+    area4PayrollSurface: payroll.area4PayrollSurface, area4SurfaceSeedAllows: () => true,
+    area4SurfacePermissionSignature: () => '', importacionesCrmCerradas: () => false })
+for (const presentation of ['historico', 'agrupado'] as const) {
+  for (const allowed of [false, true]) {
+    const ssr = pureExports.initial({ userRole: 'GERENTE', userRoles: ['GERENTE'], easyOnly: false, financeEnvironment: 'staging',
+      conciliarEnabled: true, initialPermissions: [], isArea4Owner: false, isViewingAsUser: false, viewingUser: null,
+      menuPresentation: presentation, permissionsAdopted: true, surfacePermissions: [], payrollAllowed: allowed })
+    const client = clientRender(presentation, () => true, true, '/admin', { payrollAllowed: allowed })
+    const ssrSalary = links(ssr.navigation).filter(payroll.area4PayrollSurface)
+    const clientSalary = [...client.html.matchAll(/href="([^"]+)"/g)].map(m => m[1]).filter(payroll.area4PayrollSurface).sort()
+    assert.deepEqual(clientSalary, ssrSalary, `${presentation}: equivalencia salarial SSR/móvil`)
+    assert.equal(ssrSalary.length > 0, allowed, 'cuenta contable o gerente no revisor sin enlaces; revisor nativo y owner sí')
+  }
+  const preview = clientRender(presentation, () => true, true, '/admin', { payrollAllowed: true, isViewingAs: true })
+  assert.ok(![...preview.html.matchAll(/href="([^"]+)"/g)].some(m => payroll.area4PayrollSurface(m[1])), 'ni siquiera el booleano del owner abre salario durante previsualización')
+}
+assert.match(layoutText, /area4CanManagePayroll\(payrollIdentity, isViewingAsUser\)/, 'el booleano viene de identidad SQL viva, no del rol ni del email JWT')
+console.log('payroll native boolean, salary links SSR/mobile equivalence and preview veto synthetic tests: ok')

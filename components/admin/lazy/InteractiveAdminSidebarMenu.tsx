@@ -16,6 +16,7 @@ import {
   type SidebarNavigationItem,
 } from '../sidebar-navigation'
 import type { AdminSidebarUser } from '../server/AdminSidebarMenu'
+import { area4PayrollSurface } from '@/lib/area4/payroll-access'
 
 interface InteractiveAdminSidebarMenuProps {
   user: AdminSidebarUser
@@ -26,6 +27,7 @@ interface InteractiveAdminSidebarMenuProps {
   crmImportacionesCerradas?: boolean
   menuPresentation?: SidebarPresentation
   onNavigate?: () => void
+  payrollAllowed?: boolean
 }
 
 export default function InteractiveAdminSidebarMenu({
@@ -36,6 +38,7 @@ export default function InteractiveAdminSidebarMenu({
   crmImportacionesCerradas = false,
   menuPresentation = 'historico',
   onNavigate,
+  payrollAllowed = false,
 }: InteractiveAdminSidebarMenuProps) {
   const pathname = usePathname()
   const [openGroups, setOpenGroups] = useState<string[]>([])
@@ -44,8 +47,9 @@ export default function InteractiveAdminSidebarMenu({
   const visibleNavigation = useMemo(() => (
     easyOnly
       ? []
-      : filterAuthorizedSidebarNavigation(financeEnvironment, hasAccess, conciliarEnabled, menuPresentation, hasSurfaceAccess, { crmImportacionesCerradas })
-  ), [easyOnly, financeEnvironment, conciliarEnabled, crmImportacionesCerradas, menuPresentation, hasAccess, hasSurfaceAccess])
+      : filterAuthorizedSidebarNavigation(financeEnvironment, hasAccess, conciliarEnabled, menuPresentation,
+        href => (!area4PayrollSurface(href) || payrollAllowed && !isViewingAs) && hasSurfaceAccess(href), { crmImportacionesCerradas })
+  ), [easyOnly, financeEnvironment, conciliarEnabled, crmImportacionesCerradas, menuPresentation, hasAccess, hasSurfaceAccess, payrollAllowed, isViewingAs])
 
   // Auto-abrir el grupo si la ruta actual está dentro.
   useEffect(() => {

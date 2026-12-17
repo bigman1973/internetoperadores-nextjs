@@ -508,6 +508,32 @@ async function area4RegisteredAdminApiBoundary(request) {
     const surfaceMatch = registry.area4RegisteredSurface(pathname, isApi ? 'api' : 'page');
     if (!surfaceMatch) return privateBoundary({ error: 'Superficie administrativa no registrada' }, 403);
     const isImpersonating = token.impersonation !== undefined && token.impersonation !== null;
+    // Salary-bearing routes cannot inherit Personal/Finance or historical roles.
+    // The own portal download retains its exact employee/document relationship.
+    const payroll = await import('@/lib/area4/payroll-access');
+    if (payroll.area4PayrollSurface(pathname)) {
+      const identity = await prisma.usuarioAdmin.findUnique({ where: { id: userId }, select: { id: true, activo: true, rol: true, email: true } });
+      if (!identity?.activo || isImpersonating) return privateBoundary({ error: 'No disponible durante actuación ni con una cuenta inactiva' }, 403);
+      const ownFile = payroll.area4OwnPayrollDownload(pathname, request.method);
+      if (ownFile && !payroll.area4CanManagePayroll(identity)) {
+        return await payroll.area4CanReadOwnPayrollDocument(prisma, identity.email, ownFile)
+          ? null : privateBoundary({ error: 'Solo puedes descargar tus propias nóminas' }, 403);
+      }
+      if (!payroll.area4CanManagePayroll(identity)) return privateBoundary({ error: 'Sin acceso a nóminas ni costes individuales' }, 403);
+    }
+    const reviewSection = registry.area4SectionByKey('crm-revision-vinculos');
+    if (process.env.VERCEL_ENV === 'preview' && process.env.FINANCE_STAGING_SANDBOX === '1'
+      && reviewSection?.delegatedReads?.some(surface => surface.path === pathname && surface.methods.includes(request.method))) {
+      const review = await import('@/lib/area4/crm-vinculos-review');
+      if (isImpersonating || request.headers.has('next-action') || ['as', 'verComo', 'usuarioId'].some(key => query.has(key))) return privateBoundary({ error: 'La revisión requiere tu sesión real' }, 403);
+      const reviewer = await prisma.usuarioAdmin.findUnique({ where: { id: userId }, select: {
+        id: true, activo: true, rol: true, permisosArea4Vivos: true,
+        permisos: { where: { area: { codigo: review.AREA4_VINCULOS_REVIEW_CODE, activo: true } }, select: { lectura: true, escritura: true, area: { select: { codigo: true } } } },
+      } });
+      const allowed = reviewer && review.area4VinculosReviewAllows({ principal: reviewer, adopted: reviewer.permisosArea4Vivos,
+        grants: reviewer.permisos.map(p => ({ codigo: p.area.codigo, lectura: p.lectura, escritura: p.escritura })), isImpersonating });
+      return allowed ? null : privateBoundary({ error: 'Sin permiso para revisar vínculos' }, 403);
+    }
     // PR22 only: configuration ledger exception, never a general financial writer.
     // These exact surfaces still require live native owner + explicit V/E/C.
     if (process.env.VERCEL_ENV === 'production' && (
@@ -670,6 +696,7 @@ async function area4RegisteredAdminApiBoundary(request) {
       if (destination && request.method !== 'GET') return privateBoundary({ error: 'Solo se puede consultar la carpeta.' }, 405);
       if (destination && request.nextUrl.search) return privateBoundary({ error: 'La consulta de carpeta no admite parámetros.' }, 400);
       const invoices = await import('@/lib/rentabilidad/invoice-permissions');
+      try {
       const write = request.method === 'POST';
       invoices.assertInvoiceRuntime(write);
       invoices.assertInvoiceRequest(request, write);
@@ -681,6 +708,9 @@ async function area4RegisteredAdminApiBoundary(request) {
       if (pathname.endsWith('/permissions') && write && !access.canManagePermissions) return privateBoundary({ error: 'Sólo Víctor puede autorizar o revocar.' }, 403);
       if (write && request.headers.get('sec-fetch-site') !== 'same-origin') return privateBoundary({ error: 'Usa el panel en esta misma página.' }, 403);
       return null; // Handler repeats live session/SQL ACL, size, CAS and audit.
+      } catch (error) {
+        return invoices.invoiceFailure(error);
+      }
     }
     if (policy.isArea4OwnerOnlyArea(codigoArea)) {
       return ownAcl || (!isImpersonating && policy.isArea4Owner(principal)) ? null : privateBoundary({ error: 'Solo Víctor puede acceder a esta sección' }, 403);

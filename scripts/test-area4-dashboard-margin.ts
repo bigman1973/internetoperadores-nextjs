@@ -1,112 +1,214 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { totalsOf } from '../app/admin/rentabilidad/io-model'
-import { projectDashboardMargin, latestDashboardMarginSnapshot, esFiabilidadBaja, DASHBOARD_FIABILIDAD_BAJA_PCT } from '../lib/area4/dashboard-native-projection'
-import type { Row } from '../app/admin/rentabilidad/view-model'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import ts from 'typescript'
+import { projectDashboardDurableMargin, dashboardMarginOwnerAllowed, type DashboardDurablePresentation } from '../lib/area4/dashboard-readers'
+import { isArea4Owner } from '../lib/area4/policy'
+import { dashboardMarginOwnerAllowed as modelMarginOwnerAllowed, type DashboardContext } from '../lib/area4/dashboard-model'
 
-// All figures and rows are synthetic: no real product, customer or snapshot data.
-const month = '2026-10'
-const project = (rows: Row[], period = month) => projectDashboardMargin(rows, month, period)
-const documented: Row = { product: 'Producto ficticio A', contracts: 2, income: 200, rawIncome: 200, cost: 80, rawCost: 80, estimatedCost: 20, rawEstimatedCost: 20 }
-
-test('usa totalsOf sin otra fórmula: coste real + estimado y calidad original intacta', () => {
-  const rows = [documented, { product: 'Producto ficticio B', income: 50, cost: 25 }]
-  const before = structuredClone(rows)
-  const total = totalsOf(rows, 'real')
-  assert.equal(total.margin, 125)
-  assert.equal(total.marginPct, 50)
-  assert.equal(total.quality, 84)
-  assert.deepEqual(project(rows), { month, value: total.marginPct, reliability: total.quality, provisional: false })
-  assert.deepEqual(rows, before)
-})
-
-test('filas estructurales vacías con null no anulan el agregado conocido', () => {
-  const emptyRows: Row[] = [
-    { product: 'Catálogo ficticio sin actividad', contracts: 0, income: null, rawIncome: null, cost: null, rawCost: null, estimatedCost: null },
-    { income: 0, rawIncome: 0, cost: null, rawCost: null, contracts: 0 },
-    { income: null, rawIncome: null, cost: 0, rawCost: 0, contracts: 0 },
-    { income: 0, cost: 0, pending: true },
-  ]
-  assert.equal(project([documented, ...emptyRows]).value, totalsOf([documented], 'real').marginPct)
-  assert.equal(project([documented, ...emptyRows]).provisional, false)
-  assert.equal(project(emptyRows).value, null)
-})
-
-test('ceros numéricos pendientes de productos no ocultan el coste agregado conocido', () => {
-  const rows = [documented, { product: 'Servicio ficticio pendiente', contracts: 3, income: 100, rawIncome: 100, cost: 0, rawCost: 0, estimatedCost: 0, pending: true }]
-  assert.equal(project(rows).value, totalsOf(rows, 'real').marginPct)
-  assert.equal(project(rows).provisional, false)
-})
-
-test('coste null de una fila material bloquea también cuando otras filas tienen coste conocido', () => {
-  for (const missing of [null, undefined, '', NaN, Infinity, true, 'desconocido']) {
-    assert.equal(project([documented, { income: 100, rawIncome: 100, cost: missing, rawCost: missing, pending: true }]).value, null)
+// Only synthetic figures/identities. Native auth and durable IO are simulated below.
+process.env.AREA4_OWNER_USER_ID = '3'
+const month = '2026-11'
+const total = { id: 'TOTAL', income: 200, cost: 80, knownCost: 60, estimatedCost: 20,
+  margin: 120, marginPct: 60.123456, afterPersonal: 101, status: 'ESTIMADO', provisional: true }
+function fixture(): NonNullable<DashboardDurablePresentation> {
+  return { publicationStatus: { servedRevision: '7', currentRevision: '7', sourceHash: 'synthetic-pin', pending: false },
+    payload: { period: month, revision: '7', selected: { month, total: { ...total },
+      // Deliberately different: product percentages and afterPersonal must not replace total.marginPct.
+      blocks: [{ id: 'SYNTHETIC_PRODUCT', income: 100, cost: 99, marginPct: 1 }] },
+      ytd: { total: { ...total, income: 2000, cost: 1500, margin: 500, marginPct: 25, afterPersonal: 400, provisional: false } } } }
+}
+function project(change?: (f: any) => void) {
+  const f = fixture(); change?.(f)
+  return projectDashboardDurableMargin(f, month)
+}
+function owner(): DashboardContext {
+  return { principal: { id: 3, activo: true, rol: 'SUPER_ADMIN', roles: [] }, name: 'Owner sintético',
+    owner: true, acting: false, now: new Date('2026-11-25T12:00:00Z'), canRead: () => true }
+}
+function harness(options: { deniedAuth?: boolean; changedLive?: boolean; impersonating?: boolean; throws?: boolean; absent?: boolean } = {}) {
+  const calls: string[] = []
+  const module = { exports: {} as any }
+  const imports: Record<string, unknown> = {
+    './policy': { isArea4Owner },
+    './dashboard-model': { dashboardMarginOwnerAllowed: modelMarginOwnerAllowed },
+    '../rentabilidad/auth': { requireRentabilidadAdmin: async () => {
+      calls.push('native-live-auth')
+      if (options.deniedAuth) return { error: {} }
+      return { userId: 3, session: options.impersonating ? { impersonation: { actorId: 3 } } : {},
+        principal: { id: 3, activo: !options.changedLive, rol: 'SUPER_ADMIN' } }
+    } },
+    '../rentabilidad/durable-runtime-read': { readDurableRuntimePresentation: async (period: string, kind: string) => {
+      calls.push(`durable:${period}:${kind}`)
+      if (options.throws) throw new Error('SYNTHETIC_DURABLE_FAILURE')
+      return options.absent ? null : fixture()
+    } },
   }
-  assert.equal(project([documented, { income: 100, cost: null, estimatedCost: 25, pending: true }]).value, null)
-  assert.equal(project([documented, { contracts: 1, income: 0, cost: null }]).value, null)
+  const file = 'lib/area4/dashboard-readers.ts'
+  const js = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
+  } }).outputText
+  runInNewContext(js, { module, exports: module.exports, Date, Intl, Number, Object, process,
+    require: (name: string) => { if (!(name in imports)) throw new Error(`UNEXPECTED_IMPORT:${name}`); return imports[name] } }, { filename: file })
+  return { calls, read: module.exports.readDashboardRentabilidad }
+}
+
+test('consolidado: copia selected.total.marginPct exacto, nunca productos, coste o afterPersonal', () => {
+  const f = fixture(), before = structuredClone(f), result = projectDashboardDurableMargin(f, month)
+  assert.equal(result.state, 'ready')
+  assert.deepEqual(result.points, [{ month, value: 60.123456, provisional: true }])
+  assert.deepEqual(result.total, Object.fromEntries(Object.entries(total).filter(([key]) => key !== 'id')))
+  assert.equal(result.ytd?.marginPct, 25)
+  assert.equal(result.total?.afterPersonal, 101)
+  assert.deepEqual(f, before)
 })
 
-test('ingreso null de una fila material no se convierte en cero', () => {
-  assert.equal(project([documented, { income: null, rawIncome: null, cost: 40, rawCost: 40 }]).value, null)
-  assert.equal(project([documented, { income: null, cost: 0, estimatedCost: 10 }]).value, null)
-  assert.equal(project([documented, { contracts: 1, income: null, cost: 0 }]).value, null)
-  assert.equal(project([documented, { incomePending: true, income: null, cost: null }]).value, null)
+test('no existe selected.consolidated: total canónico basta; una falsa consolidated nunca sirve de fallback', () => {
+  assert.equal(project().points[0].value, total.marginPct)
+  const result = project(f => { f.payload.selected.consolidated = { ...total, marginPct: 99 }; delete f.payload.selected.total })
+  assert.equal(result.state, 'unavailable'); assert.equal(result.points[0].value, null)
 })
 
-test('sin coste conocido real ni estimado nunca inventa 100 % con pendiente', () => {
-  assert.equal(project([{ income: 100, cost: null, pending: true }]).value, null)
-  assert.equal(project([{ income: 100, cost: 0, pending: true }]).value, null)
-  assert.equal(project([{ income: 100, cost: 0, pendingCost: true }]).value, null)
-  assert.equal(project([{ income: 100, cost: 0, status: 'PENDIENTE' }]).value, null)
-  assert.equal(project([{ income: 100, cost: 0, estimatedCost: 10, pending: true }]).value, 90)
+test('mensual y acumulado son independientes; no cambia el mes por el porcentaje YTD', () => {
+  const result = project(f => { f.payload.ytd.total.marginPct = -23.75 })
+  assert.equal(result.points[0].value, total.marginPct); assert.equal(result.ytd?.marginPct, -23.75)
+  const absentYtd = project(f => { delete f.payload.ytd })
+  assert.equal(absentYtd.state, 'ready'); assert.equal(absentYtd.ytd, null)
+  assert.equal(project(f => { f.payload.ytd.total.status = 'PENDIENTE' }).ytd, null)
 })
 
-test('coste cero explícito y no pendiente sí puede acreditar un 100 %', () => {
-  assert.deepEqual(project([{ income: 100, cost: 0 }]), { month, value: 100, reliability: null, provisional: false })
+test('null durable queda sin dato; no fabrica un cero ni doce meses', () => {
+  const result = projectDashboardDurableMargin(null, month)
+  assert.equal(result.state, 'unavailable'); assert.deepEqual(result.points, [{ month, value: null }])
+  assert.equal(result.total, null); assert.equal(result.ytd, null); assert.match(result.message, /Sin dato/)
 })
 
-test('respeta campos raw y su precisión y no muta filas ni totales', () => {
-  const rows = [{ income: 100, rawIncome: 100.004, cost: 60, rawCost: 60.004, estimatedCost: 7, rawEstimatedCost: 10.004 }]
-  assert.equal(project(rows).value, totalsOf(rows, 'real').marginPct)
-  assert.equal(project(rows).provisional, false)
-  assert.equal(project([{ income: '100', cost: '60' }]).value, 40)
-  assert.equal(project([{ rawIncome: null, income: 100, rawCost: null, cost: 60 }]).value, 40)
+test('publicación pending, revisión desfasada o metadatos ausentes: Pendiente de actualizar', () => {
+  for (const change of [
+    (f: any) => { f.publicationStatus.pending = true },
+    (f: any) => { f.publicationStatus.currentRevision = '8' },
+    (f: any) => { delete f.publicationStatus },
+    (f: any) => { delete f.publicationStatus.pending },
+    (f: any) => { f.payload.revision = '6' },
+  ]) { const result = project(change); assert.equal(result.points[0].value, null); assert.equal(result.total, null); assert.match(result.message, /Pendiente de actualizar/) }
 })
 
-test('mes posterior a la foto, población vacía y denominador cero permanecen sin dato', () => {
-  assert.equal(project([documented], '2026-09').value, null)
-  assert.equal(project([]).value, null)
-  assert.equal(project([{ income: 0, cost: 0 }]).value, null)
-  assert.equal(project([{ income: 0, cost: 50 }]).value, null)
-  assert.equal(project([{ income: 100, cost: 150 }]).value, -50)
+test('resumen de otro mes no se presenta como vigente', () => {
+  for (const change of [
+    (f: any) => { f.payload.period = '2026-10' },
+    (f: any) => { f.payload.selected.month = '2026-10' },
+    (f: any) => { delete f.payload.selected.month },
+  ]) { const result = project(change); assert.equal(result.state, 'unavailable'); assert.equal(result.points[0].value, null); assert.match(result.message, /Pendiente de actualizar/) }
 })
 
-test('foto de octubre frente al mes abierto: PROYECCION y CIERRE no comparten numeración', () => {
-  const snapshots = [{ month: '2026-11', kind: 'PROYECCION', version: 9 }, { month: '2026-10', kind: 'CIERRE', version: 99 }, { month: '2026-10', kind: 'PROYECCION', version: 11 }, { month: '2026-10', kind: 'PROYECCION', version: 1 }]
-  const before = structuredClone(snapshots)
-  assert.deepEqual(latestDashboardMarginSnapshot(snapshots, 2026, 11), snapshots[2])
-  assert.deepEqual(snapshots, before)
+test('mes abierto y total pendiente o no consolidable nunca muestran margen', () => {
+  for (const change of [
+    (f: any) => { f.payload.selected.periodState = { state: 'ABIERTO' } },
+    (f: any) => { f.payload.selected.total.status = 'PENDIENTE' },
+    (f: any) => { f.payload.selected.total.status = 'OBSERVADO_NO_CONSOLIDABLE' },
+  ]) { const result = project(change); assert.equal(result.points[0].value, null); assert.match(result.message, /Pendiente de actualizar/) }
 })
 
-test('enero permite diciembre del año anterior y no acepta meses malformados o futuros', () => {
-  const december = { month: '2026-12', kind: 'PROYECCION', version: 3 }
-  assert.deepEqual(latestDashboardMarginSnapshot([december, { month: '2027-01', version: 4 }, { month: '2026-99', version: 90 }, { month: 'unknown', version: 1 }], 2027, 1), december)
-  assert.equal(latestDashboardMarginSnapshot([], 2026, 11), undefined)
+test('ingreso, coste, margen o porcentaje null permanecen sin dato aunque haya productos conocidos', () => {
+  for (const field of ['income', 'cost', 'margin', 'marginPct']) {
+    const result = project(f => { f.payload.selected.total[field] = null })
+    assert.equal(result.state, 'unavailable', field); assert.equal(result.points[0].value, null, field)
+  }
 })
 
-test('provisional solo con fiabilidad baja (<60 %): la serie de referencia ene-oct deja octubre como único mes provisional', () => {
-  // Fiabilidad (% de coste real) de cada mes en la foto de octubre de staging, 26/11/2026.
-  const calidad: Record<string, number> = { '2026-01': 90.6, '2026-02': 89.5, '2026-03': 91.1, '2026-04': 86.2, '2026-05': 80.4, '2026-06': 87.2, '2026-07': 69.8, '2026-08': 75.1, '2026-09': 77.1, '2026-10': 57.1 }
-  const provisionales = Object.entries(calidad).filter(([, q]) => esFiabilidadBaja(q)).map(([m]) => m)
-  assert.deepEqual(provisionales, ['2026-10'])
-  assert.equal(esFiabilidadBaja(59.9), true)
-  assert.equal(esFiabilidadBaja(60), false)
-  assert.equal(esFiabilidadBaja(null), false)
-  assert.equal(DASHBOARD_FIABILIDAD_BAJA_PCT, 60)
+test('transporte inválido no se convierte a número; rechaza strings, booleanos, NaN e Infinity', () => {
+  for (const invalid of [undefined, '0', '', true, NaN, Infinity, -Infinity]) {
+    const result = project(f => { f.payload.selected.total.marginPct = invalid })
+    assert.equal(result.points[0].value, null)
+  }
+  assert.equal(project(f => { f.payload.selected.total.id = 'NOT_TOTAL' }).state, 'unavailable')
 })
-test('un mes con coste estimado pero fiabilidad alta ya no es provisional; con fiabilidad baja sí', () => {
-  const alta = project([{ product: 'A', income: 100, rawIncome: 100, cost: 80, rawCost: 80, estimatedCost: 20, rawEstimatedCost: 20 }])
-  assert.equal(alta.reliability, 80); assert.equal(alta.provisional, false)
-  const baja = project([{ product: 'A', income: 100, rawIncome: 100, cost: 30, rawCost: 30, estimatedCost: 30, rawEstimatedCost: 30 }])
-  assert.equal(baja.reliability, 50); assert.equal(baja.provisional, true)
+
+test('porcentaje publicado cero o negativo es dato, sin recalcular el denominador', () => {
+  assert.equal(project(f => { f.payload.selected.total.marginPct = 0 }).points[0].value, 0)
+  assert.equal(project(f => { f.payload.selected.total.marginPct = -12.3456 }).points[0].value, -12.3456)
+})
+
+test('provisional se copia del total, no se infiere de costes ni de coverage opcional', () => {
+  const result = project(f => { f.payload.selected.total.provisional = false; f.payload.selected.total.coverage = 12 })
+  assert.equal(result.points[0].provisional, false); assert.equal(result.points[0].reliability, undefined)
+  const absent = project(f => { delete f.payload.selected.total.provisional })
+  assert.equal(absent.points[0].provisional, undefined)
+})
+
+test('guardia del owner canónico: otros actores, gerente, inactivo, actuación o sin V no leen', async () => {
+  assert.equal(dashboardMarginOwnerAllowed(owner()), true)
+  for (const change of [
+    (ctx: DashboardContext) => { ctx.owner = false },
+    (ctx: DashboardContext) => { ctx.principal = { ...ctx.principal, id: 903 } },
+    (ctx: DashboardContext) => { ctx.principal = { ...ctx.principal, rol: 'GERENTE' } },
+    (ctx: DashboardContext) => { ctx.principal = { ...ctx.principal, activo: false } },
+    (ctx: DashboardContext) => { ctx.acting = true },
+    (ctx: DashboardContext) => { ctx.canRead = () => false },
+  ]) {
+    const ctx = owner(); change(ctx); const h = harness()
+    assert.equal(dashboardMarginOwnerAllowed(ctx), false)
+    await assert.rejects(() => h.read(ctx), /DASHBOARD_OWNER_REQUIRED/)
+    assert.deepEqual(h.calls, [])
+  }
+})
+
+test('sin owner configurado o configuración divergente: no importa ni llama a fuentes nativas', async () => {
+  const before = process.env.AREA4_OWNER_USER_ID, legacy = process.env.IMPERSONATION_ALLOWED_ACTOR_IDS
+  try {
+    for (const configured of ['', '903']) {
+      process.env.AREA4_OWNER_USER_ID = configured; delete process.env.IMPERSONATION_ALLOWED_ACTOR_IDS
+      const h = harness(); await assert.rejects(() => h.read(owner()), /DASHBOARD_OWNER_REQUIRED/); assert.deepEqual(h.calls, [])
+    }
+  } finally {
+    if (before === undefined) delete process.env.AREA4_OWNER_USER_ID; else process.env.AREA4_OWNER_USER_ID = before
+    if (legacy === undefined) delete process.env.IMPERSONATION_ALLOWED_ACTOR_IDS; else process.env.IMPERSONATION_ALLOWED_ACTOR_IDS = legacy
+  }
+})
+
+test('guardia nativa revalida la sesión viva antes del durable y falla cerrada si cambia', async () => {
+  for (const options of [{ deniedAuth: true }, { changedLive: true }, { impersonating: true }]) {
+    const h = harness(options); await assert.rejects(() => h.read(owner()), /DASHBOARD_SOURCE_DENIED/)
+    assert.deepEqual(h.calls, ['native-live-auth'])
+  }
+})
+
+test('lector mensual: una autorización y una llamada summary, no report ni year', async () => {
+  const h = harness(), result = await h.read(owner())
+  assert.equal(result.points[0].value, total.marginPct)
+  assert.deepEqual(h.calls, ['native-live-auth', 'durable:2026-11:summary'])
+  await h.read(owner())
+  assert.deepEqual(h.calls, ['native-live-auth', 'durable:2026-11:summary', 'native-live-auth', 'durable:2026-11:summary'])
+})
+
+test('mes civil de Madrid y años no soportados: sin extrapolar diciembre ni hacer IO anual', async () => {
+  const ctx = owner(); ctx.now = new Date('2026-10-31T23:30:00Z')
+  const h = harness(); await h.read(ctx)
+  assert.deepEqual(h.calls, ['native-live-auth', 'durable:2026-11:summary'])
+  ctx.now = new Date('2027-01-01T12:00:00Z')
+  const unsupported = harness(), result = await unsupported.read(ctx)
+  assert.equal(result.state, 'unavailable'); assert.equal(result.points[0].month, '2027-01'); assert.match(result.message, /Pendiente de actualizar/)
+  assert.deepEqual(unsupported.calls, ['native-live-auth'])
+})
+
+test('durable ausente no utiliza listSnapshots ni getRentabilidadReport; error no activa fallback', async () => {
+  const absent = harness({ absent: true }), result = await absent.read(owner())
+  assert.equal(result.state, 'unavailable'); assert.equal(result.points[0].value, null)
+  assert.deepEqual(absent.calls, ['native-live-auth', 'durable:2026-11:summary'])
+  const failed = harness({ throws: true }); await assert.rejects(() => failed.read(owner()), /SYNTHETIC_DURABLE_FAILURE/)
+  assert.deepEqual(failed.calls, ['native-live-auth', 'durable:2026-11:summary'])
+})
+
+test('cableado seguro: sin motor, Graph, escrituras, twelve-report year ni productos; RR/RO queda nativo', () => {
+  const reader = readFileSync('lib/area4/dashboard-readers.ts', 'utf8')
+  assert.match(reader, /readDurableRuntimePresentation\(month, 'summary'\)/)
+  assert.doesNotMatch(reader, /readDurableRuntimeYear|listSnapshots|getRentabilidadReport|monthProducts|totalsOf|fetch\(|\.create\(|\.update\(|\.delete\(/)
+  const native = readFileSync('lib/rentabilidad/durable-runtime-read.ts', 'utf8')
+  assert.match(native, /SET TRANSACTION READ ONLY/); assert.match(native, /isolationLevel: 'RepeatableRead'/)
+  const model = readFileSync('lib/area4/dashboard-model.ts', 'utf8')
+  assert.match(model, /key === 'rentabilidad'/); assert.match(model, /readers\.durableRentabilidad/)
+  assert.doesNotMatch(model, /readers\.rentabilidad\(\)/)
+  assert.doesNotMatch(model, /import\(['"](?:\.\.\/rentabilidad|\.\/dashboard-readers)/)
+  assert.match(model, /import type.*DashboardRentabilidad.*dashboard-readers/)
 })

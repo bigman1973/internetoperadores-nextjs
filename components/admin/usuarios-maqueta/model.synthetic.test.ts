@@ -59,7 +59,12 @@ test('la propuesta original conserva TODOS los códigos y acciones aunque V perm
 test('el borrador local compara E/C/X, no solo visibilidad', () => {
   const snapshot = fixture()
   const row = localRows(snapshot, [{ userId: 101, role: 'gerente', extras: {}, active: true }])[0]
-  assert.deepEqual(row.differences, [{ section: 'finanzas', label: 'Conciliar', lost: 'EC', gained: '' }])
+  assert.deepEqual(row.differences, [])
+  const readOnly = localRows(snapshot, [{ userId: 101, role: 'empleado', extras: { finanzas: 'V' }, active: true }])[0]
+  assert.deepEqual(readOnly.differences, [
+    { section: 'admin.finanzas', label: 'Conciliar · admin.finanzas', lost: 'ECX', gained: '' },
+    { section: 'admin.finanzas.detalle', label: 'Conciliar · admin.finanzas.detalle', lost: 'X', gained: '' },
+  ])
 })
 
 test('cuentas sin borrador y protegidas no aparecen cambiadas', () => {

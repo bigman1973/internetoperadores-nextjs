@@ -28,8 +28,9 @@ export default function UsersPanel({ snapshot, drafts, rows, selectedId, onSelec
       && (!stateFilter || draft.active === (stateFilter === 'on'))
   })
 
-  return <div className="ulay">
+  return <div className="ulay" style={{ gridTemplateColumns: 'minmax(0, 1fr)' }}>
     <Panel>
+      <p className="small muted">Selecciona una persona y abre su ficha para cambiar su rol o permisos.</p>
       <div className="row area4-filters">
         <input className="search" type="search" aria-label="Buscar persona o correo" placeholder="Buscar persona o correo" value={query} onChange={event => setQuery(event.target.value)} />
         <select className="f" aria-label="Filtrar por rol" value={roleFilter} onChange={event => setRoleFilter(event.target.value)}>
@@ -53,9 +54,9 @@ export default function UsersPanel({ snapshot, drafts, rows, selectedId, onSelec
           </tr>
         })}{!list.length && <tr><td colSpan={6} className="empty">No hay personas con estos filtros.</td></tr>}</tbody>
       </table></div>
-      <p className="small muted area4-footnote">Quien entra con su cuenta @internetoperadores.com se crea como <b>Empleado</b> (VISOR: solo su portal y peticiones) hasta que le asignes un rol.</p>
+      <p className="small muted area4-footnote">Las nuevas cuentas de empresa entran como <b>Empleado</b>, con su portal y peticiones.</p>
     </Panel>
-    {selected ? <PersonCard snapshot={snapshot} person={selected} draft={drafts.find(item => item.userId === selected.id) ?? personDraft(selected)} hasDraft={drafts.some(item => item.userId === selected.id)} row={rows.find(item => item.userId === selected.id)} onUpdate={onUpdate} onAction={onAction} events={events.filter(event => event.targetUserId === selected.id)} auditLoading={auditLoading} auditError={auditError} auditCursor={auditCursor} onLoadHistory={onLoadHistory} busy={busy} />
+    {selected ? <details key={selected.id} style={{ minWidth: 0 }}><summary className="btn">Ficha y permisos de {selected.name}</summary><PersonCard snapshot={snapshot} person={selected} draft={drafts.find(item => item.userId === selected.id) ?? personDraft(selected)} hasDraft={drafts.some(item => item.userId === selected.id)} row={rows.find(item => item.userId === selected.id)} onUpdate={onUpdate} onAction={onAction} events={events.filter(event => event.targetUserId === selected.id)} auditLoading={auditLoading} auditError={auditError} auditCursor={auditCursor} onLoadHistory={onLoadHistory} busy={busy} /></details>
       : <Panel className="side"><p className="empty">Selecciona una persona para revisar su ficha.</p></Panel>}
   </div>
 }
@@ -88,25 +89,25 @@ function PersonCard({ snapshot, person, draft, hasDraft, row, onUpdate, onAction
     </div>
     {person.protected && <p className="small muted" role="note">{person.protectionReason ?? 'Cuenta protegida: no se puede modificar ni usar como fuente de permisos.'}</p>}
     {row?.blockedReason && !person.protected && <p className="area4-error">{row.blockedReason}</p>}
-    {!hasDraft && !person.protected && <p className="small muted">Fuera del lote inicial. Rol actual: {person.currentRoleLabel}. No cambia nada hasta que prepares un borrador explícito con estos controles.</p>}
+    {!hasDraft && !person.protected && <p className="small muted">Rol actual: {person.currentRoleLabel}. Prepara los cambios aquí y confírmalos después.</p>}
     {person.active !== draft.active && <p className="small"><span className="chg">Estado propuesto: {draft.active ? 'activa' : 'inactiva'}</span> Solo borrador, pendiente de confirmación.</p>}
     <div className="fld"><label htmlFor={`role-${person.id}`}>Rol</label><select id={`role-${person.id}`} value={draft.role} disabled={disabled} onChange={event => onUpdate(person.id, { role: event.target.value as UsersDraft['role'] })}>
       {allowedRoles.map(role => <option key={role.key} value={role.key}>{role.name} — {role.description}</option>)}
     </select></div>
-    <div className="fld"><span className="field-label">Extras sobre su rol</span><div className="chips">
-      {Object.entries(draft.extras).filter(([, value]) => Boolean(value)).map(([key, actions]) => <button className="chipx" key={key} type="button" disabled={disabled} aria-label={`Quitar extra ${snapshot.sections.find(section => section.key === key)?.label ?? key}`} onClick={() => removeExtra(key)}>{snapshot.sections.find(section => section.key === key)?.label ?? key} · {actions} ×</button>)}
+    <div className="fld"><span className="field-label">Permisos adicionales</span><div className="chips">
+      {Object.entries(draft.extras).filter(([, value]) => Boolean(value)).map(([key, actions]) => <button className="chipx" key={key} type="button" disabled={disabled} aria-label={`Quitar extra ${snapshot.sections.find(section => section.key === key)?.label ?? key}`} onClick={() => removeExtra(key)}>{snapshot.sections.find(section => section.key === key)?.label ?? key} · {ACTIONS.filter(action => actions.includes(action)).map(action => ACTION_LABELS[action]).join(', ')} ×</button>)}
       {!Object.values(draft.extras).some(Boolean) && <span className="small muted">Ninguno</span>}
       <button className="btn small" type="button" disabled={disabled} onClick={() => onAction('extra')}>+ Añadir extra</button>
     </div></div>
     <div className="fld"><span className="field-label">Lo que verá en su menú</span></div>
     <div className="tablewrap"><table className="perm" aria-label={`Permisos propuestos de ${person.name}`}>
-      <thead><tr><th scope="col">Apartado</th>{ACTIONS.map(action => <th className="c" scope="col" key={action}><abbr title={ACTION_LABELS[action]}>{action}</abbr></th>)}</tr></thead>
+      <thead><tr><th scope="col">Apartado</th>{ACTIONS.map(action => <th className="c" scope="col" key={action}>{ACTION_LABELS[action]}</th>)}</tr></thead>
       <tbody>{groupedSections(snapshot.sections).map(([group, sections]) => {
         const visible = sections.filter(section => next[section.key] || current[section.key])
         if (!visible.length) return null
         return <Fragment key={group}><tr className="grp"><th scope="rowgroup" colSpan={5}>{group}</th></tr>{visible.map(section => {
           const loss = ACTIONS.filter(action => (current[section.key] ?? '').includes(action) && !(next[section.key] ?? '').includes(action)).join('')
-          return <tr key={section.key}><td>{section.label}{loss && <> <span className="lose">pierde {loss}</span></>}</td>{ACTIONS.map(action => {
+          return <tr key={section.key}><td>{section.label}{loss && <> <span className="lose">pierde {ACTIONS.filter(action => loss.includes(action)).map(action => ACTION_LABELS[action]).join(', ')}</span></>}</td>{ACTIONS.map(action => {
             const on = (next[section.key] ?? '').includes(action)
             const extra = on && hasDraft && !person.protected && !(base[section.key] ?? '').includes(action)
             const lost = (current[section.key] ?? '').includes(action) && !on
@@ -116,7 +117,7 @@ function PersonCard({ snapshot, person, draft, hasDraft, row, onUpdate, onAction
       })}</tbody>
     </table></div>
     <p className="small muted area4-legend"><span className="ck on" /> por su rol · <span className="ck on extra" /> extra · <span className="ck lost" /> lo pierde con el cambio</p>
-    <p className="small muted">Intención de la propuesta, no garantía de acceso efectivo: las guardias de cada módulo prevalecen. Gastos sin código propio no se concede; los ocho hijos Draxton no conceden permiso sobre el padre.</p>
+    <details><summary className="small muted">Límites de estos permisos</summary><p className="small muted">Cada apartado conserva sus controles de acceso. Gastos requiere un permiso propio. Los ocho apartados técnicos Draxton no abren el resto de Clientes.</p></details>
     <div className="fld area4-history"><span className="field-label">Historial de esta persona</span></div>
     {auditLoading && <p className="small muted" role="status">Cargando historial real…</p>}
     {auditError ? <p className="area4-error">{auditError}</p> : <AuditLog events={events} empty="Sin eventos de esta persona en el registro cargado." />}

@@ -31,6 +31,7 @@ import { resolveLiveAdminPrincipal, readLiveArea4Adoption } from '@/lib/area4/li
 import { readArea4MenuConfiguration, resolveArea4MenuPresentation, type Area4MenuPresentation } from '@/lib/area4/menu-presentation'
 import { readArea4SurfacePermissionSeedWithFallback } from '@/lib/area4/surface-access'
 import { area4SurfacePermissionSignature, area4SurfaceSeedAllows, type Area4SurfacePermissionSeed } from '@/lib/area4/surface-access-contract'
+import { area4CanManagePayroll, area4PayrollSurface } from '@/lib/area4/payroll-access'
 
 type SidebarInitialModel = Readonly<{
   mode: 'easy' | 'privileged' | 'seed'
@@ -55,6 +56,7 @@ function getSidebarInitialModel({
   menuPresentation,
   permissionsAdopted,
   surfacePermissions,
+  payrollAllowed,
 }: {
   userRole: string
   userRoles: string[]
@@ -69,6 +71,7 @@ function getSidebarInitialModel({
   menuPresentation: Area4MenuPresentation
   permissionsAdopted: boolean
   surfacePermissions: readonly Area4SurfacePermissionSeed[]
+  payrollAllowed: boolean
 }): SidebarInitialModel | null {
   if (easyOnly) {
     return {
@@ -103,7 +106,7 @@ function getSidebarInitialModel({
     tienePermisosGranulares,
     permissionsAdopted,
     surfacePermissions,
-  }), conciliarEnabled, menuPresentation, href => isOwner || area4SurfaceSeedAllows(surfacePermissions, href),
+  }), conciliarEnabled, menuPresentation, href => (!area4PayrollSurface(href) || payrollAllowed) && (isOwner || area4SurfaceSeedAllows(surfacePermissions, href)),
     { crmImportacionesCerradas: importacionesCrmCerradas() })
 
   return {
@@ -140,6 +143,9 @@ export default async function AdminLayout({
     roles: userRoles,
   } : null
   const isOwner = !isViewingAsUser && isArea4Owner(livePrincipal)
+  const payrollIdentity = !isViewingAsUser && !isOwner && userRole === 'GERENTE'
+    ? await prisma.usuarioAdmin.findUnique({ where: { id: effectiveUserId }, select: { id: true, activo: true, rol: true, email: true } }) : null
+  const payrollAllowed = isOwner || Boolean(payrollIdentity && area4CanManagePayroll(payrollIdentity, isViewingAsUser))
   // Esta foto pertenece sólo a este render y al actor efectivo que requireAuth
   // acaba de comprobar. No es autoridad para APIs ni se conserva entre requests.
   const permissionSeed = !isOwner
@@ -185,6 +191,7 @@ export default async function AdminLayout({
     menuPresentation,
     permissionsAdopted,
     surfacePermissions,
+    payrollAllowed,
   })
   const initialMenu = initialSidebar ? (
     <AdminSidebarMenu
@@ -225,6 +232,7 @@ export default async function AdminLayout({
               initialMenuMode={initialSidebar?.mode ?? 'unavailable'}
               initialPermissionSignature={initialSidebar?.permissionSignature}
               menuPresentation={menuPresentation}
+              payrollAllowed={payrollAllowed}
             />
             <div className="min-w-0 lg:pl-64">
               <AdminHeader />

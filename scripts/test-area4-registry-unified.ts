@@ -193,21 +193,22 @@ test('ocho técnicos exactos sin Clientes/Draxton padre; Lorena Clientes V y sal
   assert.equal(draxton['admin.clientes.ggcc.draxton'], '')
   assert.equal(draxton['admin.clientes.ggcc.draxton.proyectos_singulares'], '')
   for (const code of technical) assert.equal(draxton[code], 'VE', code)
-  const lorena = approvedCodePermissions('contabilidad', { clientes: 'V', personal: 'VEC', imputaciones: 'VEC' }, codes)
+  const lorena = approvedCodePermissions('contabilidad', { clientes: 'V', personal: 'VECX', imputaciones: 'VECX' }, codes)
   for (const code of codes.filter(code => code === 'admin.clientes' || code.startsWith('admin.clientes.'))) assert.equal(lorena[code], area4CodeIsBaseline(code) ? 'V' : '', code)
   assert.equal(draxton['admin.clientes.ggcc.draxton.actuaciones_facturables'], '')
   for (const code of codes.filter(code => /nomina|salari/i.test(code))) assert.equal(lorena[code], '', code)
 })
 
-test('las dos proyecciones usan superficies reales; Actuaciones figura como NEW, nunca baseline', () => {
+test('las dos proyecciones usan superficies reales; Actuaciones y Red propia son NEW, nunca baseline', () => {
   assert.deepEqual(Object.keys(AREA4_GROUPED_MENU), AREA4_MENU_GROUPS)
   assert.equal(AREA4_HISTORICAL_MENU.length, 26)
+  const newPages = ['/admin/clientes/ggcc/draxton/actuaciones-facturables', '/admin/finanzas/analitica-costes/red-propia']
   for (const presentation of ['historico', 'agrupado'] as const) {
     const items = leaves(getSidebarNavigation('staging', true, presentation))
     for (const item of items) {
       const match = area4RegisteredSurface(item.href, 'page')
       assert.ok(match, item.href)
-      assert.equal(match.baseline, item.href !== '/admin/clientes/ggcc/draxton/actuaciones-facturables', item.href)
+      assert.equal(match.baseline, !newPages.includes(item.href), item.href)
     }
     assert.equal(items.find(item => item.href === '/admin/clientes?segmento=PARTICULAR')?.section, 'admin.crm.particulares')
     assert.equal(items.find(item => item.href === '/admin/certificaciones/iso-27001')?.section, 'admin.certificaciones.iso_27001')

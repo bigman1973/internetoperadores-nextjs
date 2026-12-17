@@ -24,25 +24,32 @@ function applyInput(state: UsersCurrentState, drafts: UsersDraft[]) {
   return { actorId: OWNER_ID, ownerId: OWNER_ID, origin, confirmed: true,
     revision: usersProposalRevision(state, drafts, OWNER_ID), drafts }
 }
-// This simulates the reviewed future catalogue split, not a real migration or runtime bypass.
-async function withSeparatedExpenses<T>(fn: () => Promise<T>): Promise<T> {
-  const section = USERS_SECTIONS.find(s => s.key === 'gastos')!
-  const prior = section.codes
-  section.codes = ['empleado.mis_gastos']
-  try { return await fn() } finally { section.codes = prior }
+// Keep the real empty expense catalogue: no fictional grant or future split.
+async function withUnchangedExpenseCatalogue<T>(fn: () => Promise<T>): Promise<T> {
+  assert.deepEqual(USERS_SECTIONS.find(s => s.key === 'gastos')!.codes, [])
+  return fn()
 }
 
 test('seis plantillas exactas, cuatro acciones y ocho hijos técnicos sin permiso padre amplio', () => {
   assert.equal(APPROVED_ROLES.length, 6)
   const manager = APPROVED_ROLES.find(r => r.key === 'gerente')!.permissions
-  assert.equal(manager.presupuesto, 'VEX'); assert.equal(manager.personal, 'VX'); assert.equal(manager.nominas, 'VX')
-  assert.equal(manager.gastos, 'VEC'); assert.equal(manager.finanzas, 'VX'); assert.equal(manager.historial, 'V')
-  for (const key of ['rentabilidad', 'sistemas', 'usuarios-permisos', 'auditoria', 'actuar-como', 'configuracion']) assert.equal(manager[key], '')
+  assert.equal(manager.presupuesto, 'VEX'); assert.equal(manager.personal, 'VECX'); assert.equal(manager.nominas, 'VEX')
+  assert.equal(manager.gastos, ''); assert.equal(manager.finanzas, 'VECX'); assert.equal(manager.historial, 'V')
+  assert.equal(manager.configuracion, 'VECX')
+  for (const key of ['rentabilidad', 'sistemas', 'usuarios-permisos', 'auditoria', 'actuar-como']) assert.equal(manager[key], '')
   const map = approvedCodePermissions('draxton', {}, fixtureState().areas.map(a => a.codigo))
   const technical = AREA4_DRAXTON_TECHNICAL_MENU.map(item => AREA4_SECTION_REGISTRY.find(s => s.key === item.section)!.areaCode)
   assert.equal(technical.length, 8)
   for (const code of technical) assert.equal(map[code], 'VE')
   for (const code of ['admin', 'admin.clientes', 'admin.clientes.ggcc.draxton', 'admin.clientes.ggcc.draxton.contratos', 'admin.clientes.ggcc.draxton.finanzas', 'admin.clientes.ggcc.draxton.proyectos_singulares']) assert.equal(map[code], '')
+  const technician = APPROVED_ROLES.find(r => r.key === 'draxton')!.permissions
+  assert.equal(technician['portal-empleado'], 'V'); assert.equal(technician.peticiones, 'VE')
+  assert.equal(technician.imputaciones, ''); assert.equal(technician.gastos, '')
+  assert.equal(APPROVED_ROLES.find(r => r.key === 'comercial')!.permissions['subida-precios'], '')
+  assert.deepEqual(USERS_SECTIONS.find(s => s.key === 'gastos')!.codes, [])
+  for (const role of ['gerente', 'empleado', 'draxton']) {
+    assert.equal(approvedCodePermissions(role as 'gerente' | 'empleado' | 'draxton', {}, ['empleado.mis_gastos'])['empleado.mis_gastos'], '')
+  }
   assert.equal(ROLE_ENUM.draxton, 'VISOR'); assert.equal(ROLE_ENUM.empleado, 'VISOR')
 })
 test('Dashboard V no hereda concesiones a códigos nuevos: ACL completa con denegaciones explícitas', () => {
@@ -54,16 +61,20 @@ test('Dashboard V no hereda concesiones a códigos nuevos: ACL completa con dene
   assert.equal(evaluateArea4Capability({ principal: { id: 918, activo: true, rol: 'CONTABILIDAD', roles: ['CONTABILIDAD'] }, grants,
     codigoArea: 'admin.futuro_cerrado', capability: 'lectura', ownerId: OWNER_ID, permissionsAdopted: true }), false)
 })
-test('Lorena Clientes V incluye hijos, Personal VEC nunca obtiene salarios; bloquea incompatibilidad', () => {
+test('Lorena Clientes V y RRHH seguro nunca conceden nóminas ni CRM general', () => {
   const state = fixtureState()
   const approved = proposedRoleFor({ id: 912, name: '  LÓRENA   GIMENO Martínez  ' }, state.users.map(u => ({ id: u.id, name: u.nombre })), OWNER_ID)!
   assert.equal(approved.role, 'contabilidad')
+  assert.deepEqual(approved.extras, { clientes: 'V', personal: 'VECX', imputaciones: 'VECX', 'crm-revision-vinculos': 'V' })
   const map = approvedCodePermissions(approved.role, approved.extras, state.areas.map(a => a.codigo))
   assert.equal(map['admin.clientes.ggcc.draxton.informes'], 'V')
-  assert.equal(map['admin.empleados'], 'VEC')
+  assert.equal(map['admin.empleados'], 'VECX')
+  assert.equal(map['admin.imputaciones'], 'VECX')
+  assert.equal(map['admin.crm.isp.revision_vinculos'], 'V')
+  assert.equal(map['admin.crm'], '', 'la lectura revisada no concede CRM general')
   for (const code of ['admin.empleados.nominas', 'admin.gastos_nominas', 'admin.finanzas.nominas', 'admin.empleados.condiciones_salariales', 'admin.personal.empleados']) assert.equal(map[code], '')
   const proposal = buildUsersProposal(state, [{ userId: 912, ...approved, active: true }], OWNER_ID)
-  assert.match(proposal.rows[0].blockedReason!, /Personal sin nóminas/)
+  assert.equal(proposal.rows[0].blockedReason, undefined)
 })
 test('coincidencias cerradas y unívocas, sin emails ni IDs demo; excluidos en cualquier estado', () => {
   const state = fixtureState()
@@ -100,8 +111,10 @@ test('lectura segura: sin hashes/NIF, solo lectura y snapshot intención separad
   assert.equal(stub.stats.isolation, 'RepeatableRead')
   assert.ok(!/passwordHash|password_hash|"nif"/.test(JSON.stringify(snapshot)))
   assert.equal(snapshot.users.find(u => u.id === 910)!.next.presupuesto, 'VEX')
-  assert.equal(snapshot.users.find(u => u.id === 915)!.next.gastos, 'VE')
-  assert.equal(snapshot.applyingAllowed, false)
+  assert.equal(snapshot.users.find(u => u.id === 915)!.next.gastos, '')
+  assert.equal(snapshot.users.find(u => u.id === 915)!.next['portal-empleado'], 'V')
+  assert.equal(snapshot.users.find(u => u.id === 915)!.next.peticiones, 'VE')
+  assert.equal(snapshot.applyingAllowed, false, 'load no abre la aplicación sin flag del entorno real')
 })
 test('revisión vincula roles secundarios, activo, perfil, adopción, todas las acciones, todas las cuentas/áreas y borradores', () => {
   const state = fixtureState(); const drafts = [draft()]
@@ -125,9 +138,15 @@ test('revisión vincula roles secundarios, activo, perfil, adopción, todas las 
 })
 test('diferencias por acción y por código sin ocultar pérdidas en grupos agregados', () => {
   assert.deepEqual(permissionDifferences({ 'admin.empleados': 'VECX' }, { 'admin.empleados': 'VEC' })[0].lost, 'X')
-  const rows = buildUsersProposal(fixtureState(), [{ userId: 912, role: 'contabilidad', extras: { clientes: 'V', personal: 'VEC', imputaciones: 'VEC' }, active: true }], OWNER_ID).rows
-  assert.ok(rows[0].differences.some(d => d.section === 'personal'))
-  assert.ok(rows[0].differences.some(d => d.section.startsWith('admin.')))
+  const state = fixtureState()
+  const user = state.users.find(u => u.id === 912)!
+  const personal = state.areas.find(a => a.codigo === 'admin.empleados')!
+  user.permisosArea4Vivos = true
+  user.grants = [{ id: 'synthetic-personal-vx', areaId: personal.id, codigo: personal.codigo,
+    lectura: true, escritura: false, confirmar: false, exportar: true, createdAt: user.createdAt, updatedAt: user.updatedAt }]
+  const rows = buildUsersProposal(state, [{ userId: 912, role: 'contabilidad', extras: { clientes: 'V', personal: 'VECX', imputaciones: 'VECX' }, active: true }], OWNER_ID).rows
+  assert.ok(rows[0].differences.some(d => d.section === 'personal' && d.gained === 'EC' && d.lost === ''))
+  assert.ok(rows[0].differences.some(d => d.section === 'admin.empleados' && d.gained === 'EC' && d.lost === ''))
 })
 test('staging aislado + flag explícito + HTTPS origen exacto; jamás localhost o producción', () => {
   assert.equal(usersApplyEnvironment(TEST_ENV).allowed, true)
@@ -164,7 +183,7 @@ test('negativos CAS, confirmación, propietario vivo, excluidos y nuevos Superad
   await assert.rejects(applyUsersProposal(createProposalStub(state).db, input, { ...TEST_ENV, AREA4_OWNER_USER_ID: '999' }), fails('OWNER_REQUIRED'))
 })
 test('aplicación serializable reemplaza TODO, quita roles legacy/perfil, adopta y audita backup sin secretos', async () => {
-  await withSeparatedExpenses(async () => {
+  await withUnchangedExpenseCatalogue(async () => {
     const state = fixtureState(); const target = state.users.find(u => u.id === 918)!
     target.roles = ['VISOR', 'GERENTE', 'RRHH']; target.perfilAsignado = 'Perfil anterior'
     const stub = createProposalStub(state); const input = applyInput(state, [draft()])
@@ -183,7 +202,7 @@ test('aplicación serializable reemplaza TODO, quita roles legacy/perfil, adopta
   })
 })
 test('fallo de segunda auditoría revierte lote completo; conflicto serializable no reintenta', async () => {
-  await withSeparatedExpenses(async () => {
+  await withUnchangedExpenseCatalogue(async () => {
     const state = fixtureState(); const drafts = [draft(), draft(919)]
     let stub = createProposalStub(state, { failAudit: 2 })
     await assert.rejects(applyUsersProposal(stub.db, applyInput(state, drafts), TEST_ENV), fails('APPLY_FAILED'))
@@ -243,7 +262,7 @@ test('deployment financiero read-only bloquea apply antes de abrir transacción 
 })
 
 test('postapply/recarga conserva rol y extras humanos de persona conocida y desconocida mediante auditoría coincidente', async () => {
-  await withSeparatedExpenses(async () => {
+  await withUnchangedExpenseCatalogue(async () => {
     const state = fixtureState()
     const choices: UsersDraft[] = [
       { userId: 910, role: 'contabilidad', extras: { crm: 'VE' }, active: true },

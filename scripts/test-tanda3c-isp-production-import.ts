@@ -8,6 +8,7 @@ import ts from 'typescript'
 import { NextRequest, NextResponse } from 'next/server'
 import * as registry from '../lib/area4/section-registry'
 import * as requestPolicy from '../lib/area4/request-policy'
+import * as zod from 'zod'
 
 /**
  * TANDA 3c: REAL production helper, complete REAL proxy and REAL ISP POST handler.
@@ -99,6 +100,7 @@ const db: any = {
 }
 const shared: Record<string, any> = {
   'next/server': { NextRequest, NextResponse },
+  zod,
   'next-auth/jwt': { getToken: async () => token },
   'next-auth': { getServerSession: async () => token ? { user: { ...token }, impersonation: token.impersonation } : null },
   '@/lib/auth': { authOptions: {} }, '@/lib/prisma': { default: db },
@@ -145,6 +147,8 @@ const policy = load('lib/area4/policy.ts')
 shared['./policy'] = shared['@/lib/area4/policy'] = { ...policy,
   evaluateArea4Capability(input: any) { caps.push(input.capability); return policy.evaluateArea4Capability(input) },
 }
+shared['@/lib/area5/core'] = load('lib/area5/core.ts')
+shared['@/lib/area4/payroll-access'] = load('lib/area4/payroll-access.ts')
 shared['./lib/admin-render-surface'] = load('lib/admin-render-surface.ts')
 shared['./lib/high-risk-api-policy'] = load('lib/high-risk-api-policy.ts')
 shared['./lib/altas/contrato-access'] = load('lib/altas/contrato-access.ts')

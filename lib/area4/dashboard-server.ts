@@ -12,7 +12,7 @@ import { dashboardRole, loadDashboardModel, type DashboardFinance, type Dashboar
 import { AREA4_DRAXTON_TECHNICAL_MENU, area4SectionByKey } from './section-registry'
 import { protectedPersonReason } from './approved-roles'
 import { parseDashboardPerson, selectDashboardPerson } from './dashboard-person-preview'
-import type { DashboardPerson, DashboardPoint } from './dashboard-contract'
+import type { DashboardPerson } from './dashboard-contract'
 /** One authenticated SSR response. No persistent caches, HTTP/Graph, sync or writes. */
 export async function readDashboardForSession(session: Session, now = new Date(), personSelector?: unknown) {
   const viewerId = Number(session.user.id)
@@ -97,27 +97,11 @@ export async function readDashboardForSession(session: Session, now = new Date()
       const { readDashboardDecisions } = await import('./dashboard-decisions')
       return readDashboardDecisions(viewerId, now, canRead)
     },
-    rentabilidad: async (): Promise<DashboardPoint[]> => {
-      if (!owner || acting) throw new Error('DASHBOARD_OWNER_REQUIRED')
-      const { requireRentabilidadAdmin } = await import('@/lib/rentabilidad/auth')
-      const auth = await requireRentabilidadAdmin()
-      if ('error' in auth || auth.userId !== principal.id) throw new Error('DASHBOARD_SOURCE_DENIED')
-      const { listSnapshots } = await import('@/lib/rentabilidad/store')
-      const { getRentabilidadReport } = await import('@/lib/rentabilidad/report')
-      const { monthProducts } = await import('@/app/admin/rentabilidad/io-model')
-      const { projectDashboardMargin, latestDashboardMarginSnapshot } = await import('./dashboard-native-projection')
-      const snapshots = await listSnapshots()
-      const latest = latestDashboardMarginSnapshot(snapshots, year, monthNumber)
-      if (!latest) throw new Error('DASHBOARD_NO_PREPARED_REPORT')
-      const report = await getRentabilidadReport(latest.month, 'real')
-      // Reuse exactly the current Rentabilidad UI aggregator; no hand-coded percentages.
-      const reportYear = report.period.slice(0, 4)
-      const reportMonth = Number(report.period.slice(5, 7))
-      return Array.from({ length: reportMonth }, (_,i) => {
-        const m = `${reportYear}-${String(i+1).padStart(2,'0')}`
-        const products = monthProducts(report, m)
-        return projectDashboardMargin(products, m, report.period)
-      })
+    rentabilidad: async () => [], // Legacy callback is never consumed by the model.
+    durableRentabilidad: async () => {
+      if (!owner || previewing) throw new Error('DASHBOARD_OWNER_REQUIRED')
+      const { readDashboardRentabilidad } = await import('./dashboard-readers')
+      return readDashboardRentabilidad({ principal, name, profile: profile?.perfilAsignado, owner, acting: previewing, now, canRead })
     },
   }
   const model = await loadDashboardModel({ principal, name, profile: profile?.perfilAsignado, owner, acting, now, canRead }, readers)

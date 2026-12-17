@@ -4,7 +4,7 @@ import {
 } from './section-registry'
 import type { ApprovedRole, ApprovedRoleKey, PermissionMap } from './users-contract'
 
-export const APPROVED_ROLES_VERSION = 'area4-maqueta-20261125-v1'
+export const APPROVED_ROLES_VERSION = 'area4-roles-20261217-v1'
 export const ROLE_ENUM = {
   superadmin: 'SUPER_ADMIN', gerente: 'GERENTE', contabilidad: 'CONTABILIDAD',
   comercial: 'VENTAS', draxton: 'VISOR', empleado: 'VISOR',
@@ -20,26 +20,26 @@ const pick = (base: PermissionMap, over: PermissionMap): PermissionMap => ({ ...
 const all = (value: string, owner = false): PermissionMap => Object.fromEntries(USERS_SECTIONS.map(section => [section.key, owner || area4UsersRowIsBaseline(section) ? value : '']))
 const role = (key: ApprovedRoleKey, name: string, description: string, permissions: PermissionMap): ApprovedRole => ({ key, name, description, permissions })
 export const APPROVED_ROLES: ApprovedRole[] = [
-  role('superadmin', 'Superadmin', 'Todo; exclusivamente el propietario canónico configurado.', all(letters.join(''), true)),
-  role('gerente', 'Gerente', 'Negocio sin administración, configuración, rentabilidad ni sistemas; guardias del módulo prevalecen.', pick(all(letters.join('')), {
-    rentabilidad: '', sistemas: '', 'usuarios-permisos': '', auditoria: '', 'actuar-como': '', configuracion: '',
-    historial: 'V', facturacion: 'VX', finanzas: 'VX', impuestos: 'VX', presupuesto: 'VEX', aapp: 'VX',
-    nominas: 'VX', personal: 'VX', gastos: 'VEC', 'portal-empleado': 'V',
+  role('superadmin', 'Superadmin', 'Solo Víctor: acceso completo y gestión de personas y permisos.', all(letters.join(''), true)),
+  role('gerente', 'Gerente', 'Gestiona el negocio; Usuarios y Auditoría son exclusivos de Víctor.', pick(all(letters.join('')), {
+    rentabilidad: '', sistemas: '', 'usuarios-permisos': '', auditoria: '', 'actuar-como': '',
+    historial: 'V', facturacion: 'VECX', finanzas: 'VECX', impuestos: 'VEX', presupuesto: 'VEX',
+    nominas: 'VEX', personal: 'VECX', gastos: '', 'portal-empleado': 'V',
   })),
-  role('contabilidad', 'Contabilidad', 'Facturación, conciliación, impuestos y AAPP; sin nóminas administrativas.', pick(none(), {
+  role('contabilidad', 'Contabilidad', 'Facturación, conciliación e impuestos; sin nóminas de otras personas.', pick(none(), {
     inicio: 'V', facturacion: 'VECX', finanzas: 'VECX', impuestos: 'V', aapp: 'VECX', contratos: 'VX',
-    'portal-empleado': 'V', peticiones: 'VE', gastos: 'VE',
+    'portal-empleado': 'V', peticiones: 'VE',
   })),
   role('comercial', 'Comercial', 'CRM, clientes, altas y contratos; sin márgenes.', pick(none(), {
     inicio: 'V', crm: 'VECX', leads: 'VECX', comunicados: 'VE', clientes: 'VECX', 'altas-pendientes': 'VEC',
-    contratos: 'VE', tarifas: 'V', 'subida-precios': 'V', 'portal-empleado': 'V', peticiones: 'VE', gastos: 'VE',
+    contratos: 'VE', tarifas: 'V', 'portal-empleado': 'V', peticiones: 'VE',
   })),
-  role('draxton', 'Técnico Draxton', 'Solo sus ocho subapartados técnicos, sin permiso padre Clientes/Draxton.', pick(none(), {
+  role('draxton', 'Técnico Draxton', 'Sus ocho apartados de Draxton, su portal y sus peticiones.', pick(none(), {
     ...Object.fromEntries(AREA4_DRAXTON_TECHNICAL_MENU.map(item => [item.section, 'VE'])),
-    'portal-empleado': 'V', peticiones: 'VE', gastos: 'VE', imputaciones: 'VE',
+    'portal-empleado': 'V', peticiones: 'VE',
   })),
-  role('empleado', 'Empleado', 'Su portal, sus gastos y sus peticiones; sujeto a ámbito propio del servidor.', pick(none(), {
-    'portal-empleado': 'V', gastos: 'VE', peticiones: 'VE',
+  role('empleado', 'Empleado', 'Solo su Portal del empleado y sus Peticiones.', pick(none(), {
+    'portal-empleado': 'V', peticiones: 'VE',
   })),
 ]
 
@@ -54,7 +54,7 @@ export function normalizePersonName(value: string): string {
 const approvedPeople: ReadonlyArray<{ names: string[]; role: ApprovedRoleKey; extras: PermissionMap }> = [
   { names: ['david perez'], role: 'gerente', extras: {} },
   { names: ['jordi giro', 'jordi giro marques'], role: 'gerente', extras: {} },
-  { names: ['lorena gimeno', 'lorena gimeno martinez'], role: 'contabilidad', extras: { clientes: 'V', personal: 'VEC', imputaciones: 'VEC' } },
+  { names: ['lorena gimeno', 'lorena gimeno martinez'], role: 'contabilidad', extras: { clientes: 'V', personal: 'VECX', imputaciones: 'VECX', 'crm-revision-vinculos': 'V' } },
   { names: ['jesus parra', 'jesus parra garcia'], role: 'draxton', extras: {} },
   { names: ['alejandro martinez', 'alejandro martinez cayuelas'], role: 'draxton', extras: {} },
   { names: ['patricia parra', 'patricia parra garcia'], role: 'empleado', extras: {} },

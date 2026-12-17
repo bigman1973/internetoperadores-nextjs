@@ -271,9 +271,8 @@ export function proposalBlockedReason(user: UsersCurrentUser, draft: UsersDraft,
   const map = approvedCodePermissions(draft.role, draft.extras, state.areas.map(a => a.codigo), resolvedUsersRoles(state))
   const requested = mergeRolePermissions(draft.role, draft.extras, resolvedUsersRoles(state))
   if (Object.entries(map).some(([code, actions]) => actions && isArea4OwnerOnlyArea(code))) return 'No se pueden delegar ámbitos reservados al propietario mediante extras.'
-  if (requested.personal && !requested.nominas) {
-    return 'Personal sin nóminas no está aislado: API de empleados incluye nóminas/salarios y usa admin.personal.empleados. Requiere separación autorizada del dueño del módulo.'
-  }
+  // Area 5 e801e2fb separates list/detail/PATCH under canonical admin.empleados;
+  // payroll-access closes salary-bearing routes before every historical escape.
   if (draft.role === 'comercial' && requested['subida-precios']) return 'Comercial · Subida de precios V está pendiente de decisión: la guardia vigente solo admite Superadmin/Gerente.'
   if (requested.gastos?.includes('C') && !esRevisor(user.email)) return 'Gastos VEC no es efectivo para esta persona: Área 5 limita aprobación a sus revisores vivos, no al rol Gerente.'
   // No grant may be omitted because the catalogue has not been migrated.
@@ -318,8 +317,8 @@ export function buildUsersProposal(state: UsersCurrentState, value: unknown, own
 export const USERS_PROPOSAL_WARNINGS = [
   'No se ha aplicado ningún cambio al cargar o previsualizar. Las cuentas desconocidas quedan fuera del lote automático; requieren borrador explícito del propietario.',
   'Quedaría representa intención aprobada, no permisos ya efectivos. Un borrador bloqueado no puede aplicarse; los resúmenes por apartado no sustituyen el detalle por código real.',
-  'Personal comparte datos salariales y nóminas; Lorena/Personal sin Nóminas queda bloqueado hasta separar handlers. Denegar admin.empleados.nominas/admin.gastos_nominas/admin.personal.empleados no elimina datos incrustados en otras respuestas.',
-  'Finanzas agrupa APIs de nóminas y rentabilidad bajo admin.finanzas; no se garantiza separación de esos datos únicamente con la matriz. Cada guardia del módulo prevalece.',
+  'RRHH muestra ficha administrativa sin salarios. Las nóminas de otras personas y los costes individuales requieren identidad nativa de David/Víctor, además del permiso.',
+  'El acceso general a Finanzas no abre nóminas ni Rentabilidad. Cada sección conserva su protección en el servidor.',
   'Área 5 limita revisión de gastos a David/Víctor por su guardia propia. Jordi Gerente no obtiene aprobación real; Gastos VEC es intención de maqueta, no garantía del servidor.',
   'Comercial/Subida de precios V requiere decisión autorizada y queda bloqueado. La guardia actual solo permite Superadmin/Gerente.',
   'Los grupos con varios códigos muestran la unión visual de capacidades. El informe hoy → quedaría detalla cada código y cada acción; los ocho hijos Draxton no dan VE al padre.',

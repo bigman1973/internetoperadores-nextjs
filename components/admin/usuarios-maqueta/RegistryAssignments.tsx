@@ -51,7 +51,7 @@ export function registryApplyAllowed(input: {
     && (!input.registryRevision || input.proposal.assignmentRevision === input.registryRevision))
 }
 
-const actionText = (value: string) => value || 'Sin acciones'
+const actionText = (value: string) => AREA4_ACTIONS.filter(action => value.includes(action.letter)).map(action => action.label).join(', ') || 'Sin acciones'
 const roleName = (roles: readonly Pick<ApprovedRole, 'key' | 'name'>[], key: ApprovedRoleKey) =>
   roles.find(role => role.key === key)?.name ?? REGISTRY_ASSIGNMENT_ROLES.find(role => role.key === key)!.label
 
@@ -67,19 +67,20 @@ export function RegistryAssignmentDiff({ proposal, roles }: {
 }) {
   return <div className="area4-registry-sections">{proposal.rows.map(section => <section className="area4-registry-section" key={section.sectionKey}>
     <h3>{section.label}</h3>
-    <p className="small muted">{section.group} · sección <code>{section.sectionKey}</code></p>
+    <p className="small muted">{section.group}</p>
+    <details><summary className="small muted">Referencia del apartado</summary><code>{section.sectionKey}</code></details>
     <div className="area4-registry-scroll"><table className="area4-registry-diff">
       <caption>Diferencias por rol y superficie de {section.label}</caption>
-      <thead><tr><th scope="col">Rol</th><th scope="col">Superficie real</th><th scope="col">Antes</th><th scope="col">Después</th><th scope="col">Diferencia</th></tr></thead>
+      <thead><tr><th scope="col">Rol</th><th scope="col">Página o función</th><th scope="col">Antes</th><th scope="col">Después</th><th scope="col">Diferencia</th></tr></thead>
       <tbody>{REGISTRY_ASSIGNMENT_ROLES.flatMap(role => section.surfaces.map(surface => {
         const before = AREA4_ACTIONS.filter(action => surface.actions.includes(action.letter) && section.before?.[role.key]?.includes(action.letter)).map(action => action.letter).join('')
         const after = AREA4_ACTIONS.filter(action => surface.actions.includes(action.letter) && section.roles[role.key].includes(action.letter)).map(action => action.letter).join('')
         const lost = [...before].filter(letter => !after.includes(letter)).join('')
         const gained = [...after].filter(letter => !before.includes(letter)).join('')
         return <tr key={`${role.key}:${surface.id}`}><th scope="row">{roleName(roles, role.key)}</th>
-          <td><span className="small muted">{surface.kind === 'api' ? 'API' : 'Página'}</span> <code>{surface.path}</code></td>
+          <td><details><summary>{surface.kind === 'api' ? 'Función' : 'Página'} · {section.label}</summary><code>{surface.path}</code></details></td>
           <td>{actionText(before)}</td><td>{actionText(after)}</td>
-          <td>{lost && <span className="lose">Retirar {lost}</span>}{lost && gained && <br />}{gained && <span className="gain">Añadir {gained}</span>}{!lost && !gained && <span className="muted">Sin cambio</span>}</td>
+          <td>{lost && <span className="lose">Retirar {actionText(lost)}</span>}{lost && gained && <br />}{gained && <span className="gain">Añadir {actionText(gained)}</span>}{!lost && !gained && <span className="muted">Sin cambio</span>}</td>
         </tr>
       }))}</tbody>
     </table></div>
@@ -175,29 +176,29 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
   return <>
     {pending.length > 0 && <div className="note area4-registry-notice" role="status">
       <div><b>Apartados nuevos sin asignar</b> <span className="tag P" aria-label={`${pending.length} apartados pendientes`}>{pending.length}</span>
-        <p className="small muted">Sus superficies nuevas siguen sin asignación explícita a las plantillas de roles.</p></div>
+        <p className="small muted">Elige qué roles podrán usarlos.</p></div>
       <button type="button" className="btn" disabled={busy} onClick={start}>Asignar a roles</button>
     </div>}
     {notice && <p className="small muted" role="status">{notice}</p>}
     {error && !open && <p className="area4-error" role="alert">{error}</p>}
     {open && <Dialog title="Asignar apartados nuevos a roles" onClose={() => { if (!busy && !requestInFlight.current) setOpen(false) }} busy={busy} wide>
-      <div className="note"><b>Solo asigna PLANTILLAS de roles.</b> No adopta usuarios, no cambia sus borradores ni concede permisos personales (grants). La ACL viva y las guardias de cada módulo prevalecen.</div>
-      {!registry?.assigningAllowed && <p className="small muted">Asignación deshabilitada en este entorno. Puedes seleccionar y revisar en modo de solo lectura, sin aplicar.</p>}
-      <p className="small">Selecciona explícitamente las acciones de cada uno de los seis roles. Todas empiezan vacías. {AREA4_ACTIONS.filter(action => action.letter !== 'V').map(action => action.letter).join('/')} requiere V; retirar V retira sus acciones dependientes.</p>
-      <p className="small muted">{AREA4_ACTIONS.map(action => `${action.letter} · ${action.label}`).join(' / ')}</p>
+      <p>Elige las acciones de cada rol y revisa los cambios antes de confirmar.</p>
+      <div className="note">Solo cambia las plantillas de roles, no los permisos actuales de las personas.</div>
+      {!registry?.assigningAllowed && <p className="small muted">Aquí puedes revisar, pero no aplicar cambios.</p>}
+      <details><summary className="small muted">Cómo funcionan estos permisos</summary><p className="small muted">Todas las acciones empiezan sin marcar. Para editar, confirmar o exportar necesitas marcar Ver. Si quitas Ver, se retiran también las otras acciones. Los borradores de usuarios y los controles de cada apartado se conservan.</p></details>
       <div className="area4-registry-sections">{drafts.map(draft => {
         const section = pending.find(item => item.sectionKey === draft.sectionKey)
         if (!section) return <p className="area4-error" key={draft.sectionKey}>La sección {draft.sectionKey} ya no está pendiente. Cierra y vuelve a abrir para revisar el registro actual.</p>
         const supported = new Set(section.surfaces.flatMap(surface => surface.actions))
         return <fieldset className="area4-registry-section" disabled={busy} key={draft.sectionKey}>
           <legend>{section.label}</legend>
-          <p className="small muted">{section.group} · sección <code>{section.sectionKey}</code></p>
-          <ul className="area4-registry-paths">{section.surfaces.map(surface => <li key={surface.id}>
+          <p className="small muted">{section.group}</p>
+          <details><summary className="small muted">Referencias técnicas del apartado</summary><p><code>{section.sectionKey}</code></p><ul className="area4-registry-paths">{section.surfaces.map(surface => <li key={surface.id}>
             <span className="small muted">{surface.kind === 'api' ? 'API' : 'Página'}</span> <code>{surface.path}</code> <span className="small muted">· {surface.actions.join('/')}</span>
-          </li>)}</ul>
+          </li>)}</ul></details>
           <div className="area4-registry-scroll"><table className="area4-registry-matrix">
             <caption>Acciones por rol para {section.label}</caption>
-            <thead><tr><th scope="col">Rol</th>{AREA4_ACTIONS.map(action => <th scope="col" key={action.letter}>{action.letter}</th>)}</tr></thead>
+            <thead><tr><th scope="col">Rol</th>{AREA4_ACTIONS.map(action => <th scope="col" key={action.letter}>{action.label}</th>)}</tr></thead>
             <tbody>{REGISTRY_ASSIGNMENT_ROLES.map(role => <tr key={role.key}><th scope="row">{roleName(roles, role.key)}</th>{AREA4_ACTIONS.map(action =>
               <td key={action.letter}><label className="area4-registry-action"><input type="checkbox"
                 aria-label={`${roleName(roles, role.key)} · ${section.label} · ${action.letter} · ${action.label}`}
@@ -210,7 +211,7 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
       })}</div>
       {proposal && <section className="area4-registry-review" aria-label="Revisión del servidor">
         <h3>Revisión del servidor · sin aplicar</h3>
-        <p className="small muted">Revisión <code className="area4-registry-revision">{proposal.revision}</code>. Cualquier edición invalida esta revisión y su confirmación.</p>
+        <details><summary className="small muted">Referencia de la revisión</summary><p className="small muted"><code className="area4-registry-revision">{proposal.revision}</code>. Si editas, tendrás que revisar y confirmar de nuevo.</p></details>
         <RegistryAssignmentDiff proposal={proposal} roles={roles} />
         <label className="chk area4-confirmation"><input type="checkbox" checked={confirmed} disabled={busy}
           onChange={event => setConfirmed(event.target.checked)} />Confirmo que he revisado las diferencias de los seis roles y todas las superficies. Solo asigno plantillas; no adopto usuarios ni concedo permisos personales.</label>

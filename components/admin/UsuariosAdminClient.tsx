@@ -92,12 +92,11 @@ export default function UsuariosAdminClient({ initialSnapshot }: { initialSnapsh
         { label: 'Personas activas', value: activePeople.length, sub: `${snapshot.users.length - activePeople.length} inactivas` },
         { label: 'Superadmin', value: owners.length, sub: owners.map(person => person.name.split(' ')[0]).join(', ') || 'Sin persona activa' },
         { label: 'Gerentes', value: managers.length, sub: managers.map(person => person.name.split(' ')[0]).join(' y ') || 'Sin personas activas' },
-        { label: 'Roles', value: snapshot.roles.length, sub: 'plantillas' },
         { label: 'Cambios propuestos', value: proposalCount, sub: 'personas afectadas' },
-        { label: 'Último acceso', value: <span className="area4-last-access">{latest ? formatDate(latest.lastAccess, true) : 'Nunca'}</span>, sub: latest?.name ?? 'Sin accesos registrados' },
       ]} />
     </TopBar>
     <Wrap as="main"><div className="area4-page">
+      <p className="small muted">Revisa quién tiene acceso y qué puede hacer. Los cambios requieren tu confirmación.</p>
       <MenuControl onSaved={() => { void audit.load() }} />
       <RegistryAssignments registry={snapshot.registry} roles={snapshot.roles} busy={busy} onSaved={async () => { await workspace.refreshSnapshot(true); await audit.load() }} />
       {workspace.error && <Note tone="bad"><span role="alert">{workspace.error}</span></Note>}
@@ -107,12 +106,13 @@ export default function UsuariosAdminClient({ initialSnapshot }: { initialSnapsh
       </section>
       <section className="view" role="tabpanel" id="area4-view-roles" aria-labelledby="area4-tab-roles" hidden={view !== 'roles'} tabIndex={0}><RolesTable snapshot={snapshot} /></section>
       <section className="view" role="tabpanel" id="area4-view-cambios" aria-labelledby="area4-tab-cambios" hidden={view !== 'cambios'} tabIndex={0}>
-        <Panel title="Cambios propuestos" help="Así quedaría cada persona. Revisa todas las diferencias por acción antes de preparar la revisión del servidor. Ningún cambio se aplica al abrir esta pantalla.">
-          <div className="area4-notices">
+        <Panel title="Cambios propuestos" help="Revisa qué gana y pierde cada persona antes de confirmar.">
+          {blockedRows.length > 0 && <Note tone="bad">Hay {blockedRows.length} cambios pendientes de resolver. <a className="btn" href="#area4-review-details">Ver motivos</a></Note>}
+          <details id="area4-review-details"><summary>Condiciones y motivos pendientes</summary><div className="area4-notices">
             {snapshot.warnings.map((warning, index) => <Note key={index}>{warning}</Note>)}
             {!snapshot.applyingAllowed && <Note><b>Aplicación deshabilitada · {snapshot.environmentLabel}.</b> En producción, solo publicación autorizada con copia previa e informe. Este borrador no escribe en producción.</Note>}
             {blockedRows.length > 0 && <Note tone="bad"><b>El lote contiene cambios bloqueados.</b> No se puede aplicar hasta resolver las incompatibilidades de los contratos vivos.{blockedRows.map(row => <p className="small" key={row.userId}>{row.name}: {row.blockedReason}</p>)}</Note>}
-          </div>
+          </div></details>
           <ChangesTable snapshot={snapshot} rows={rows} drafts={drafts} />
           <div className="row area4-buttons">
             <button className="btn" type="button" disabled={busy} onClick={workspace.saveLocal}>Guardar borrador local</button>
@@ -123,7 +123,7 @@ export default function UsuariosAdminClient({ initialSnapshot }: { initialSnapsh
             <button className="btn" type="button" disabled={busy || !proposalCount} onClick={() => void workspace.preparePreview()}>Revisar en servidor (sin aplicar)</button>
             <button className="btn primary" type="button" disabled={busy || !changedCount || !snapshot.applyingAllowed || blockedRows.length > 0} onClick={() => void workspace.preparePreview()}>{busy ? 'Preparando…' : 'Aplicar los cambios'}</button>
           </div>
-          <p className="small muted area4-footnote">La propuesta inicial y la revisión del servidor detallan cada código y acción. Al editar, el borrador muestra la unión visual por apartado hasta pedir una revisión granular nueva. «Aplicar» primero prepara esa revisión sin escribir y después exige confirmación. «Ver como» usa permisos actuales, no simula el borrador.</p>
+          <details className="small muted area4-footnote"><summary>Cómo se revisan los cambios</summary><p>La revisión muestra cada permiso antes de confirmar. «Ver como» usa el acceso actual, no el borrador. Último acceso: {latest ? formatDate(latest.lastAccess, true) : 'sin dato'}.</p></details>
         </Panel>
       </section>
       <section className="view" role="tabpanel" id="area4-view-auditoria" aria-labelledby="area4-tab-auditoria" hidden={view !== 'auditoria'} tabIndex={0}><AuditPanel audit={audit} /></section>
