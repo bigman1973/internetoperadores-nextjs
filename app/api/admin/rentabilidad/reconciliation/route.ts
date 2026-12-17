@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { requireRentabilidadAdmin } from '@/lib/rentabilidad/auth';
+import { reconciliationWriteAccess, requireRentabilidadAdmin } from '@/lib/rentabilidad/auth';
 import { RentabilidadError } from '@/lib/rentabilidad/types';
 import { reconciliationQuerySchema } from '@/lib/rentabilidad/reconciliation-types';
 import { assertReconciliationRuntime, getReconciliation, mutateReconciliation } from '@/lib/rentabilidad/reconciliation-store';
@@ -25,6 +25,8 @@ export async function GET(req:NextRequest) {
 export async function POST(req:NextRequest) {
   try {
     gate(req);const auth=await requireRentabilidadAdmin();if('error' in auth)return auth.error;
+    const access=reconciliationWriteAccess(auth);
+    if(!access.canWrite)return reply({error:access.reason,code:'RECONCILIATION_WRITE_FORBIDDEN'},403);
     if(req.nextUrl.searchParams.size)throw new RentabilidadError('RECONCILIATION_POST_QUERY_NOT_ALLOWED');
     // readJson enforces mandatory same-origin, JSON and streamed 64 KiB maximum.
     return reply(await mutateReconciliation(await readJson(req),auth.userId));

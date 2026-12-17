@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { AnnualServicesDTO } from './annual-services';
+import { exactInvoiceCents, invoiceHumanCoverageValid } from './invoice-helpers';
 
 type Row = Record<string, any>;
 export const ANNUAL_SERVICES_PROJECTION_VERSION = 'PR25_DACAST_FINANCIAL_V1';
@@ -20,6 +21,71 @@ export interface AnnualServicesProjectionSource {
   environment: 'STAGING' | 'PRODUCTION';
   sourceHash: string;
   monthlyReports?: readonly Row[];
+  dacastInvoiceEvidence?: DacastInvoiceEvidence;
+}
+export interface DacastInvoiceEvidence { original: Row; candidates: Row[] }
+/** Exact native labels only; never a substring/provider-pool match. */
+export function aliasDacast(value: unknown): boolean {
+  return typeof value === 'string' && ['DACAST', 'DACAST INC', 'DACAST INC AND LTD'].includes(
+    value.trim().toUpperCase().replace(/[,.]/g, '').replace(/\s+/g, ' '));
+}
+function parsed(value: unknown): any { try { return typeof value === 'string' ? JSON.parse(value) : value; } catch { return null; } }
+function rejectedDacast(evidence?: DacastInvoiceEvidence): Row | null {
+  const old = evidence?.original;
+  return old?.id === DACAST_LEGACY_INVOICE_ID && old.number === '231001' && old.date === '2026-10-08' && old.state === 'RECHAZADA'
+    ? { id: old.id, number: old.number, date: old.date, state: 'RECHAZADA', imputable: false } : null;
+}
+/** Native human coverage and PDF locators prove a document, NOT another cost or
+ * bank reconciliation. Receipt/period labels alone cannot activate this binding. */
+export function validatedDacastInvoiceBinding(evidence?: DacastInvoiceEvidence): Row | null {
+  const original = rejectedDacast(evidence);
+  if (!original || !Array.isArray(evidence?.candidates) || evidence.candidates.length !== 1) return null;
+  const row = evidence.candidates[0], metadata = parsed(row.datosOcrRaw), detail = parsed(row.lineasDetalle);
+  if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(String(row.id ?? '')) || row.id === original.id
+    || !aliasDacast(row.provider) || row.number !== '231328' || row.date !== '2026-10-26'
+    || !['VALIDADA', 'CONTABILIZADA'].includes(row.state) || row.quality !== 'VALIDA' || row.nature !== 'FACTURA_RECIBIDA'
+    || row.copyOfId !== null || row.identityConflict !== false || row.externalDuplicate !== false
+    || metadata?.source !== 'HUMAN_PANEL_METADATA_NOT_OCR' || metadata.serviceMonth !== '2026-10'
+    || metadata.humanVerified !== true || metadata.netOnly !== true || metadata.currency !== 'EUR'
+    || !Array.isArray(detail) || !detail.length || ![row.pdfItemId, row.pdfDriveId].every(v => typeof v === 'string' && v.trim().length > 0)) return null;
+  try {
+    const url = new URL(row.authenticatedWebUrl);
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.sharepoint.com') || url.port || url.search || url.hash || url.username || url.password) return null;
+    const net = exactInvoiceCents(String(row.base));
+    if (net !== BigInt(178115) && net !== BigInt(183458)) return null;
+    if (!invoiceHumanCoverageValid(metadata.extraction, String(row.base)) || detail.length !== metadata.extraction.lines.length
+      || detail.some((line: Row, i: number) => {
+        const expected = metadata.extraction.lines[i];
+        return !line || line.mesServicio !== '2026-10' || line.moneda !== 'EUR' || line.descripcion !== expected.description
+          || (line.reference ?? '') !== (expected.reference ?? '') || (line.domain ?? '') !== (expected.domain ?? '')
+          || exactInvoiceCents(String(line.importe)) !== exactInvoiceCents(expected.netAmount);
+      })) return null;
+    // Full-cost documentary evidence must explicitly separate the same service
+    // and commission; an arbitrary human total cannot prove this annual plan.
+    if (net === BigInt(183458) && (metadata.extraction.lines.length !== 2
+      || !metadata.extraction.lines.some((line: Row) => exactInvoiceCents(line.netAmount) === BigInt(178115))
+      || !metadata.extraction.lines.some((line: Row) => exactInvoiceCents(line.netAmount) === BigInt(5343)
+        && /\b(?:comisi[oó]n|commission)\b/i.test(line.description)))) return null;
+  } catch { return null; }
+  return { version: 'DACAST_ANNUAL_NATIVE_INVOICE_BINDING_V1', invoiceId: row.id, invoiceNumber: row.number,
+    invoiceDate: row.date, serviceMonth: '2026-10', currency: 'EUR', invoiceNetAmount: String(row.base), nativeState: row.state,
+    invoiceNetBasis: exactInvoiceCents(String(row.base)) === BigInt(178115) ? 'CONFIRMED_SERVICE_ONLY' : 'CONFIRMED_SERVICE_AND_EXPLICIT_COMMISSION',
+    authenticatedWebUrl: row.authenticatedWebUrl, pdfItemId: row.pdfItemId, pdfDriveId: row.pdfDriveId,
+    source: 'NATIVE_HUMAN_PANEL_METADATA_NOT_OCR', evidenceHash: hash(evidence), rejectedInvoice: original,
+    evidenceOnly: true, confirmedCostUnchanged: true, bankReconciliationUnchanged: true };
+}
+/** Only the staging reader decorates documentary context; the declaration in USD
+ * remains separate and the rejected native original is retained, never deleted. */
+export function attachDacastInvoiceEvidence(dto: AnnualServicesDTO, evidence: DacastInvoiceEvidence): void {
+  const original = rejectedDacast(evidence);
+  if (!original) return;
+  const old = dto.invoices.find(i => i.id === original.id);
+  if (old) { old.status = 'REFERENCIA'; old.identityNote = 'Documento nativo RECHAZADA conservado; no imputable.'; Object.assign(old, { nativeState: 'RECHAZADA', imputable: false }); }
+  const binding = validatedDacastInvoiceBinding(evidence);
+  if (binding) dto.invoices.push({ id: binding.invoiceId, number: binding.invoiceNumber, date: binding.invoiceDate,
+    amount: Number(binding.invoiceNetAmount), currency: 'EUR', source: 'NATIVE', status: 'REAL',
+    identityNote: 'PDF humano nativo validado del mismo plan anual; evidencia no aditiva, sin alterar coste confirmado.' });
+  Object.assign(dto.controls, { dacastInvoiceEvidence: { rejectedInvoice: original, bindingStatus: binding ? 'VALID_NATIVE_HUMAN_PDF' : 'PENDING_NATIVE_COVERAGE', binding } });
 }
 export class AnnualServicesProjectionError extends Error {
   readonly status = 409;
@@ -145,14 +211,16 @@ function legacy(sources: Row[], month: string): Row[] {
   }
   return matched;
 }
-function replacement(dto: AnnualServicesDTO): Row {
+function replacement(dto: AnnualServicesDTO, binding: Row | null): Row {
   const charge = dto.charges.find(c => c.id === BANK_ID);
   return { source: `annual-service:dacast:4922:2026-10`, sourceId: charge ? BANK_ID : null,
     provider: 'Dacast', payer: 'IO', amount: 1834.58, status: 'REAL', nonRecurrent: true,
     method: 'confirmación Víctor 09/12/2026 23:22 · licencia y comisión una vez',
-    sourceDate: charge?.operationDate ?? null, destinationMonth: '2026-10', invoiceId: null,
+    sourceDate: charge?.operationDate ?? null, destinationMonth: '2026-10', invoiceId: binding?.invoiceId ?? null,
     confirmationSource: charge ? 'NATIVE_BANK_MOVEMENT_AND_USER_CONFIRMATION' : 'USER_CONFIRMATION',
-    serviceAmount: 1781.15, commissionAmount: 53.43, commissionIncluded: true, replacesSources: [...KEYS] };
+    serviceAmount: 1781.15, commissionAmount: 53.43, commissionIncluded: true, replacesSources: [...KEYS],
+    ...(binding ? { invoiceNumber: binding.invoiceNumber, invoiceDate: binding.invoiceDate, serviceMonth: binding.serviceMonth,
+      authenticatedWebUrl: binding.authenticatedWebUrl, invoiceBinding: binding } : {}) };
 }
 function validate(dto: AnnualServicesDTO, current: AnnualServicesProjectionSource): void {
   if (dto.version !== 'PR25_DACAST_ANNUAL_SERVICES_V1' || dto.scope !== 'annual_non_additive_context'
@@ -245,6 +313,7 @@ export function projectAnnualServicesReport<T extends Row>(report: T, dto: Annua
   if (report.mode !== 'real' || !/^2026-(0[1-9]|1[0-2])$/.test(String(report.period)) || current.environment !== 'STAGING') return report;
   if (!dto?.costConfirmation) return report.controls?.[CONTROL] ? restoreAnnualServicesProjection(report) : report;
   validate(dto, current);
+  const invoiceBinding = validatedDacastInvoiceBinding(current.dacastInvoiceEvidence);
   const result = restoreAnnualServicesProjection(report) as Row;
   if (!result.controls || typeof result.controls !== 'object' || Array.isArray(result.controls)) return fail('CONTROLS_MISSING');
   const monthly = rows(result.monthly), months = [...new Set([...monthly.map(m => m.month), result.period])].sort();
@@ -284,7 +353,7 @@ export function projectAnnualServicesReport<T extends Row>(report: T, dto: Annua
   const supportEvidence:Row[]=[];
   for (const plan of plans) {
     const { month, view, product, contract, client, productSources, contractSources, delta } = plan;
-    const nextSource = month === '2026-10' ? [replacement(dto)] : [];
+    const nextSource = month === '2026-10' ? [replacement(dto, invoiceBinding)] : [];
     if (contract && client) {
       adjustAnalytic(product, delta, false, true);
       adjustAnalytic(contract, delta, true, false);
@@ -352,9 +421,11 @@ export function projectAnnualServicesReport<T extends Row>(report: T, dto: Annua
     licenseIncomeCents:p.contract?cents(p.contract.income).toString():'0',
     deltaCents: Object.fromEntries(Object.entries(p.delta).map(([k, v]) => [k, v.toString()])) }));
   set(result.controls, { [CONTROL]: { version: ANNUAL_SERVICES_PROJECTION_VERSION, sourceHash: current.sourceHash,
-    fingerprint: hash({ version: ANNUAL_SERVICES_PROJECTION_VERSION, sourceHash: current.sourceHash, evidence, supportEvidence, through }),
+    fingerprint: hash({ version: ANNUAL_SERVICES_PROJECTION_VERSION, sourceHash: current.sourceHash, evidence, supportEvidence, through, ...(invoiceBinding ? { invoiceBinding } : {}) }),
     environment: 'STAGING', readOnly: true, noMonthlySpread: true, noFxInference: true, ledgerIncomeUnchanged: true,
     monthlyBasis: 'OWN_MONTH_DETAIL_CENTS_WITH_RAW_FALLBACK_WHEN_ABSENT', noFutureNonzeroOmission: true,
+    ...(current.dacastInvoiceEvidence ? { dacastInvoiceEvidence: { rejectedInvoice: rejectedDacast(current.dacastInvoiceEvidence),
+      bindingStatus: invoiceBinding ? 'VALID_NATIVE_HUMAN_PDF' : 'PENDING_NATIVE_COVERAGE', binding: invoiceBinding } } : {}),
     supportSales:supportEvidence,
     closedThrough: through, months: evidence.map(({ month, state, contractCode, licenseIncomeCents, deltaCents }) => ({ month, state, contractCode, licenseIncomeCents, ...deltaCents })),
     ytdCostDeltaCents: (ytd.real + ytd.estimated).toString() } });

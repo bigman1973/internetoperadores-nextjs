@@ -8,6 +8,10 @@ import { buildBusinessBlocks, BUSINESS_BLOCKS_ENGINE } from '../lib/rentabilidad
 import { assertBusinessBlocksSelect } from '../lib/rentabilidad/bloques-reader';
 import * as fast from '../lib/rentabilidad/fast-summary';
 import { sourceHash } from '../lib/rentabilidad/types';
+import * as annualServices from '../lib/rentabilidad/annual-services';
+import * as annualProjection from '../lib/rentabilidad/annual-services-projection';
+import { projectReconciliationFastSummary } from '../lib/rentabilidad/reconciliation-report';
+import { projectPublicDetailReport, assertPublicDetailReport } from '../lib/rentabilidad/detail-cache';
 
 const file = 'lib/rentabilidad/runtime-presentation-stage-producer.ts';
 const absolute = path.join(root, file);
@@ -24,10 +28,12 @@ const concurrentLoop = `  const providers = ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOG
       responses.push(response.value);
     }
   }`;
+assert.equal(currentSource.split(concurrentLoop).length - 1, 1, 'EXACT_CONCURRENCY_HUNK');
 const serialSource = currentSource.replace(concurrentLoop, serialLoop);
 const originalSHA = 'eee67866df24d453a371843d20cc1b46a9bb7746ba5cb185e8a81a2a19c76571';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-// Reverse only the explicit classification/documentary integration hunks for the
+// HEAD97 = a89ca2da^ (97f18d55), verified with git show, not the candidate hash.
+// Reverse only the explicit classification/documentary and fc512fdb Dacast hunks for the
 // byte-pinned historical oracle. The functional concurrency comparison below
 // still executes the CURRENT pipeline in both serial and parallel modes.
 const classifiedHunk = `  const classified = bases.map(base => {
@@ -42,6 +48,14 @@ const inverseHunks: Array<[string, string]> = [
   [classifiedHunk, '  const income = bases.map(base => {'],
   ['const own = classified.find(r => r.period === m.month);', 'const own = bases.find(r => r.period === m.month);'],
   ['  const documentary = projectStagingDocumentaryReports(income, { carrierLines: true, carrierContractMap: true });\n  const final = documentary.map(report => {', '  const final = income.map(report => {'],
+  ["import { readAnnualServiceSource, type DacastAnnualServiceSource } from './annual-services-store';", "import { readAnnualServiceSource } from './annual-services-store';"],
+  ["import { buildAnnualServices, readAnnualServiceReport } from './annual-services';", "import { buildAnnualServices, readAnnualServiceReport, type AnnualServiceSource } from './annual-services';"],
+  ["import { attachDacastInvoiceEvidence, projectAnnualServicesReport } from './annual-services-projection';", "import { projectAnnualServicesReport } from './annual-services-projection';"],
+  ['annual: DacastAnnualServiceSource | null;', 'annual: AnnualServiceSource | null;'],
+  ['      if (inputs.annual.dacastInvoiceEvidence) attachDacastInvoiceEvidence(dto, inputs.annual.dacastInvoiceEvidence);\n', ''],
+  [`      const projected = projectAnnualServicesReport(report, dto, { environment: 'STAGING', sourceHash: dto.controls.sourceHash, monthlyReports: documentary,
+        ...(inputs.annual.dacastInvoiceEvidence ? { dacastInvoiceEvidence: inputs.annual.dacastInvoiceEvidence } : {}) });`,
+    `      const projected = projectAnnualServicesReport(report, dto, { environment: 'STAGING', sourceHash: dto.controls.sourceHash, monthlyReports: documentary });`],
   ['monthlyReports: documentary', 'monthlyReports: income'],
 ];
 let frozenSerialSource = serialSource;
@@ -66,9 +80,55 @@ function deferred<T>() {
   const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 }
-function fixtures(revision: string) {
+// Public synthetic evidence only. The real binding validates native TEXT JSON,
+// exact human coverage, identity, PDF locators and the rejected original.
+function dacastSource() {
+  const extraction = { humanVerified: true, currency: 'EUR', total: '1781.15',
+    lines: [{ description: 'Synthetic annual service', netAmount: '1781.15', reference: 'SYNTHETIC-PLAN' }] };
+  return { sourceHash: 'b'.repeat(64), selectedMonth: '2026-11', asOfDate: frozenAt.slice(0, 10), nativeCustomerId: 681,
+    nativeInvoice: { id: annualProjection.DACAST_LEGACY_INVOICE_ID, number: '231001', date: '2026-10-08', amount: 1980, status: 'REFERENCIA' as const },
+    declaredInvoice: { number: '231328', date: '2026-10-26', amount: 1980, currency: 'USD' as const, periodStart: '2026-10-26', periodEnd: '2027-10-26' },
+    bankCharge: { id: '13c60ed8-4044-4dee-bc25-c1b96b541a7d', operationDate: '2026-10-28', valueDate: '2026-10-27', amount: -1834.58, merchant: 'Dacast', cardLast4: '6440', reconciled: false },
+    costConfirmation: { amount: 1834.58, serviceAmount: 1781.15, commissionAmount: 53.43, currency: 'EUR' as const, month: '2026-10' as const, confirmedBy: 'VICTOR' as const, confirmedAt: '2026-12-09T23:22:20+01:00' as const },
+    lines: [{ contractCode: '4922' as const, invoiceNumber: 'CLL26/1740', month: '2026-10', amount: 2000, currency: 'EUR' as const, role: 'LICENSE' as const, source: 'NATIVE_HEADER_DECLARATION_MAP' as const, state: 'DECLARADO' as const }], headerCandidates: [],
+    dacastInvoiceEvidence: { original: { id: annualProjection.DACAST_LEGACY_INVOICE_ID, number: '231001', date: '2026-10-08', state: 'RECHAZADA' },
+      candidates: [{ id: '00000000-0000-4000-8000-000000000099', provider: 'Dacast Inc.', number: '231328', date: '2026-10-26', base: '1781.15', state: 'VALIDADA', quality: 'VALIDA', nature: 'FACTURA_RECIBIDA', copyOfId: null, identityConflict: false, externalDuplicate: false,
+        lineasDetalle: JSON.stringify([{ descripcion: extraction.lines[0].description, importe: '1781.15', reference: 'SYNTHETIC-PLAN', mesServicio: '2026-10', moneda: 'EUR' }]),
+        datosOcrRaw: JSON.stringify({ source: 'HUMAN_PANEL_METADATA_NOT_OCR', serviceMonth: '2026-10', humanVerified: true, netOnly: true, currency: 'EUR', extraction }),
+        authenticatedWebUrl: 'https://synthetic.sharepoint.com/synthetic.pdf', pdfItemId: 'SYNTHETIC-ITEM', pdfDriveId: 'SYNTHETIC-DRIVE' }] } };
+}
+function financialReport(period: string, snapshot: any) {
+  const metric = (income: number, cost: number, estimatedCost: number) => ({ income, rawIncome: income, cost, rawCost: cost,
+    knownCost: cost, estimatedCost, rawEstimatedCost: estimatedCost, incomeRecurring: income, incomeOneOff: 0, incomeIT: 0,
+    margin: income - cost - estimatedCost, marginPct: null, pending: true, contractedCost: null });
+  const monthly = periods.map((month, i) => {
+    const legacy = [0, 1, 2, 3].map(n => ({ source: `factura:${annualProjection.DACAST_LEGACY_INVOICE_ID}:linea:${n}`,
+      sourceId: annualProjection.DACAST_LEGACY_INVOICE_ID, provider: 'Dacast Inc', amount: n ? 0 : 165, status: 'ESTIMADO' }));
+    const housing = { source: 'SYNTHETIC_TEMPLUS', provider: 'Templus (housing)', component: 'TEMPLUS', amount: (600 + i * 9) / 100, status: 'ESTIMADO' };
+    const contract = { ...metric(166.67, 0, 165 + housing.amount), contractCode: '4922', clientCode: '1', clientCif: 'P2507000D', product: 'Dacast', costSources: [...json(legacy), housing] };
+    const support = { ...metric(100, 0, housing.amount), contractCode: '4923', clientCode: '1', clientCif: 'P2507000D', product: 'Red propia', costSources: [json(housing)] };
+    return { month, clients: [{ ...metric(266.67, 0, 165 + 2 * housing.amount), clientCode: '1', contracts: [contract, support] }],
+      products: [{ ...metric(166.67, 0, 165), product: 'Dacast', sources: legacy, oneOffCost: 0 },
+        { ...metric(100, 0, housing.amount), product: 'Red propia', sources: [json(housing)] }] };
+  });
+  const own = monthly.find(m => m.month === period)!;
+  const report: any = { period, mode: 'real', snapshot, generatedAt: frozenAt, controls: { untouched: true },
+    products: json(own.products), clients: json(own.clients), contracts: json(own.clients[0].contracts), monthly, ledger: { income: 3200 } };
+  const blocks = buildBusinessBlocks({ report, incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', sales: [], purchases: [], links: [], contractsByMonth: {}, draxtonIds: [],
+    source: { environment: 'STAGING', database: 'io_staging_finanzas', readOnly: true, bookCount: 0, bookDateMax: null, relationshipCount: 0 } });
+  for (const month of report.monthly) month.consolidated = json(blocks.months.find(m => m.month === month.month)!.total);
+  report.businessBlocks = blocks;
+  report.summary = { month: json(blocks.selected.total), ytd: json(blocks.ytd.total) };
+  report.consolidated = { month: json(blocks.selected.total), ytd: json(blocks.ytd.total), byMonth: Object.fromEntries(blocks.months.map(m => [m.month, json(m.total)])) };
+  return report;
+}
+function fixtures(revision: string, financial = false) {
   const snapshot = { id: '00000000-0000-4000-8000-000000000001', version: 1, sourceHash: 'a'.repeat(64) };
   return periods.map(period => {
+    if (financial) {
+      const report = financialReport(period, snapshot);
+      return { report, summary: fast.prepareFastSummary(report.businessBlocks, snapshot, revision, frozenAt) };
+    }
     const blocks = buildBusinessBlocks({ report: { period, mode: 'real', monthly: periods.map(month => ({ month, products: [] })) },
       incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', sales: [], purchases: [], links: [], contractsByMonth: {}, draxtonIds: [],
       source: { environment: 'STAGING', database: 'io_staging_finanzas', readOnly: true, bookCount: 0, bookDateMax: null, relationshipCount: 0 } });
@@ -90,7 +150,7 @@ function loadProducer(mocks: Record<string, any>, serial: boolean) {
     return loadVM(file, mocks, undefined, { Date: FrozenDate });
   } finally { fs.readFileSync = read; }
 }
-function harness(serial = false) {
+function harness(serial = false, financial = false) {
   const events: string[] = [], transactions: any[] = [], guards: any[] = [], details: any[] = [];
   const responses: any[] = [], seenSources: any[] = [], sealedSources: any[] = [], nativeTransactions: any[] = [];
   const barriers = new Map<Provider, ReturnType<typeof deferred<any>>>();
@@ -98,7 +158,8 @@ function harness(serial = false) {
     activeOwner: true, failAt: '', failure: Error('EXACT_PIPELINE_FAILURE'), contextMismatch: false,
     afterChange: '' as '' | 'sourceHash' | 'head', summaryChange: '' as '' | 'length' | 'order' | 'head' | 'hash',
     baseCount: 12, inFlight: 0, maximum: 0, native: false, nativeDenied: '' as '' | Provider, nativeFail: '' as '' | Provider };
-  let rows = fixtures(d.revision), snapshotCount = 0, nativeCount = 0;
+  const annual = dacastSource();
+  let rows = fixtures(d.revision, financial), snapshotCount = 0, nativeCount = 0;
   const touch = (event: string) => { events.push(event); if (d.failAt === event) throw d.failure; };
   const source = () => ({ revision: d.revision, sourceHash: hash({ generation: d.generation }), heads: rows.map(f => ({
     period: f.report.period, id: f.summary.snapshot.id, version: f.summary.snapshot.version, hash: f.summary.snapshot.sourceHash,
@@ -133,7 +194,7 @@ function harness(serial = false) {
           seenSources.push(json(value)); return [{ value }];
         }
         if (sql === 'SELECT fixture_context LIMIT 1') { touch('context'); assert.deepEqual(args, ['2026']); return [{ value: json(d.context) }]; }
-        if (sql === 'SELECT fixture_annual LIMIT 1') { touch('annual'); assert.deepEqual(args, ['2026-11', '2026-12-15']); return [{ value: { marker: 'annual' } }]; }
+        if (sql === 'SELECT fixture_annual LIMIT 1') { touch('annual'); assert.deepEqual(args, ['2026-11', '2026-12-15']); return [{ value: financial ? json(annual) : { marker: 'annual' } }]; }
         if (sql === 'SELECT fixture_red LIMIT 1') { touch('red'); return []; }
         assert.match(sql, /^SELECT period,payload,projection_hash AS hash FROM public\.rentabilidad_public_month_summaries/);
         assert.match(sql, /ORDER BY period LIMIT 12$/);
@@ -239,13 +300,36 @@ function harness(serial = false) {
       return { ...body, hash: hash(body) };
     } },
   };
+  if (financial) {
+    mocks['./annual-services'].buildAnnualServices = (input: any) => { touch('project:annual-build'); return annualServices.buildAnnualServices(input); };
+    mocks['./annual-services'].readAnnualServiceReport = (report: any, dto: any) => { touch('project:annual-read'); return annualServices.readAnnualServiceReport(report, dto); };
+    Object.assign(mocks['./annual-services-projection'], {
+      attachDacastInvoiceEvidence: (dto: any, evidence: any) => { touch('project:dacast-evidence'); annualProjection.attachDacastInvoiceEvidence(dto, evidence); },
+      projectAnnualServicesReport: (report: any, dto: any, options: any) => {
+        touch('project:annual'); assert.equal(options.environment, 'STAGING'); assert.equal(options.monthlyReports.length, 12);
+        assert.deepEqual(Array.from(options.monthlyReports, (r: any) => r.period), periods);
+        assert.deepEqual(json(options.dacastInvoiceEvidence), annual.dacastInvoiceEvidence);
+        return annualProjection.projectAnnualServicesReport(report, dto, options);
+      },
+    });
+    mocks['./reconciliation-report'].projectReconciliationFastSummary = (summary: any, base: any, next: any) => {
+      touch('project:fast'); assert.equal(base.period, summary.ytd.closedThrough); assert.equal(next.period, base.period);
+      return projectReconciliationFastSummary(summary, base, next);
+    };
+    const runtime = loadVM('lib/rentabilidad/runtime-presentation.ts', {
+      './detail-cache': { projectPublicDetailReport, assertPublicDetailReport }, './fast-summary': fast,
+    }, {}, { Date: FrozenDate });
+    mocks['./runtime-presentation'].sealRuntimePresentation = (report: any, summary: any, original: any) => {
+      touch('seal'); sealedSources.push(original); return runtime.sealRuntimePresentation(report, summary, original);
+    };
+  }
   const producer = loadProducer(mocks, serial);
-  return { d, events, transactions, guards, details, responses, seenSources, sealedSources, nativeTransactions,
+  return { d, annual, events, transactions, guards, details, responses, seenSources, sealedSources, nativeTransactions,
     run: (p: any = principal) => producer.prepareStageRuntimePresentations(p), response,
     hold: () => { for (const provider of providers) barriers.set(provider, deferred<any>()); },
     resolve: (provider: Provider) => barriers.get(provider)!.resolve(response(provider)),
     reject: (provider: Provider, error: any) => barriers.get(provider)!.reject(error),
-    next: () => { d.generation++; d.revision = '41'; rows = fixtures(d.revision); },
+    next: () => { d.generation++; d.revision = '41'; rows = fixtures(d.revision, financial); },
   };
 }
 const starts = (h: ReturnType<typeof harness>) => h.events.filter(e => e.startsWith('start:'));
@@ -290,6 +374,80 @@ test('synthetic frozen-clock JSON and hashes equal byte-pinned HEAD97 SERIAL und
     assert.deepEqual(parallel.seenSources, serial.seenSources);
     assert.equal(parallel.d.maximum, 2); assert.equal(serial.d.maximum, 1);
   }
+});
+
+test('current Dacast binding: real annual arithmetic, closing summaries and runtime seals equal SERIAL with twelve own-month censuses', async () => {
+  const parallel = harness(false, true), serial = harness(true, true);
+  const actual = await parallel.run(), reference = await serial.run();
+  assert.equal(JSON.stringify(actual), JSON.stringify(reference)); assert.equal(hash(actual), hash(reference));
+  assert.equal(parallel.d.maximum, 2); assert.equal(serial.d.maximum, 1);
+  assert.equal(parallel.transactions.length, 2); assert.equal(parallel.guards.length, 2);
+  assert.deepEqual(parallel.details, [{ periods, revision: '40' }]);
+  assert.deepEqual(parallel.seenSources[0], parallel.seenSources[1]);
+  assert.equal(parallel.sealedSources.length, 12);
+  assert.ok(parallel.sealedSources.every(s => hash(s) === hash(parallel.seenSources[0])));
+  assert.ok(parallel.events.lastIndexOf('seal') < parallel.events.indexOf('source:2'));
+  const november = actual[10].report, october = actual[9].report;
+  const cost = (view: any) => view.products.find((p: any) => p.product === 'Dacast');
+  assert.equal(november.monthly.length, 12);
+  assert.deepEqual(november.monthly.map((m: any) => m.month), periods);
+  for (const [i, month] of november.monthly.entries()) {
+    assert.equal(cost(month).cost, i === 9 ? 1834.58 : 0);
+    assert.equal(Object.hasOwn(cost(month), 'sources'), false, 'public monthly matrix omits redundant sources');
+    assert.equal(cost(actual[i].report).sources.length, i === 9 ? 1 : 0);
+  }
+  const binding = cost(october).sources[0];
+  assert.equal(binding.invoiceId, parallel.annual.dacastInvoiceEvidence.candidates[0].id);
+  assert.equal(binding.invoiceBinding.version, 'DACAST_ANNUAL_NATIVE_INVOICE_BINDING_V1');
+  assert.equal(binding.invoiceBinding.invoiceNetBasis, 'CONFIRMED_SERVICE_ONLY');
+  assert.equal(binding.commissionIncluded, true); assert.equal(binding.amount, 1834.58);
+  const dto = november.controls.annualServices;
+  assert.equal(dto.controls.dacastInvoiceEvidence.bindingStatus, 'VALID_NATIVE_HUMAN_PDF');
+  assert.equal(dto.contracts[0].costAmount, 1834.58); assert.equal(dto.charges[0].invoiceId, null);
+  assert.equal(dto.charges[0].reconciled, false); assert.equal(dto.charges[0].commissionAdded, false);
+  assert.equal(dto.invoices.find((i: any) => i.id === annualProjection.DACAST_LEGACY_INVOICE_ID).status, 'REFERENCIA');
+  assert.equal(dto.invoices.find((i: any) => i.id === binding.invoiceId).amount, 1781.15);
+  assert.equal(dto.invoices.find((i: any) => i.source === 'USER_DECLARATION').currency, 'USD');
+  const financial = november.controls.annualServicesFinancial;
+  assert.equal(financial.months.length, 12); assert.equal(financial.closedThrough, '2026-11');
+  assert.equal(financial.ytdCostDeltaCents, '1958');
+  assert.equal(november.businessBlocks.ytd.closedThrough, '2026-11');
+  for (const row of actual) {
+    assert.equal(row.summary.ytd.closedThrough, row.report.businessBlocks.ytd.closedThrough);
+    assert.equal(row.summary.ytd.total.cost, row.report.businessBlocks.ytd.total.cost);
+    const { hash: seal, ...body } = json(row); assert.equal(seal, hash(body));
+    assert.equal(fast.validateFastSummary(json(row.summary)).projectionHash, row.summary.projectionHash);
+  }
+});
+
+test('current Dacast invalid or ambiguous metadata never binds a PDF or adds cost; financial fences still reject', async () => {
+  for (const mutate of [
+    (h: ReturnType<typeof harness>) => { h.annual.dacastInvoiceEvidence.candidates.push(json(h.annual.dacastInvoiceEvidence.candidates[0])); },
+    (h: ReturnType<typeof harness>) => { h.annual.dacastInvoiceEvidence.candidates[0].datosOcrRaw = '{malformed'; },
+    (h: ReturnType<typeof harness>) => { const row = h.annual.dacastInvoiceEvidence.candidates[0]; const metadata = JSON.parse(row.datosOcrRaw); metadata.source = 'OCR'; row.datosOcrRaw = JSON.stringify(metadata); },
+  ]) {
+    const parallel = harness(false, true), serial = harness(true, true); mutate(parallel); mutate(serial);
+    const actual = await parallel.run(), reference = await serial.run();
+    assert.equal(JSON.stringify(actual), JSON.stringify(reference));
+    const report = actual[10].report, dto = report.controls.annualServices;
+    assert.equal(dto.controls.dacastInvoiceEvidence.bindingStatus, 'PENDING_NATIVE_COVERAGE');
+    assert.equal(dto.controls.dacastInvoiceEvidence.binding, null);
+    assert.equal(dto.invoices.filter((i: any) => i.status === 'REAL').length, 0);
+    const source = actual[9].report.products.find((p: any) => p.product === 'Dacast').sources[0];
+    assert.equal(source.invoiceId, null); assert.equal(source.amount, 1834.58);
+    assert.equal(report.controls.annualServicesFinancial.ytdCostDeltaCents, '1958');
+  }
+  for (const change of ['sourceHash', 'head'] as const) {
+    const h = harness(false, true); h.d.afterChange = change;
+    await assert.rejects(h.run(), /^Error: RUNTIME_PRESENTATION_SOURCE_CHANGED$/);
+    assert.equal(h.transactions.length, 2); assert.equal(h.sealedSources.length, 12);
+    assert.ok(h.sealedSources.every(s => hash(s) === hash(h.seenSources[0])));
+    assert.notEqual(hash(h.seenSources[0]), hash(h.seenSources[1]));
+  }
+  const failure = harness(false, true); failure.d.failAt = 'project:dacast-evidence';
+  await assert.rejects(failure.run(), error => error === failure.d.failure);
+  assert.equal(failure.events.at(-1), 'project:dacast-evidence');
+  assert.equal(failure.sealedSources.length, 0); assert.equal(failure.transactions.length, 1);
 });
 
 test('ordered rejection waits every read in the failing batch and starts no later batch or pipeline', async () => {

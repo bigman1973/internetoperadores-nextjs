@@ -4,11 +4,21 @@ import type { NativeSale } from './bloques';
 import type { ReconciliationContract, ReconciliationLine } from './reconciliation-types';
 import { canonicalReconciliationSignature, exactReconciliationText, reconciliationNativeSaleEvidence } from './reconciliation';
 import { sourceHash } from './types';
+import { invoiceHumanCoverageValid } from './invoice-helpers';
 
 /** Reuses the approved 2026 map and exact-customer policy. Does not persist assignments.
  * Header purchase amount is represented once by its reconciled detail, never alongside it. */
 export function placeReconciliationZoom(lines: ReconciliationLine[], invoices: Record<string,any>[], sales: NativeSale[], contracts: ReconciliationContract[], year: string): ReconciliationLine[] {
-  const purchases: ZoomPurchaseRow[]=invoices.map(i=>({id:i.id,provider:i.provider,number:i.number,date:i.date,base:i.base,state:i.state,quality:i.quality,nature:i.nature,copy_of_id:i.copyOfId,identity_conflict:i.identityConflict,external_duplicate:i.externalDuplicate,original_filename:i.originalFilename,customer_hints:i.customerHints,lines:(()=>{try{const raw=typeof i.lineasDetalle==='string'?JSON.parse(i.lineasDetalle):i.lineasDetalle;return Array.isArray(raw)?raw:[];}catch{return [];}})()}));
+  const purchases: ZoomPurchaseRow[]=invoices.map(i=>{
+    let humanMonth:string|null=null;
+    try {
+      const metadata=typeof i.datosOcrRaw==='string'?JSON.parse(i.datosOcrRaw):i.datosOcrRaw;
+      const own=lines.filter(l=>l.invoice.id===String(i.id));
+      if(metadata?.source==='HUMAN_PANEL_METADATA_NOT_OCR'&&metadata.humanVerified===true&&metadata.netOnly===true&&metadata.currency==='EUR'
+        &&invoiceHumanCoverageValid(metadata.extraction,String(i.base))&&own.length&&own.every(l=>l.state==='REAL'&&l.month===metadata.serviceMonth))humanMonth=metadata.serviceMonth;
+    }catch{/* Malformed metadata cannot override native invoice-date placement. */}
+    return {id:i.id,provider:humanMonth&&i.provider==='Zoom'?'West Telco':i.provider,number:i.number,date:humanMonth?`${humanMonth}-01`:i.date,base:i.base,state:i.state,quality:i.quality,nature:i.nature,copy_of_id:i.copyOfId,identity_conflict:i.identityConflict,external_duplicate:i.externalDuplicate,original_filename:i.originalFilename,customer_hints:i.customerHints,lines:(()=>{try{const raw=typeof i.lineasDetalle==='string'?JSON.parse(i.lineasDetalle):i.lineasDetalle;return Array.isArray(raw)?raw:[];}catch{return [];}})()};
+  });
   const byMonth=allocateZoomInvoiceMonthCosts(purchases,year,sales);
   const placements=new Map<string,{sale:NativeSale;month:string}>();
   for(const m of Object.values(byMonth))for(const a of m.customerAllocations){if(!a.sale)continue;const sale=sales.find(s=>s.id===a.sale!.id);if(!sale)continue;for(const p of a.purchases)placements.set(p.sourceId,{sale,month:a.sale.month});}

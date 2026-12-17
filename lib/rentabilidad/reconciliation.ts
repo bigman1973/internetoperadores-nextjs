@@ -79,6 +79,11 @@ export function reconciliationInvoiceLines(invoice: Record<string, any>, provide
   const detail = native.length ? native : fallback;
   const origin = native.length ? 'native' : fallback.length ? 'ocr' : 'header';
   const date = isoDate(String(invoice.date).slice(0,10));
+  // Only the audited panel intake can declare a distinct service period.
+  // The fiscal invoice date is retained; ordinary OCR never overrides it.
+  const serviceMonth = ocr?.source === 'HUMAN_PANEL_METADATA_NOT_OCR' && ocr.currency === 'EUR' && ocr.humanVerified === true && ocr.netOnly === true
+    && typeof ocr.serviceMonth === 'string' && /^20\d{2}-(0[1-9]|1[0-2])$/.test(ocr.serviceMonth)
+    ? ocr.serviceMonth : date.slice(0,7);
   const pieces = detail.length ? detail : [{descripcion:invoice.concept,importeNeto:invoice.base}];
   const amounts = pieces.map(l=>centsOrNull(l.importeNeto ?? l.netAmount ?? l.importe ?? l.amount ?? l.base));
   const base = centsOrNull(invoice.base), sum = amounts.every(a=>a!==null)?amounts.reduce((s,a)=>s+BigInt(a!),BigInt(0)).toString():null;
@@ -101,7 +106,7 @@ export function reconciliationInvoiceLines(invoice: Record<string, any>, provide
     const signature=reference||domain?canonicalReconciliationSignature({provider,reference,domain}):null;
     const key=`factura:${invoice.id}:${detail.length?`linea:${index}`:'cabecera'}`;
     const sourceVersion=String(invoice.sourceVersion??`${invoice.qualityVersion??1}:${invoice.natureVersion??1}`);
-    return {key,provider,amountCents:amounts[index],invoiceDate:date,month:date.slice(0,7),invoice:{table:'facturas_recibidas',id:String(invoice.id),number:invoice.number??null,detailOrigin:origin,index:detail.length?index:null},description,reference,domain,state:real&&budget?'REAL':'PENDIENTE',nativeState:String(invoice.state),reasons,sourceHash:sourceHash({invoiceHash,key,amountCents:amounts[index],sourceVersion}),sourceVersion,assignable:documentSafe&&budget&&amounts[index]!==null,signature,assignment:null};
+    return {key,provider,amountCents:amounts[index],invoiceDate:date,month:serviceMonth,invoice:{table:'facturas_recibidas',id:String(invoice.id),number:invoice.number??null,detailOrigin:origin,index:detail.length?index:null},description,reference,domain,state:real&&budget?'REAL':'PENDIENTE',nativeState:String(invoice.state),reasons,sourceHash:sourceHash({invoiceHash,key,amountCents:amounts[index],sourceVersion}),sourceVersion,assignable:documentSafe&&budget&&amounts[index]!==null,signature,assignment:null};
   });
 }
 export function manualGoogleLines(entry: ReconciliationHistory): ReconciliationLine[] {

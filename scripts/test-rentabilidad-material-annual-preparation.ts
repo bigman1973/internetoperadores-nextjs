@@ -111,8 +111,28 @@ function fixture(): Fixture {
   return { sales, purchases, decisions: [], links: [], documents: [], costs: [], snapshots: [] };
 }
 type Trace = { sql: string; args: unknown[] };
+// The ONLY additive physical query: native human documents in the documented
+// STAGING namespace. Empty evidence must preserve every legacy figure/hash.
+// Pin the complete projection, namespace, PK order and 500-row page bound;
+// offset 0 is the only permitted page because this offline oracle returns [].
+const humanMaterialSql = `SELECT id,proveedor AS provider,num_factura AS number,fecha::date::text AS date,base::text AS base,concepto AS concept,
+      estado::text AS state,calidad::text AS quality,naturaleza_documento::text AS nature,copia_de_id AS "copyOfId",
+      conflicto_identidad AS "identityConflict",duplicado_externo AS "externalDuplicate",updated_at::text AS "sourceVersion",
+      (nullif(archivo_url,'') IS NOT NULL AND nullif(onedrive_item_id,'') IS NOT NULL AND nullif(onedrive_drive_id,'') IS NOT NULL) AS "hasPdf",
+      lineas_detalle AS "lineasDetalle",datos_ocr_raw AS "datosOcrRaw"
+      FROM facturas_recibidas WHERE coalesce(archivo_onedrive,'') LIKE 'STAGING_FINANZAS_NO_CONTABILIZAR/Facturas/%'
+      ORDER BY id LIMIT 500 OFFSET 0`;
+const isHumanMaterialSql = (sql: string) => sql.includes("FROM facturas_recibidas WHERE coalesce(archivo_onedrive,'') LIKE 'STAGING_FINANZAS_NO_CONTABILIZAR/Facturas/%'");
+function legacyPhysical(h: { physical: Trace[] }): Trace[] {
+  return h.physical.filter(trace => {
+    if (!isHumanMaterialSql(trace.sql)) return true;
+    assert.equal(trace.sql, humanMaterialSql, 'EXACT_BOUNDED_HUMAN_MATERIAL_SELECT');
+    assert.deepEqual(trace.args, []);
+    return false;
+  });
+}
 function harness(legacy: boolean, input = fixture(), environment: 'STAGING' | 'PRODUCTION' = 'STAGING') {
-  const counts = { source: 0, pilot: 0, overlay: 0, factory: 0, base: 0, transactions: 0 };
+  const counts = { source: 0, pilot: 0, overlay: 0, factory: 0, base: 0, transactions: 0, humanRead: 0, humanProject: 0 };
   const physical: Trace[] = [], writes: string[] = [];
   const state: any = { input, active: false, readonly: false, identity: true, owner: true, installed: true,
     year: '2026', missing: null, badPhoto: null, revisionMonth: null, sourceError: null, pilotError: null, overlayError: null, blockPatch: null };
@@ -127,6 +147,27 @@ function harness(legacy: boolean, input = fixture(), environment: 'STAGING' | 'P
     return freeze(await materialSource(query, ...args));
   };
   const overlay = pure('instalaciones-material-bloques');
+  // Execute the candidate's real financial functions with closed pure imports;
+  // never load invoice-store, invoice-graph, Prisma or a connection here.
+  const financialFile = 'lib/rentabilidad/invoice-financial-material.ts';
+  const financial = compile(readFileSync(resolve(root, financialFile), 'utf8'), financialFile, {
+    './invoice-helpers': pure('invoice-helpers'), './reconciliation': pure('reconciliation'), './types': types,
+  });
+  const humanRead = financial.readHumanInvoiceMaterial, humanProject = financial.projectHumanInvoiceMaterial;
+  financial.readHumanInvoiceMaterial = async (query: any, year: string) => {
+    counts.humanRead++; assert(state.active && state.readonly); queryRefs.push(query);
+    assert.equal(year, state.year);
+    const invoices = await humanRead(query, year);
+    assert.deepEqual(invoices, [], 'EMPTY_HUMAN_EVIDENCE');
+    return freeze(invoices);
+  };
+  financial.projectHumanInvoiceMaterial = (report: any, invoices: any[]) => {
+    counts.humanProject++; assert(state.active && state.readonly); assert.deepEqual(invoices, []);
+    const before = JSON.stringify(report), projected = humanProject(report, invoices);
+    assert.equal(projected, report, 'EMPTY_HUMAN_PROJECTION_IS_IDENTITY');
+    assert.equal(JSON.stringify(report), before, 'EMPTY_HUMAN_PROJECTION_DOES_NOT_MUTATE');
+    return projected;
+  };
   const blockReader = compile(legacy ? oldReader : newReader, readerFile, {
     './meeting-reader': pure('meeting-reader'), './bloques': blocks, './bloques-public-year': pure('bloques-public-year'),
     './pr18-invoice-policy': pure('pr18-invoice-policy'), './native-sales-cursor': pure('native-sales-cursor'),
@@ -140,6 +181,7 @@ function harness(legacy: boolean, input = fixture(), environment: 'STAGING' | 'P
         return overlay.applyInstallationMaterialOverlay(freeze(b), value);
       } }, './red-componentes-store': { readRedComponentesProjection: async (_q: any, r: any) => r },
     './mayorista-store': mayoristaStore, './meeting-report': pure('meeting-report'),
+    './invoice-financial-material': financial, './types': types,
   });
   const source = blockReader.readBusinessBlocksSource;
   blockReader.readBusinessBlocksSource = async (query: any, r: any, ...args: any[]) => {
@@ -168,6 +210,11 @@ function harness(legacy: boolean, input = fixture(), environment: 'STAGING' | 'P
       assert.doesNotMatch(sql, /\b(?:nominas|empleados|sesiones)\b/i);
       physical.push({ sql, args: copy(args) });
       const f = state.input as Fixture;
+      if (isHumanMaterialSql(sql)) {
+        assert(!legacy); assert.equal(environment, 'STAGING');
+        assert.equal(sql, humanMaterialSql, 'EXACT_BOUNDED_HUMAN_MATERIAL_SELECT');
+        assert.deepEqual(args, []); return [];
+      }
       if (sql.includes('current_database()')) {
         assert.deepEqual(args, []);
         if (sql.includes('transaction_isolation')) return [{ db: state.identity ? environment === 'STAGING' ? 'io_staging_finanzas' : 'railway' : 'wrong',
@@ -276,7 +323,11 @@ test('frozen HEAD81: annual 12× full JSON/seals/hash parity; source/pilot 1 ver
   assert.equal(old.counts.source, 12); assert.equal(old.counts.pilot, 12); assert.equal(current.counts.overlay, 12);
   assert.equal(current.counts.factory, 1); assert.equal(current.counts.transactions, 1);
   assert(current.queryRefs.every(q => q === current.queryRefs[0]));
-  assert.deepEqual(current.physical, old.physical); assert.deepEqual(current.writes, ['SET TRANSACTION READ ONLY']);
+  assert.deepEqual(legacyPhysical(current), old.physical); assert.deepEqual(current.writes, ['SET TRANSACTION READ ONLY']);
+  assert.equal(current.counts.base, 12); assert.equal(current.counts.humanRead, 12);
+  assert.equal(current.counts.humanProject, 24); assert.equal(old.counts.humanRead, 0);
+  assert.equal(current.physical.filter(t => isHumanMaterialSql(t.sql)).length, 1,
+    'Each of 12 base calls reads human evidence once; the same RR query memoizes its single empty page');
   assert.equal(new Set(current.physical.map(t => JSON.stringify(t))).size, current.physical.length,
     'Fixture has unique monthly heads; memoized annual queries execute once');
   const first = actual.rows[0].report.businessBlocks, second = actual.rows[1].report.businessBlocks, third = actual.rows[2].report.businessBlocks;
@@ -290,7 +341,9 @@ test('frozen HEAD81: annual 12× full JSON/seals/hash parity; source/pilot 1 ver
   assert.equal(first.installationMaterial.pilot.scope.year, 2026);
   console.log(JSON.stringify({ ok: true, baseline, annualSource: [old.counts.source, current.counts.source],
     annualPilot: [old.counts.pilot, current.counts.pilot], overlays: current.counts.overlay,
-    physicalQueries: current.physical.length, physicalWrites: 0, parity: 'exact twelve-row JSON, reports, metadata, hashes, pins and seals' }));
+    physicalQueries: current.physical.length, humanReads: current.counts.humanRead,
+    humanPhysicalQueries: current.physical.filter(t => isHumanMaterialSql(t.sql)).length,
+    physicalWrites: 0, parity: 'exact twelve-row JSON, reports, metadata, hashes, pins and seals' }));
 });
 
 test('independent annual invocations observe changed sources, no global/query-keyed financial cache', async () => {
@@ -301,7 +354,10 @@ test('independent annual invocations observe changed sources, no global/query-ke
   assert.equal(current.counts.source, 2); assert.equal(current.counts.pilot, 2); assert.equal(current.counts.factory, 2);
   assert.notEqual(second.rows[0].reportHash, first.rows[0].reportHash);
   assert.notEqual(second.rows[0].report.businessBlocks.source.materialSourceHash, first.rows[0].report.businessBlocks.source.materialSourceHash);
-  assert.deepEqual(current.physical, old.physical);
+  assert.deepEqual(legacyPhysical(current), old.physical);
+  assert.equal(current.counts.humanRead, 24); assert.equal(current.counts.humanProject, 48);
+  assert.equal(current.physical.filter(t => isHumanMaterialSql(t.sql)).length, 2,
+    'Independent RR invocations each execute their own bounded human page');
 });
 
 test('manual history/coverage metadata and stale fingerprints remain exact for every monthly/native intersection', async () => {
@@ -324,7 +380,7 @@ test('manual history/coverage metadata and stale fingerprints remain exact for e
     assert.equal(row.history.version, 2); assert.equal(row.history.hash, f.decisions[0].hash);
     assert.equal(row.history.stale, stale); assert.equal(row.knownMaterial, stale ? 0 : 20);
     assert.equal(row.materialComplete, !stale); assert.equal(row.fullMaterialCost, stale ? null : 20);
-    assert.equal(current.counts.source, 1); assert.equal(current.counts.pilot, 1); assert.deepEqual(current.physical, old.physical);
+    assert.equal(current.counts.source, 1); assert.equal(current.counts.pilot, 1); assert.deepEqual(legacyPhysical(current), old.physical);
   }
 });
 
@@ -333,7 +389,9 @@ test('STAGING annual year outside 2026 preserves the twelve-row legacy package, 
   const old = harness(true, f), current = harness(false, f);
   assert.deepEqual(await current.run('2025'), await old.run('2025'));
   assert.equal(current.counts.factory, 0); assert.equal(current.counts.source, 0); assert.equal(current.counts.pilot, 0);
-  assert.deepEqual(current.physical, old.physical);
+  assert.deepEqual(legacyPhysical(current), old.physical);
+  assert.equal(current.counts.humanRead, 12); assert.equal(current.counts.humanProject, 24);
+  assert.equal(current.physical.filter(t => isHumanMaterialSql(t.sql)).length, 1);
 });
 
 test('successful public monthly calls keep source/pilot per invocation even with the very same memoized query', async () => {
@@ -346,7 +404,8 @@ test('successful public monthly calls keep source/pilot per invocation even with
   ]);
   assert.deepEqual(await run(current), await run(old));
   assert.equal(current.counts.source, 2); assert.equal(current.counts.pilot, 2); assert.equal(current.counts.overlay, 2);
-  assert.equal(current.queryRefs[0], current.queryRefs[1]); assert.deepEqual(current.physical, old.physical);
+  assert.equal(current.queryRefs[0], current.queryRefs[1]); assert.deepEqual(legacyPhysical(current), old.physical);
+  assert.equal(current.counts.humanRead, 0); assert.equal(current.counts.humanProject, 0);
 });
 
 test('public monthly wrapper still prepares independently per call and propagates identical failures', async () => {
@@ -384,6 +443,7 @@ test('Production annual and STAGING contracted mode never construct or consume m
     assert.deepEqual(actual, expected); assert('value' in actual, JSON.stringify(actual));
     assert.equal(current.counts.factory, 0); assert.equal(current.counts.source, 0); assert.equal(current.counts.pilot, 0);
     assert.deepEqual(current.physical, old.physical);
+    assert.equal(current.counts.humanRead, 0); assert.equal(current.counts.humanProject, 0);
   }
 });
 
@@ -396,7 +456,7 @@ test('identity, ACL, installation, head/photo/revision, source/pilot/overlay err
   for (const patch of patches) {
     const old = harness(true), current = harness(false); Object.assign(old.state, patch); Object.assign(current.state, patch);
     const expected = await outcome(() => old.run()), actual = await outcome(() => current.run());
-    assert('error' in expected); assert.deepEqual(actual, expected); assert.deepEqual(current.physical, old.physical);
+    assert('error' in expected); assert.deepEqual(actual, expected); assert.deepEqual(legacyPhysical(current), old.physical);
   }
   for (const p of [{ ...principal, actorId: 4 }, { ...principal, principalId: 4 }, { ...principal, isImpersonating: true }]) {
     assert.deepEqual(await outcome(() => harness(false).run('2026', p)), await outcome(() => harness(true).run('2026', p)));
@@ -416,7 +476,7 @@ test('real material identity/history/census guard failures match frozen legacy, 
   for (const f of badFixtures) {
     const old = harness(true, f), current = harness(false, f);
     const expected = await outcome(() => old.run()); assert('error' in expected);
-    assert.deepEqual(await outcome(() => current.run()), expected); assert.deepEqual(current.physical, old.physical);
+    assert.deepEqual(await outcome(() => current.run()), expected); assert.deepEqual(legacyPhysical(current), old.physical);
   }
   for (const identity of [[], [{ db: 'railway', usuario: 'postgres', readonly: 'on' }],
     [{ db: 'io_staging_finanzas', usuario: 'wrong', readonly: 'on' }],
@@ -461,7 +521,35 @@ test('readers and publisher fences/budgets unchanged; transport has its own diff
   const preparationBaseline=execFileSync('git',['show',`768e503a04652d91bbcade17be5eefd16a36679a:${detailFile}`],{cwd:root,encoding:'utf8'});
   assert.equal(newDetail.slice(newDetail.indexOf(prepare), newDetail.indexOf('/** Native owner-3-only')), preparationBaseline.slice(preparationBaseline.indexOf(prepare), preparationBaseline.indexOf('/** Native owner-3-only')));
   const wrapper = '/** Shared exact GET overlay';
-  assert.equal(newReader.slice(0, newReader.indexOf(wrapper)), oldReader.slice(0, oldReader.indexOf(wrapper)));
+  // Restore ONLY the reviewed human-financial integration. Each exact fragment
+  // must occur once; all other reader bytes, SQL, guards and budgets stay pinned.
+  const normalizeHumanFinancialIntegration = (source: string): string => {
+    const intentional: [string, string][] = [
+      ["import { readHumanInvoiceMaterial, projectHumanInvoiceMaterial } from './invoice-financial-material';\n"
+        + "import { sourceHash } from './types';\n", ''],
+      [`  // New panel documents need not exist in any old snapshot. Read their exact
+  // validated native evidence inside this same guarded staging snapshot BEFORE
+  // calculating blocks; reconciliation must still consume a sealed native pool.
+  const humanInvoices = await readHumanInvoiceMaterial(query, period.slice(0, 4));
+  report = projectHumanInvoiceMaterial(report, humanInvoices);
+  const materialReport = projectHumanInvoiceMaterial(enrichedReport, humanInvoices);
+  const neededPurchases = [...new Set([...links.map(l => l.purchaseId), ...sourceIds(materialReport), ...humanInvoices.map(row => String(row.id))])];`,
+      '  const neededPurchases = [...new Set([...links.map(l => l.purchaseId), ...sourceIds(enrichedReport)])];'],
+      ['  const zoomInvoiceCostsByMonth = await readZoomInvoiceMonthCosts(query, period.slice(0, 4), sales, humanInvoices);',
+        '  const zoomInvoiceCostsByMonth = await readZoomInvoiceMonthCosts(query, period.slice(0, 4), sales);'],
+      ['  const input: BusinessBlocksInput = { report: materialReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,',
+        '  const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,'],
+      [`      sourceHash: humanInvoices.length ? sourceHash({ native: year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash ?? null,
+        invoices: humanInvoices.flatMap(row => row.materialLines.map((line: any) => ({ key: line.key, hash: line.sourceHash, month: line.month }))).sort((a, b) => a.key.localeCompare(b.key)) })
+        : year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash,`,
+      '      sourceHash: year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash,'],
+    ];
+    return intentional.reduce((text, [integration, original], index) => {
+      assert.equal(text.split(integration).length - 1, 1, `HUMAN_FINANCIAL_INTEGRATION_OCCURRENCES:${index}`);
+      return text.replace(integration, original);
+    }, source);
+  };
+  assert.equal(normalizeHumanFinancialIntegration(newReader.slice(0, newReader.indexOf(wrapper))), oldReader.slice(0, oldReader.indexOf(wrapper)));
   assert.doesNotMatch(newReader.slice(newReader.indexOf(wrapper)), /WeakMap|globalThis|process\.env|new Map|SET TRANSACTION|SELECT|\.set\(/);
   assert.match(newDetail, /isolationLevel:'RepeatableRead',timeout:900_000,maxWait:15_000/);
 });

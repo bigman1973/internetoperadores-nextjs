@@ -24,7 +24,7 @@ const files = [
   'published-period-query.ts', 'FastSummaryClient.tsx', 'CompactBusinessSummary.tsx',
   'summary-format.ts', 'CostReviewPanel.tsx', 'StructureGroupPanel.tsx', 'AnnualServicesPanel.tsx',
   'AnnualRegistryPanel.tsx', 'DocumentaryStructurePanel.tsx', 'documentary-view.ts',
-  'DerivedPublicationNotice.tsx',
+  'DerivedPublicationNotice.tsx', 'InvoiceMissingPanel.tsx',
 ].map(file => app + file).concat('components/io-ui/kit.tsx');
 let networkCalls = 0;
 const originalFetch = globalThis.fetch;
@@ -53,7 +53,7 @@ export function loadPublishedPeriodUi(react: object = React, { realPublicationNo
     vm.runInNewContext(output.outputText, { module, exports: module.exports, URLSearchParams, AbortController,
       window: browser, fetch: offlineFetch,
       require(name: string) {
-        if (name === 'react') return react;
+        if (name === 'react') return normalized === app + 'InvoiceMissingPanel.tsx' ? React : react;
         // Real pure decoders only; do not widen the closed VM's module graph.
         if (name === './published-period-model') return { resolvePublishedContractDetails, resolvePublishedProductSources };
         if (name === 'react/jsx-runtime') return jsx;

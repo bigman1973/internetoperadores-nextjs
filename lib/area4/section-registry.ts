@@ -2208,6 +2208,26 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersRow: {"key":"rentabilidad","label":"Rentabilidad","order":14},
     surfaces: [
       {
+        path: "/admin/rentabilidad/facturas-faltantes",
+        kind: "page",
+        actions: ["V"],
+        availability: { stagingOnly: true },
+      },
+      {
+        path: "/api/admin/rentabilidad/invoices",
+        kind: "api",
+        actions: ["V", "E", "C"],
+        availability: { stagingOnly: true },
+        request: { multipartBodyLimit: 4 * 1024 * 1024 + 65536, requiredActions: { GET: ["V"], POST: ["V", "E"] } },
+      },
+      {
+        path: "/api/admin/rentabilidad/invoices/permissions",
+        kind: "api",
+        actions: ["V", "E", "C"],
+        availability: { stagingOnly: true },
+        request: { commandBodyLimit: 65536, requiredActions: { GET: ["V"], POST: ["V", "E", "C"] } },
+      },
+      {
         path: "/admin/rentabilidad/conciliacion",
         kind: "page",
         actions: ["V"],

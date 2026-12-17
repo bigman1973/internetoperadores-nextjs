@@ -6,6 +6,8 @@ import { readNativeSalesCursorPages } from './native-sales-cursor';
 import { readInstallationRules } from './instalaciones-estimacion-store';
 import { effectiveInstallationRule, type InstallationRuleVersion } from './instalaciones-estimacion';
 import { validateMaterialPlan } from './instalaciones-material-core';
+import { readHumanInvoiceMaterial, projectHumanInvoiceMaterial } from './invoice-financial-material';
+import { sourceHash } from './types';
 export type { BusinessBlocks } from './bloques';
 export type { BusinessInstallationSubgroup, BusinessInstallationSubgroupId } from './bloques';
 
@@ -175,7 +177,13 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     const rawValue = (o: any, key: string) => Object.prototype.hasOwnProperty.call(o, `raw${key[0].toUpperCase()}${key.slice(1)}`) ? o[`raw${key[0].toUpperCase()}${key.slice(1)}`] : o[key];
     return native && rawValue(p, 'income') === native.income && rawValue(p, 'cost') === native.cost ? { ...p, sources: native.sources ?? [] } : { ...p, pending: true };
   }) })) };
-  const neededPurchases = [...new Set([...links.map(l => l.purchaseId), ...sourceIds(enrichedReport)])];
+  // New panel documents need not exist in any old snapshot. Read their exact
+  // validated native evidence inside this same guarded staging snapshot BEFORE
+  // calculating blocks; reconciliation must still consume a sealed native pool.
+  const humanInvoices = await readHumanInvoiceMaterial(query, period.slice(0, 4));
+  report = projectHumanInvoiceMaterial(report, humanInvoices);
+  const materialReport = projectHumanInvoiceMaterial(enrichedReport, humanInvoices);
+  const neededPurchases = [...new Set([...links.map(l => l.purchaseId), ...sourceIds(materialReport), ...humanInvoices.map(row => String(row.id))])];
   const purchaseRows = neededPurchases.length ? await pages(query, `SELECT id,proveedor AS provider,num_factura AS number,base::text AS base,estado::text AS state,calidad::text AS quality,naturaleza_documento::text AS nature,
     copia_de_id AS copy_of_id,conflicto_identidad AS identity_conflict,duplicado_externo AS external_duplicate
     FROM facturas_recibidas WHERE id=ANY($1::text[]) ORDER BY id`, [neededPurchases]) : [];
@@ -272,14 +280,16 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     const month=`${period.slice(0,4)}-${String(i+1).padStart(2,'0')}`;
     return [month,effectiveInstallationRule(installationRules,month)];
   }));
-  const zoomInvoiceCostsByMonth = await readZoomInvoiceMonthCosts(query, period.slice(0, 4), sales);
-  const input: BusinessBlocksInput = { report: enrichedReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
+  const zoomInvoiceCostsByMonth = await readZoomInvoiceMonthCosts(query, period.slice(0, 4), sales, humanInvoices);
+  const input: BusinessBlocksInput = { report: materialReport, sales, purchases, links, overrides, contractsByMonth, draxtonIds: ggcc.map(c => c.id), draxtonMetricsByMonth,
     incomeBasis: 'INVOICE_LEDGER_PROVISIONAL', zoomInvoiceCostsByMonth, draxtonMonthlyCostsByMonth, draxtonCompanies,
     installationRulesByMonth, installationManualBySale,
     comparisonProductsByMonth, comparisonPersonalByMonth, publicPersonalByMonth, draxtonSupplierCostsByMonth, analyticalSalesByMonth,
     source: { environment: 'STAGING', database: 'io_staging_finanzas', readOnly: true, bookCount: invoices.length,
       bookDateMax: nullableDate(sales.map(s => s.date).sort().at(-1)), relationshipCount: links.length,
-      sourceHash: year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash,
+      sourceHash: humanInvoices.length ? sourceHash({ native: year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash ?? null,
+        invoices: humanInvoices.flatMap(row => row.materialLines.map((line: any) => ({ key: line.key, hash: line.sourceHash, month: line.month }))).sort((a, b) => a.key.localeCompare(b.key)) })
+        : year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash,
       snapshots: snapshots.map(s => ({ month: s.month, id: s.id, version: s.version })) } };
   captureInput?.(captureBusinessBlocksInput(input));
   const blocks = buildBusinessBlocks(input);

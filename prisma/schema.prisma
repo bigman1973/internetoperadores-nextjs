@@ -10,6 +10,12 @@ datasource db {
 }
 
 model UsuarioAdmin {
+  invoiceGrantsReceived RentabilidadInvoiceGrant[] @relation("InvoiceGrantUser")
+  invoiceGrantsGiven RentabilidadInvoiceGrant[] @relation("InvoiceGrantActor")
+  invoiceRequirements RentabilidadInvoiceRequirement[]
+  invoiceReceipts RentabilidadInvoiceReceipt[]
+  invoicePeriods RentabilidadInvoicePeriod[]
+  invoiceAudit RentabilidadInvoiceAudit[]
   recibosCobroRemesaB7 ReciboCobroRemesaB7[]
   correccionesCuentaComoActor AuditoriaCorreccionCuentaBancaria[] @relation("CorreccionCuentaActor")
   correccionesCuentaComoEfectivo AuditoriaCorreccionCuentaBancaria[] @relation("CorreccionCuentaEfectivo")
@@ -1285,6 +1291,9 @@ model MovimientoBancario {
 }
 
 model FacturaRecibida {
+  invoiceIntakeReceipts RentabilidadInvoiceReceipt[]
+  invoiceIntakePeriods RentabilidadInvoicePeriod[] @relation("InvoicePeriodSource")
+  invoiceIntakeReplacements RentabilidadInvoicePeriod[] @relation("InvoicePeriodReplacement")
   evidenciasTelefonoStage EvidenciaCosteTelefonoStage[]
   id              String   @id @default(uuid())
   proveedor       String
@@ -6242,4 +6251,94 @@ model Area1CrmFichaIa {
   createdAt   DateTime @default(now()) @map("created_at")
   @@unique([empresaId, dia], map: "area1_crm_ficha_ia_empresa_dia_key")
   @@map("area1_crm_ficha_ia")
+}
+
+// Fase 1 invoice intake: additive staging-only tables; native fields untouched.
+model RentabilidadInvoiceGrant {
+  id String @id @default(uuid()) @db.Uuid
+  userId Int @map("user_id")
+  version Int
+  allowed Boolean
+  actorId Int @map("actor_id")
+  reason String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  user UsuarioAdmin @relation("InvoiceGrantUser", fields:[userId], references:[id], onDelete:Restrict)
+  actor UsuarioAdmin @relation("InvoiceGrantActor", fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([userId,version])
+  @@map("rentabilidad_invoice_grants")
+}
+model RentabilidadInvoiceRequirement {
+  id String @id @default(uuid()) @db.Uuid
+  providerKey String @map("provider_key")
+  year Int
+  version Int
+  dueMonths Int[] @map("due_months")
+  estimatedCents BigInt? @map("estimated_cents")
+  estimateBasis String? @map("estimate_basis")
+  actorId Int @map("actor_id")
+  reason String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  actor UsuarioAdmin @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([providerKey,year,version])
+  @@map("rentabilidad_invoice_requirements")
+}
+model RentabilidadInvoiceReceipt {
+  id String @id @default(uuid()) @db.Uuid
+  actorId Int @map("actor_id")
+  requestId String @map("request_id") @db.Uuid
+  payloadHash String @map("payload_hash")
+  fileHash String @map("file_hash")
+  storagePath String @unique @map("storage_path")
+  providerKey String @map("provider_key")
+  serviceMonth String @map("service_month")
+  payload Json
+  state String @default("RESERVED")
+  driveId String? @map("drive_id")
+  itemId String? @map("item_id")
+  authenticatedWebUrl String? @map("authenticated_web_url")
+  invoiceId String? @map("invoice_id")
+  revision BigInt?
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @map("updated_at") @db.Timestamptz(6)
+  actor UsuarioAdmin @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  invoice FacturaRecibida? @relation(fields:[invoiceId], references:[id], onDelete:Restrict)
+  period RentabilidadInvoicePeriod?
+  audit RentabilidadInvoiceAudit[]
+  @@unique([actorId,requestId])
+  @@unique([driveId,itemId])
+  @@map("rentabilidad_invoice_receipts")
+}
+model RentabilidadInvoicePeriod {
+  id String @id @default(uuid()) @db.Uuid
+  receiptId String @unique @map("receipt_id") @db.Uuid
+  invoiceId String @unique @map("invoice_id")
+  providerKey String @map("provider_key")
+  serviceMonth String @map("service_month")
+  version Int
+  netCents BigInt @map("net_cents")
+  currency String
+  humanVerified Boolean @map("human_verified")
+  extraction Json?
+  replacementInvoiceId String? @map("replacement_invoice_id")
+  revision BigInt
+  actorId Int @map("actor_id")
+  reason String
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  receipt RentabilidadInvoiceReceipt @relation(fields:[receiptId], references:[id], onDelete:Restrict)
+  invoice FacturaRecibida @relation("InvoicePeriodSource", fields:[invoiceId], references:[id], onDelete:Restrict)
+  replacementInvoice FacturaRecibida? @relation("InvoicePeriodReplacement", fields:[replacementInvoiceId], references:[id], onDelete:Restrict)
+  actor UsuarioAdmin @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@unique([providerKey,serviceMonth,version])
+  @@map("rentabilidad_invoice_periods")
+}
+model RentabilidadInvoiceAudit {
+  id String @id @default(uuid()) @db.Uuid
+  receiptId String? @map("receipt_id") @db.Uuid
+  actorId Int @map("actor_id")
+  action String
+  detail Json
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  receipt RentabilidadInvoiceReceipt? @relation(fields:[receiptId], references:[id], onDelete:Restrict)
+  actor UsuarioAdmin @relation(fields:[actorId], references:[id], onDelete:Restrict)
+  @@map("rentabilidad_invoice_audit")
 }

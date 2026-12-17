@@ -8,6 +8,7 @@ import type { ReconciliationResponse, ReconciliationProvider, ReconciliationLine
 import './reconciliation.css';
 import DerivedPublicationNotice from './DerivedPublicationNotice';
 import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
+import InvoiceMissingPanel from './InvoiceMissingPanel';
 
 export const RECONCILIATION_API = '/api/admin/rentabilidad/reconciliation';
 export const PROVIDER_LABELS: Record<ReconciliationProvider, string> = { ZOOM: 'Zoom / WestTelco', CLOUD_101: 'Datos101 / Cloud101', ACENS: 'Acens', GOOGLE_WORKSPACE: 'Google Workspace' };
@@ -288,6 +289,7 @@ export default function ReconciliationPanel({ canWrite, initialData, initialMont
       <div className="note" role="note">{canWrite ? 'Víctor: puedes registrar decisiones con motivo. El actor, fecha y versión los determina el servidor.' : 'Solo lectura. Las decisiones y la carga de Google están reservadas a Víctor.'} Los contratos incluyen todos los productos, también Red propia / 4744. Lo no asignado queda en Estructura grupo LFGD, pendiente de asignar. Elegir estructura no valida el documento ni convierte una estimación en coste REAL.</div>
       <DerivedPublicationNotice publicationStatus={publicationStatus} readOnly={!canWrite} />
       {publicationPending && <p role="status">Nuevas decisiones y asignaciones bloqueadas: actualiza la publicación y recarga antes de guardar. La lectura, los filtros, las alertas y el historial siguen disponibles.</p>}
+      <InvoiceMissingPanel period={month === 'ALL' ? '2026' : month} compact />
       {data.some(d => (d as ReconciliationResponse & { testContext?: unknown }).testContext || d.lines.some(l => l.testContext || (l as ReconciliationLine & { sourceContext?: string }).sourceContext)) && <div className="note" role="note">Datos declarados por Víctor / ensayo STAGING. No son facturas documentales nuevas ni decisiones auditadas ficticias. La fuente declarada y sus límites se conservan visibles; sólo una decisión explícita desde la sesión real crea una versión.</div>}
       {data.length > 0 && !data.every(d => d.persistenceAvailable) && <p role="status">Persistencia no disponible en este staging. Escrituras bloqueadas.</p>}
       {error && <p className="note bad" role="alert">{error}</p>}

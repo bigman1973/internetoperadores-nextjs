@@ -4,6 +4,7 @@ import { businessBlocksStageConfigured, readStagingBusinessBlocks, readBusinessB
 import { mayoristaInvoiceFingerprint } from '../lib/rentabilidad/mayorista';
 import { readZoomInvoiceMonthCosts } from '../lib/rentabilidad/meeting-reader';
 import { assertRentabilidadSqlPrivacy } from './rentabilidad-sql-privacy-test-helper';
+import { readHumanInvoiceMaterial } from '../lib/rentabilidad/invoice-financial-material';
 
 const env = { FINANCE_STAGING_SANDBOX: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', DATABASE_URL: 'postgresql://io_staging_finanzas:NOT-A-CREDENTIAL@yamanote.proxy.rlwy.net:34880/io_staging_finanzas' };
 const report = () => ({ period: '2026-11', mode: 'real', monthly: [{ month: '2026-11', products: [{ product: 'Servicios IT', income: 425.48, cost: 0, estimatedCost: 0, pending: true }], imputaciones: { totals: { poolCents: '0' }, blockPools: { ioTelecomCents: '0', draxtonGroupCents: '0' } } }], clients: [] });
@@ -212,6 +213,26 @@ test('privacidad SQL: sólo identidad Zoom acotada; rechaza OCR directo, añadid
   for (const column of ['empleados', 'nominas', 'usuarios', 'usuarios_admin', 'password', 'secrets']) direct.push(`SELECT ${column} FROM facturas_recibidas LIMIT 100`);
   direct.push('SELECT * FROM facturas_recibidas LIMIT 100', 'SELECT f.* FROM facturas_recibidas f LIMIT 100');
   for (const sql of direct) assert.throws(() => assertRentabilidadSqlPrivacy(sql), assert.AssertionError, sql);
+});
+
+test('privacidad SQL: material humano sólo en su namespace exacto, sin ampliar columnas ni límites', async () => {
+  let human = '';
+  const output = await readHumanInvoiceMaterial(async sql => { human = sql; assertRentabilidadSqlPrivacy(sql); return []; }, '2026');
+  assert.deepEqual(output, []); assert.match(human, /STAGING_FINANZAS_NO_CONTABILIZAR\/Facturas\/%/);
+  assertRentabilidadSqlPrivacy(human.replace(/OFFSET 0$/, 'OFFSET 500'));
+  assertRentabilidadSqlPrivacy(human.replace(/\n\s*/g, ' '));
+  const mutations: [string, string][] = [
+    ['STAGING_FINANZAS_NO_CONTABILIZAR/Facturas/%', 'Facturas/%'],
+    ['STAGING_FINANZAS_NO_CONTABILIZAR/Facturas/%', 'Vola/%'],
+    ['SELECT id,', 'SELECT id,datos_ocr_raw AS extra,'],
+    ['FROM facturas_recibidas', 'FROM otra_tabla'],
+    ['LIMIT 500', 'LIMIT 501'],
+    [' AS "hasPdf"', ' AS "evidence"'],
+  ];
+  for (const [from, to] of mutations) {
+    const unsafe = human.replace(from, to); assert.notEqual(unsafe, human);
+    assert.throws(() => assertRentabilidadSqlPrivacy(unsafe), assert.AssertionError);
+  }
 });
 
 test('censo anual 3973 con páginas 500, issued-only e identidades únicas; una transacción adaptada', async () => {

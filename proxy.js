@@ -663,6 +663,22 @@ async function area4RegisteredAdminApiBoundary(request) {
       }
       return null;
     }
+    // Fase 1: invoice delegation is a separate, live, append-only permission.
+    // It never grants profitability, payroll, reconciliation or other Area 4 access.
+    if (['/admin/rentabilidad/facturas-faltantes', '/api/admin/rentabilidad/invoices', '/api/admin/rentabilidad/invoices/permissions'].includes(pathname)) {
+      const invoices = await import('@/lib/rentabilidad/invoice-permissions');
+      const write = request.method === 'POST';
+      invoices.assertInvoiceRuntime(write);
+      invoices.assertInvoiceRequest(request, write);
+      if (isImpersonating || request.headers.has('next-action') || request.nextUrl.protocol !== 'https:') {
+        return privateBoundary({ error: 'La carga documental requiere la sesión real y HTTPS, sin actuación.' }, 403);
+      }
+      if (!['GET', 'HEAD', ...(isApi ? ['POST'] : [])].includes(request.method)) return privateBoundary({ error: 'Método no autorizado.' }, 405);
+      const access = await invoices.invoiceLiveAccess((sql, args = []) => prisma.$queryRawUnsafe(sql, ...args), principal.id);
+      if (pathname.endsWith('/permissions') && write && !access.canManagePermissions) return privateBoundary({ error: 'Sólo Víctor puede autorizar o revocar.' }, 403);
+      if (write && request.headers.get('sec-fetch-site') !== 'same-origin') return privateBoundary({ error: 'Usa el panel en esta misma página.' }, 403);
+      return null; // Handler repeats live session/SQL ACL, size, CAS and audit.
+    }
     if (policy.isArea4OwnerOnlyArea(codigoArea)) {
       return ownAcl || (!isImpersonating && policy.isArea4Owner(principal)) ? null : privateBoundary({ error: 'Solo Víctor puede acceder a esta sección' }, 403);
     }
@@ -808,6 +824,8 @@ export async function proxy(request) {
         || (path !== '/api/admin/finanzas/documentos/comparacion' && /^\/api\/admin\/finanzas\/documentos\/[A-Za-z0-9_-]{1,100}$/.test(path))
         || path === '/api/admin/finanzas/conciliar/confirming-documentos'))
       || (['/api/admin/rentabilidad/recalculate', '/api/admin/rentabilidad/rules', '/api/admin/rentabilidad/exceptions', '/api/admin/rentabilidad/external-costs', '/api/admin/rentabilidad/sync'].includes(path) && request.method === 'POST')
+      // Exact Fase 1 commands only. Their handlers keep all live native guards.
+      || (['/api/admin/rentabilidad/reconciliation', '/api/admin/rentabilidad/derived-publication', '/api/admin/rentabilidad/invoices', '/api/admin/rentabilidad/invoices/permissions'].includes(path) && request.method === 'POST')
       // 02/12 Víctor: configuración privada y plazas previstas, sólo dos POSTs internos.
       // Los handlers repiten staging exacto, SUPER_ADMIN vivo, sin actuación y simulación.
       || (['/api/admin/rentabilidad/imputaciones', '/api/admin/rentabilidad/plazas'].includes(path) && request.method === 'POST')

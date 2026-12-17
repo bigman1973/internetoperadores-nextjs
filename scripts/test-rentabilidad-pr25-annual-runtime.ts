@@ -5,7 +5,9 @@ import vm from 'node:vm';
 import test from 'node:test';
 import ts from 'typescript';
 import { RentabilidadError, sourceHash } from '../lib/rentabilidad/types';
-import { buildAnnualServices, readAnnualServiceReport, type AnnualServiceSource, type AnnualServicesDTO } from '../lib/rentabilidad/annual-services';
+import { buildAnnualServices, readAnnualServiceReport, type AnnualServicesDTO } from '../lib/rentabilidad/annual-services';
+import type { DacastAnnualServiceSource } from '../lib/rentabilidad/annual-services-store';
+import { aliasDacast, attachDacastInvoiceEvidence, validatedDacastInvoiceBinding, type AnnualServicesProjectionSource, type DacastInvoiceEvidence } from '../lib/rentabilidad/annual-services-projection';
 
 type Row = Record<string, any>;
 const clone = <T>(value: T): T => JSON.parse(JSON.stringify(value));
@@ -30,6 +32,18 @@ const confirmation = frozen({ amount: 1834.58, serviceAmount: 1781.15, commissio
 const invoiceId = 'f1f5324b-5624-469c-8b44-bcc6567766a1';
 const chargeId = '13c60ed8-4044-4dee-bc25-c1b96b541a7d';
 const expectedIdentitySql = "SELECT current_database() AS db,current_user AS usr,current_setting('transaction_read_only') AS ro,current_setting('transaction_isolation') AS isolation LIMIT 1";
+// ca6484f0 -> fc512fdb: native state remains documentary evidence, but ONLY
+// this field is excluded from the historical hash unless rejected evidence exists.
+const legacyInvoices = (invoices: Row[]) => invoices.map(({ state: _state, ...invoice }) => invoice);
+function nativeDacastCandidate(): Row {
+  const extraction = { humanVerified: true, currency: 'EUR', total: '1781.15',
+    lines: [{ description: 'Synthetic annual service', netAmount: '1781.15', reference: 'SYNTHETIC-PLAN' }] };
+  return { id: '00000000-0000-4000-8000-000000000099', provider: 'Dacast Inc.', number: '231328', date: '2026-10-26', base: '1781.15',
+    state: 'VALIDADA', quality: 'VALIDA', nature: 'FACTURA_RECIBIDA', copyOfId: null, identityConflict: false, externalDuplicate: false,
+    lineasDetalle: JSON.stringify([{ descripcion: extraction.lines[0].description, importe: '1781.15', reference: 'SYNTHETIC-PLAN', mesServicio: '2026-10', moneda: 'EUR' }]),
+    datosOcrRaw: JSON.stringify({ source: 'HUMAN_PANEL_METADATA_NOT_OCR', serviceMonth: '2026-10', humanVerified: true, netOnly: true, currency: 'EUR', extraction }),
+    authenticatedWebUrl: 'https://synthetic.sharepoint.com/synthetic.pdf', pdfItemId: 'SYNTHETIC-ITEM', pdfDriveId: 'SYNTHETIC-DRIVE' };
+}
 function report(period = '2026-11', mode = 'real'): Row {
   return frozen({ mode, period,snapshot:{id:`SYNTHETIC_${period}`,version:20,month:period,sourceHash:'a'.repeat(64)},controls: { untouched: true,reconciliationReadSeal:{revision:'37',period,source:'SEALED_DETAIL_REVISION'},sourceHash: 'CALLER_NOT_A_SEALED_BASE' },
     summary: { income: 123 }, clients: [{ contracts: [
@@ -44,9 +58,10 @@ function report(period = '2026-11', mode = 'real'): Row {
 function harness() {
   const calls: string[] = [], imports: string[] = [];
   const queryCalls: { sql: string; args: unknown[] }[] = [];
-  const built: { source: AnnualServiceSource; dto: AnnualServicesDTO }[] = [];
+  const built: { source: DacastAnnualServiceSource; dto: AnnualServicesDTO }[] = [];
   const projected: { report: Row; dto: AnnualServicesDTO; context: Row; result: Row }[] = [];
   const attached: { report: Row; dto: AnnualServicesDTO; result: Row }[] = [];
+  const evidenceCalls: { dto: AnnualServicesDTO; evidence: DacastInvoiceEvidence }[] = [];
   const state = {
     stage: true, authResult: { ok: true } as Row, authError: null as Error | null,
     sealed: { revision: '37', report: { mustNotBeUsed: true } } as Row | null | undefined,
@@ -54,6 +69,7 @@ function harness() {
     reconciliationError: null as Error | null, queryError: null as Error | null,
     buildError: null as Error | null, helperError: null as Error | null,
     helperVersion: financialVersion as string | null,
+    candidates: [] as Row[], candidateError: null as Error | null,
     identity: [{ db: 'io_staging_finanzas', usr: 'io_staging_finanzas', ro: 'on', isolation: 'repeatable read' }] as Row[],
     headers: [
       { id: 'SYNTHETIC_OCT', isp_gestion_id: 'SYNTHETIC', number: 'CLL26/1740', date: '2026-10-01', client_code: '000001', id_cliente: 681, base: '2100' },
@@ -89,6 +105,14 @@ function harness() {
         return state.headers;
       }
       if (/\bFROM facturas_recibidas WHERE\b/.test(sql)) {
+        if (sql.includes('ORDER BY id LIMIT 20')) {
+          calls.push('candidates');
+          assert.match(sql, /WHERE num_factura=\$1 AND fecha::date=\$2::date ORDER BY id LIMIT 20$/);
+          for (const column of ['provider', 'state', 'quality', 'nature', 'copyOfId', 'identityConflict', 'externalDuplicate', 'lineasDetalle', 'datosOcrRaw', 'authenticatedWebUrl', 'pdfItemId', 'pdfDriveId']) assert.ok(sql.includes(column), column);
+          assert.doesNotMatch(sql, /::jsonb?\b/i); assert.deepEqual(args, ['231328', '2026-10-26']);
+          if (state.candidateError) throw state.candidateError;
+          return state.candidates;
+        }
         calls.push('invoices'); assert.match(sql, /id::text=\$1 AND num_factura=\$2 AND fecha::date=\$3::date LIMIT 2$/);
         assert.deepEqual(args, [invoiceId, '231001', '2026-10-08']); return state.invoices;
       }
@@ -130,7 +154,7 @@ function harness() {
       finally { inTransaction = false; }
     } } },
     './annual-services': {
-      buildAnnualServices(input: AnnualServiceSource) {
+      buildAnnualServices(input: DacastAnnualServiceSource) {
         calls.push('build'); assert.equal(inTransaction, false);
         if (state.buildError) throw state.buildError;
         const source = clone(input), dto = buildAnnualServices(source);
@@ -142,12 +166,19 @@ function harness() {
         attached.push({ report: input, dto, result }); return result;
       },
     },
-    './annual-services-projection': { projectAnnualServicesReport(input: Row, dto: AnnualServicesDTO, context: Row) {
+    './annual-services-projection': { aliasDacast,
+      attachDacastInvoiceEvidence(dto: AnnualServicesDTO, evidence: DacastInvoiceEvidence) {
+        calls.push('evidence'); assert.equal(inTransaction, false); assert.strictEqual(dto, built.at(-1)!.dto);
+        assert.deepEqual(clone(evidence), built.at(-1)!.source.dacastInvoiceEvidence);
+        attachDacastInvoiceEvidence(dto, evidence); evidenceCalls.push({ dto, evidence });
+      },
+      projectAnnualServicesReport(input: Row, dto: AnnualServicesDTO, context: AnnualServicesProjectionSource) {
       calls.push('project'); assert.equal(inTransaction, false);
       assert.strictEqual(dto, built.at(-1)!.dto);
       assert.equal(context.environment, 'STAGING'); assert.equal(context.sourceHash, dto.controls.sourceHash);
       assert.strictEqual(context.monthlyReports, reconciledReports);
-      assert.deepEqual(clone(context.monthlyReports.map((r: Row) => r.period)), months);
+      assert.deepEqual(clone(context.monthlyReports!.map((r: Row) => r.period)), months);
+      assert.deepEqual(clone(context.dacastInvoiceEvidence ?? null), built.at(-1)!.source.dacastInvoiceEvidence ?? null);
       assert.equal(dto.contracts[0].costState, 'REAL'); assert.deepEqual(dto.costConfirmation, confirmation);
       if (state.helperError) throw state.helperError;
       // This narrow pure double tests orchestration, not financial arithmetic.
@@ -160,7 +191,7 @@ function harness() {
   const module = { exports: {} as {
     readAnnualServicesReports<T extends Row>(reports: T[],expected?:{revision:string}): Promise<T[]>;
     readAnnualServicesRuntime<T extends Row>(report: T,expected?:{revision:string}): Promise<T>;
-    readAnnualServiceSource(query: (sql: string, args?: unknown[]) => Promise<Row[]>, month: string, asOf: string): Promise<AnnualServiceSource | null>;
+    readAnnualServiceSource(query: (sql: string, args?: unknown[]) => Promise<Row[]>, month: string, asOf: string): Promise<DacastAnnualServiceSource | null>;
   } };
   vm.runInNewContext(code, {
     module, exports: module.exports, Date: FixedDate,
@@ -172,7 +203,7 @@ function harness() {
     },
     fetch() { assert.fail('HTTP forbidden'); },
   }, { filename: 'annual-services-store.runtime-test.cjs', timeout: 1000 });
-  return { api: module.exports, calls, imports, state, queryCalls, built, projected, attached,
+  return { api: module.exports, calls, imports, state, queryCalls, built, projected, attached, evidenceCalls,
     publishedReports, reconciledReports, detailCalls, publishedCalls, reconciliationCalls };
 }
 function noFinancialWork(h: ReturnType<typeof harness>) {
@@ -293,8 +324,13 @@ test('source and real builder retain the 09 Dec 23:22 REAL confirmation, exact e
   ]);
   for (const line of source.lines) { assert.equal(line.currency, 'EUR'); assert.equal(line.source, 'NATIVE_HEADER_DECLARATION_MAP'); }
   assert.deepEqual(source.headerCandidates, h.state.headers.map(r => ({ invoiceNumber: r.number, month: r.date.slice(0, 7), amount: Number(r.base) })));
-  const expectedHash = sourceHash({ headers: h.state.headers, invoices: h.state.invoices, charges: h.state.charges,
+  const expectedHash = sourceHash({ headers: h.state.headers, invoices: legacyInvoices(h.state.invoices), charges: h.state.charges,
     costConfirmation: confirmation, policy: 'VICTOR_20261209_2322_DACAST_REAL_NO_SPREAD' });
+  assert.equal(expectedHash, 'b4b80b746491aba16e629a679723bad8a3883425053a249a32d1aa30c5e151be', 'independent legacy shape excludes state only');
+  const oldHash = sourceHash({ headers: h.state.headers, invoices: h.state.invoices, charges: h.state.charges,
+    costConfirmation: confirmation, policy: 'VICTOR_20261209_2322_DACAST_REAL_NO_SPREAD' });
+  assert.equal(oldHash, '34cd496ef5b6fdd337350642e245c747b4afd2e7e4964361f3319bb35c7e50d4', 'historical ca6484f0 shape remains auditable');
+  assert.notEqual(expectedHash, oldHash);
   assert.equal(source.sourceHash, expectedHash); assert.equal(dto.controls.sourceHash, expectedHash);
   assert.equal(h.projected[0].context.sourceHash, expectedHash);
   assert.equal(dto.contracts[0].costAmount, 1834.58); assert.equal(dto.contracts[0].costState, 'REAL');
@@ -310,6 +346,97 @@ test('current native evidence changes the hash passed to helper; no stale fixed 
   assert.notEqual(a.built[0].source.sourceHash, b.built[0].source.sourceHash);
   assert.equal(b.built[0].source.nativeInvoice!.amount, 1979);
   assert.equal(b.projected[0].context.sourceHash, b.built[0].dto.controls.sourceHash);
+});
+
+test('non-rejected native state is documentary only; all legacy financial fields remain hash-sensitive', async () => {
+  const original = harness(), stateOnly = harness(); stateOnly.state.invoices[0].state = 'CONTABILIZADA';
+  await original.api.readAnnualServicesRuntime(report()); await stateOnly.api.readAnnualServicesRuntime(report());
+  assert.equal(original.built[0].source.sourceHash, stateOnly.built[0].source.sourceHash);
+  assert.equal(stateOnly.built[0].source.nativeInvoice!.status, 'PENDIENTE');
+  assert.equal(stateOnly.calls.includes('candidates'), false); assert.equal(stateOnly.evidenceCalls.length, 0);
+  for (const mutate of [
+    (h: ReturnType<typeof harness>) => { h.state.headers[0].isp_gestion_id = 'SYNTHETIC-CHANGED'; },
+    (h: ReturnType<typeof harness>) => { h.state.invoices[0].number = 'SYNTHETIC-CHANGED'; },
+    (h: ReturnType<typeof harness>) => { h.state.charges[0].operation_date = '2026-10-29'; },
+  ]) {
+    const changed = harness(); mutate(changed); await changed.api.readAnnualServicesRuntime(report());
+    assert.notEqual(original.built[0].source.sourceHash, changed.built[0].source.sourceHash);
+  }
+});
+
+test('rejected original reads one complete native TEXT census; real binding and current evidence hash reach the helper', async () => {
+  const h = harness(), input = report(), before = clone(input); h.state.invoices[0].state = 'RECHAZADA';
+  const candidate = nativeDacastCandidate(); h.state.candidates = [candidate, { ...candidate, provider: 'Not Dacast Inc' }];
+  const result = await h.api.readAnnualServicesRuntime(input), { source, dto } = h.built[0];
+  const expectedEvidence: DacastInvoiceEvidence = { original: { id: invoiceId, number: '231001', date: '2026-10-08', state: 'RECHAZADA' }, candidates: [candidate] };
+  assert.deepEqual(source.dacastInvoiceEvidence, expectedEvidence);
+  const expectedHash = sourceHash({ headers: h.state.headers, invoices: legacyInvoices(h.state.invoices), charges: h.state.charges,
+    costConfirmation: confirmation, policy: 'VICTOR_20261209_2322_DACAST_REAL_NO_SPREAD', dacastInvoiceEvidence: expectedEvidence });
+  assert.equal(source.sourceHash, expectedHash); assert.equal(dto.controls.sourceHash, expectedHash);
+  assert.deepEqual(clone(h.projected[0].context.dacastInvoiceEvidence), expectedEvidence);
+  assert.equal(h.queryCalls.length, 5); assert.equal(h.evidenceCalls.length, 1);
+  assert.deepEqual(h.calls, ['stage', 'acl', 'sealed', 'published', 'reconcile', 'transaction', 'readonly', 'identity',
+    'headers', 'invoices', 'candidates', 'charges', 'commit', 'build', 'evidence', 'project', 'attach']);
+  assert.deepEqual(clone(h.publishedCalls), [[months, '37']]);
+  assert.strictEqual(h.projected[0].context.monthlyReports, h.reconciledReports);
+  const controls = (dto.controls as Row).dacastInvoiceEvidence, binding = validatedDacastInvoiceBinding(expectedEvidence)!;
+  assert(binding); assert.equal(controls.bindingStatus, 'VALID_NATIVE_HUMAN_PDF');
+  assert.deepEqual(controls.binding, binding); assert.equal(binding.invoiceNetBasis, 'CONFIRMED_SERVICE_ONLY');
+  assert.equal(binding.source, 'NATIVE_HUMAN_PANEL_METADATA_NOT_OCR');
+  assert.equal(source.nativeInvoice!.status, 'REFERENCIA');
+  const rejected = dto.invoices.find(i => i.id === invoiceId)!;
+  assert.equal(rejected.status, 'REFERENCIA'); assert.equal((rejected as unknown as Row).imputable, false);
+  const native = dto.invoices.find(i => i.id === candidate.id)!;
+  assert.equal(native.source, 'NATIVE'); assert.equal(native.status, 'REAL'); assert.equal(native.amount, 1781.15);
+  assert.equal(dto.invoices.find(i => i.source === 'USER_DECLARATION')!.currency, 'USD');
+  assert.equal(dto.contracts[0].costAmount, 1834.58); assert.equal(dto.charges[0].invoiceId, null);
+  assert.equal(dto.charges[0].reconciled, false); assert.equal(dto.charges[0].commissionAdded, false);
+  assert.equal(dto.charges[0].commissionMentioned, 53.43); assert.deepEqual(input, before);
+  assert.strictEqual(result.controls.annualServices.invoices, dto.invoices);
+});
+
+test('Dacast census is fail-closed for saturation, ambiguity, metadata SOURCE, human coverage and PDF identity', async () => {
+  const cases: [string, (h: ReturnType<typeof harness>) => void][] = [
+    ['saturated before alias filtering', h => { h.state.candidates.push(...Array.from({ length: 19 }, () => ({ ...nativeDacastCandidate(), provider: 'Other' }))); }],
+    ['duplicate native candidates', h => { h.state.candidates.push(clone(h.state.candidates[0])); }],
+    ['missing native candidate', h => { h.state.candidates = []; }],
+    ['malformed TEXT metadata', h => { h.state.candidates[0].datosOcrRaw = '{malformed'; }],
+    ['wrong metadata SOURCE', h => { const r = h.state.candidates[0], m = JSON.parse(r.datosOcrRaw); m.source = 'OCR'; r.datosOcrRaw = JSON.stringify(m); }],
+    ['no human coverage', h => { const r = h.state.candidates[0], m = JSON.parse(r.datosOcrRaw); delete m.extraction; r.datosOcrRaw = JSON.stringify(m); }],
+    ['discrepant human coverage', h => { const r = h.state.candidates[0], m = JSON.parse(r.datosOcrRaw); m.extraction.lines[0].netAmount = '1781.14'; r.datosOcrRaw = JSON.stringify(m); }],
+    ['native detail mismatch', h => { const r = h.state.candidates[0], d = JSON.parse(r.lineasDetalle); d[0].importe = '1781.14'; r.lineasDetalle = JSON.stringify(d); }],
+    ['native identity conflict', h => { h.state.candidates[0].identityConflict = true; }],
+    ['missing PDF item', h => { h.state.candidates[0].pdfItemId = ''; }],
+    ['non-exact provider alias', h => { h.state.candidates[0].provider = 'Dacast Other'; }],
+    ['unauthenticated PDF URL', h => { h.state.candidates[0].authenticatedWebUrl = 'http://synthetic.sharepoint.com/synthetic.pdf'; }],
+  ];
+  for (const [label, mutate] of cases) {
+    const h = harness(); h.state.invoices[0].state = 'RECHAZADA'; h.state.candidates = [nativeDacastCandidate()]; mutate(h);
+    const result = await h.api.readAnnualServicesRuntime(report()), { source, dto } = h.built[0];
+    const controls = (dto.controls as Row).dacastInvoiceEvidence;
+    assert.equal(controls.bindingStatus, 'PENDING_NATIVE_COVERAGE', label); assert.equal(controls.binding, null, label);
+    assert.equal(dto.invoices.filter(i => i.status === 'REAL').length, 0, label);
+    assert.equal(dto.contracts[0].costAmount, 1834.58, label); assert.equal(dto.charges[0].invoiceId, null, label);
+    assert.equal(dto.charges[0].commissionAdded, false, label);
+    assert.equal(result.controls.annualServices.controls.financialProjectionApplied, true, label);
+    assert.deepEqual(clone(h.projected[0].context.dacastInvoiceEvidence), source.dacastInvoiceEvidence, label);
+    if (label.startsWith('saturated')) assert.deepEqual(source.dacastInvoiceEvidence!.candidates, []);
+    assert.equal(h.queryCalls.length, 5, label); assert.deepEqual(clone(h.publishedCalls), [[months, '37']], label);
+  }
+});
+
+test('native Dacast evidence changes current SOURCE hash; rejected state/candidate read errors do not disappear', async () => {
+  const a = harness(), b = harness();
+  for (const h of [a, b]) { h.state.invoices[0].state = 'RECHAZADA'; h.state.candidates = [nativeDacastCandidate()]; }
+  b.state.candidates[0].pdfItemId = 'SYNTHETIC-CHANGED';
+  await a.api.readAnnualServicesRuntime(report()); await b.api.readAnnualServicesRuntime(report());
+  assert.notEqual(a.built[0].source.sourceHash, b.built[0].source.sourceHash);
+  assert.equal(b.projected[0].context.sourceHash, b.built[0].source.sourceHash);
+  const h = harness(), failure = Error('SYNTHETIC_DACAST_CENSUS_FAILURE');
+  h.state.invoices[0].state = 'RECHAZADA'; h.state.candidateError = failure;
+  await assert.rejects(h.api.readAnnualServicesRuntime(report()), error => error === failure);
+  assert.deepEqual(h.calls, ['stage', 'acl', 'sealed', 'published', 'reconcile', 'transaction', 'readonly', 'identity', 'headers', 'invoices', 'candidates', 'rollback']);
+  assert.equal(h.calls.includes('charges'), false); noFinancialWork(h);
 });
 
 for (const [label, mutate] of [

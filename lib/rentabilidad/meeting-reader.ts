@@ -45,8 +45,8 @@ export function zoomInvoiceMonthCosts(rows: readonly any[], year: string, sales?
 /** Sales are opt-in for the STAGING integration. Unchanged callers retain purchase-month
  * placement. Query projects only filename/customer identity, never returns raw OCR. */
 export function readZoomInvoiceMonthCosts(query: MeetingQuery, year: string): Promise<LegacyZoomInvoiceCosts>;
-export function readZoomInvoiceMonthCosts(query: MeetingQuery, year: string, sales: readonly NativeSale[]): Promise<ZoomInvoiceCostsByMonth>;
-export async function readZoomInvoiceMonthCosts(query: MeetingQuery, year: string, sales?: readonly NativeSale[]) {
+export function readZoomInvoiceMonthCosts(query: MeetingQuery, year: string, sales: readonly NativeSale[], humanInvoices?: readonly Record<string, any>[]): Promise<ZoomInvoiceCostsByMonth>;
+export async function readZoomInvoiceMonthCosts(query: MeetingQuery, year: string, sales?: readonly NativeSale[], humanInvoices: readonly Record<string, any>[] = []) {
   if (!/^20\d{2}$/.test(year)) throw Error('ZOOM_YEAR_INVALID');
   const rows: ZoomPurchaseRow[] = [];
   const identityProjection = sales === undefined ? '' : `,
@@ -65,7 +65,18 @@ export async function readZoomInvoiceMonthCosts(query: MeetingQuery, year: strin
       AND btrim(regexp_replace(lower(proveedor),'[^a-z0-9]+',' ','g')) IN ('west telco','westelco','west telco europe','west telco europa s l')
       ORDER BY id LIMIT 500 OFFSET ${offset}`, [`${year}-01-01`, `${Number(year) + 1}-01-01`]);
     rows.push(...page);
-    if (page.length < 500) return sales === undefined ? zoomInvoiceMonthCosts(rows, year) : zoomInvoiceMonthCosts(rows, year, sales);
+    if (page.length < 500) {
+      if (sales === undefined) return zoomInvoiceMonthCosts(rows, year);
+      // Reader-owned validated documents only. Replace fiscal-date copies by ID,
+      // retaining the approved exact-customer/native-sale placement policy.
+      const human = humanInvoices.filter(row => row.materialProvider === 'ZOOM' && row.serviceMonth.startsWith(`${year}-`));
+      const ids = new Set(human.map(row => String(row.id)));
+      const purchases = [...rows.filter(row => !ids.has(String(row.id))), ...human.map(row => ({ id: String(row.id), provider: row.provider === 'Zoom' ? 'West Telco' : row.provider,
+        number: row.number, date: `${row.serviceMonth}-01`, base: row.base, state: row.state, quality: row.quality, nature: row.nature,
+        copy_of_id: row.copyOfId, identity_conflict: row.identityConflict, external_duplicate: row.externalDuplicate,
+        customer_hints: row.materialLines.map((line: any) => line.reference).filter((value: any) => typeof value === 'string') }))];
+      return zoomInvoiceMonthCosts(purchases, year, sales);
+    }
   }
   throw Error('ZOOM_INVOICE_CENSUS_INCOMPLETE');
 }

@@ -38,10 +38,7 @@ const source = (path: string) => readFileSync(`${root}/${path}`, 'utf8');
 const panelSource = source('app/admin/rentabilidad/CostReviewPanel.tsx');
 const serverSource = source('lib/rentabilidad/cost-review.ts');
 const fastSource = source('app/admin/rentabilidad/FastSummaryClient.tsx');
-// PR25 adds a navigation sibling before the historic panel. Project only that
-// unrelated link out of the old source-layout harness, not the real Fast/client UI.
-const clientSource = source('app/admin/rentabilidad/RentabilidadClient.tsx')
-  .replace(/(<main className="wrap">)\s*<p className="small"><a href=\{`\/admin\/rentabilidad\/conciliacion\?month=\$\{period\}`\}>[^\n]*<\/p>/, '$1');
+const clientSource = source('app/admin/rentabilidad/RentabilidadClient.tsx');
 const pageSource = source('app/admin/rentabilidad/page.tsx');
 function freeze<T>(value: T): T {
   if (value && typeof value === 'object') { Object.values(value).forEach(freeze); Object.freeze(value); }
@@ -83,6 +80,21 @@ const StructureGroup = (() => {
     require(name: string) {
       if (name === 'react/jsx-runtime') return jsxRuntime;
       throw Error(`SYNTH_UNEXPECTED_STRUCTURE_IMPORT: ${name}`);
+    },
+  });
+  return moduleObject.exports;
+})();
+// Exact browser-only sibling, real TSX with React SSR-owned hooks. Its independent
+// effect never runs during this parent's SSR/event contract; HTTP remains forbidden.
+const InvoiceMissing = (() => {
+  const moduleObject: { exports: any } = { exports: {} };
+  vm.runInNewContext(transpile(source('app/admin/rentabilidad/InvoiceMissingPanel.tsx'), 'InvoiceMissingPanel.tsx'), {
+    module: moduleObject, exports: moduleObject.exports,
+    fetch() { throw Error('SYNTH_INVOICE_HTTP_FORBIDDEN'); },
+    require(name: string) {
+      if (name === 'react') return React;
+      if (name === 'react/jsx-runtime') return jsxRuntime;
+      throw Error(`SYNTH_UNEXPECTED_INVOICE_IMPORT: ${name}`);
     },
   });
   return moduleObject.exports;
@@ -196,7 +208,13 @@ async function main() {
     assert.ok(pageSource.indexOf('await requireRentabilidadPage()') < pageSource.indexOf('await getStagingCostReview()'));
     assert.equal((pageSource.match(/costReview=\{costReview\}/g) ?? []).length, 4);
     assert.match(fastSource, /<LegacyClient[^>]*costReview=\{costReview\}/);
-    assert.match(clientSource, /<main className="wrap">\s*\{costReview && <CostReviewPanel review=\{costReview\}/);
+    const clientAst = ts.createSourceFile('RentabilidadClient.tsx', clientSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
+    const mains: ts.JsxElement[] = [];
+    const visit = (node: ts.Node) => { if (ts.isJsxElement(node) && node.openingElement.tagName.getText(clientAst) === 'main') mains.push(node); ts.forEachChild(node, visit); };
+    visit(clientAst);
+    const main = mains.find(node => node.openingElement.getText(clientAst) === '<main className="wrap">');
+    assert.ok(main, 'Historic main remains present with its new siblings');
+    assert.ok(main.children.some(node => ts.isJsxExpression(node) && node.expression?.getText(clientAst) === 'costReview && <CostReviewPanel review={costReview} />'));
     assert.doesNotMatch(clientSource.match(/const VIEWS = [^;]+/)![0], /revision-costes/);
 
     // Exercise the actual fast component with a narrow offline import map. Any
@@ -227,6 +245,7 @@ async function main() {
         if (name === './CostReviewPanel') return { __esModule: true, default: CostReviewPanel, CostReviewLink };
         if (name === './CompactBusinessSummary') return CompactSummary;
         if (name === './StructureGroupPanel') return StructureGroup;
+        if (name === './InvoiceMissingPanel') return InvoiceMissing;
         if (name === './summary-format') return SummaryFormat;
         // These historic fixtures have no publication metadata. Keep the notice
         // fail-closed and absent, without importing its request-capable graph.

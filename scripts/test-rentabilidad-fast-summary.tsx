@@ -31,6 +31,7 @@ function loader(mocks:Record<string,any>={},globals:Record<string,any>={}) {
   'app/admin/rentabilidad/CostReviewPanel.tsx','app/admin/rentabilidad/CompactBusinessSummary.tsx',
   'app/admin/rentabilidad/summary-format.ts','app/admin/rentabilidad/PeriodModeSelector.tsx',
   'app/admin/rentabilidad/StructureGroupPanel.tsx','app/admin/rentabilidad/DerivedPublicationNotice.tsx',
+  'app/admin/rentabilidad/InvoiceMissingPanel.tsx',
   'app/admin/rentabilidad/published-period-query.ts','components/io-ui/kit.tsx',
   'lib/rentabilidad/cost-review.ts','lib/rentabilidad/fast-summary-store.ts','lib/rentabilidad/types.ts']);
  const cache=new Map<string,any>();
@@ -38,6 +39,8 @@ function loader(mocks:Record<string,any>={},globals:Record<string,any>={}) {
  const module={exports:{} as any};cache.set(abs,module);
  const code=ts.transpileModule(fs.readFileSync(abs,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,jsx:ts.JsxEmit.ReactJSX,esModuleInterop:true}}).outputText;
  vm.runInNewContext(code,{module,exports:module.exports,require(name:string){
+ // The real sibling is rendered by SSR, not by the parent navigation dispatcher.
+ if(name==='react'&&path.relative(root,abs)==='app/admin/rentabilidad/InvoiceMissingPanel.tsx')return React;
  if(name in mocks)return mocks[name];if(name==='react')return React;if(name==='react/jsx-runtime')return jsx;
  if(name==='next/dynamic')return {__esModule:true,default:()=>()=>null};
  if(name.endsWith('.css'))return {};if(name==='./fonts')return {ioFontClasses:''};

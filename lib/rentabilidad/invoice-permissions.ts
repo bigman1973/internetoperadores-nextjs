@@ -1,0 +1,83 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { NextResponse } from 'next/server';
+import { assertRentabilidadConfiguration } from './store';
+import { InvoiceIntakeError } from './invoice-helpers';
+import type { InvoicePermissionsResponse } from './invoice-types';
+import { configuredArea4OwnerId } from '../area4/policy';
+import { z } from 'zod';
+export type InvoiceQuery = (sql:string,args?:unknown[])=>Promise<any[]>;
+export interface InvoiceAccess {actorId:number;canUpload:boolean;canManagePermissions:boolean}
+const scope = new AsyncLocalStorage<{req:Request;actorId:number}>();
+export function assertInvoiceRuntime(write=false,env:Record<string,string|undefined>=process.env):void {
+  assertRentabilidadConfiguration(env);
+  if(env.VERCEL_ENV!=='preview'||env.VERCEL_GIT_COMMIT_REF!=='staging'||env.RENTABILIDAD_ENABLED!=='1'||env.FINANCE_EXTERNAL_ACTIONS_DISABLED!=='1') throw new InvoiceIntakeError('INVOICE_STAGING_REQUIRED',404);
+  if(write&&(env.FINANCE_DEPLOYMENT_READ_ONLY==='1'||env.IO_PRODUCTION_READ_ONLY==='1')) throw new InvoiceIntakeError('INVOICE_READ_ONLY',403);
+}
+export async function assertInvoiceIdentity(q:InvoiceQuery):Promise<void> {
+  assertInvoiceRuntime();
+  const r=await q("SELECT current_database() AS db,current_user AS usr,current_setting('session_replication_role') AS replication LIMIT 1");
+  if(r.length!==1||r[0].db!=='io_staging_finanzas'||r[0].usr!=='io_staging_finanzas'||r[0].replication!=='origin')throw new InvoiceIntakeError('INVOICE_STAGING_REQUIRED',404);
+}
+export async function invoiceLiveAccess(q:InvoiceQuery,actorId:number,lock=false):Promise<InvoiceAccess> {
+  await assertInvoiceIdentity(q);
+  if(!Number.isSafeInteger(actorId)||actorId<=0)throw new InvoiceIntakeError('INVOICE_SESSION_REQUIRED',401);
+  if(lock) await q('SELECT pg_advisory_xact_lock(hashtextextended($1,0))::text AS locked',['rentabilidad:invoice-acl:v1']);
+  const a=await q(`SELECT id,rol::text AS role FROM usuarios_admin WHERE id=$1 AND activo=true LIMIT 1${lock?' FOR SHARE':''}`,[actorId]);
+  if(a.length!==1)throw new InvoiceIntakeError('INVOICE_ACCESS_DENIED',403);
+  const sa=a[0].role==='SUPER_ADMIN';
+  const g=sa?[]:await q('SELECT allowed FROM rentabilidad_invoice_grants WHERE user_id=$1 ORDER BY version DESC LIMIT 1',[actorId]);
+  if(!sa&&g[0]?.allowed!==true)throw new InvoiceIntakeError('INVOICE_ACCESS_DENIED',403);
+  return {actorId,canUpload:true,canManagePermissions:sa&&actorId===3&&configuredArea4OwnerId()===3};
+}
+export const invoiceHeaders={'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff'};
+export function invoiceFailure(e:unknown):NextResponse {
+  const err=e instanceof InvoiceIntakeError?e:new InvoiceIntakeError('INVOICE_OPERATION_FAILED',503);
+  return NextResponse.json({ok:false,code:err.code,error:err.recoverable?'El archivo se conserva en la reserva; reintenta con el mismo requestId o solicita revisión.':'No se pudo completar la operación. Revisa los permisos, el entorno y los campos.',recoverable:err.recoverable,...(err.receiptId?{receiptId:err.receiptId}:{})},{status:err.status,headers:invoiceHeaders});
+}
+export async function requireInvoiceAccess({write=false}:{write?:boolean}={}):Promise<InvoiceAccess|{error:NextResponse}> {
+  try {
+    assertInvoiceRuntime(write);const [{getServerSession},{authOptions}]=await Promise.all([import('next-auth'),import('../auth')]);const session=await getServerSession(authOptions) as unknown as {user?:{id?:string;userType?:string};impersonation?:unknown}|null;
+    if(!session?.user||session.user.userType!=='admin')throw new InvoiceIntakeError('INVOICE_SESSION_REQUIRED',401);
+    if(session.impersonation)throw new InvoiceIntakeError('INVOICE_IMPERSONATION_FORBIDDEN',403);
+    const {prisma}=await import('../prisma');
+    return await invoiceLiveAccess((s,a=[])=>prisma.$queryRawUnsafe(s,...a),Number(session.user.id));
+  }catch(e){return {error:invoiceFailure(e)};}
+}
+export function assertInvoiceRequest(req:Request,post=false):void {
+  for(const k of ['x-io-acting-session','x-io-impersonation-context','x-io-actor-id','x-io-target-id','x-io-admin-id','x-io-effective-role','x-io-user-id'])if(req.headers.has(k))throw new InvoiceIntakeError('INVOICE_IMPERSONATION_FORBIDDEN',403);
+  if(post && req.headers.get('origin')!==new URL(req.url).origin)throw new InvoiceIntakeError('INVOICE_ORIGIN_REQUIRED',403);
+}
+/** Only the actual invoice endpoint establishes a non-transferable provider scope. */
+export async function withInvoiceEndpoint<T>(req:Request,access:InvoiceAccess,fn:()=>Promise<T>):Promise<T> {
+  assertInvoiceRequest(req,true);
+  if(req.method!=='POST'||new URL(req.url).pathname!=='/api/admin/rentabilidad/invoices')throw new InvoiceIntakeError('INVOICE_ENDPOINT_REQUIRED',403);
+  return scope.run({req,actorId:access.actorId},fn);
+}
+export async function assertInvoiceProviderAuthority():Promise<number> {
+  assertInvoiceRuntime(true);const s=scope.getStore();if(!s)throw new InvoiceIntakeError('INVOICE_ENDPOINT_REQUIRED',403);
+  assertInvoiceRequest(s.req,true);const a=await requireInvoiceAccess({write:true});
+  if('error' in a||a.actorId!==s.actorId||!a.canUpload)throw new InvoiceIntakeError('INVOICE_ACCESS_REVOKED',403);
+  return a.actorId;
+}
+export const invoiceGrantSchema=z.object({userId:z.number().int().positive(),allowed:z.boolean(),reason:z.string().trim().min(3).max(1000),expectedVersion:z.number().int().min(0).max(2147483646)}).strict();
+export async function getInvoicePermissions(actorId:number):Promise<InvoicePermissionsResponse> {
+  const {prisma}=await import('../prisma');return prisma.$transaction(async tx=>{
+    await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');const q:InvoiceQuery=(s,a=[])=>tx.$queryRawUnsafe(s,...a);const access=await invoiceLiveAccess(q,actorId);
+    const grants=access.canManagePermissions?await q('SELECT DISTINCT ON(user_id) user_id AS "userId",allowed,version,actor_id AS "actorId",created_at AS "createdAt" FROM rentabilidad_invoice_grants ORDER BY user_id,version DESC LIMIT 500'):[];
+    if(grants.length===500)throw new InvoiceIntakeError('INVOICE_GRANTS_COVERAGE_REQUIRED',409);
+    return {ok:true,canUpload:access.canUpload,canManagePermissions:access.canManagePermissions,grants:grants.map(g=>({...g,createdAt:new Date(g.createdAt).toISOString()}))};
+  },{isolationLevel:'RepeatableRead'});
+}
+export async function setInvoicePermission(raw:unknown,actorId:number):Promise<{ok:true;version:number}> {
+  const p=invoiceGrantSchema.safeParse(raw);if(!p.success)throw new InvoiceIntakeError('INVOICE_GRANT_INVALID');assertInvoiceRuntime(true);
+  const {prisma}=await import('../prisma');return prisma.$transaction(async tx=>{
+    const q:InvoiceQuery=(s,a=[])=>tx.$queryRawUnsafe(s,...a);const a=await invoiceLiveAccess(q,actorId,true);
+    if(!a.canManagePermissions)throw new InvoiceIntakeError('INVOICE_OWNER_REQUIRED',403);
+    const target=await q('SELECT id FROM usuarios_admin WHERE id=$1 AND activo=true LIMIT 1 FOR SHARE',[p.data.userId]);if(target.length!==1)throw new InvoiceIntakeError('INVOICE_TARGET_REQUIRED',404);
+    const old=await q('SELECT version FROM rentabilidad_invoice_grants WHERE user_id=$1 ORDER BY version DESC LIMIT 1',[p.data.userId]);
+    if((old[0]?.version??0)!==p.data.expectedVersion)throw new InvoiceIntakeError('INVOICE_VERSION_CONFLICT',409);
+    const version=p.data.expectedVersion+1;
+    await tx.$executeRawUnsafe('INSERT INTO rentabilidad_invoice_grants(user_id,version,allowed,actor_id,reason) VALUES($1,$2,$3,$4,$5)',p.data.userId,version,p.data.allowed,actorId,p.data.reason);
+    return {ok:true,version};
+  },{isolationLevel:'Serializable'});
+}

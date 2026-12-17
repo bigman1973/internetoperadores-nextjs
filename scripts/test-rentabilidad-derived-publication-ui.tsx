@@ -42,7 +42,7 @@ function browser(file: string, props: any, handler?: (url: string, init: Request
   };
   function load(name: string): any {
     if (cache.has(name)) return cache.get(name);
-    assert.ok([app + 'DerivedPublicationNotice.tsx', app + 'FastSummaryClient.tsx', app + 'PublishedPeriodClient.tsx', app + 'ReconciliationPanel.tsx', 'components/io-ui/kit.tsx'].includes(name), name);
+    assert.ok([app + 'DerivedPublicationNotice.tsx', app + 'FastSummaryClient.tsx', app + 'PublishedPeriodClient.tsx', app + 'ReconciliationPanel.tsx', app + 'InvoiceMissingPanel.tsx', 'components/io-ui/kit.tsx'].includes(name), name);
     const module = { exports: {} as any }; cache.set(name, module.exports);
     const compiled = compile(name); assert.equal(compiled.diagnostics?.filter(d => d.category === ts.DiagnosticCategory.Error).length, 0);
     vm.runInNewContext(compiled.outputText, { module, exports: module.exports, URLSearchParams, AbortController, TextEncoder, Uint8Array, crypto: webcrypto,
@@ -56,6 +56,7 @@ function browser(file: string, props: any, handler?: (url: string, init: Request
         if (importName === '@/lib/rentabilidad/reconciliation-types') return reconciliation;
         if (importName === '@/components/io-ui/kit') return load('components/io-ui/kit.tsx');
         if (importName === './DerivedPublicationNotice') return load(app + 'DerivedPublicationNotice.tsx');
+        if (importName === './InvoiceMissingPanel') return load(app + 'InvoiceMissingPanel.tsx');
         if (importName === './summary-format') return summaryFormat;
         if (importName === './fonts') return { ioFontClasses: '' };
         if (importName.endsWith('.css')) return {};
@@ -247,7 +248,9 @@ test('contratos fuente GET/SSR: ACL existente, selectors y metadata separados; n
   const endpoint = source('app/api/admin/rentabilidad/derived-publication/route.ts');
   assert.match(endpoint, /action: z\.literal\('request'\)/); assert.match(endpoint, /command\.parse\(await readJson\(req\)\)/);
   assert.match(endpoint, /await requireRentabilidadAdmin\(\)/); assert.match(endpoint, /auth\.userId !== 3/);
-  const auth = source('lib/rentabilidad/auth.ts'); assert.match(auth, /session\.impersonation/); assert.match(auth, /admin\.rol !== 'SUPER_ADMIN'/);
+  const auth = source('lib/rentabilidad/auth.ts'); assert.match(auth, /session\.impersonation/);
+  assert.match(auth, /await resolveLiveAdminPrincipal\(prisma, userId\)/);
+  assert.match(auth, /!principal \|\| principal\.rol !== 'SUPER_ADMIN'/);
 });
 
 test('SSR página real usa summary durable mensual/anual con metadata aparte, ACL primero y ningún motor', async () => {

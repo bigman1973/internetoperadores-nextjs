@@ -299,6 +299,8 @@ function harness() {
     'lib/rentabilidad/reconciliation.ts', 'lib/rentabilidad/reconciliation-types.ts',
     'lib/rentabilidad/reconciliation-destinations.ts', 'lib/rentabilidad/structure-report.ts',
     'lib/rentabilidad/annual-services-projection.ts', 'lib/rentabilidad/billed-income-projection.ts',
+    // Reviewed pure invoice validation used by the real annual projection; no intake/store doubles.
+    'lib/rentabilidad/invoice-helpers.ts', 'lib/rentabilidad/invoice-types.ts',
     'lib/rentabilidad/billed-line-income.ts', 'lib/rentabilidad/engine.ts',
     'lib/rentabilidad/devengo-servicios.ts', 'lib/rentabilidad/zoom-devengo.ts',
     'lib/rentabilidad/red-componentes.ts', 'lib/rentabilidad/detail-cache-store.ts',

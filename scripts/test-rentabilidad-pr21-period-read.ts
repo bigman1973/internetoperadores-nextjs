@@ -489,8 +489,11 @@ test('builder incoherence becomes sanitized MISS 503 and never exposes raw repor
 
 test('existing live gate still rejects impersonation/inactive/non-superadmin; reader never adds privileged roles', () => {
   const auth = readFile('lib/rentabilidad/auth.ts');
-  assert.match(auth, /session\.impersonation/); assert.match(auth, /!admin\?\.activo/);
-  assert.match(auth, /admin\.rol !== 'SUPER_ADMIN'/); assert.match(auth, /findUnique/);
+  const live = readFile('lib/area4/live-admin.ts');
+  assert.match(auth, /session\.impersonation/); assert.match(auth, /await resolveLiveAdminPrincipal\(prisma, userId\)/);
+  assert.match(auth, /!principal \|\| principal\.rol !== 'SUPER_ADMIN'/);
+  assert.match(live, /!user\?\.activo/); assert.match(live, /database\.usuarioAdmin\.findUnique/);
+  assert.match(live, /select: \{ id: true, activo: true, rol: true, roles: true \}/);
   const reader = functionSource('lib/rentabilidad/published-period-read.ts', 'readPublishedPeriodSummaryWithStatus');
   assert.ok(reader.indexOf('await requireRentabilidadAdmin()') < reader.indexOf('detailCacheEnvironment()'));
   assert.ok(reader.indexOf("'error' in auth") < reader.indexOf('readDurableRuntimePresentation('));

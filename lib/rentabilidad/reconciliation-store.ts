@@ -1,5 +1,6 @@
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
+import { configuredArea4OwnerId } from '../area4/policy';
 import { assertRentabilidadConfiguration } from './store';
 import { actorSchema, moneyToCents as importCents, RentabilidadError, sourceHash } from './types';
 import { assertReconciliationHead, buildReconciliationResponse, exactReconciliationText, manualGoogleLines, reconciliationContractCandidates, reconciliationInvoiceLines, reconciliationLatest, reconciliationManualKey, reconciliationMonths, reconciliationNativeSaleEvidence, reconciliationProvider, reconciliationReplay, reconciliationSaleMatchesContract, validateReconciliationMutation } from './reconciliation';
@@ -57,8 +58,9 @@ async function readSources(query:ReconciliationReadQuery,q:ReconciliationQuery,h
     naturaleza_documento::text AS nature,version_calidad AS "qualityVersion",version_naturaleza_documento AS "natureVersion",updated_at::text AS "sourceVersion",
     (coalesce(carpeta_origen,'') ILIKE '%3. Confirming Draxton 2026%' OR coalesce(archivo_onedrive,'') ILIKE '%3. Confirming Draxton 2026%' OR coalesce(onedrive_ruta_actual,'') ILIKE '%3. Confirming Draxton 2026%' OR EXISTS(SELECT 1 FROM historial_ubicaciones_facturas_recibidas h WHERE h.factura_id=facturas_recibidas.id AND (h.anterior::text ILIKE '%3. Confirming Draxton 2026%' OR h.actual::text ILIKE '%3. Confirming Draxton 2026%'))) AS "confirmingSupport",
     lineas_detalle AS "lineasDetalle",datos_ocr_raw AS "datosOcrRaw"
-    FROM facturas_recibidas WHERE fecha>=$1::date AND fecha<$2::date
-      AND lower(proveedor) ~ '(west[[:space:]]*telco|westelco|datos[[:space:]]*101|cloud[[:space:]]*101|acens|telef[oó]nica[[:space:]]+soluciones|google)'
+    FROM facturas_recibidas WHERE (fecha>=$1::date AND fecha<$2::date
+      OR coalesce(archivo_onedrive,'') LIKE 'STAGING_FINANZAS_NO_CONTABILIZAR/Facturas/%')
+      AND (lower(proveedor) ~ '(west[[:space:]]*telco|westelco|datos[[:space:]]*101|cloud[[:space:]]*101|acens|telef[oó]nica[[:space:]]+soluciones|google)' OR btrim(lower(proveedor))='zoom')
     ORDER BY id`,[`${year}-01-01`,`${Number(year)+1}-01-01`]);
   const rows=invoices.filter(i=>reconciliationProvider(i.provider)===q.provider);
   let lines=rows.flatMap(i=>reconciliationInvoiceLines(i,q.provider));
@@ -182,9 +184,12 @@ async function assertPublishedWriteBase(db:Awaited<ReturnType<typeof database>>,
     throw new RentabilidadError('RECONCILIATION_DERIVED_BASE_PENDING',409);
 }
 export async function mutateReconciliation(raw:unknown,actorId:number):Promise<ReconciliationMutationResult> {
-  assertReconciliationWritable();const input=validateReconciliationMutation(raw),db=await database();
+  assertReconciliationWritable();
+  if(actorId!==3||configuredArea4OwnerId()!==3)throw new RentabilidadError('RECONCILIATION_WRITE_FORBIDDEN',403);
+  const input=validateReconciliationMutation(raw),db=await database();
   return db.$transaction(async tx=>{
     assertReconciliationWritable();
+    if(actorId!==3||configuredArea4OwnerId()!==3)throw new RentabilidadError('RECONCILIATION_WRITE_FORBIDDEN',403);
     const query=adapter(tx);await assertReader(query,actorId,true);
     // Take the revision fence BEFORE reconciliation, matching native publication.
     await query("SELECT pg_advisory_xact_lock(hashtextextended('rentabilidad:fast-get-revision:v1',0))::text AS locked LIMIT 1");

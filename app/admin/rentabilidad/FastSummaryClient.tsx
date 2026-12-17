@@ -10,6 +10,7 @@ import { summaryValue, summaryMetricClass, summaryPercentTone, summaryZeroMetric
 import PeriodModeSelector from './PeriodModeSelector';
 import StructureGroupPanel from './StructureGroupPanel';
 import DerivedPublicationNotice from './DerivedPublicationNotice';
+import InvoiceMissingPanel from './InvoiceMissingPanel';
 import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
 const LegacyClient = dynamic(() => import('./RentabilidadClient'), { loading: () => <p>Cargando vistas de detalle…</p> });
@@ -145,6 +146,7 @@ export default function FastSummaryClient({ initialSummary, costReview, publicat
     <main className="wrap"><section className="view" aria-label="Resumen de rentabilidad">
       {costReview && <CostReviewPanel review={costReview} />}
       <DerivedPublicationNotice publicationStatus={publicationStatus} readOnly={publicationReadOnly} />
+      <InvoiceMissingPanel period={period} compact />
       {busy && <Note>Preparando la vista solicitada… El resumen sigue disponible y puedes cambiar de pestaña sin esperar.</Note>}{error && <Note tone="bad">{error}</Note>}
       <div className="row" style={{ justifyContent: 'space-between' }}><h1>Rentabilidad · {monthLabel(period)}</h1><span className="pill mod">Provisional · incluye estimaciones</span></div>
       <FastSummaryTables summary={initialSummary} />

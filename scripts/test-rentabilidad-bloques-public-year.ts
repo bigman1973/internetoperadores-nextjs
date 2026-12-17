@@ -6,7 +6,7 @@ import { assertRentabilidadSqlPrivacy } from './rentabilidad-sql-privacy-test-he
 
 // STAGING / OFFLINE ONLY. No environment, DB, network, Prisma client, writes or build.
 // The real reader and engine run against a closed, rejecting SELECT mock.
-const POOL = 858760n;
+const POOL = BigInt("858760");
 const IO = 'Red propia', DRAX = 'Draxton telecomunicaciones';
 const contracts = () => [
   { contractCode: 'io-1', product: IO, endDate: null, startDate: '2025-01-01', active: true },
@@ -21,9 +21,9 @@ const month = (key = '2026-01', io = 900, draxton = 100) => ({ month: key, produ
 // Independent integer oracle: combine two exact rational weights, then round half up once.
 function expected(ioCents: bigint, draxtonCents: bigint, ioCount: bigint, draxtonCount: bigint) {
   const revenue = ioCents + draxtonCents, count = ioCount + draxtonCount;
-  const denominator = 2n * revenue * count;
+  const denominator = BigInt("2") * revenue * count;
   const numerator = POOL * draxtonCents * count + POOL * draxtonCount * revenue;
-  const d = (2n * numerator + denominator) / (2n * denominator);
+  const d = (BigInt("2") * numerator + denominator) / (BigInt("2") * denominator);
   return { io: POOL - d, draxton: d };
 }
 function assertSplit(value: PublicYearPersonal | undefined, ioCents: bigint, draxtonCents: bigint, ioCount: bigint, draxtonCount: bigint) {
@@ -42,32 +42,32 @@ function assertSplit(value: PublicYearPersonal | undefined, ioCents: bigint, dra
 test('política pública 05dic: 8.587,60 mensuales y fórmula 50 % ingreso + 50 % contratos, céntimo exacto', () => {
   assert.match(PUBLIC_YEAR_PERSONAL_POLICY, /^2026-12-05\./);
   const result = projectEstimatedPublicPersonal([month()], contracts(), []);
-  assertSplit(result['2026-01'], 90000n, 10000n, 2n, 1n);
-  assert.notEqual(result['2026-01'].draxtonGroupCents, (POOL / 2n).toString(), 'No es reparto fijo entre dos bloques');
+  assertSplit(result['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("1"));
+  assert.notEqual(result['2026-01'].draxtonGroupCents, (POOL / BigInt("2")).toString(), 'No es reparto fijo entre dos bloques');
 });
 
 test('doce meses de 2026 mantienen su facturación propia y la bolsa exacta, sin depender del reloj', () => {
   const months = Array.from({ length: 12 }, (_, i) => month(`2026-${String(i + 1).padStart(2, '0')}`, 100 + i * 13, 7 + i * 3));
   const result = projectEstimatedPublicPersonal(months, contracts(), []);
   assert.equal(Object.keys(result).length, 12);
-  for (let i = 0; i < months.length; i++) assertSplit(result[months[i].month], BigInt((100 + i * 13) * 100), BigInt((7 + i * 3) * 100), 2n, 1n);
-  assert.equal(Object.values(result).reduce((n, p) => n + BigInt(p.poolCents), 0n), POOL * 12n);
+  for (let i = 0; i < months.length; i++) assertSplit(result[months[i].month], BigInt((100 + i * 13) * 100), BigInt((7 + i * 3) * 100), BigInt("2"), BigInt("1"));
+  assert.equal(Object.values(result).reduce((n, p) => n + BigInt(p.poolCents), BigInt("0")), POOL * BigInt("12"));
 });
 
 test('redondeo racional conserva céntimos en ingresos y censos no divisibles', () => {
   for (const [io, d] of [[1, 2], [101, 307], [2941055, 5159]]) {
     const rows = [...contracts(), { contractCode: 'd-2', product: DRAX, description: 'Internet', endDate: null }];
     const key = '2026-08';
-    assertSplit(projectEstimatedPublicPersonal([month(key, io / 100, d / 100)], rows, [])[key], BigInt(io), BigInt(d), 2n, 2n);
+    assertSplit(projectEstimatedPublicPersonal([month(key, io / 100, d / 100)], rows, [])[key], BigInt(io), BigInt(d), BigInt("2"), BigInt("2"));
   }
 });
 
 test('rawIncome prevalece sobre income legado; costes y propiedades irrelevantes no alteran pesos', () => {
   const input = month();
   input.products = input.products.map(p => ({ ...p, income: 999999, rawCost: -999999, cost: 888888, privatePayroll: 'SYNTHETIC-IGNORED' }));
-  assertSplit(projectEstimatedPublicPersonal([input], contracts(), [])['2026-01'], 90000n, 10000n, 2n, 1n);
+  assertSplit(projectEstimatedPublicPersonal([input], contracts(), [])['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("1"));
   const legacy = { month: '2026-01', products: [{ product: IO, income: 900 }, { product: DRAX, income: 100 }] };
-  assertSplit(projectEstimatedPublicPersonal([legacy], contracts(), [])['2026-01'], 90000n, 10000n, 2n, 1n);
+  assertSplit(projectEstimatedPublicPersonal([legacy], contracts(), [])['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("1"));
 });
 
 test('excluye externalización, Servicios IT y fuera de ámbito tanto del ingreso IO como del censo', () => {
@@ -80,12 +80,12 @@ test('excluye externalización, Servicios IT y fuera de ámbito tanto del ingres
   ];
   const input = { ...month(), products: [...products(), ...excluded] };
   const rows = [...contracts(), ...excluded.map((p, i) => ({ ...p, contractCode: `excluded-${i}`, endDate: null }))];
-  assertSplit(projectEstimatedPublicPersonal([input], rows, [])['2026-01'], 90000n, 10000n, 2n, 1n);
+  assertSplit(projectEstimatedPublicPersonal([input], rows, [])['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("1"));
 });
 
 test('regresión de ámbito: tampoco un producto Draxton con externalización explícita puede aportar ingreso', () => {
   const input = { ...month(), products: [...products(), { product: DRAX, description: 'Externalización Servicios IT', rawIncome: 999999 }] };
-  assertSplit(projectEstimatedPublicPersonal([input], contracts(), [])['2026-01'], 90000n, 10000n, 2n, 1n);
+  assertSplit(projectEstimatedPublicPersonal([input], contracts(), [])['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("1"));
 });
 
 test('censo vigente: baja no nula excluye aunque sea futura; active/activo false excluyen', () => {
@@ -97,13 +97,13 @@ test('censo vigente: baja no nula excluye aunque sea futura; active/activo false
     { contractCode: 'inactivo', product: IO, endDate: null, activo: false },
     { codigoContratoIsp: 'baja-alias', productoId: IO, fechaBaja: '2026-12-31' },
   ];
-  assertSplit(projectEstimatedPublicPersonal([month()], rows, [])['2026-01'], 90000n, 10000n, 2n, 1n);
+  assertSplit(projectEstimatedPublicPersonal([month()], rows, [])['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("1"));
 });
 
 test('fecha fin ausente/undefined no equivale a null; admite alias nativo con fechaBaja null', () => {
   const rows = [...contracts(), { contractCode: 'no-end', product: IO }, { contractCode: 'undefined-end', product: IO, endDate: undefined },
     { codigoContratoIsp: 'alias', productoId: IO, fechaBaja: null, fechaAlta: '2026-01-01', activo: true }];
-  assertSplit(projectEstimatedPublicPersonal([month()], rows, [])['2026-01'], 90000n, 10000n, 3n, 1n);
+  assertSplit(projectEstimatedPublicPersonal([month()], rows, [])['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("3"), BigInt("1"));
 });
 
 test('alta posterior al cierre mensual no cuenta; último día sí; sin alta es ESTIMADO, no histórico certificado', () => {
@@ -111,27 +111,27 @@ test('alta posterior al cierre mensual no cuenta; último día sí; sin alta es 
     { contractCode: 'next-year', product: IO, startDate: '2027-01-01', endDate: null },
     { contractCode: 'unknown-start', product: DRAX, description: 'Internet', endDate: null }];
   const result = projectEstimatedPublicPersonal([month(), month('2026-02')], rows, []);
-  assertSplit(result['2026-01'], 90000n, 10000n, 2n, 2n);
-  assertSplit(result['2026-02'], 90000n, 10000n, 3n, 2n);
+  assertSplit(result['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("2"));
+  assertSplit(result['2026-02'], BigInt("90000"), BigInt("10000"), BigInt("3"), BigInt("2"));
   assert.match(result['2026-01'].basis, /fechas disponibles como referencia estimada/);
 });
 
 test('códigos repetidos no inflan el censo y códigos vacíos no cuentan', () => {
   const rows = contracts();
-  assertSplit(projectEstimatedPublicPersonal([month()], [...rows, ...rows, { product: IO, endDate: null }], [])['2026-01'], 90000n, 10000n, 2n, 1n);
+  assertSplit(projectEstimatedPublicPersonal([month()], [...rows, ...rows, { product: IO, endDate: null }], [])['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("1"));
 });
 
 test('clasificación pública ancla producto/Internet de Draxton sin introducir importes o fechas de la foto', () => {
   const rows = contracts().map(c => c.contractCode === 'd-1' ? { ...c, product: 'Servicios IT', description: 'Contrato nativo sin etiqueta Internet' } : c);
   const classified = [{ contractCode: 'd-1', product: DRAX, description: 'Internet FTTO', rawIncome: 999999, endDate: '2025-01-01' }];
-  assertSplit(projectEstimatedPublicPersonal([month()], rows, classified)['2026-01'], 90000n, 10000n, 2n, 1n);
+  assertSplit(projectEstimatedPublicPersonal([month()], rows, classified)['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("1"));
 });
 
 test('meses fuera de 2026 o mal formados no crean repartos ni contaminan enero', () => {
   const ignored = ['2025-12', '2027-01', '2026-00', '2026-13', '2026-1', '2026-01-01', '', 'irrelevant', null, undefined, 123];
   const result = projectEstimatedPublicPersonal([month(), ...ignored.map(key => ({ month: key, products: products(999999, 999999) }))], contracts(), []);
   assert.deepEqual(Object.keys(result), ['2026-01']);
-  assertSplit(result['2026-01'], 90000n, 10000n, 2n, 1n);
+  assertSplit(result['2026-01'], BigInt("90000"), BigInt("10000"), BigInt("2"), BigInt("1"));
 });
 
 test('sin eje de facturación o censo retiene el reparto; no roba ingresos de otro mes ni inventa 50/50', () => {
@@ -157,7 +157,7 @@ test('no modifica entradas ni publica propiedades privadas sintéticas', () => {
 test('enero sin ingreso Internet Draxton y sin sus contratos vigentes asigna toda la bolsa IO, siempre ESTIMADO', () => {
   const rows = contracts().map(c => c.product === DRAX ? { ...c, endDate: '2026-10-31' } : c);
   const result = projectEstimatedPublicPersonal([month('2026-01', 900, 0)], rows, []);
-  assertSplit(result['2026-01'], 90000n, 0n, 2n, 0n);
+  assertSplit(result['2026-01'], BigInt("90000"), BigInt("0"), BigInt("2"), BigInt("0"));
   assert.equal(result['2026-01'].ioTelecomCents, '858760');
   assert.equal(result['2026-01'].draxtonGroupCents, '0');
 });
@@ -165,7 +165,7 @@ test('enero sin ingreso Internet Draxton y sin sus contratos vigentes asigna tod
 test('agosto con ingreso Internet pero censo actual Draxton con baja sólo aporta su mitad de facturación', () => {
   const rows = contracts().map(c => c.product === DRAX ? { ...c, endDate: '2026-10-31' } : c);
   const result = projectEstimatedPublicPersonal([month('2026-08', 900, 6429.04)], rows, []);
-  assertSplit(result['2026-08'], 90000n, 642904n, 2n, 0n);
+  assertSplit(result['2026-08'], BigInt("90000"), BigInt("642904"), BigInt("2"), BigInt("0"));
   assert.match(result['2026-08'].basis, /contratos 2 \/ 0/);
   assert.match(result['2026-08'].basis, /no plantilla ni cierre histórico/);
 });
@@ -296,6 +296,8 @@ async function readerFixture(period: string, options: { census?: any[]; annual?:
       || /FROM contratos_proveedor_draxton ORDER BY/.test(sql)
       || /FROM rentabilidad_lineas l/.test(sql)) return [];
     if(sql.includes('FROM facturas_recibidas WHERE fecha >= $1::date')) return []; // New Zoom supplier census; no synthetic invoices in this fixture.
+    // The full SELECT and namespace were already pinned by assertRentabilidadSqlPrivacy.
+    if(sql.includes("WHERE coalesce(archivo_onedrive,'') LIKE 'STAGING_FINANZAS_NO_CONTABILIZAR/Facturas/%'")) return [];
     assert.fail(`SELECT no previsto en fixture offline: ${sql}`);
   }, report);
   assert.equal(JSON.stringify(report), before, 'El lector no modifica la foto seleccionada');
@@ -319,7 +321,7 @@ test('lector: enero/agosto/noviembre usan la misma matriz anual aunque sus infor
     assert.equal(calls.filter(c => /^SELECT DISTINCT ON \(s\.month\)/.test(c.sql)).length, 1);
     assert.match(result.notes.join(' '), /Matriz pública anual común 2026-12 v42/);
     for (let i = 0; i < result.months.length; i++) {
-      const period = result.months[i], share = expected(BigInt((900 + i * 10) * 100), BigInt((100 + i * 5) * 100), 2n, 1n);
+      const period = result.months[i], share = expected(BigInt((900 + i * 10) * 100), BigInt((100 + i * 5) * 100), BigInt("2"), BigInt("1"));
       assert.equal(period.total.personal, 8587.6);
       assert.equal(block(period, 'IO_TELECOM').personal, Number(share.io) / 100);
       assert.equal(block(period, 'DRAXTON_RECURRENTE').personal, Number(share.draxton) / 100);
@@ -388,7 +390,7 @@ test('lector pagina últimas versiones del censo público sin leer otros payload
   ];
   const { result, censusOffsets } = await readerFixture('2026-11', { census });
   assert.deepEqual(censusOffsets, [0, 500]);
-  const share = expected(100000n, 15000n, 500n, 1n);
+  const share = expected(BigInt("100000"), BigInt("15000"), BigInt("500"), BigInt("1"));
   assert.equal(block(result.selected, 'DRAXTON_RECURRENTE').personal, Number(share.draxton) / 100);
   assert.equal(result.selected.total.personal, 8587.6);
 });

@@ -49,7 +49,8 @@ function fixture(period = '2026-10'): BusinessBlocksInput {
       monthly:monthNames.map(month => ({ month,products:[{product:'Zoom',income:999,cost:10,margin:989},otherProduct],contracts:[legacyContract],clients:[{contracts:[legacyContract],margin:989}] })) },
     sales:structuredClone(sales),purchases:[],links:[],draxtonIds:[],contractsByMonth:{},
     incomeBasis:'INVOICE_LEDGER_PROVISIONAL',zoomInvoiceCostsByMonth:allocateZoomInvoiceMonthCosts(purchases,'2026',sales),
-    source:{ environment:'STAGING',database:'OFFLINE_FIXTURE',readOnly:true,bookCount:sales.length,bookDateMax:'2026-10-20',relationshipCount:0 },
+    // Typed namespace only: this pure fixture never opens a database connection.
+    source:{ environment:'STAGING',database:'io_staging_finanzas',readOnly:true,bookCount:sales.length,bookDateMax:'2026-10-20',relationshipCount:0 },
   };
 }
 const zoom = (report: any, month?: string) => (month ? report.monthly.find((m:any) => m.month === month) : report).products.find((p:any) => p.product === 'Zoom');
@@ -165,7 +166,12 @@ test('dos parámetros legacy compatibles y salida sin Zoom espurio; contratado n
 test('ambos lectores pasan el censo de ventas a la misma regla, sin llamar lectores reales', () => {
   for (const file of ['bloques-reader.ts','production-bloques-reader.ts']) {
     const source = readFileSync(resolve(process.cwd(),'lib/rentabilidad',file),'utf8');
-    assert.match(source,/readZoomInvoiceMonthCosts\(query, period\.slice\(0, 4\), sales\)/,file);
+    const call = file === 'bloques-reader.ts'
+      ? /readZoomInvoiceMonthCosts\(query, period\.slice\(0, 4\), sales, humanInvoices\)/
+      : /readZoomInvoiceMonthCosts\(query, period\.slice\(0, 4\), sales\)/;
+    assert.match(source,call,file);
+    if (file === 'bloques-reader.ts') assert.match(source,/await readHumanInvoiceMaterial\(query, period\.slice\(0, 4\)\)/);
+    else assert.doesNotMatch(source,/readHumanInvoiceMaterial|humanInvoices/);
     assert.doesNotMatch(source,/readZoomInvoiceMonthCosts\(query, period\.slice\(0, 4\)\)/,file);
   }
 });

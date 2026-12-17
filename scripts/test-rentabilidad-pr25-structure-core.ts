@@ -140,8 +140,16 @@ function renderUI(data: ReconciliationResponse[]): string {
   const compiled = ts.transpileModule(readFileSync(file, 'utf8'), { reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }); assert.equal(compiled.diagnostics?.filter(d => d.category === ts.DiagnosticCategory.Error).length, 0);
   const react = { ...React, useState: (v: any) => [typeof v === 'function' ? v() : v, () => {}], useRef: (v: any) => ({ current: v }), useMemo: (fn: () => any) => fn(), useEffect: () => {} };
   const component = ({ children }: any) => React.createElement('div', null, children);
+  const invoiceFile = path.resolve(__dirname, '../app/admin/rentabilidad/InvoiceMissingPanel.tsx'), invoice = { exports: {} as any };
+  const invoiceCompiled = ts.transpileModule(readFileSync(invoiceFile, 'utf8'), { fileName: invoiceFile, reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } });
+  assert.equal(invoiceCompiled.diagnostics?.filter(d => d.category === ts.DiagnosticCategory.Error).length, 0);
+  vm.runInNewContext(invoiceCompiled.outputText, { module: invoice, exports: invoice.exports, fetch: () => assert.fail('Invoice HTTP forbidden'), require(name: string) {
+    if (name === 'react') return React; if (name === 'react/jsx-runtime') return jsx;
+    assert.fail(`Forbidden invoice UI dependency: ${name}`);
+  } }, { filename: invoiceFile });
   vm.runInNewContext(compiled.outputText, { module, exports: module.exports, console, fetch: () => assert.fail('HTTP forbidden'), require(name: string) {
     if (name === 'react') return react; if (name === 'react/jsx-runtime') return jsx; if (name === '@/lib/rentabilidad/reconciliation-types') return dto; if (name === './reconciliation.css') return {};
+    if (name === './InvoiceMissingPanel') return invoice.exports;
     // No publication metadata exists in this financial fixture. The exact
     // presentation sibling must be null, never a request-capable dependency.
     if (name === './DerivedPublicationNotice') return { __esModule: true, default: ({ publicationStatus }: { publicationStatus?: unknown }) => {

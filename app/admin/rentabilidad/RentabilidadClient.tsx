@@ -33,6 +33,7 @@ import { reconciliationDisplayClients, ReconciliationGroupMembers, Reconciliatio
 import { BilledIncomeCoverageNote } from './BilledIncomeNote';
 import DerivedPublicationNotice from './DerivedPublicationNotice';
 import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
+import InvoiceMissingPanel from './InvoiceMissingPanel';
 
 // The public static telecom evidence is split away from the initial client shell
 // and loaded only for the explicitly selected STAGING product detail view.
@@ -204,6 +205,7 @@ export default function RentabilidadClient({ initialReport, initialView = 'resum
       <p className="small"><a href={`/admin/rentabilidad/conciliacion?month=${period}`}>Conciliación por proveedor · asignar líneas y consultar el historial</a>{view === 'alertas' && <> · <a className="btn small" href={`/admin/rentabilidad/conciliacion?year=${period.slice(0, 4)}#alertas`}>Resolver / reabrir alertas con motivo</a></>}</p>
       {costReview && <CostReviewPanel review={costReview} />}
       <DerivedPublicationNotice publicationStatus={report.publicationStatus as DerivedPublicationStatus | undefined} readOnly={publicationReadOnly || report.readOnly === true} />
+      <InvoiceMissingPanel period={period} compact />
       {busy && <Note>{busy}</Note>}
       {error && <Note tone="bad"><b>No se ha podido completar.</b> {error}</Note>}
       {view === 'imputaciones' && <ReglasImputacion key={period} month={period} />}

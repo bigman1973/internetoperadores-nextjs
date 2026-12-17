@@ -1,4 +1,4 @@
-import { requireRentabilidadPage } from '@/lib/rentabilidad/auth';
+import { reconciliationWriteAccess, requireRentabilidadPage } from '@/lib/rentabilidad/auth';
 import { notFound } from 'next/navigation';
 import type { ReconciliationProvider } from '@/lib/rentabilidad/reconciliation-types';
 import ReconciliationPanel from '../ReconciliationPanel';
@@ -15,5 +15,9 @@ export default async function ReconciliationPage({ searchParams }: { searchParam
   if (params.month !== undefined && (typeof params.month !== 'string' || !/^2026-(0[1-9]|1[0-2])$/.test(params.month))) notFound();
   const providers: ReconciliationProvider[] = ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'];
   if (params.provider !== undefined && (typeof params.provider !== 'string' || !providers.includes(params.provider as ReconciliationProvider))) notFound();
-  return <ReconciliationPanel canWrite={auth.userId === 3} initialMonth={params.month as string | undefined} initialProvider={params.provider as ReconciliationProvider | undefined} />;
+  const access = reconciliationWriteAccess(auth);
+  return <>
+    {!access.canWrite && <p role="note" aria-label="Permiso de escritura de conciliación">{access.reason} Este permiso es independiente del estado de publicación de la base.</p>}
+    <ReconciliationPanel canWrite={access.canWrite} initialMonth={params.month as string | undefined} initialProvider={params.provider as ReconciliationProvider | undefined} />
+  </>;
 }

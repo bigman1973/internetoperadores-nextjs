@@ -15,6 +15,7 @@ const { reconciliationMutationSchema } = reconciliationTypes;
 
 // This harness loads ONLY browser UI, kit and zod. All HTTP is explicit in-memory mock.
 // No auth/session, Prisma, SQL, source readers, deployment or real network is permitted.
+const ssrSiblings = new WeakSet<Function>();
 const root = path.resolve(__dirname, '..'), native = createRequire(path.join(root, 'package.json'));
 const providers = ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'] as const;
 const H = 'a'.repeat(64), H2 = 'b'.repeat(64);
@@ -33,7 +34,7 @@ function fixture(): ReconciliationResponse[] {
 function nodes(tree: any): React.ReactElement<any>[] {
   if (Array.isArray(tree)) return tree.flatMap(nodes);
   if (!React.isValidElement<any>(tree)) return [];
-  if (typeof tree.type === 'function') return nodes((tree.type as any)(tree.props));
+  if (typeof tree.type === 'function' && !ssrSiblings.has(tree.type)) return nodes((tree.type as any)(tree.props));
   return [tree, ...nodes(tree.props.children)];
 }
 function labelled(tree: any, label: string) { const node = nodes(tree).find(n => n.props['aria-label'] === label); assert.ok(node, label); return node; }
@@ -53,27 +54,29 @@ function harness(props: { canWrite: boolean; initialData?: ReconciliationRespons
   };
   function load(file: string): any {
     const absolute = path.resolve(root, file); if (cache.has(absolute)) return cache.get(absolute).exports;
-    assert.ok(absolute.includes('/app/admin/rentabilidad/ReconciliationPanel.tsx')
-      || absolute.includes('/app/admin/rentabilidad/DerivedPublicationNotice.tsx')
-      || absolute.includes('/components/io-ui/kit.tsx'), `Forbidden UI dependency: ${absolute}`);
+    assert.ok(['app/admin/rentabilidad/ReconciliationPanel.tsx', 'app/admin/rentabilidad/DerivedPublicationNotice.tsx',
+      'app/admin/rentabilidad/InvoiceMissingPanel.tsx', 'components/io-ui/kit.tsx'].includes(path.relative(root, absolute)), `Forbidden UI dependency: ${absolute}`);
     const module = { exports: {} as any }; cache.set(absolute, module);
     const result = ts.transpileModule(fs.readFileSync(absolute, 'utf8'), { fileName: absolute, reportDiagnostics: true, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } });
     assert.equal(result.diagnostics?.filter(d => d.category === ts.DiagnosticCategory.Error).length, 0, absolute);
     vm.runInNewContext(result.outputText, { module, exports: module.exports, URLSearchParams, AbortController, TextEncoder, Uint8Array, crypto: webcrypto, setTimeout, clearTimeout, console,
       fetch: async (url: string, init: RequestInit) => { const request = { url, init }; requests.push(request); if (!handler) throw Error('PR25_OFFLINE_NO_REAL_NETWORK'); return handler(request); },
       require(name: string) {
-        if (name === 'react') return react;
+        if (name === 'react') return file === 'app/admin/rentabilidad/InvoiceMissingPanel.tsx' ? React : react;
         if (name === 'react/jsx-runtime') return jsx;
         if (name === 'zod') return native(name);
         if (name === '@/lib/rentabilidad/reconciliation-types') return reconciliationTypes;
         if (name.endsWith('.css')) return {};
         if (name === './fonts') return { ioFontClasses: '' };
         if (name === './DerivedPublicationNotice') return load('app/admin/rentabilidad/DerivedPublicationNotice.tsx');
+        if (name === './InvoiceMissingPanel') return load('app/admin/rentabilidad/InvoiceMissingPanel.tsx');
         if (name === '@/lib/rentabilidad/derived-publication-status') return {};
         if (name === '@/components/io-ui/kit') return load('components/io-ui/kit.tsx');
         throw Error(`PR25_FORBIDDEN_IMPORT:${name}`);
       },
     }, { filename: absolute });
+    // The real child is owned by React SSR, never the parent's synthetic hooks.
+    if (file === 'app/admin/rentabilidad/InvoiceMissingPanel.tsx') ssrSiblings.add(module.exports.default);
     return module.exports;
   }
   const ui = load('app/admin/rentabilidad/ReconciliationPanel.tsx');
@@ -237,16 +240,50 @@ test('PR25 página usa requireRentabilidadPage, staging estricto y query 2026 an
   const absolute = path.join(root, 'app/admin/rentabilidad/conciliacion/page.tsx');
   const source = fs.readFileSync(absolute, 'utf8'); assert.doesNotMatch(source, /getServerSession|prisma|fetch\(|getReconciliation/);
   const output = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
+  // Compile the exact pure guard declarations, not the auth/session/Prisma graph.
+  // No handwritten permission double can accidentally grant owner or RO access.
+  const declaration = (file: string, name: string) => {
+    const ast = ts.createSourceFile(file, fs.readFileSync(path.join(root, file), 'utf8'), ts.ScriptTarget.Latest, true);
+    const fn = ast.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === name);
+    assert.ok(fn && ts.isFunctionDeclaration(fn), name); return fn.getText(ast);
+  };
+  const pureSource = [declaration('lib/area4/policy.ts', 'configuredArea4OwnerId'), declaration('lib/area4/policy.ts', 'isArea4Owner'), declaration('lib/rentabilidad/auth.ts', 'reconciliationWriteAccess')].join('\n');
+  const guardOutput = ts.transpileModule(pureSource, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const guards = (env: Record<string, string | undefined>) => {
+    const module = { exports: {} as any };
+    vm.runInNewContext(guardOutput, { module, exports: module.exports, process: { env }, require(name: string) { throw Error(`FORBIDDEN_PURE_AUTH_IMPORT:${name}`); } });
+    return module.exports;
+  };
+  const owner = { userId: 3, principal: { id: 3, activo: true, rol: 'SUPER_ADMIN' }, session: {} };
+  const pure = guards({ AREA4_OWNER_USER_ID: '3' });
+  assert.equal(pure.reconciliationWriteAccess(owner).canWrite, true);
+  for (const auth of [
+    { ...owner, session: { impersonation: { targetUserId: 9 } } },
+    { ...owner, userId: 9 }, { ...owner, principal: { ...owner.principal, id: 9 } },
+    { ...owner, principal: { ...owner.principal, activo: false } },
+    { ...owner, principal: { ...owner.principal, rol: 'ADMIN' } },
+  ]) { const access = pure.reconciliationWriteAccess(auth); assert.equal(access.canWrite, false); assert.equal(typeof access.reason, 'string'); }
+  for (const env of [{}, { AREA4_OWNER_USER_ID: '9' }, { AREA4_OWNER_USER_ID: '3', FINANCE_DEPLOYMENT_READ_ONLY: '1' }]) assert.equal(guards(env).reconciliationWriteAccess(owner).canWrite, false);
   for (const [role, userId, environment, allowed] of [['SUPER_ADMIN', 3, 'preview', true], ['SUPER_ADMIN', 9, 'preview', true], ['ADMIN', 3, 'preview', false], ['SUPER_ADMIN', 3, 'production', false]] as const) {
     let authCalls = 0; const module = { exports: {} as any };
-    vm.runInNewContext(output, { module, exports: module.exports, process: { env: { VERCEL_ENV: environment, VERCEL_GIT_COMMIT_REF: 'staging', RENTABILIDAD_ENABLED: '1' } }, require(name: string) {
+    const env = { VERCEL_ENV: environment, VERCEL_GIT_COMMIT_REF: 'staging', RENTABILIDAD_ENABLED: '1', AREA4_OWNER_USER_ID: '3' };
+    const Panel = () => null;
+    vm.runInNewContext(output, { module, exports: module.exports, process: { env }, require(name: string) {
       if (name === 'react/jsx-runtime') return jsx;
-      if (name === '@/lib/rentabilidad/auth') return { requireRentabilidadPage: async () => { authCalls++; if (role !== 'SUPER_ADMIN') throw Error('MOCK_ROLE_DENIED'); return { userId }; } };
+      if (name === '@/lib/rentabilidad/auth') return { reconciliationWriteAccess: guards(env).reconciliationWriteAccess, requireRentabilidadPage: async () => { authCalls++; if (role !== 'SUPER_ADMIN') throw Error('MOCK_ROLE_DENIED'); return { userId, principal: { id: userId, activo: true, rol: role }, session: {} }; } };
       if (name === 'next/navigation') return { notFound() { throw Error('MOCK_NOT_FOUND'); } };
-      if (name === '../ReconciliationPanel') return { default: () => null };
+      if (name === '../ReconciliationPanel') return { default: Panel };
       throw Error(`FORBIDDEN_PAGE_IMPORT:${name}`);
     } });
-    if (allowed) { const element = await module.exports.default({ searchParams: Promise.resolve({ month: '2026-11' }) }); assert.equal(element.props.canWrite, userId === 3); assert.equal(element.props.initialMonth, '2026-11'); await assert.rejects(() => module.exports.default({ searchParams: Promise.resolve({ year: '2027' }) })); }
+    if (allowed) {
+      const element = await module.exports.default({ searchParams: Promise.resolve({ month: '2026-11' }) });
+      assert.equal(element.type, React.Fragment);
+      const panel = React.Children.toArray(element.props.children).find((node): node is React.ReactElement<any> => React.isValidElement(node) && node.type === Panel); assert.ok(panel, 'Actual panel remains inside the permission Fragment');
+      assert.equal(panel.props.canWrite, userId === 3); assert.equal(panel.props.initialMonth, '2026-11');
+      const html = renderToStaticMarkup(element);
+      if (userId !== 3) assert.match(html, /Permiso de escritura de conciliación/); else assert.doesNotMatch(html, /Permiso de escritura de conciliación/);
+      await assert.rejects(() => module.exports.default({ searchParams: Promise.resolve({ year: '2027' }) }));
+    }
     else await assert.rejects(() => module.exports.default({ searchParams: Promise.resolve({}) }));
     assert.ok(authCalls >= 1);
   }

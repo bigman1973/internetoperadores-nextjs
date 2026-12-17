@@ -8,9 +8,9 @@ import { sealRuntimePresentation, type RuntimeSource, type RuntimePresentation }
 import { assertDerivedTransaction, derivedDatabase } from './derived-publication-jobs';
 import type { DetailPrincipal } from './detail-cache';
 import { readPr25PanelContext, type Pr25PanelContext } from './pr25-panel-context';
-import { readAnnualServiceSource } from './annual-services-store';
-import { buildAnnualServices, readAnnualServiceReport, type AnnualServiceSource } from './annual-services';
-import { projectAnnualServicesReport } from './annual-services-projection';
+import { readAnnualServiceSource, type DacastAnnualServiceSource } from './annual-services-store';
+import { buildAnnualServices, readAnnualServiceReport } from './annual-services';
+import { attachDacastInvoiceEvidence, projectAnnualServicesReport } from './annual-services-projection';
 import { projectReconciliationReport, projectReconciliationFastSummary } from './reconciliation-report';
 import { projectBilledIncomeReport } from './billed-income-projection';
 import { readRedComponentesVersions, networkReferences } from './red-componentes-store';
@@ -21,7 +21,7 @@ import { projectStagingClassifications } from './staging-classification';
 import { projectStagingDocumentaryReports } from './staging-documentary';
 
 export const STAGE_RUNTIME_PERIODS = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
-export type StageRuntimeInputs = { context: Pr25PanelContext | null; annual: AnnualServiceSource | null;
+export type StageRuntimeInputs = { context: Pr25PanelContext | null; annual: DacastAnnualServiceSource | null;
   red: any[]; responses: ReconciliationResponse[]; summaries: FastSummary[] };
 /** Pure composition of existing financial projectors. No private filesystem paths,
  * source graph duplication, source writes, provider clients or interactive auth. */
@@ -55,7 +55,9 @@ export function projectStageRuntimePresentations(bases: any[], inputs: StageRunt
         return [code, values.length && values.every((v: any) => typeof v === 'number' && Number.isFinite(v)) ? values.reduce((a: number, b: number) => a + b, 0) : null];
       }));
       const dto = buildAnnualServices({ ...inputs.annual, selectedMonth: report.period, templus });
-      const projected = projectAnnualServicesReport(report, dto, { environment: 'STAGING', sourceHash: dto.controls.sourceHash, monthlyReports: documentary });
+      if (inputs.annual.dacastInvoiceEvidence) attachDacastInvoiceEvidence(dto, inputs.annual.dacastInvoiceEvidence);
+      const projected = projectAnnualServicesReport(report, dto, { environment: 'STAGING', sourceHash: dto.controls.sourceHash, monthlyReports: documentary,
+        ...(inputs.annual.dacastInvoiceEvidence ? { dacastInvoiceEvidence: inputs.annual.dacastInvoiceEvidence } : {}) });
       dto.controls.financialProjectionApplied = projected.controls?.annualServicesFinancial?.version === 'PR25_DACAST_FINANCIAL_V1';
       if (dto.controls.financialProjectionApplied) dto.notes[0] = 'Proyección financiera staging aplicada: licencia y coste en octubre, sin mensualizar. Esta tarjeta anual no se suma de nuevo a los bloques.';
       result = readAnnualServiceReport(projected, dto);
