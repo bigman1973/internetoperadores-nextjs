@@ -29,7 +29,7 @@ function baseResponse() {
       cashCents: null, attributableCashDifferenceCents: null,
       paymentSources: [], paymentState: 'PENDIENTE_COBRO', reasons: [],
     }],
-    calculationBasis: 'B4_ACTIVE_APLICADA_NO_REVERTIDA_JUSTIFICADO_DOCUMENTO__B6_EXPLICITA',
+    calculationBasis: 'B4_ACTIVE_APLICADA_NO_REVERTIDA_JUSTIFICADO_DOCUMENTO__B6_EXPLICITA__RECIBO_REMESA_B7_V1',
   }
 }
 
@@ -157,4 +157,12 @@ test('conserva null también en el subtotal cuando no hay una parte verificable'
   if (result.ok === false) throw new Error(result.error)
   assert.equal(result.value.summary.facturado.knownCents, null)
   assert.notEqual(result.value.summary.facturado.knownCents, 0)
+})
+
+test('rechaza la base bancaria anterior al contrato vigente sin relajar el validador', () => {
+  const dto = baseResponse()
+  dto.calculationBasis = 'B4_ACTIVE_APLICADA_NO_REVERTIDA_JUSTIFICADO_DOCUMENTO__B6_EXPLICITA'
+  const result = parseBankInvoicingDto(dto)
+  assert.equal(result.ok, false)
+  if (result.ok === false) assert.match(result.error, /calculationBasis/)
 })

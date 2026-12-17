@@ -7,6 +7,9 @@ import { checkAdminAreaRead, checkAdminAreaWrite } from '@/lib/api-admin-area-re
 import { assertFinanceRuntimeReady } from '@/lib/finanzas/finance-runtime-safety';
 import { readBankInvoicingPopulation, type B7ReadDatabase } from '@/lib/finanzas/bank-invoicing-db';
 import { summarizeBankInvoicing, type BankInvoicingSummary, type InvoiceSettlement } from '@/lib/finanzas/bank-invoicing-core';
+import { buildPaidInvoicesReport } from '@/lib/finanzas/paid-invoices-report';
+import { parsePaidInvoicesHttpQuery, paidInvoicesJsonResponse, PaidInvoicesHttpError } from '@/lib/finanzas/paid-invoices-http';
+import { writePaidInvoicesXlsx, paidInvoicesXlsxFilename, PAID_INVOICES_XLSX_CONTENT_TYPE } from '@/lib/finanzas/paid-invoices-xlsx';
 
 export const dynamic = 'force-dynamic';
 const privateHeaders = { 'Cache-Control': 'private, no-store' };
@@ -102,6 +105,47 @@ function bankSummary(summary: BankInvoicingSummary) {
   };
 }
 
+/** Rama independiente: no lee metadatos fiscales legacy ni altera el GET histórico. */
+async function paidInvoicesGet(searchParams: URLSearchParams, sessionUserId: unknown) {
+  try {
+    const query = parsePaidInvoicesHttpQuery(searchParams);
+    const actorId = typeof sessionUserId === 'string' || typeof sessionUserId === 'number' ? Number(sessionUserId) : NaN;
+    if (!Number.isSafeInteger(actorId) || actorId <= 0) {
+      return NextResponse.json({ error: 'Usuario no activo.' }, { status: 403, headers: privateHeaders });
+    }
+    await assertFinanceRuntimeReady();
+    const { population, report } = await prisma.$transaction(async (tx) => {
+      // Debe ser la primera sentencia del snapshot, antes de cualquier SELECT.
+      await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
+      await assertFinanceRuntimeReady(tx);
+      const actor = await tx.usuarioAdmin.findUnique({ where: { id: actorId }, select: { activo: true } });
+      if (!actor?.activo) throw new Error('ACTOR_ADMIN_INACTIVO');
+      const database: B7ReadDatabase = {
+        $queryRawUnsafe<T>(sql: string): Promise<T> { return tx.$queryRawUnsafe<T>(sql); },
+      };
+      const population = await readBankInvoicingPopulation(database, {
+        enabled: true,
+        assertIsolatedStaging: () => assertFinanceRuntimeReady(tx),
+      });
+      return { population, report: buildPaidInvoicesReport(population, query.filters) };
+    }, { isolationLevel: 'RepeatableRead', maxWait: 10_000, timeout: 60_000 });
+    if (query.formato === 'xlsx') {
+      return new NextResponse(new Uint8Array(writePaidInvoicesXlsx(report)), {
+        headers: {
+          ...privateHeaders,
+          'Content-Type': PAID_INVOICES_XLSX_CONTENT_TYPE,
+          'Content-Disposition': `attachment; filename="${paidInvoicesXlsxFilename(report)}"`,
+        },
+      });
+    }
+    return NextResponse.json(paidInvoicesJsonResponse(report, population, query), { headers: privateHeaders });
+  } catch (error) {
+    if (error instanceof PaidInvoicesHttpError) return NextResponse.json({ error: error.message }, { status: 400, headers: privateHeaders });
+    if (error instanceof Error && error.message === 'ACTOR_ADMIN_INACTIVO') return NextResponse.json({ error: 'Usuario no activo.' }, { status: 403, headers: privateHeaders });
+    return NextResponse.json({ error: 'No se pudo generar el informe de facturas cobradas.' }, { status: 500, headers: privateHeaders });
+  }
+}
+
 // GET - Listar facturas emitidas.  Cobro/calculation is B7 only; legacy fields remain metadata.
 export async function GET(req: NextRequest) {
   try {
@@ -110,6 +154,7 @@ export async function GET(req: NextRequest) {
     if (denied) { denied.headers.set('Cache-Control', privateHeaders['Cache-Control']); return denied; }
 
     const { searchParams } = new URL(req.url);
+    if (searchParams.has('informe')) return paidInvoicesGet(searchParams, session?.user?.id);
     const pageRaw = Number(searchParams.get('page') || '1');
     const limitRaw = Number(searchParams.get('limit') || '50');
     const page = Number.isInteger(pageRaw) && pageRaw > 0 ? pageRaw : 1;
