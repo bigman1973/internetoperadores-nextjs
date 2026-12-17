@@ -16,6 +16,7 @@ import { projectReconciliationReport } from '../lib/rentabilidad/reconciliation-
 import { projectBilledIncomeReport } from '../lib/rentabilidad/billed-income-projection';
 import { projectProductionAnnualServicesReports } from '../lib/rentabilidad/annual-services-store';
 import { PR25_COMPANY_GROUPS } from '../lib/rentabilidad/company-groups-pr25';
+import { canonicalRedComponentesConfig, defaultRedComponentesConfig } from '../lib/rentabilidad/red-componentes';
 
 /** SYNTH only. VM refuses real Prisma, sockets, auth/session/ISP and unknown imports.
  * Run: node_modules/.bin/tsx --test scripts/test-rentabilidad-pr25-production-runtime*.ts */
@@ -38,6 +39,38 @@ function fixture(period: string) {
 }
 // Byte-exact producer at bb5376ef; text fixture is evaluated only in the isolated VM.
 const baselineFile = path.join(root, 'scripts/fixtures/runtime-presentation-production.bb5376ef.ts.txt');
+/** Independent INPUT commitment at an explicit empty-policy unit boundary. Real
+ * carrier classification/sources belong to the selective suite, not this fixture. */
+function unitCarrierInputs() {
+  return { schema: 'PR25_UNIT_CARRIER_POLICY_INPUTS_V1', version: 'SYNTH_NEUTRAL_V1', month: '2026-11',
+    rules: [], declarations: [], plans: [], execution: { classifier: 'IDENTITY_EMPTY_POLICY', documentary: 'IDENTITY_NO_CARRIER_SOURCES', revision: 1 } };
+}
+function assertNeutralCarrierReport(report: any) {
+  assert(periods.includes(report.period));
+  for (const row of [...(report.products ?? []), ...(report.contracts ?? []), ...(report.clients ?? []).flatMap((c: any) => c.contracts ?? [])])
+    assert(['Google Workspace', 'Cloud 101'].includes(row.product), 'Carrier financial inputs are outside this unit boundary');
+}
+/** In-memory shadow ONLY: keep the immutable release bytes and all its memory,
+ * validation, SQL, publication and seal paths. Attach the same carrier boundary
+ * as the candidate; never copy candidate prepare/validate/publish implementations. */
+function referenceWithCarrierBoundary(source: string) {
+  const replaceOnce = (before: string, after: string) => {
+    assert.equal(source.split(before).length, 2, `Reference anchor must be unique: ${before}`);
+    source = source.replace(before, after);
+  };
+  source = `import { PRODUCTION_CARRIER_RULES, productionCarrierPolicyDigest } from './production-carrier-policy';\nimport { projectClassifier } from './classification-projection';\nimport { projectProductionCarrierDocumentaryReports } from './production-carrier-documentary';\nimport { readProductionRedComponentesVersions } from './red-componentes-production';\nimport { productionRedConfig } from './red-componentes-production-projection';\n` + source;
+  replaceOnce('groups: PR25_COMPANY_GROUPS })', 'groups: PR25_COMPANY_GROUPS, carrierPolicyDigest: productionCarrierPolicyDigest() })');
+  replaceOnce('return { context, responses, annual };', 'const redVersions = await readProductionRedComponentesVersions(q);\n    return { context, responses, annual, redVersions };');
+  replaceOnce('const reconciled = reports.map(base => {', `const classifiedReports = reports.map(base => {
+    if (base.period !== '2026-11') return base;
+    const ownMonthly = { ...base, monthly: (base.monthly ?? []).map((month: any) => month.month === base.period ? { ...month, products: base.products } : month) };
+    return projectClassifier(ownMonthly, PRODUCTION_CARRIER_RULES, productionRedConfig(inputs.redVersions, base.period), { enabled: true, environment: 'PRODUCTION', basis: 'NATIVE_MONTHLY_BEFORE_RECONCILIATION' });
+  });
+  const reconciled = classifiedReports.map(base => {`);
+  replaceOnce('const own = reports.find(r => r.period === m.month);', 'const own = classifiedReports.find(r => r.period === m.month);');
+  replaceOnce('projectProductionAnnualServicesReports(reconciled, inputs.annual)', 'projectProductionAnnualServicesReports(projectProductionCarrierDocumentaryReports(reconciled), inputs.annual)');
+  return source;
+}
 function harness(producerFile = path.join(root, 'lib/rentabilidad/runtime-presentation-production.ts')) {
   const env: Record<string, string> = { VERCEL_ENV: 'production', RENTABILIDAD_ENABLED: '1', RENTABILIDAD_PRODUCTION_READ_ONLY: '1',
     DATABASE_URL: 'postgresql://postgres@127.0.0.1:9/railway', AREA4_OWNER_USER_ID: '3', FINANCE_EXTERNAL_ACTIONS_DISABLED: '1' };
@@ -48,7 +81,7 @@ function harness(producerFile = path.join(root, 'lib/rentabilidad/runtime-presen
     annualInvoice: { count: '0', hash: '3'.repeat(32) }, annualBank: { count: '0', hash: '4'.repeat(32) },
     heads: bases.map(r => ({ period: r.period, id: r.snapshot.id, version: r.snapshot.version, hash: r.snapshot.sourceHash, detailHash: hash(r), summaryHash: 'e'.repeat(64) })),
     actor: [{ id: 3 }], identityPatch: {} as any, waitChange: null as null | (() => void), conflict: false, responses: null as any,
-    annual: null as any, trace: [] as string[], rawReports: [] as any[], serializations: [] as string[], failAnnual: false, txOptions: [] as any[], package: null as any, prepareChange: null as null | (() => void), responseCount: 0 };
+    annual: null as any, trace: [] as string[], rawReports: [] as any[], serializations: [] as string[], failAnnual: false, txOptions: [] as any[], package: null as any, prepareChange: null as null | (() => void), responseCount: 0, carrierPolicyInputs: unitCarrierInputs() };
   const reports = () => bases.map(r => ({ ...copy(r), controls: { redComponentesProductionProjection: {
     baseReportHash: state.heads.find(h => h.period === r.period)!.detailHash,
     financialHead: { revision: state.revision, ...state.publication }, derivedSourceHash: 'd'.repeat(64),
@@ -99,6 +132,19 @@ function harness(producerFile = path.join(root, 'lib/rentabilidad/runtime-presen
     try { return await fn(tx); } catch (e) { saved.clear(); for (const [k,v] of before) saved.set(k,v); throw e; } finally { inTx = false; }
   } };
   const mocks = new Map<string, any>([
+    ['./production-carrier-policy', { PRODUCTION_CARRIER_RULES: state.carrierPolicyInputs.rules, productionCarrierPolicyDigest: () => hash(copy(state.carrierPolicyInputs)) }],
+    ['./classification-projection', { projectClassifier(report: any, rules: any, config: any, options: any) {
+      assertNeutralCarrierReport(report); assert.equal(rules, state.carrierPolicyInputs.rules); assert.equal(rules.length, 0);
+      assert.deepEqual(copy(options), { enabled: true, environment: 'PRODUCTION', basis: 'NATIVE_MONTHLY_BEFORE_RECONCILIATION' });
+      assert.deepEqual(copy(config), canonicalRedComponentesConfig(defaultRedComponentesConfig())); return report;
+    } }],
+    ['./production-carrier-documentary', { projectProductionCarrierDocumentaryReports(reports: any[]) {
+      assert.deepEqual(reports.map(r => r.period), periods); reports.forEach(assertNeutralCarrierReport); state.trace.push('carrier-boundary:12'); return reports;
+    } }],
+    ['./red-componentes-production', { async readProductionRedComponentesVersions(_query: any) { assert(inTx && readOnly); return []; } }],
+    ['./red-componentes-production-projection', { productionRedConfig(versions: any[], month: string) {
+      assert.deepEqual(copy(versions), []); assert(periods.includes(month)); return canonicalRedComponentesConfig(defaultRedComponentesConfig());
+    } }],
     ['../prisma', { prisma: db }], ['zod', native('zod')], ['./types', { ...Types, sourceHash: (v: unknown) => hash(copy(v)) }], ['./bloques', { BUSINESS_BLOCKS_ENGINE }],
     ['./bloques-reader', { assertBusinessBlocksSelect: (sql: string) => { assert(/^SELECT\b/.test(sql)); assert(/\bLIMIT\s+\d+/i.test(sql)); } }],
     ['./detail-cache', Detail], ['./fast-summary', { ...Fast, prepareProductionPr25FastSummary: (...args: any[]) => (Fast.prepareProductionPr25FastSummary as any)(...copy(args)), validateFastSummary: (v: any) => Fast.validateFastSummary(copy(v)) }], ['./runtime-presentation', { ...Runtime, sealProductionRuntimePresentation: (...args: any[]) => { state.trace.push(`seal:${args[0].period}`); return (Runtime.sealProductionRuntimePresentation as any)(...copy(args)); }, validateProductionRuntimePresentation: (v:any) => Runtime.validateProductionRuntimePresentation(copy(v)) }],
@@ -119,7 +165,9 @@ function harness(producerFile = path.join(root, 'lib/rentabilidad/runtime-presen
     ['./annual-services-store', { async readProductionAnnualServicesEvidence() { if (state.failAnnual) throw Error('SYNTH_ANNUAL_CHANGED'); return state.annual; }, projectProductionAnnualServicesReports: (reports: any[], evidence: any) => { state.trace.push(`annual:${reports.map(r => r.period).join(',')}`); return projectProductionAnnualServicesReports(reports, evidence); } }],
   ]);
   const file = producerFile, module = { exports: {} as any };
-  const code = ts.transpileModule(fs.readFileSync(file,'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const originalSource = fs.readFileSync(file,'utf8');
+  const sourceText = file === baselineFile ? referenceWithCarrierBoundary(originalSource) : originalSource;
+  const code = ts.transpileModule(sourceText, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
   class FixedDate extends Date { constructor(...args: any[]) { super(args.length ? args[0] : at); } static now() { return new Date(at).getTime(); } }
   const trackedJSON = { parse: JSON.parse, stringify(v: any, ...args: any[]) {
     state.serializations.push(v?.rows ? `package:${v.rows.length}` : v?.schema === 'PR25_RUNTIME_PRESENTATION_PRODUCTION_V1' ? 'row' : 'metadata');
@@ -147,6 +195,7 @@ const changes: Array<[string,(h: ReturnType<typeof harness>) => void]> = [
   ['effective snapshot',h=>{h.state.heads[0].hash='b'.repeat(64);}], ['context',h=>{h.state.context=[{version:1,hash:'b'.repeat(64)}];}],
   ['alert/event',h=>{h.state.events={count:'1',hash:'b'.repeat(32)};}], ['Red',h=>{h.state.red.hash='b'.repeat(32);}],
   ['annual invoice',h=>{h.state.annualInvoice.hash='b'.repeat(32);}], ['annual bank',h=>{h.state.annualBank.hash='b'.repeat(32);}],
+  ['carrier execution input',h=>{h.state.carrierPolicyInputs.execution.revision++;}],
 ];
 for (const [name,change] of changes) test(`source change ${name} invalidates all twelve rows and rejects CAS before INSERT`, async () => {
   const h=harness(), s=await h.source(); await h.prepare(); change(h); assert.notEqual((await h.source()).sourceHash,s.sourceHash);
@@ -264,9 +313,9 @@ test('memory patch: exact prepared package/hash parity with readonly release pro
   assert.deepEqual(copy(patched.state.rawReports), copy(baseline.state.rawReports));
   assert.deepEqual(copy(patched.statements), copy(baseline.statements));
 });
-test('memory patch: null annual capability seals each month before reconciling the next', async () => {
+test('memory patch: twelve reconciled own months cross carrier boundary before per-row sealing; no whole-package serialization', async () => {
   const h = harness(); await h.prepare();
-  assert.deepEqual(h.state.trace, periods.flatMap(period => [`reconcile:${period}`, `seal:${period}`]));
+  assert.deepEqual(h.state.trace, [...periods.map(period => `reconcile:${period}`), 'carrier-boundary:12', ...periods.map(period => `seal:${period}`)]);
   assert(!h.state.serializations.some(kind => kind.startsWith('package:')));
   assert.equal(h.state.serializations.filter(kind => kind === 'row').length, 12);
 });

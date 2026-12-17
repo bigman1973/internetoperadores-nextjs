@@ -1,3 +1,8 @@
+import { PRODUCTION_CARRIER_RULES, productionCarrierPolicyDigest } from './production-carrier-policy';
+import { projectClassifier } from './classification-projection';
+import { projectProductionCarrierDocumentaryReports } from './production-carrier-documentary';
+import { readProductionRedComponentesVersions } from './red-componentes-production';
+import { productionRedConfig } from './red-componentes-production-projection';
 import { z } from 'zod';
 import { RentabilidadError, sourceHash } from './types';
 import { assertBusinessBlocksSelect } from './bloques-reader';
@@ -96,7 +101,7 @@ export async function readProductionRuntimeSource(q: ProductionRuntimeQuery): Pr
   const { PR25_COMPANY_GROUPS } = await import('./company-groups-pr25');
   const publication = { id: head.id, version: head.version, hash: head.hash };
   return { revision: head.revision, publication, heads,
-    sourceHash: sourceHash({ schema: SCHEMA, scope: SCOPE, revision: head.revision, publication, heads, context, events, red, annualInvoices, annualBank, groups: PR25_COMPANY_GROUPS }) };
+    sourceHash: sourceHash({ schema: SCHEMA, scope: SCOPE, revision: head.revision, publication, heads, context, events, red, annualInvoices, annualBank, groups: PR25_COMPANY_GROUPS, carrierPolicyDigest: productionCarrierPolicyDigest() }) };
 }
 async function database() {
   if (!productionRuntimePresentationConfigured()) throw new RentabilidadError('RUNTIME_PRESENTATION_PRODUCTION_REQUIRED', 404);
@@ -189,14 +194,20 @@ export async function prepareProductionRuntimePresentations(principal: DetailPri
     const responses = await reconciliation.readProductionReconciliationResponsesFromTransaction(q, '2026', principal.actorId, reports);
     const { readProductionAnnualServicesEvidence } = await import('./annual-services-store');
     const annual = await readProductionAnnualServicesEvidence(q, reports);
-    return { context, responses, annual };
+    const redVersions = await readProductionRedComponentesVersions(q);
+    return { context, responses, annual, redVersions };
   }, { isolationLevel: 'RepeatableRead', timeout: 60_000, maxWait: 10_000 });
   const { projectReconciliationReport } = await import('./reconciliation-report');
   const { projectBilledIncomeReport } = await import('./billed-income-projection');
   const { projectProductionAnnualServicesReports } = await import('./annual-services-store');
+  const classifiedReports = reports.map(base => {
+    if (base.period !== '2026-11') return base;
+    const ownMonthly = { ...base, monthly: (base.monthly ?? []).map((month: Record<string, unknown>) => month.month === base.period ? { ...month, products: base.products } : month) };
+    return projectClassifier(ownMonthly, PRODUCTION_CARRIER_RULES, productionRedConfig(inputs.redVersions, base.period), { enabled: true, environment: 'PRODUCTION', basis: 'NATIVE_MONTHLY_BEFORE_RECONCILIATION' });
+  });
   const projectReport = (base: any) => {
     const composed = { ...base, monthly: (base.monthly ?? []).map((m: any) => {
-      const own = reports.find(r => r.period === m.month);
+      const own = classifiedReports.find(r => r.period === m.month);
       // Projectors restore/clone before mutations; no redundant input copies.
       return own ? { ...m, products: own.products, clients: own.clients, serviceDevengo: own.serviceDevengo } : m;
     }) };
@@ -213,15 +224,16 @@ export async function prepareProductionRuntimePresentations(principal: DetailPri
     const summary = prepareProductionPr25FastSummary(report.businessBlocks, { id: h.id, version: h.version, sourceHash: h.hash }, source.revision, preparedAt, report.controls?.structure);
     return sealProductionRuntimePresentation(report, summary, source);
   };
+  const carrierReports = projectProductionCarrierDocumentaryReports(classifiedReports.map(projectReport));
   let rows: ProductionRuntimePresentation[];
   if (inputs.annual === null) {
     // No cross-month annual capability: release each expanded overlay after
     // compacting/sealing it, rather than retaining twelve expanded reports.
     const preparedAt = new Date().toISOString();
-    rows = reports.map(base => prepareRow(projectReport(base), preparedAt));
+    rows = carrierReports.map(report => prepareRow(report, preparedAt));
   } else {
     // Annual projection needs the entire reconciled census in its original order.
-    const reconciled = reports.map(projectReport);
+    const reconciled = carrierReports;
     const projected = projectProductionAnnualServicesReports(reconciled, inputs.annual);
     const preparedAt = new Date().toISOString();
     rows = projected.map(report => prepareRow(report, preparedAt));

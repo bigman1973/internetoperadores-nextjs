@@ -15,6 +15,7 @@ import { projectReconciliationReport } from '../lib/rentabilidad/reconciliation-
 import { projectBilledIncomeReport } from '../lib/rentabilidad/billed-income-projection';
 import { projectProductionAnnualServicesReports } from '../lib/rentabilidad/annual-services-store';
 import { PR25_COMPANY_GROUPS } from '../lib/rentabilidad/company-groups-pr25';
+import { canonicalRedComponentesConfig, defaultRedComponentesConfig } from '../lib/rentabilidad/red-componentes';
 
 /** SYNTH only. VM refuses real Prisma, sockets, auth/session/ISP and unknown imports.
  * Run: node_modules/.bin/tsx --test scripts/test-rentabilidad-pr25-production-runtime*.ts */
@@ -35,6 +36,19 @@ function fixture(period: string) {
     clients: [], monthly: periods.map(month => ({ month, products: [{ product: 'Google Workspace', income: 0, cost: 0, knownCost: 0, estimatedCost: 20, margin: null, sources: [] }], consolidated: { income: 0, cost: 0, knownCost: 0, estimatedCost: 20, margin: null } })),
     controls: {}, summary: { month: { income: 0, cost: 0, margin: null } }, consolidated: { month: { income: 0, cost: 0, margin: null }, byMonth: {} } } as Record<string, any>;
 }
+/** Explicit unit boundary, NOT a carrier classification/documentary fixture. The
+ * selective carrier suite owns real policies/sources. These neutral inputs model
+ * an empty policy and commit its INPUTS with the real hash, independently of the
+ * runtime's source-hash composition. No writer, reader, seal or CAS is replaced. */
+function unitCarrierInputs() {
+  return { schema: 'PR25_UNIT_CARRIER_POLICY_INPUTS_V1', version: 'SYNTH_NEUTRAL_V1', month: '2026-11',
+    rules: [], declarations: [], plans: [], execution: { classifier: 'IDENTITY_EMPTY_POLICY', documentary: 'IDENTITY_NO_CARRIER_SOURCES', revision: 1 } };
+}
+function assertNeutralCarrierReport(report: any) {
+  assert(periods.includes(report.period));
+  for (const row of [...(report.products ?? []), ...(report.contracts ?? []), ...(report.clients ?? []).flatMap((c: any) => c.contracts ?? [])])
+    assert(['Google Workspace', 'Cloud 101'].includes(row.product), 'Carrier financial inputs are outside this unit boundary');
+}
 function harness() {
   const env: Record<string, string> = { VERCEL_ENV: 'production', RENTABILIDAD_ENABLED: '1', RENTABILIDAD_PRODUCTION_READ_ONLY: '1',
     DATABASE_URL: 'postgresql://postgres@127.0.0.1:9/railway', AREA4_OWNER_USER_ID: '3', FINANCE_EXTERNAL_ACTIONS_DISABLED: '1' };
@@ -45,7 +59,7 @@ function harness() {
     annualInvoice: { count: '0', hash: '3'.repeat(32) }, annualBank: { count: '0', hash: '4'.repeat(32) },
     heads: bases.map(r => ({ period: r.period, id: r.snapshot.id, version: r.snapshot.version, hash: r.snapshot.sourceHash, detailHash: hash(r), summaryHash: 'e'.repeat(64) })),
     actor: [{ id: 3 }], identityPatch: {} as any, waitChange: null as null | (() => void), conflict: false, responses: null as any,
-    failAnnual: false, txOptions: [] as any[], package: null as any, prepareChange: null as null | (() => void), responseCount: 0 };
+    failAnnual: false, txOptions: [] as any[], package: null as any, prepareChange: null as null | (() => void), responseCount: 0, carrierPolicyInputs: unitCarrierInputs() };
   const reports = () => bases.map(r => ({ ...copy(r), controls: { redComponentesProductionProjection: {
     baseReportHash: state.heads.find(h => h.period === r.period)!.detailHash,
     financialHead: { revision: state.revision, ...state.publication }, derivedSourceHash: 'd'.repeat(64),
@@ -96,6 +110,19 @@ function harness() {
     try { return await fn(tx); } catch (e) { saved.clear(); for (const [k,v] of before) saved.set(k,v); throw e; } finally { inTx = false; }
   } };
   const mocks = new Map<string, any>([
+    ['./production-carrier-policy', { PRODUCTION_CARRIER_RULES: state.carrierPolicyInputs.rules, productionCarrierPolicyDigest: () => hash(copy(state.carrierPolicyInputs)) }],
+    ['./classification-projection', { projectClassifier(report: any, rules: any, config: any, options: any) {
+      assertNeutralCarrierReport(report); assert.equal(rules, state.carrierPolicyInputs.rules); assert.equal(rules.length, 0);
+      assert.deepEqual(copy(options), { enabled: true, environment: 'PRODUCTION', basis: 'NATIVE_MONTHLY_BEFORE_RECONCILIATION' });
+      assert.deepEqual(copy(config), canonicalRedComponentesConfig(defaultRedComponentesConfig())); return report;
+    } }],
+    ['./production-carrier-documentary', { projectProductionCarrierDocumentaryReports(reports: any[]) {
+      assert.deepEqual(reports.map(r => r.period), periods); reports.forEach(assertNeutralCarrierReport); return reports;
+    } }],
+    ['./red-componentes-production', { async readProductionRedComponentesVersions(_query: any) { assert(inTx && readOnly); return []; } }],
+    ['./red-componentes-production-projection', { productionRedConfig(versions: any[], month: string) {
+      assert.deepEqual(copy(versions), []); assert(periods.includes(month)); return canonicalRedComponentesConfig(defaultRedComponentesConfig());
+    } }],
     ['../prisma', { prisma: db }], ['zod', native('zod')], ['./types', { ...Types, sourceHash: (v: unknown) => hash(copy(v)) }], ['./bloques', { BUSINESS_BLOCKS_ENGINE }],
     ['./bloques-reader', { assertBusinessBlocksSelect: (sql: string) => { assert(/^SELECT\b/.test(sql)); assert(/\bLIMIT\s+\d+/i.test(sql)); } }],
     ['./detail-cache', Detail], ['./fast-summary', { ...Fast, prepareProductionPr25FastSummary: (...args: any[]) => (Fast.prepareProductionPr25FastSummary as any)(...copy(args)), validateFastSummary: (v: any) => Fast.validateFastSummary(copy(v)) }], ['./runtime-presentation', { ...Runtime, sealProductionRuntimePresentation: (...args: any[]) => (Runtime.sealProductionRuntimePresentation as any)(...copy(args)), validateProductionRuntimePresentation: (v:any) => Runtime.validateProductionRuntimePresentation(copy(v)) }],
@@ -124,7 +151,7 @@ function harness() {
   async function source() { inTx = true; readOnly = true; isolation = 'repeatable read'; try { return await store.readProductionRuntimeSource((sql: string,args: any[] = []) => tx.$queryRawUnsafe(sql,...args)); } finally { inTx = false; } }
   async function prepare() { state.package = await store.prepareProductionRuntimePresentations(principal); return state.package; }
   async function publish(p = state.package) { calls.length = 0; return store.publishProductionRuntimePresentations(p,principal); }
-  return { store, state, env, calls, statements, saved, source, prepare, publish };
+  return { store, state, env, calls, statements, saved, source, prepare, publish, mocks };
 }
 
 test('Production source separates global publication from twelve effective snapshots and native hashes', async () => {
@@ -139,10 +166,29 @@ const changes: Array<[string,(h: ReturnType<typeof harness>) => void]> = [
   ['effective snapshot',h=>{h.state.heads[0].hash='b'.repeat(64);}], ['context',h=>{h.state.context=[{version:1,hash:'b'.repeat(64)}];}],
   ['alert/event',h=>{h.state.events={count:'1',hash:'b'.repeat(32)};}], ['Red',h=>{h.state.red.hash='b'.repeat(32);}],
   ['annual invoice',h=>{h.state.annualInvoice.hash='b'.repeat(32);}], ['annual bank',h=>{h.state.annualBank.hash='b'.repeat(32);}],
+  ['carrier execution input',h=>{h.state.carrierPolicyInputs.execution.revision++;}],
 ];
 for (const [name,change] of changes) test(`source change ${name} invalidates all twelve rows and rejects CAS before INSERT`, async () => {
   const h=harness(), s=await h.source(); await h.prepare(); change(h); assert.notEqual((await h.source()).sourceHash,s.sourceHash);
   await assert.rejects(()=>h.publish(), (e:any)=>e.code==='RUNTIME_PRESENTATION_SOURCE_CHANGED'); assert.equal(h.saved.size,0); assert(!h.calls.includes('insert'));
+});
+test('unit carrier identities preserve neutral inputs; policy INPUT digest participates in the exact source hash', async () => {
+  const h = harness(), input = fixture('2026-11'), before = structuredClone(input), rules = h.state.carrierPolicyInputs.rules;
+  assert.strictEqual(h.mocks.get('./classification-projection').projectClassifier(input, rules, defaultRedComponentesConfig(),
+    { enabled: true, environment: 'PRODUCTION', basis: 'NATIVE_MONTHLY_BEFORE_RECONCILIATION' }), input);
+  const batch = periods.map(fixture), beforeBatch = structuredClone(batch);
+  assert.strictEqual(h.mocks.get('./production-carrier-documentary').projectProductionCarrierDocumentaryReports(batch), batch);
+  assert.deepEqual(input, before); assert.deepEqual(batch, beforeBatch);
+  const s = await h.source();
+  assert.equal(s.sourceHash, hash({ schema: Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCHEMA, scope: Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCOPE,
+    revision: h.state.revision, publication: h.state.publication, heads: h.state.heads, context: h.state.context,
+    events: [h.state.events], red: [h.state.red], annualInvoices: [h.state.annualInvoice], annualBank: [h.state.annualBank], groups: PR25_COMPANY_GROUPS,
+    carrierPolicyDigest: hash(unitCarrierInputs()) }));
+  const p = await h.prepare(); await h.publish(p);
+  h.state.carrierPolicyInputs.execution.revision++;
+  for (const period of periods) await assert.rejects(() => h.store.readProductionRuntimePresentation(period, 'summary'),
+    (e: any) => e.code === 'RUNTIME_PRESENTATION_MISSING');
+  assert.equal(h.saved.size, 12, 'Stale package retained, never returned or repaired');
 });
 test('preparation uses native batch, four providers with empty ledger and pending Google native structure; no locks/writes', async () => {
   const h=harness(), p=await h.prepare(); assert.equal(p.rows.length,12); assert.equal(h.state.responseCount,4);

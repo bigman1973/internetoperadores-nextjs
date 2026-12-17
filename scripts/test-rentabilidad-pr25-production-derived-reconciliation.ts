@@ -17,6 +17,7 @@ import * as Destinations from '../lib/rentabilidad/reconciliation-destinations';
 import * as Zoom from '../lib/rentabilidad/reconciliation-zoom';
 import * as Groups from '../lib/rentabilidad/company-groups-pr25';
 import * as Status from '../lib/rentabilidad/derived-publication-status';
+import { canonicalRedComponentesConfig, defaultRedComponentesConfig } from '../lib/rentabilidad/red-componentes';
 
 /** SYNTH, fully offline: real reconciliation store + durable metadata selector +
  * current runtime source reader in a closed VM. No real Prisma, sockets, env files,
@@ -26,6 +27,13 @@ const root=path.resolve(__dirname,'..'), native=createRequire(import.meta.url);
 const copy=<T>(v:T):T=>JSON.parse(JSON.stringify(v));
 const hash=(v:unknown)=>Types.sourceHash(copy(v));
 const periods=Array.from({length:12},(_,i)=>`2026-${String(i+1).padStart(2,'0')}`);
+/** Independent synthetic INPUT commitment for an empty carrier policy. Neither
+ * real documentary sources nor the carrier classification census belong here. */
+function unitCarrierInputs(){return {schema:'PR25_UNIT_CARRIER_POLICY_INPUTS_V1',version:'SYNTH_NEUTRAL_V1',month:'2026-11',rules:[],declarations:[],plans:[],execution:{classifier:'IDENTITY_EMPTY_POLICY',documentary:'IDENTITY_NO_CARRIER_SOURCES',revision:1}};}
+function assertNeutralCarrierReport(report:any){
+  assert(periods.includes(report.period));
+  for(const row of [...(report.products??[]),...(report.contracts??[]),...(report.clients??[]).flatMap((c:any)=>c.contracts??[])])assert(['Cloud 101','Google Workspace'].includes(row.product),'Carrier inputs outside this unit boundary');
+}
 const at='2026-12-15T07:00:00.000Z', pin='c'.repeat(64);
 const principal={actorId:3,principalId:3,isImpersonating:false,globalReadOnly:false} as const;
 const publication=(revision:string)=>({id:`00000000-0000-4000-8000-${revision.padStart(12,'0')}`,version:Number(revision),hash:hash({revision})});
@@ -56,7 +64,8 @@ function harness(){
   const metadata=(revision:string,sourceHash:string)=>heads(revision).map(h=>({ ...h,revision,sourceHash,actor:3,runtimeSummaryHash:hash({runtimeSummary:h.period,revision}),runtimeReportHash:hash({runtimeReport:h.period,revision}),sourcePin:pin,detailPayloadHash:h.detailHash,detailParityHash:h.detailHash,detailSourcePin:pin,detailSeal:bases.get(revision)!.get(h.period)!.seal,summaryProjectionHash:h.summaryHash,nativeDetailValid:true,nativeSummaryValid:true,runtimeMetadataValid:true}));
   function addPackage(revision:string,sourceHash=hash({published:revision}),count=12){const p={revision,sourceHash,rows:metadata(revision,sourceHash).slice(0,count),runtimeCount:count};packages.unshift(p);return p;}
   addPackage('37');
-  const currentSourceHash=()=>hash({schema:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCHEMA,scope:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCOPE,revision:state.currentRevision,publication:publication(state.currentRevision),heads:heads(state.currentRevision),context:[],events:[{count:String(events.length),hash:hash(events).slice(0,32)}],red:[{count:'0',hash:'0'.repeat(32)}],annualInvoices:[{count:'0',hash:'0'.repeat(32)}],annualBank:[{count:'0',hash:'0'.repeat(32)}],groups:Groups.PR25_COMPANY_GROUPS});
+  const carrierPolicyInputs=unitCarrierInputs();
+  const currentSourceHash=()=>hash({schema:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCHEMA,scope:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCOPE,revision:state.currentRevision,publication:publication(state.currentRevision),heads:heads(state.currentRevision),context:[],events:[{count:String(events.length),hash:hash(events).slice(0,32)}],red:[{count:'0',hash:'0'.repeat(32)}],annualInvoices:[{count:'0',hash:'0'.repeat(32)}],annualBank:[{count:'0',hash:'0'.repeat(32)}],groups:Groups.PR25_COMPANY_GROUPS,carrierPolicyDigest:hash(carrierPolicyInputs)});
   const query=async(sql:string,...args:any[])=>{
     assert(state.inTx&&activeTransaction!==null,'Caller-owned transaction required');
     assert(/^SELECT\b/.test(sql)&&/\bLIMIT \d+/.test(sql)&&!/SELECT\s+\*|;/.test(sql),sql);
@@ -118,6 +127,11 @@ function harness(){
   };
   const fastProduction={productionFastSummaryInstalled:async()=>true,FAST_PRODUCTION_HEAD_SQL:'SELECT revision,id,version,hash FROM rentabilidad_production_fast_revisions LIMIT 1',fastSummaryProductionConfigured:()=>true};
   const common=(n:string):any=>{
+    if(n==='./production-carrier-policy')return {PRODUCTION_CARRIER_RULES:carrierPolicyInputs.rules,productionCarrierPolicyDigest:()=>hash(carrierPolicyInputs)};
+    if(n==='./classification-projection')return {projectClassifier(report:any,rules:any,config:any,options:any){assertNeutralCarrierReport(report);assert.equal(rules,carrierPolicyInputs.rules);assert.equal(rules.length,0);assert.deepEqual(copy(options),{enabled:true,environment:'PRODUCTION',basis:'NATIVE_MONTHLY_BEFORE_RECONCILIATION'});assert.deepEqual(copy(config),canonicalRedComponentesConfig(defaultRedComponentesConfig()));return report;}};
+    if(n==='./production-carrier-documentary')return {projectProductionCarrierDocumentaryReports(reports:any[]){assert.deepEqual(reports.map(r=>r.period),periods);reports.forEach(assertNeutralCarrierReport);return reports;}};
+    if(n==='./red-componentes-production')return {async readProductionRedComponentesVersions(_q:any){assert(state.inTx&&state.readOnly&&state.isolation==='repeatable read');return [];}};
+    if(n==='./red-componentes-production-projection')return {productionRedConfig(versions:any[],month:string){assert.deepEqual(copy(versions),[]);assert(periods.includes(month));return canonicalRedComponentesConfig(defaultRedComponentesConfig());}};
     if(n==='./types')return {...Types,sourceHash:hash};if(n==='zod')return native(n);if(n==='./bloques')return Blocks;if(n==='./fast-summary')return Fast;if(n==='./detail-cache')return Detail;
     if(n==='./runtime-presentation')return Runtime;if(n==='../prisma')return {prisma};if(n==='./company-groups-pr25')return Groups;
     if(n==='./bloques-reader')return {assertBusinessBlocksSelect:(s:string)=>assert(/^SELECT\b/.test(s)&&/\bLIMIT \d+/.test(s))};
@@ -142,7 +156,7 @@ function harness(){
     const c=common(n);if(c!==undefined)return c;throw Error(`FORBIDDEN_STORE_IMPORT:${n}`);
   });
   const prepare=async()=>prisma.$transaction(async(t:any)=>{await t.$executeRaw(Prisma.sql`SET TRANSACTION READ ONLY`);return service.readProductionReconciliationResponsesFromTransaction((sql:string,args:any[]=[])=>t.$queryRawUnsafe(sql,...args),'2026',3,periods.map(p=>copy(bases.get(state.currentRevision)!.get(p)!.report)));},{isolationLevel:'RepeatableRead'});
-  return {service,state,env,statements,imports,events,bases,packages,addPackage,currentSourceHash,prepare,transactions};
+  return {service,state,env,statements,imports,events,bases,packages,addPackage,currentSourceHash,prepare,transactions,carrierPolicyInputs};
 }
 
 test('4 GETs retain one original 12-month package, native candidates/margins and stable metadata while current base is pending',async()=>{
@@ -251,11 +265,12 @@ for(const mode of ['namespace-absent','job-absent','duplicate-job','pending-job'
   assert(!h.statements.slice(before).some(s=>s.sql.includes('rentabilidad_derived.publication_jobs')),'Replay does not consult namespace/job gate');
 });
 
-for(const mode of ['source-drift','publication-drift','durable-heads-mismatch'] as const)test(`NEW mutation CAS rejects ${mode} after independent RR, before native source payload/append`,async()=>{
+for(const mode of ['source-drift','publication-drift','durable-heads-mismatch','carrier-input-drift'] as const)test(`NEW mutation CAS rejects ${mode} after independent RR, before native source payload/append`,async()=>{
   const h=harness();const p=h.addPackage('38',h.currentSourceHash());
   if(mode==='source-drift')h.state.afterSecondRR=()=>{h.state.sourceDrift++;};
   if(mode==='publication-drift')h.state.afterSecondRR=()=>{h.state.currentRowPatch={hash:'f'.repeat(64)};};
   if(mode==='durable-heads-mismatch'){p.rows[0].summaryHash='f'.repeat(64);p.rows[0].summaryProjectionHash=p.rows[0].summaryHash;}
+  if(mode==='carrier-input-drift')h.state.afterSecondRR=()=>{h.carrierPolicyInputs.execution.revision++;};
   const input={...assign,target:{kind:'contract',contractCode:'CURRENT-4744'}};
   await assert.rejects(()=>h.service.mutateReconciliation(input,3,principal),(e:any)=>e.code==='RECONCILIATION_DERIVED_BASE_PENDING'&&e.status===409);assertIndependentGate(h);
   assert.equal(h.events.length,0);assert.equal(h.state.refreshes,0);assert.equal(h.state.selects,1);

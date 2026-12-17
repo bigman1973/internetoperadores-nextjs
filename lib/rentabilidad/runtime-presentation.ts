@@ -6,7 +6,7 @@ import { validateFastSummary, type FastSummary } from './fast-summary';
 export const RUNTIME_PRESENTATION_SCHEMA = 'PR25_RUNTIME_PRESENTATION_V1' as const;
 export const RUNTIME_PRESENTATION_SCOPE = sourceHash({ environment: 'STAGING', audience: 'SUPER_ADMIN', schema: RUNTIME_PRESENTATION_SCHEMA });
 export type RuntimeSource = { revision: string; sourceHash: string; heads: Array<{ period: string; id: string; version: number; hash: string; detailHash: string; summaryHash: string }> };
-const internal = new Set(['reconciliationBase', 'billedIncomeProjectionBase', 'annualServicesProjectionBase', 'contentKey', 'contractReferenceKeys']);
+const internal = new Set(['reconciliationBase', 'billedIncomeProjectionBase', 'annualServicesProjectionBase', 'classificationProjectionBase', 'documentaryProjectionBase', 'contentKey', 'contractReferenceKeys']);
 function strip(value: any): any {
   if (Array.isArray(value)) return value.map(strip);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).filter(([key]) => !internal.has(key)).map(([key, item]) => [key, strip(item)]));

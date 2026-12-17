@@ -31,7 +31,7 @@ import { rentabilidadAutomationStatus } from '../lib/rentabilidad/status'
 import { createIspReadTransport, readConfiguredLineExport } from '../lib/rentabilidad/isp'
 
 // Only synthetic identities and fixtures. Unknown imports/network/operational reads fail closed.
-const production = { DATABASE_URL: 'postgresql://postgres@synthetic.invalid/railway', VERCEL_ENV: 'production', RENTABILIDAD_ENABLED: '1', RENTABILIDAD_PRODUCTION_READ_ONLY: '1', IO_PRODUCTION_READ_ONLY: '1' }
+const production = { DATABASE_URL: 'postgresql://postgres@synthetic.invalid/railway', VERCEL_ENV: 'production', RENTABILIDAD_ENABLED: '1', RENTABILIDAD_PRODUCTION_READ_ONLY: '1', IO_PRODUCTION_READ_ONLY: '1', AREA4_OWNER_USER_ID: '3' }
 const staging = { DATABASE_URL: 'postgresql://io_staging_finanzas@synthetic.invalid/io_staging_finanzas', VERCEL_ENV: 'preview', FINANCE_STAGING_SANDBOX: '1', RENTABILIDAD_ENABLED: '1' }
 function execute(file: string, imports: Record<string, any>, env: Record<string, string | undefined>, globals: Record<string, any> = {}) {
   const module = { exports: {} as any }
@@ -44,8 +44,9 @@ function execute(file: string, imports: Record<string, any>, env: Record<string,
 }
 function harness(env: Record<string, string | undefined> = production, identity?: any[]) {
   const calls: string[] = [], queries: any[] = []
-  let session: any = { user: { id: '903', userType: 'admin', role: 'SUPER_ADMIN' } }
+  let session: any = { user: { id: env.VERCEL_ENV === 'production' ? '3' : '903', userType: 'admin', role: 'SUPER_ADMIN' } }
   let principal: any = { rol: 'SUPER_ADMIN', roles: [], activo: true }
+  let readerAccess: any
   let snapshots = true
   let cacheHit = true, cacheError: Error | undefined
   const cacheReads: { period: string; mode: string }[] = []
@@ -67,21 +68,26 @@ function harness(env: Record<string, string | undefined> = production, identity?
     },
     $executeRaw: async (sql: any) => { assert.equal(sql.sql,'SET TRANSACTION READ ONLY'); return 0 },
     $transaction: async (op: any) => op(database),
-    usuarioAdmin: { findUnique: async ({ where, select }: any) => { calls.push('live-admin'); assert.equal(where.id, 903); assert.equal(select.rol, true); assert.equal(select.activo, true); return principal } },
+    usuarioAdmin: { findUnique: async ({ where, select }: any) => { calls.push('live-admin'); assert.equal(where.id, Number(session.user.id)); assert.equal(select.rol, true); assert.equal(select.roles, true); assert.equal(select.activo, true); return principal } },
     contratoDraxton: { findMany: async () => { throw new Error('UNEXPECTED_REBUILD_SOURCE') } },
   }
   const prismaModule = { prisma: database }
   // Preserve the real validators while normalising prototypes created by another VM realm.
   const realmTypes = { ...types, safePayload: (raw: any, max?: number) => types.safePayload(JSON.parse(JSON.stringify(raw)), max), sourceHash: (raw: any) => types.sourceHash(JSON.parse(JSON.stringify(raw))) }
   const store = execute('lib/rentabilidad/store.ts', { '@prisma/client': { Prisma }, 'node:crypto': { randomUUID: () => { throw new Error('UNEXPECTED_UUID_WRITE') } }, zod: { z }, './types': realmTypes, './production-publication-read': {readProductionAnalyticalEnvelope: async (tx:any)=>{ const rows=await tx.$queryRaw(Prisma.sql`SELECT to_regclass('public.rentabilidad_publicaciones_analiticas') IS NOT NULL AS available LIMIT 1`);assert.equal(rows[0].available,false);return null }}, '../prisma': { get prisma() { calls.push('load-db'); return database } } }, env)
-  const auth = execute('lib/rentabilidad/auth.ts', { 'next-auth': { getServerSession: async () => { calls.push('session'); return session } }, 'next/server': { NextResponse }, 'next/navigation': { redirect: (path: string) => { throw new Error(`REDIRECT:${path}`) } }, '@/lib/auth': { authOptions: {} }, '@/lib/prisma': prismaModule, './store': store }, env)
+  const reader = { requireArea4Capability: async (db: any, section: string, capability: string, path: string) => {
+    assert.equal(db, database); assert.equal(section, 'admin.rentabilidad'); assert.equal(capability, 'lectura'); assert.equal(path, '/admin/rentabilidad')
+    assert.equal(calls.at(-1), 'live-admin'); calls.push('live-reader')
+    return readerAccess ?? { ok: true, session, principal: { ...principal, id: Number(session.user.id) } }
+  } }
+  const auth = execute('lib/rentabilidad/auth.ts', { 'next-auth': { getServerSession: async () => { calls.push('session'); return session } }, 'next/server': { NextResponse }, 'next/navigation': { redirect: (path: string) => { throw new Error(`REDIRECT:${path}`) } }, '@/lib/auth': { authOptions: {} }, '@/lib/prisma': prismaModule, '@/lib/area4/live-admin': reader, './store': store }, env)
   const status = { rentabilidadAutomationStatus: (runs: any[]) => rentabilidadAutomationStatus(runs, env) }
   const live = execute('lib/rentabilidad/detail-cache-live.ts', { './store': store, './status': status, './detail-cache': { projectPublicDetailReport } }, env)
   const cache = {
     // Synthetic branch selector only: configuration and SQL identity still use the REAL store/auth guards.
     detailCacheEnvironment: () => store.assertRentabilidadReadConfiguration() === 'production-read-only' ? 'PRODUCTION' : 'STAGING',
     readDetailCache: async (period: string, mode: string) => {
-      assert.equal(env.VERCEL_ENV, 'production'); assert.equal(calls.at(-1), 'live-admin')
+      assert.equal(env.VERCEL_ENV, 'production'); assert.equal(calls.at(-1), 'live-reader')
       calls.push('detail-cache'); cacheReads.push({ period, mode })
       if (cacheError) throw cacheError
       return cacheHit ? { report: { ...payload, period, mode }, hit: true } : null
@@ -95,7 +101,7 @@ function harness(env: Record<string, string | undefined> = production, identity?
   const publication = { readProductionAnalyticalEnvelope: async () => snapshots ? { snapshots: [{ id: '11111111-1111-4111-8111-111111111111', month: '2026-10', kind: 'PROYECCION', version: 1, sourceHash: 'a'.repeat(64), createdAt: '2026-11-01T00:00:00.000Z', payload }] } : null }
   const detail = execute('lib/rentabilidad/desglose-datos.ts', { '@prisma/client': { Prisma }, zod: { z }, './types': types, './engine': engine, './store': store, './desglose': drilldown, './desglose-foto': foto, './runtime-presentation-production': runtime, './production-publication-read': publication, '../prisma': prismaModule }, env)
   const automation = execute('lib/rentabilidad/automation.ts', { './store': store, './isp': {}, './report': report, './engine': engine, './types': types }, env)
-  return { env, calls, queries, cacheReads, database, store, auth, report, detail, automation, setSession: (s: any) => { session = s }, setPrincipal: (p: any) => { principal = p }, setSnapshots: (value: boolean) => { snapshots = value }, setCacheHit: (value: boolean) => { cacheHit = value }, setCacheError: (error: Error) => { cacheError = error } }
+  return { env, calls, queries, cacheReads, database, store, auth, report, detail, automation, setSession: (s: any) => { session = s }, setPrincipal: (p: any) => { principal = p }, setReaderAccess: (a: any) => { readerAccess = a }, setSnapshots: (value: boolean) => { snapshots = value }, setCacheHit: (value: boolean) => { cacheHit = value }, setCacheError: (error: Error) => { cacheError = error } }
 }
 
 test('producción admite únicamente lectura explícita railway/postgres, ambos protocolos y sandbox ausente/no1', () => {
@@ -146,16 +152,37 @@ test('identidad runtime incorrecta deniega cada lector, desglose y auth antes de
 test('SA vivo mantiene acceso, JWT o roles secundarios no elevan y acting permanece bloqueado', async () => {
   const h = harness()
   const auth = await h.auth.requireRentabilidadAdmin()
-  assert.equal(auth.userId, 903); assert.equal(auth.readOnly, true)
-  assert.deepEqual(h.calls, ['session', 'sql', 'live-admin'])
+  assert.equal(auth.userId, 3); assert.equal(auth.readOnly, true)
+  assert.deepEqual(h.calls, ['session', 'sql', 'live-admin', 'live-reader'])
   for (const principal of [null, { rol: 'SUPER_ADMIN', activo: false }, { rol: 'GERENTE', roles: ['SUPER_ADMIN'], activo: true }]) {
     h.setPrincipal(principal)
+    h.calls.length = 0
     assert.equal((await h.auth.requireRentabilidadAdmin()).error.status, 403)
+    assert.deepEqual(h.calls, ['session', 'sql', 'live-admin'])
   }
-  h.setSession({ user: { id: '903', userType: 'admin', role: 'SUPER_ADMIN' }, impersonation: { actorId: 903 } })
+  h.setPrincipal({ rol: 'SUPER_ADMIN', roles: [], activo: true })
+  // SA903 remains denied in Production even with a primary live SA role and an SA JWT.
+  h.setSession({ user: { id: '903', userType: 'admin', role: 'SUPER_ADMIN' } }); h.calls.length = 0
+  assert.equal((await h.auth.requireRentabilidadAdmin()).error.status, 403)
+  assert.deepEqual(h.calls, ['session', 'sql', 'live-admin'])
+  h.setSession({ user: { id: '3', userType: 'admin', role: 'SUPER_ADMIN' }, impersonation: { actorId: 3 } })
   h.calls.length = 0
   assert.equal((await h.auth.requireRentabilidadAdmin()).error.status, 403)
   assert.deepEqual(h.calls, ['session'])
+  const owner = { id: 3, rol: 'SUPER_ADMIN', activo: true }
+  h.setSession({ user: { id: '3', userType: 'admin', role: 'SUPER_ADMIN' } })
+  for (const access of [{ ok: false }, { ok: false, response: NextResponse.json({ error: 'SYNTHETIC_REVOKED_READER' }, { status: 403 }) },
+    { ok: true, session: { impersonation: {} }, principal: owner },
+    ...[{ ...owner, id: 903 }, { ...owner, rol: 'GERENTE', roles: ['SUPER_ADMIN'] }, { ...owner, activo: false }].map(principal => ({ ok: true, session: {}, principal }))]) {
+    h.setReaderAccess(access); h.calls.length = 0
+    assert.equal((await h.auth.requireRentabilidadAdmin()).error.status, 403)
+    assert.deepEqual(h.calls, ['session', 'sql', 'live-admin', 'live-reader'])
+  }
+  for (const AREA4_OWNER_USER_ID of [undefined, '903', '03']) {
+    const wrongOwner = harness({ ...production, AREA4_OWNER_USER_ID })
+    assert.equal((await wrongOwner.auth.requireRentabilidadAdmin()).error.status, 403)
+    assert.deepEqual(wrongOwner.calls, ['session', 'sql', 'live-admin'])
+  }
   h.setSession(null)
   assert.equal((await h.auth.requireRentabilidadAdmin()).error.status, 401)
   const disabled = harness({ ...production, RENTABILIDAD_ENABLED: '0' })
@@ -172,12 +199,13 @@ test('informe Production cache-only conserva readOnly en HIT y MISS/error falla 
   assert.deepEqual(h.cacheReads, ['2026-10', '2026-11'].flatMap(period => ['real', 'contratado'].map(mode => ({ period, mode }))))
   assert.equal(h.calls.filter(call => call === 'session').length, 4)
   assert.equal(h.calls.filter(call => call === 'live-admin').length, 4)
+  assert.equal(h.calls.filter(call => call === 'live-reader').length, 4)
   assert.ok(h.queries.every(q => /current_database\(\)|rentabilidad_ejecuciones|rentabilidad_versiones/.test(q.sql)))
   h.setCacheHit(false)
   // Existing saved snapshots MUST NOT become a fallback on cache MISS.
   h.calls.length = 0; h.queries.length = 0
   await assert.rejects(() => h.report.getRentabilidadReport('2026-09'), { code: 'RED_COMPONENTES_PRODUCTION_PENDING', status: 503 })
-  assert.deepEqual(h.calls, ['session', 'sql', 'live-admin', 'detail-cache'])
+  assert.deepEqual(h.calls, ['session', 'sql', 'live-admin', 'live-reader', 'detail-cache'])
   assert.ok(h.queries.every(q => q.sql.includes('current_database()')))
   h.setSnapshots(false)
   await assert.rejects(() => h.report.getRentabilidadReport('2026-09'), { code: 'RED_COMPONENTES_PRODUCTION_PENDING', status: 503 })
@@ -199,6 +227,13 @@ test('cada HIT revalida auth viva y modo antes de caché; ausente/revocado/actin
   h.calls.length = 0
   await assert.rejects(() => h.report.getRentabilidadReport('2026-10'), { code: 'RENTABILIDAD_ACCESS_REQUIRED', status: 403 })
   assert.deepEqual(h.calls, ['session', 'sql', 'live-admin']); assert.equal(h.cacheReads.length, 1)
+  h.setPrincipal({ rol: 'SUPER_ADMIN', roles: [], activo: true })
+  h.setReaderAccess({ ok: false }); h.calls.length = 0
+  await assert.rejects(() => h.report.getRentabilidadReport('2026-10'), { code: 'RENTABILIDAD_ACCESS_REQUIRED', status: 403 })
+  assert.deepEqual(h.calls, ['session', 'sql', 'live-admin', 'live-reader']); assert.equal(h.cacheReads.length, 1)
+  h.setSession({ user: { id: '903', userType: 'admin', role: 'SUPER_ADMIN' } }); h.calls.length = 0
+  await assert.rejects(() => h.report.getRentabilidadReport('2026-10'), { code: 'RENTABILIDAD_ACCESS_REQUIRED', status: 403 })
+  assert.deepEqual(h.calls, ['session', 'sql', 'live-admin']); assert.equal(h.cacheReads.length, 1)
   for (const [session, status] of [[null, 401], [{ user: { id: '903', userType: 'admin', role: 'SUPER_ADMIN' }, impersonation: {} }, 403]] as const) {
     h.setSession(session); h.calls.length = 0
     await assert.rejects(() => h.report.getRentabilidadReport('2026-10'), { code: 'RENTABILIDAD_ACCESS_REQUIRED', status })
@@ -209,7 +244,7 @@ test('cada HIT revalida auth viva y modo antes de caché; ausente/revocado/actin
   assert.equal(invalidIdentity.cacheReads.length, 0); assert.ok(!invalidIdentity.calls.includes('live-admin'))
   const invalidMode = harness()
   await assert.rejects(() => invalidMode.report.getRentabilidadReport('2026-10', 'other'), { code: 'INVALID_MODE', status: 400 })
-  assert.deepEqual(invalidMode.calls, ['session', 'sql', 'live-admin']); assert.equal(invalidMode.cacheReads.length, 0)
+  assert.deepEqual(invalidMode.calls, ['session', 'sql', 'live-admin', 'live-reader']); assert.equal(invalidMode.cacheReads.length, 0)
 })
 test('desglose y GET autenticados consultan fotos guardadas sin escribir ni recalcular', async () => {
   const h = harness()
@@ -275,7 +310,8 @@ function clientHarness(initialReport: any) {
   const reconciliationComponents = execute('app/admin/rentabilidad/ReconciliationDetails.tsx', { 'react/jsx-runtime': jsx, './contract-selection': contractSelection }, production)
   const billedComponents = execute('app/admin/rentabilidad/BilledIncomeNote.tsx', { 'react/jsx-runtime': jsx }, production)
   const contractComponents = execute('app/admin/rentabilidad/ContractTable.tsx', { 'react/jsx-runtime': jsx, '@/components/io-ui/kit': { eur: (v: any) => String(v ?? '—') }, './view-model': viewModel, './contract-selection': contractSelection, './product-cost-attribution': productAttribution, './summary-format': summaryFormat, './ReconciliationDetails': reconciliationComponents, './BilledIncomeNote': billedComponents, './contract-table.css': {} }, production)
-  const mod = execute('app/admin/rentabilidad/RentabilidadClient.tsx', { react: hooks, 'react/jsx-runtime': jsx, './PeriodModeSelector': { __esModule: true, default: PeriodModeSelector }, 'next/dynamic': { __esModule: true, default: () => () => null }, './UnmatchedSalesCosts': matchingComponent, '@/components/io-ui/kit': { FilterTable: passthrough, IoShell: passthrough, Note: passthrough, Toast: passthrough, TopBar: passthrough, eur: (v: any) => String(v ?? '—'), monthLabel: (v: any) => v, MESES: Array(12).fill('mes'), MESES_LARGO: Array(12).fill('mes') }, './Editors': { AlertAction: forbidden, ExternalCostsEditor: forbidden, RulesEditor: forbidden }, './Legacy': { Comparison: passthrough, SystemState: forbidden }, './Desglose': { __esModule: true, default: passthrough }, './ReglasImputacion': {__esModule:true,default:passthrough}, './DraxtonGrupo': {__esModule:true,default:passthrough}, './EscenarioPlantilla': {__esModule:true,default:passthrough}, './StructureGroupPanel': {__esModule:true,default:passthrough}, './AnnualServicesPanel': {__esModule:true,default:passthrough}, './RedProviderTable': {__esModule:true,default:passthrough}, './ReconciliationDetails': reconciliationComponents, './BilledIncomeNote': billedComponents, './BloquesNegocio': {__esModule:true,default:passthrough,selectedBusinessPeriod:()=>null,businessMetricStatus:()=>'',businessMetricText:()=>'',businessSummaryMetricText:()=>'',exportBusinessBlocks:async()=>{throw new Error('UNEXPECTED_BLOCK_EXPORT_WITHOUT_BLOCKS')}}, './ProductCostAttribution': attributionComponents, './ContractTable': contractComponents, './product-cost-attribution': productAttribution, './summary-format': summaryFormat, './contract-selection': contractSelection, './committee-presentation': committee, './charts': {}, './io-model': ioModel, './view-model': viewModel, './export-table': { exportTable: async (...args: any[]) => { exports.push(args) } } }, production, {
+  const derivedNotice = execute('app/admin/rentabilidad/DerivedPublicationNotice.tsx', { react: hooks, 'react/jsx-runtime': jsx }, production)
+  const mod = execute('app/admin/rentabilidad/RentabilidadClient.tsx', { react: hooks, 'react/jsx-runtime': jsx, './DerivedPublicationNotice': derivedNotice, './PeriodModeSelector': { __esModule: true, default: PeriodModeSelector }, 'next/dynamic': { __esModule: true, default: () => () => null }, './UnmatchedSalesCosts': matchingComponent, '@/components/io-ui/kit': { FilterTable: passthrough, IoShell: passthrough, Note: passthrough, Toast: passthrough, TopBar: passthrough, eur: (v: any) => String(v ?? '—'), monthLabel: (v: any) => v, MESES: Array(12).fill('mes'), MESES_LARGO: Array(12).fill('mes') }, './Editors': { AlertAction: forbidden, ExternalCostsEditor: forbidden, RulesEditor: forbidden }, './Legacy': { Comparison: passthrough, SystemState: forbidden }, './Desglose': { __esModule: true, default: passthrough }, './ReglasImputacion': {__esModule:true,default:passthrough}, './DraxtonGrupo': {__esModule:true,default:passthrough}, './EscenarioPlantilla': {__esModule:true,default:passthrough}, './StructureGroupPanel': {__esModule:true,default:passthrough}, './AnnualServicesPanel': {__esModule:true,default:passthrough}, './RedProviderTable': {__esModule:true,default:passthrough}, './ReconciliationDetails': reconciliationComponents, './BilledIncomeNote': billedComponents, './BloquesNegocio': {__esModule:true,default:passthrough,selectedBusinessPeriod:()=>null,businessMetricStatus:()=>'',businessMetricText:()=>'',businessSummaryMetricText:()=>'',exportBusinessBlocks:async()=>{throw new Error('UNEXPECTED_BLOCK_EXPORT_WITHOUT_BLOCKS')}}, './ProductCostAttribution': attributionComponents, './ContractTable': contractComponents, './product-cost-attribution': productAttribution, './summary-format': summaryFormat, './contract-selection': contractSelection, './committee-presentation': committee, './charts': {}, './io-model': ioModel, './view-model': viewModel, './export-table': { exportTable: async (...args: any[]) => { exports.push(args) } } }, production, {
     window: { history: { replaceState() {} }, location: { hash: '' }, confirm: forbidden },
     fetch: async (url: string, options: any) => { requests.push({ url, options }); assert.equal(options.method, 'GET'); return { ok: true, json: async () => ({ ...initialReport, period: '2026-09', readOnly: false }) } },
   })
@@ -312,7 +348,13 @@ test('UI staging mantiene acciones de escritura y SSR transmite readOnly desde s
   const options = h.nodes(h.render()).filter(n => n.type === 'option').map(n => n.props.value)
   for (const option of ['recalc', 'cierre', 'sync', 'excel']) assert.ok(options.includes(option))
   const server = harness()
-  const page = execute('app/admin/rentabilidad/page.tsx', { 'react/jsx-runtime': jsx, 'next/navigation': { notFound: () => { throw new Error('UNEXPECTED_MONTHLY_NOT_FOUND') } }, './published-period-query': publishedPeriodQuery, './PublishedPeriodClient': { __esModule: true, default: () => { throw new Error('UNEXPECTED_ANNUAL_HIT_IN_MONTHLY_TEST') } }, '@/lib/rentabilidad/auth': server.auth, '@/lib/rentabilidad/report': { ...server.report, checkedMonth: () => '2026-10' }, '@/lib/rentabilidad/runtime-presentation-production': { productionRuntimePresentationConfigured: () => false, readProductionRuntimePresentation: async () => { throw new Error('UNEXPECTED_NATIVE_RUNTIME') } }, '@/lib/rentabilidad/detail-cache-store': { detailCacheEnvironment: () => 'PRODUCTION', readDetailCache: async () => { throw new Error('UNEXPECTED_SSR_STAGING_CACHE') } }, '@/lib/rentabilidad/fast-summary-production': { readProductionFastSummary: async () => null }, './FastSummaryClient': { __esModule: true, default: () => { throw new Error('UNEXPECTED_FAST_HIT') } }, '@/lib/rentabilidad/types': types, '@/lib/rentabilidad/status': { rentabilidadAutomationStatus: () => { throw new Error('UNEXPECTED_FALLBACK') } }, './RentabilidadClient': { __esModule: true, default: () => null } }, production)
-  const result = await page.default({ searchParams: Promise.resolve({ month: '2026-10' }) })
+  const durablePayload = { period: '2026-10', readOnly: true }, publicationStatus = { servedRevision: '7', currentRevision: '8', pending: true }
+  const page = execute('app/admin/rentabilidad/page.tsx', { 'react/jsx-runtime': jsx, 'next/navigation': { notFound: () => { throw new Error('UNEXPECTED_MONTHLY_NOT_FOUND') } }, './published-period-query': publishedPeriodQuery, './PublishedPeriodClient': { __esModule: true, default: () => { throw new Error('UNEXPECTED_ANNUAL_HIT_IN_MONTHLY_TEST') } }, '@/lib/rentabilidad/auth': server.auth, '@/lib/rentabilidad/report': { ...server.report, checkedMonth: () => '2026-10' }, '@/lib/rentabilidad/runtime-presentation-production': { productionRuntimePresentationConfigured: () => false, readProductionRuntimePresentation: async () => { throw new Error('UNEXPECTED_NATIVE_RUNTIME') } }, '@/lib/rentabilidad/detail-cache-store': { detailCacheEnvironment: () => 'PRODUCTION', readDetailCache: async () => { throw new Error('UNEXPECTED_SSR_STAGING_CACHE') } }, '@/lib/rentabilidad/durable-runtime-read': { readDurableRuntimePresentation: async (period: string, kind: string) => { assert.equal(period, '2026-10'); assert.equal(kind, 'summary'); assert.equal(server.calls.at(-1), 'live-reader'); server.calls.push('durable'); return { payload: durablePayload, publicationStatus } } }, '@/lib/rentabilidad/fast-summary-production': { readProductionFastSummary: async () => { throw new Error('UNEXPECTED_FAST_FALLBACK') } }, './FastSummaryClient': { __esModule: true, default: () => null }, '@/lib/rentabilidad/types': types, '@/lib/rentabilidad/status': { rentabilidadAutomationStatus: () => { throw new Error('UNEXPECTED_FALLBACK') } }, './RentabilidadClient': { __esModule: true, default: () => null } }, production)
+  const durable = await page.default({ searchParams: Promise.resolve({ month: '2026-10' }) })
+  assert.equal(durable.props.initialSummary, durablePayload); assert.equal(durable.props.publicationStatus, publicationStatus)
+  assert.equal(durable.props.readOnly, true); assert.equal(durable.props.publicationReadOnly, true)
+  assert.deepEqual(server.calls, ['session', 'sql', 'live-admin', 'live-reader', 'durable'])
+  const result = await page.default({ searchParams: Promise.resolve({ month: '2026-10', mode: 'contratado' }) })
   assert.equal(result.props.initialReport.readOnly, true)
+  assert.equal(result.props.publicationReadOnly, true)
 })
