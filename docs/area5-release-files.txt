@@ -7,6 +7,10 @@ app/api/admin/area5-gastos/nominas/route.ts
 app/api/admin/area5-gastos/route.ts
 app/api/admin/empleados/[id]/route.ts
 app/api/admin/empleados/route.ts
+app/api/admin/nominas/debug/route.ts
+app/api/admin/nominas/download/[fileId]/route.ts
+app/api/admin/nominas/sync/route.ts
+app/api/admin/nominas/upload/route.ts
 app/api/empleado/mis-gastos/[id]/adjunto/route.ts
 app/api/empleado/mis-gastos/[id]/route.ts
 app/api/empleado/mis-gastos/avisos/route.ts
@@ -17,6 +21,7 @@ components/area5/GastosNominasClient.tsx
 components/area5/ResumenGastos.tsx
 lib/area5/core.ts
 lib/area5/paquete.ts
+lib/area5/personal-acceso.ts
 lib/area5/personal-publico.ts
 lib/area5/server.ts
 lib/nominas-parser.ts
@@ -26,6 +31,8 @@ prisma/migrations/20261127_area5_gastos_nominas/migration.sql
 prisma/migrations/20261217_area5_nomina_importaciones/migration.sql
 scripts/test-area5-gastos.ts
 scripts/test-area5-handlers.ts
+scripts/test-area5-nominas-access.ts
 scripts/test-area5-nominas-sync.ts
+scripts/test-area5-personal-acceso.ts
 scripts/test-area5-personal-publico.ts
 scripts/test-area5-postgres.cjs

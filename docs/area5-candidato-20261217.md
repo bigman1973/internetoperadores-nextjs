@@ -1,12 +1,30 @@
 # Área 5 · Candidato para el 30/12/2026
 
+MODO RÁPIDO hasta el 31/12 (orden de Víctor).
+
+MÓVIL PRIMERO: subir un gasto con foto del ticket en 3 toques.
+
 ## Estado
 
 Área 5 ya estaba integrada en staging; la rama de noviembre era un ancestro, no un desarrollo pendiente de merge. Esta entrega actualiza el flujo, su interfaz móvil y la privacidad de Personal. Production no se ha desplegado ni se han modificado variables de Vercel. El candidato requiere aceptación de Víctor y las guardas de Área 4 antes de publicarlo.
 
 El flujo es: trabajador sube ticket o kilometraje y confirma los datos → David/Víctor revisan → cierre mensual con Excel y PDF → una persona envía a gestoría → nómina individual y cuadre. El panel no envía correos. Una nómina sin conceptos de gasto queda registrada; si había gastos aprobados y no hay desglose, pide revisión en vez de inventar importes.
 
-## Validación de esta entrega
+## Segunda tanda · Identidad salarial SQL viva
+
+El hallazgo de email/rol obsoletos en el JWT se corrige sin modificar auth: `lib/area5/personal-acceso.ts` consulta usuarios_admin por el id nativo de sesión, seleccionando únicamente id, activo, rol y email. La decisión salarial usa el helper real `area4CanManagePayroll` de Área 4. Lista, ficha, PATCH de coste y project-select no conceden salarios ni coste a partir del email/rol del token. Actor inválido, inactivo o inexistente: 403 sin proyección RRHH; sesión ausente/no administrativa: 401; actor activo no revisor: ficha plana tras ACL. Sin actuación para salario/coste.
+
+Sync GET exige lectura y POST escritura; upload exige escritura mediante `requireArea4PayrollAccess` y el path registrado exacto. Download exige identidad viva y, sin actuación, propiedad documental SQL independiente o privilegio salarial intersectado con ACL y un documento vinculado. Debug permanece retirado con 404. No se abre la guarda global ni se ejecuta Graph o sync real.
+
+Regresiones sobre el fix STRING de Área 4 `6364ae2b`: 49 casos RRHH ejecutando resolver real, 23 del resolver real y 221 de APIs antiguas. La batería completa de Área 5 pasa y el typecheck de 18 raíces y dependencias termina con cero diagnósticos. Download utiliza tres proyecciones Prisma explícitas con los mismos filtros y campos del helper; no hay casts ni conversiones de los IDs de empleado o documento.
+
+La base final incorpora A1 `091c7a43036f6a211e624661d80249e4494d74fb`, publicado y READY con el alias de staging. Tras el fast-forward, las baterías completas `pnpm test:area5` y `pnpm test:area4`, el typecheck focalizado y `git diff --check` pasan. El SHA exacto de esta segunda tanda, su build de solo lectura y el resultado de publicación se registran en el acta del paquete técnico. El push requiere confirmación de turno de la integradora.
+
+Los módulos de identidad/base/propiedad/registry/policy son reales; SQL/auth/Graph están cerrados con dobles. `requireLiveArea4Admin` y `requireArea4Capability` se sustituyen solo para probar wiring y capacidad/path exactos: estos arneses no acreditan consentimientos, adopción ni ACL/BD reales.
+
+Área 4 comunica aplicación y auditoría SQL real de las seis plantillas base en staging, el 18/12 a las 00:03–00:05 Madrid. Lorena tiene adopción activa, acceso administrativo a Personal y ningún permiso de nóminas/salarios; su predicado salarial vivo devuelve false. David devuelve true y Jordi false. Es evidencia de configuración SQL proporcionada por Área 4; el acceso HTTP con las sesiones de esas personas sigue pendiente de aceptación. No hay cambios de Production.
+
+## Evidencia de la primera entrega
 
 Base staging `f9fbf0a9`. Batería: núcleo 10, handlers reales con dobles 22, parser/sync sintético 23, Personal RRHH 37 y discovery Graph simulado. Diseño: 24 comprobaciones SSR/estáticas y tres capturas sintéticas de componentes reales, móvil a 400 px sin desbordamiento. SQL staging: siete comprobaciones transaccionales con rollback, sin usuarios ni sesiones fabricados ni fixtures persistentes. Historial staging: nueve registros idempotentes; migración nueva aplicada explícitamente solo en staging.
 
@@ -23,7 +41,7 @@ Se han reproducido dos defectos de código: una cabecera «PERIODO DE LIQUIDACIO
 3. Dependencias: `pdf-lib` y `sharp`. Configuración a revisar (no se cambia automáticamente): `AREA5_GESTORIA_EMAIL`, `OPENAI_API_KEY`, `AREA5_OCR_MODEL`; la ampliación de revisores de gastos no concede acceso salarial en Personal.
 4. Pruebas dirigidas y `pnpm build` del SHA exacto. Comprobación autenticada en staging con las sesiones existentes, sin fabricar usuarios o cookies. Capturas sintéticas solo acreditan diseño; no tiempos ni permisos reales.
 
-El manifiesto `docs/area5-release-files.txt` delimita los ficheros propios, incluidos los de noviembre si todavía faltan en main. No copiar el `package.json` global de staging: añadir únicamente las dependencias y la batería `test:area5` necesarias sobre main, regenerando el lock con la versión de pnpm acordada. No contiene menú, registry, proxy, Rentabilidad ni CRM. La segunda tanda de autorización de las APIs antiguas de nóminas depende del SHA de los helpers de Área 4 y no forma parte de esta primera entrega.
+El manifiesto `docs/area5-release-files.txt` delimita los ficheros propios de ambas tandas, incluidos los de noviembre si todavía faltan en main. No copiar el `package.json` global de staging: añadir únicamente las dependencias y la batería `test:area5` necesarias sobre main, regenerando el lock con la versión de pnpm acordada. No contiene menú, registry, proxy, Rentabilidad ni CRM. Los helpers de autorización viva y tipos STRING de Área 4 deben estar publicados y probados antes de incorporar esta segunda tanda; no copiar implementaciones provisionales ni casts temporales.
 
 ## Copia y vuelta atrás (solo tras OK para Production)
 

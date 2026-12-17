@@ -5,16 +5,20 @@ import prisma from '@/lib/prisma';
 import { classifyPayrollFile } from '@/lib/microsoft-graph';
 import { parseCostesIOPdf } from '@/lib/nominas-parser';
 import { requiresDavidSeparatePayslip } from '@/lib/nominas-sync';
-
-const ROLES = ['SUPER_ADMIN', 'GERENTE', 'CONTABILIDAD', 'RRHH'];
+import { requireArea4PayrollAccess } from '@/lib/area4/payroll-live';
+import { resolverAccesoPersonal } from '@/lib/area5/personal-acceso';
 
 /** Importación manual no destructiva del resumen autorizado de la gestoría. */
 export async function POST(req: NextRequest) {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email || session.user.userType !== 'admin') return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
-  const actor = await prisma.usuarioAdmin.findUnique({ where: { email: session.user.email }, select: { activo: true, rol: true, roles: true } });
-  if (!actor?.activo || ![actor.rol, ...actor.roles].some(role => ROLES.includes(role))) return NextResponse.json({ error: 'Sin permisos de nóminas' }, { status: 403 });
   try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user || session.user.userType !== 'admin') return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
+    if (session.impersonation != null) return NextResponse.json({ error: 'Sin permisos de nóminas' }, { status: 403 });
+    const { principal } = await resolverAccesoPersonal(prisma, session);
+    if (!principal) return NextResponse.json({ error: 'Sin permisos de nóminas' }, { status: 403 });
+    const auth = await requireArea4PayrollAccess(prisma, { path: '/api/admin/nominas/upload', capability: 'escritura' });
+    if (auth.ok === false) return auth.response.status === 401
+      ? NextResponse.json({ error: 'Sin permisos de nóminas' }, { status: 403 }) : auth.response;
     const file = (await req.formData()).get('file');
     if (!(file instanceof File) || classifyPayrollFile(file.name) !== 'costes_io' || file.size > 15 * 1024 * 1024) {
       return NextResponse.json({ error: 'Selecciona un PDF de COSTES INTERNET OPERADORES (máximo 15 MB). Las nóminas individuales se vinculan desde OneDrive.' }, { status: 400 });

@@ -3,7 +3,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import { checkAdminAreaRead, checkAdminAreaWrite } from '@/lib/api-admin-area-read';
-import { esPatchPersonalRrhh, esRevisorPersonalNativo, seleccionPersonalRrhh } from '@/lib/area5/personal-publico';
+import { esPatchPersonalRrhh, seleccionPersonalRrhh } from '@/lib/area5/personal-publico';
+import { resolverAccesoPersonal } from '@/lib/area5/personal-acceso';
 
 /**
  * GET /api/admin/empleados/[id]
@@ -15,15 +16,17 @@ export async function GET(
 ) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email || session.user.userType !== 'admin') {
+    if (!session?.user || session.user.userType !== 'admin') {
       return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
     }
+    const acceso = await resolverAccesoPersonal(prisma, session);
+    if (!acceso.principal) return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
     const denied = await checkAdminAreaRead('admin.empleados', ['CONTABILIDAD', 'RRHH'], session);
     if (denied) return denied;
 
     const { id } = await params;
 
-    if (!esRevisorPersonalNativo(session.user.email, session.impersonation)) {
+    if (!acceso.puedeVerSalarios) {
       const empleado = await prisma.empleado.findUnique({
         where: { id },
         select: seleccionPersonalRrhh,
@@ -98,9 +101,11 @@ export async function PATCH(
 ) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email || session.user.userType !== 'admin') {
+    if (!session?.user || session.user.userType !== 'admin') {
       return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
     }
+    const acceso = await resolverAccesoPersonal(prisma, session);
+    if (!acceso.principal) return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
     const denied = await checkAdminAreaWrite('admin.empleados', ['CONTABILIDAD', 'RRHH'], session);
     if (denied) return denied;
 
@@ -109,7 +114,7 @@ export async function PATCH(
     if (!body || typeof body !== 'object' || Array.isArray(body)) {
       return NextResponse.json({ error: 'Datos no válidos' }, { status: 400 });
     }
-    const revisorNativo = esRevisorPersonalNativo(session.user.email, session.impersonation);
+    const revisorNativo = acceso.puedeVerSalarios;
     if (!revisorNativo && !esPatchPersonalRrhh(body)) {
       return NextResponse.json({ error: 'Solo se permiten campos administrativos' }, { status: 403 });
     }

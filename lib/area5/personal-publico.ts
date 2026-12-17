@@ -40,8 +40,8 @@ export const seleccionPersonalRrhh = Object.freeze({
   fechaBaja: true,
 } as const);
 
-/** Mantiene el contrato de proyectos existente salvo el coste individual de Lorena. */
-export function seleccionPersonalProyecto(email: string | null | undefined) {
+/** El coste individual solo se selecciona con decisión salarial SQL viva. */
+export function seleccionPersonalProyecto(puedeVerSalarios: boolean) {
   const basica = { id: true, nombreCompleto: true, departamento: true } as const;
-  return esLorenaPersonal(email) ? basica : { ...basica, costeHoraActual: true as const };
+  return puedeVerSalarios === true ? { ...basica, costeHoraActual: true as const } : basica;
 }

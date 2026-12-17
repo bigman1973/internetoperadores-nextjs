@@ -4,22 +4,32 @@ import { authOptions } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import { findCostesFiles } from '@/lib/microsoft-graph';
 import { syncPayrollMonth } from '@/lib/nominas-sync';
+import { requireArea4PayrollAccess } from '@/lib/area4/payroll-live';
+import { resolverAccesoPersonal } from '@/lib/area5/personal-acceso';
 
 export const maxDuration = 120;
-const ROLES = ['SUPER_ADMIN', 'GERENTE', 'CONTABILIDAD', 'RRHH'];
 
-async function authorize() {
-  const session = await getServerSession(authOptions);
-  if (!session?.user?.email || session.user.userType !== 'admin') return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
-  const user = await prisma.usuarioAdmin.findUnique({ where: { email: session.user.email }, select: { activo: true, rol: true, roles: true } });
-  if (!user?.activo || ![user.rol, ...user.roles].some(role => ROLES.includes(role))) {
-    return NextResponse.json({ error: 'Sin permisos de nóminas' }, { status: 403 });
+async function authorize(capability: 'lectura' | 'escritura') {
+  try {
+    const session = await getServerSession(authOptions);
+    if (!session?.user || session.user.userType !== 'admin') return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
+    if (session.impersonation != null) return NextResponse.json({ error: 'Sin permisos de nóminas' }, { status: 403 });
+    const { principal } = await resolverAccesoPersonal(prisma, session);
+    if (!principal) return NextResponse.json({ error: 'Sin permisos de nóminas' }, { status: 403 });
+    const auth = await requireArea4PayrollAccess(prisma, { path: '/api/admin/nominas/sync', capability });
+    if (auth.ok === false) {
+      // Una sesión existente con identidad SQL revocada no es un anónimo.
+      if (auth.response.status !== 401) return auth.response;
+      return NextResponse.json({ error: 'Sin permisos de nóminas' }, { status: 403 });
+    }
+    return null;
+  } catch {
+    return NextResponse.json({ error: 'No se pudo comprobar el acceso a nóminas' }, { status: 500 });
   }
-  return null;
 }
 
 export async function GET(req: NextRequest) {
-  const error = await authorize();
+  const error = await authorize('lectura');
   if (error) return error;
   try {
     const anio = Number(req.nextUrl.searchParams.get('anio') || new Date().getFullYear());
@@ -48,7 +58,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const error = await authorize();
+  const error = await authorize('escritura');
   if (error) return error;
   let anio: number, meses: number[], dryRun = false;
   try {

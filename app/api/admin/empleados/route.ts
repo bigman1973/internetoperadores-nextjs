@@ -4,7 +4,8 @@ import { authOptions } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import { checkAdminAreaRead } from '@/lib/api-admin-area-read';
 import type { EstadoEmpleado } from '@prisma/client';
-import { esLorenaPersonal, esRevisorPersonalNativo, seleccionPersonalProyecto, seleccionPersonalRrhh } from '@/lib/area5/personal-publico';
+import { seleccionPersonalProyecto, seleccionPersonalRrhh } from '@/lib/area5/personal-publico';
+import { resolverAccesoPersonal } from '@/lib/area5/personal-acceso';
 
 /**
  * GET /api/admin/empleados
@@ -19,20 +20,20 @@ import { esLorenaPersonal, esRevisorPersonalNativo, seleccionPersonalProyecto, s
 export async function GET(req: NextRequest) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email || session.user.userType !== 'admin') {
+    if (!session?.user || session.user.userType !== 'admin') {
       return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
     }
+    const acceso = await resolverAccesoPersonal(prisma, session);
+    if (!acceso.principal) return NextResponse.json({ error: 'No autorizado' }, { status: 403 });
     const { searchParams } = new URL(req.url);
     if (searchParams.get('view') === 'project-select') {
       const denied = await checkAdminAreaRead('admin.proyectos', [], session);
       if (denied) return denied;
       const empleados = await prisma.empleado.findMany({
-        select: seleccionPersonalProyecto(session.user.email),
+        select: seleccionPersonalProyecto(acceso.puedeVerSalarios),
         orderBy: { nombreCompleto: 'asc' },
       });
-      return NextResponse.json({ empleados }, esLorenaPersonal(session.user.email)
-        ? { headers: { 'Cache-Control': 'private, no-store' } }
-        : undefined);
+      return NextResponse.json({ empleados }, { headers: { 'Cache-Control': 'private, no-store' } });
     }
     if (searchParams.get('view') === 'career-select') {
       const denied = await checkAdminAreaRead('admin.empleados', ['CONTABILIDAD', 'RRHH'], session);
@@ -47,7 +48,7 @@ export async function GET(req: NextRequest) {
     const denied = await checkAdminAreaRead('admin.empleados', ['CONTABILIDAD', 'RRHH'], session);
     if (denied) return denied;
     const estado = searchParams.get('estado') || 'todos';
-    if (!esRevisorPersonalNativo(session.user.email, session.impersonation)) {
+    if (!acceso.puedeVerSalarios) {
       const empleados = await prisma.empleado.findMany({
         where: estado === 'todos' ? {} : { estado: estado as EstadoEmpleado },
         select: seleccionPersonalRrhh,
