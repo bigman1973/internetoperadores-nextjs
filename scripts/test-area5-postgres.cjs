@@ -1,0 +1,56 @@
+// Pruebas reales de SQL Área 5: todo dato sintético se revierte. No crea usuarios/sesiones.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { Client } = require('pg');
+(async () => {
+  const i = process.argv.indexOf('--input-file');
+  if (i < 0 || !process.argv[i + 1]) throw Error('Usa --input-file con el acceso privado de staging');
+  const cfg = JSON.parse(fs.readFileSync(process.argv[i + 1], 'utf8'));
+  const url = new URL(cfg.DATABASE_URL);
+  assert.equal(url.pathname, '/io_staging_finanzas');
+  assert.equal(decodeURIComponent(url.username), 'io_staging_finanzas');
+  const db = new Client({ connectionString: cfg.DATABASE_URL });
+  await db.connect();
+  let tx = false;
+  try {
+    const r = (await db.query("SELECT current_database() db,current_user usr,inet_server_port() port,current_setting('session_replication_role') replication LIMIT 1")).rows[0];
+    assert.equal(r.db, cfg.expectedDatabase); assert.equal(r.usr, cfg.expectedUser);
+    assert.equal(r.port, cfg.expectedServerPort); assert.equal(r.replication, cfg.expectedReplication);
+    const [{ id: userId }] = (await db.query('SELECT id FROM usuarios_admin WHERE activo=true ORDER BY id LIMIT 1')).rows;
+    await db.query('BEGIN'); tx = true;
+    const emp = 'area5-test-' + randomUUID(), gasto = randomUUID(), cierre = randomUUID();
+    await db.query('INSERT INTO empleados (id,nif,nombre_completo,estado,created_at,updated_at) VALUES ($1,$2,$3,\'ACTIVO\',now(),now())', [emp, emp, 'Persona sintética Área 5']);
+    await db.query("INSERT INTO area5_gastos (id,empleado_id,tipo,fecha,concepto,importe,estado) VALUES ($1,$2,'TICKET','2026-12-01','Ticket sintético',24.20,'BORRADOR')", [gasto, emp]);
+    await db.query("UPDATE area5_gastos SET estado='PENDIENTE' WHERE id=$1", [gasto]);
+    let result = await db.query("UPDATE area5_gastos SET importe=100 WHERE id=$1 AND empleado_id=$2 AND estado='BORRADOR' AND cierre_id IS NULL", [gasto, emp]);
+    assert.equal(result.rowCount, 0); console.log('ok: edición obsoleta no cambia gasto enviado');
+    result = await db.query("UPDATE area5_gastos SET estado='PENDIENTE' WHERE id=$1 AND empleado_id=$2 AND estado='BORRADOR' AND cierre_id IS NULL", [gasto, emp]);
+    assert.equal(result.rowCount, 0); console.log('ok: segundo envío no actualiza ni justifica eventos');
+    await db.query("UPDATE area5_gastos SET estado='APROBADO' WHERE id=$1", [gasto]);
+    await db.query("INSERT INTO area5_cierres (id,periodo,creado_por_id) VALUES ($1,'2099-12',$2)", [cierre, userId]);
+    await db.query('UPDATE area5_gastos SET cierre_id=$1 WHERE id=$2', [cierre, gasto]);
+    result = await db.query("UPDATE area5_gastos SET importe=100 WHERE id=$1 AND empleado_id=$2 AND estado='APROBADO' AND cierre_id IS NULL", [gasto, emp]);
+    assert.equal(result.rowCount, 0); console.log('ok: gasto cerrado conserva el importe');
+    await db.query("UPDATE area5_cierres SET estado='ENVIADO',enviado_at=now(),enviado_por_id=$2 WHERE id=$1 AND estado='PREPARADO'", [cierre, userId]);
+    const locked = (await db.query('SELECT estado FROM area5_cierres WHERE id=$1 FOR UPDATE', [cierre])).rows[0];
+    assert.equal(locked.estado, 'ENVIADO');
+    result = await db.query("DELETE FROM area5_cierres WHERE id=$1 AND estado='PREPARADO'", [cierre]);
+    assert.equal(result.rowCount, 0);
+    assert.equal((await db.query('SELECT cierre_id FROM area5_gastos WHERE id=$1 LIMIT 1', [gasto])).rows[0].cierre_id, cierre);
+    console.log('ok: cierre enviado no se puede deshacer');
+    await db.query('INSERT INTO area5_nomina_importaciones (empleado_id,mes,anio,archivo_nombre,importado_por_id) VALUES ($1,12,2026,$2,$3) ON CONFLICT (empleado_id,anio,mes) DO UPDATE SET archivo_nombre=EXCLUDED.archivo_nombre', [emp, 'nomina-sintetica.pdf', userId]);
+    assert.equal((await db.query('SELECT count(*)::int n FROM area5_nomina_conceptos WHERE empleado_id=$1 LIMIT 1', [emp])).rows[0].n, 0);
+    assert.equal((await db.query('SELECT count(*)::int n FROM area5_nomina_importaciones WHERE empleado_id=$1 LIMIT 1', [emp])).rows[0].n, 1);
+    console.log('ok: importación sin conceptos conserva su evidencia');
+    await db.query('ROLLBACK'); tx = false;
+    assert.equal((await db.query('SELECT count(*)::int n FROM empleados WHERE id=$1 LIMIT 1', [emp])).rows[0].n, 0);
+    console.log('ok: rollback elimina todos los datos sintéticos');
+    const route = fs.readFileSync(path.join(__dirname, '../app/api/empleado/mis-gastos/[id]/route.ts'), 'utf8');
+    assert.equal((route.match(/if \(updated !== 1\)/g) || []).length, 2);
+    const undo = fs.readFileSync(path.join(__dirname, '../app/api/admin/area5-gastos/cierres/[id]/route.ts'), 'utf8');
+    assert.ok(undo.indexOf('FOR UPDATE') < undo.indexOf("'CIERRE_DESHECHO'"));
+    console.log('7 comprobaciones SQL/contrato Área 5 correctas; no certifican sesión HTTP ni concurrencia multicliente.');
+  } finally { if (tx) await db.query('ROLLBACK'); await db.end(); }
+})().catch(e => { console.error('Prueba Área 5 falló:', e.code || e.name); process.exitCode = 1; });

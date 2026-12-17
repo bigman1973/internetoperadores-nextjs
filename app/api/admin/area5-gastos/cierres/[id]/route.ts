@@ -37,14 +37,16 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
     const body = await readJson(req);
     const c = await cargar(id);
     if (c.estado === 'ENVIADO') throw new ApiError('YA_ENVIADO', 409, 'Este cierre ya está marcado como enviado.');
+    let updated: number;
     if (body?.accion === 'borrador') {
       const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
       const dest = s(body.destinatario, 320);
       if (dest && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(dest)) throw new ApiError('EMAIL', 400, 'El correo de la gestoría no es válido.');
-      await prisma.$executeRaw(Prisma.sql`UPDATE area5_cierres SET borrador_destinatario = ${dest || null}, borrador_asunto = ${s(body.asunto, 300) || null}, borrador_cuerpo = ${s(body.cuerpo, 8000) || null} WHERE id = ${id} AND estado = 'PREPARADO'`);
+      updated = await prisma.$executeRaw(Prisma.sql`UPDATE area5_cierres SET borrador_destinatario = ${dest || null}, borrador_asunto = ${s(body.asunto, 300) || null}, borrador_cuerpo = ${s(body.cuerpo, 8000) || null} WHERE id = ${id} AND estado = 'PREPARADO'`);
     } else if (body?.accion === 'marcar_enviado') {
-      await prisma.$executeRaw(Prisma.sql`UPDATE area5_cierres SET estado = 'ENVIADO', enviado_por_id = ${a.usuarioId}, enviado_at = CURRENT_TIMESTAMP WHERE id = ${id} AND estado = 'PREPARADO'`);
+      updated = await prisma.$executeRaw(Prisma.sql`UPDATE area5_cierres SET estado = 'ENVIADO', enviado_por_id = ${a.usuarioId}, enviado_at = CURRENT_TIMESTAMP WHERE id = ${id} AND estado = 'PREPARADO'`);
     } else throw new ApiError('ACCION_NO_VALIDA', 400, 'Acción no válida');
+    if (updated !== 1) throw new ApiError('ESTADO', 409, 'El cierre ha cambiado. Actualiza la pantalla.');
     return reply({ cierre: await cargar(id) });
   } catch (e) { return failure(e); }
 }
@@ -56,12 +58,14 @@ export async function DELETE(req: NextRequest, { params }: Ctx) {
     const id = idSchema.parse((await params).id);
     const origin = req.headers.get('origin');
     if (!origin || origin !== new URL(req.url).origin) throw new ApiError('ORIGIN_NOT_ALLOWED', 403);
-    const c = await cargar(id);
-    if (c.estado === 'ENVIADO') throw new ApiError('YA_ENVIADO', 409, 'Un cierre enviado no se puede deshacer.');
     await prisma.$transaction(async tx => {
+      const [c] = await tx.$queryRaw<{ estado: string; periodo: string }[]>(Prisma.sql`SELECT estado, periodo FROM area5_cierres WHERE id = ${id} FOR UPDATE`);
+      if (!c) throw new ApiError('NO_ENCONTRADO', 404, 'Cierre no encontrado');
+      if (c.estado !== 'PREPARADO') throw new ApiError('YA_ENVIADO', 409, 'Un cierre enviado no se puede deshacer.');
       await tx.$executeRaw(Prisma.sql`INSERT INTO area5_gasto_eventos (gasto_id, actor_email, accion, texto) SELECT id, ${a.email}, 'CIERRE_DESHECHO', ${'Cierre ' + c.periodo} FROM area5_gastos WHERE cierre_id = ${id}`);
       await tx.$executeRaw(Prisma.sql`UPDATE area5_gastos SET cierre_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE cierre_id = ${id}`);
-      await tx.$executeRaw(Prisma.sql`DELETE FROM area5_cierres WHERE id = ${id} AND estado = 'PREPARADO'`);
+      const deleted = await tx.$executeRaw(Prisma.sql`DELETE FROM area5_cierres WHERE id = ${id} AND estado = 'PREPARADO'`);
+      if (deleted !== 1) throw new ApiError('ESTADO', 409, 'El cierre ha cambiado. Actualiza la pantalla.');
     });
     return reply({ ok: true });
   } catch (e) { return failure(e); }

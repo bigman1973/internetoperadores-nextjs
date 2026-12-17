@@ -3,10 +3,12 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import { checkAdminAreaRead } from '@/lib/api-admin-area-read';
+import type { EstadoEmpleado } from '@prisma/client';
+import { esLorenaPersonal, esRevisorPersonalNativo, seleccionPersonalProyecto, seleccionPersonalRrhh } from '@/lib/area5/personal-publico';
 
 /**
  * GET /api/admin/empleados
- * Listar empleados con sus datos de nómina y KPIs completos
+ * Listar empleados: proyección RRHH o nóminas y KPIs completos para David/Víctor.
  * 
  * Query params:
  * - estado: 'todos' | 'ACTIVO' | 'INACTIVO'
@@ -25,13 +27,15 @@ export async function GET(req: NextRequest) {
       const denied = await checkAdminAreaRead('admin.proyectos', [], session);
       if (denied) return denied;
       const empleados = await prisma.empleado.findMany({
-        select: { id: true, nombreCompleto: true, departamento: true, costeHoraActual: true },
+        select: seleccionPersonalProyecto(session.user.email),
         orderBy: { nombreCompleto: 'asc' },
       });
-      return NextResponse.json({ empleados });
+      return NextResponse.json({ empleados }, esLorenaPersonal(session.user.email)
+        ? { headers: { 'Cache-Control': 'private, no-store' } }
+        : undefined);
     }
     if (searchParams.get('view') === 'career-select') {
-      const denied = await checkAdminAreaRead('admin.personal.empleados', ['CONTABILIDAD', 'RRHH'], session);
+      const denied = await checkAdminAreaRead('admin.empleados', ['CONTABILIDAD', 'RRHH'], session);
       if (denied) return denied;
       const empleados = await prisma.empleado.findMany({
         where: { estado: 'ACTIVO' },
@@ -40,9 +44,23 @@ export async function GET(req: NextRequest) {
       });
       return NextResponse.json({ empleados });
     }
-    const denied = await checkAdminAreaRead('admin.personal.empleados', ['CONTABILIDAD', 'RRHH'], session);
+    const denied = await checkAdminAreaRead('admin.empleados', ['CONTABILIDAD', 'RRHH'], session);
     if (denied) return denied;
     const estado = searchParams.get('estado') || 'todos';
+    if (!esRevisorPersonalNativo(session.user.email, session.impersonation)) {
+      const empleados = await prisma.empleado.findMany({
+        where: estado === 'todos' ? {} : { estado: estado as EstadoEmpleado },
+        select: seleccionPersonalRrhh,
+        orderBy: { nombreCompleto: 'asc' },
+      });
+      const totales = {
+        totalEmpleados: empleados.length,
+        totalActivos: empleados.filter(e => e.estado === 'ACTIVO').length,
+      };
+      return NextResponse.json({ empleados, totales, vista: 'rrhh' }, {
+        headers: { 'Cache-Control': 'private, no-store' },
+      });
+    }
     const periodo = searchParams.get('periodo') || 'mes';
     const mes = parseInt(searchParams.get('mes') || '0');
     const anio = parseInt(searchParams.get('anio') || '2026');
@@ -163,6 +181,6 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ empleados, totales });
   } catch (error: any) {
     console.error('Error en GET /api/admin/empleados:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'No se pudo cargar el listado de empleados' }, { status: 500 });
   }
 }

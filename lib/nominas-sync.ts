@@ -1,7 +1,7 @@
 import { Prisma } from '@prisma/client';
 import prisma from '@/lib/prisma';
 import { downloadCostesFile, type PayrollDriveFile } from '@/lib/microsoft-graph';
-import { extractPayrollReimbursements, extractProfessionalCategoryFromPayrollText, extractPayrollPdfText, extractPayrollSeniorityDate, parseCombinedSettlementReceipt, parseCostesIOPdf, type NominaParseResult } from '@/lib/nominas-parser';
+import { extractPayrollReimbursements, extractProfessionalCategoryFromPayrollText, extractPayrollPdfText, extractPayrollSeniorityDate, parseCombinedSettlementReceipt, parseCostesIOText, type NominaParseResult } from '@/lib/nominas-parser';
 
 type Pdf = { file: PayrollDriveFile; records: NominaParseResult[]; verified: boolean; category?: string | null; seniority?: string | null; reimbursements?: number | null; mixedSettlement?: NonNullable<ReturnType<typeof parseCombinedSettlementReceipt>> };
 type Result = { mes: number; success: boolean; empleados: number; documentos: number; liquidacionesEnResumen?: number; sinReciboIndividual?: number; empleadosFueraResumen?: number; davidSeparadoVerificado?: boolean; incidencias: string[]; error?: string };
@@ -61,15 +61,15 @@ export async function syncPayrollMonth(year: number, month: number, files: Payro
       // OneDrive puede servir temporalmente un PDF ilegible aun cuando el mismo
       // drive item sea correcto en la siguiente lectura. Reintentar SOLO la
       // descarga/extracción, nunca las discrepancias de importe o identidad.
-      let read: { summary: Awaited<ReturnType<typeof parseCostesIOPdf>> | null; category: string | null; seniority: string | null; reimbursements: number | null; mixedSettlement: ReturnType<typeof parseCombinedSettlementReceipt> } | undefined;
+      let read: { summary: ReturnType<typeof parseCostesIOText> | null; category: string | null; seniority: string | null; reimbursements: number | null; mixedSettlement: ReturnType<typeof parseCombinedSettlementReceipt> } | undefined;
       for (let attempt = 0; attempt < 3; attempt++) {
         try {
           const buffer = await downloadCostesFile(file.id);
           if (buffer.subarray(0, 4).toString() !== '%PDF') throw new Error('El archivo no tiene formato PDF');
-          const text = file.tipo === 'liquidacion' || file.tipo === 'nomina_individual' ? await extractPayrollPdfText(buffer) : null;
-          const mixedSettlement = file.tipo === 'liquidacion' && text ? parseCombinedSettlementReceipt(text) : null;
-          const summary = mixedSettlement ? null : await parseCostesIOPdf(buffer, file.name);
-          const category = file.tipo === 'liquidacion' ? null : extractProfessionalCategoryFromPayrollText(text || await extractPayrollPdfText(buffer));
+          const text = await extractPayrollPdfText(buffer);
+          const mixedSettlement = file.tipo === 'liquidacion' ? parseCombinedSettlementReceipt(text) : null;
+          const summary = mixedSettlement ? null : parseCostesIOText(text, file.name);
+          const category = file.tipo === 'liquidacion' ? null : extractProfessionalCategoryFromPayrollText(text);
           const seniority = file.tipo === 'nomina_individual' && text ? extractPayrollSeniorityDate(text) : null;
           const reimbursements = file.tipo === 'nomina_individual' && text ? extractPayrollReimbursements(text) : null;
           read = { summary, category, seniority, reimbursements, mixedSettlement };
@@ -248,6 +248,28 @@ export async function syncPayrollMonth(year: number, month: number, files: Payro
     if (!employee.fechaAlta) hireDateUpdates.set(employee.id, verifiedDate);
     else if (employee.fechaAlta.toISOString().slice(0, 10) !== date) {
       incidencias.push('La fecha de alta contractual difiere de la antigüedad de la nómina; no se sustituirá automáticamente.');
+    }
+  }
+  // Comprobar también en dryRun; repetir dentro de la transacción para carreras.
+  for (const [employeeId, docs] of linked) {
+    const payroll = await prisma.nomina.findUnique({
+      where: { empleadoId_mes_anio: { empleadoId: employeeId, mes: month, anio: year } }, select: { id: true },
+    });
+    for (const { file, tipo } of docs) {
+      if (payroll) {
+        const previous = await prisma.nominaDocumento.findUnique({
+          where: { nominaId_tipo: { nominaId: payroll.id, tipo } }, select: { driveItemId: true },
+        });
+        if (previous && previous.driveItemId !== file.id) {
+          return { mes: month, success: false, empleados: 0, documentos: 0, incidencias,
+            error: 'El PDF vigente fue sustituido en OneDrive. Se requiere revisión manual antes de reemplazarlo.' };
+        }
+      }
+      const original = await prisma.nominaDocumento.findUnique({ where: { driveItemId: file.id }, select: { nominaId: true } });
+      if (original && original.nominaId !== payroll?.id) {
+        return { mes: month, success: false, empleados: 0, documentos: 0, incidencias,
+          error: 'El mismo PDF aparece en dos nóminas diferentes' };
+      }
     }
   }
   if (dryRun) return { mes: month, success: true, empleados: values.size, documentos: linkedCount, liquidacionesEnResumen, sinReciboIndividual, empleadosFueraResumen, davidSeparadoVerificado, incidencias };

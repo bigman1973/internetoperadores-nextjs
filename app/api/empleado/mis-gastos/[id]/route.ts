@@ -37,9 +37,11 @@ export async function PATCH(req: NextRequest, { params }: Ctx) {
     const body = await readJson(req);
     const n = normalizarGasto({ ...filaComoEntrada(g), ...body, tipo: g.tipo });
     await prisma.$transaction(async tx => {
-      await tx.$executeRaw(Prisma.sql`UPDATE area5_gastos SET fecha = ${n.fecha}::date, concepto = ${n.concepto}, categoria = ${n.categoria}, proyecto = ${n.proyecto}, cliente = ${n.cliente},
+      const updated = await tx.$executeRaw(Prisma.sql`UPDATE area5_gastos SET fecha = ${n.fecha}::date, concepto = ${n.concepto}, categoria = ${n.categoria}, proyecto = ${n.proyecto}, cliente = ${n.cliente},
         comercio = ${n.comercio}, cif_comercio = ${n.cifComercio}, importe = ${n.importe}::numeric, tipo_iva = ${n.tipoIva}::numeric, base_imponible = ${n.baseImponible}::numeric,
-        importe_iva = ${n.importeIva}::numeric, km = ${n.km}::numeric, eur_km = ${n.eurKm}::numeric, updated_at = CURRENT_TIMESTAMP WHERE id = ${g.id}`);
+        importe_iva = ${n.importeIva}::numeric, km = ${n.km}::numeric, eur_km = ${n.eurKm}::numeric, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ${g.id} AND empleado_id = ${g.empleadoId} AND estado = ${g.estado} AND cierre_id IS NULL`);
+      if (updated !== 1) throw new ApiError('ESTADO', 409, 'El gasto ha cambiado. Actualiza la pantalla antes de editarlo.');
       await evento(tx, g.id, a.email, 'EDITADO');
     });
     return reply({ gasto: await gastoPorId(g.id), avisos: n.avisos });
@@ -75,7 +77,9 @@ export async function POST(req: NextRequest, { params }: Ctx) {
     const eraAclaracion = g.estado === 'ACLARACION';
     if (eraAclaracion && respuesta.length < 3) throw new ApiError('FALTA_RESPUESTA', 400, 'Escribe la aclaración que te han pedido.');
     await prisma.$transaction(async tx => {
-      await tx.$executeRaw(Prisma.sql`UPDATE area5_gastos SET estado = 'PENDIENTE', importe = ${n.importe}::numeric, updated_at = CURRENT_TIMESTAMP WHERE id = ${g.id} AND estado = ${g.estado} AND cierre_id IS NULL`);
+      const updated = await tx.$executeRaw(Prisma.sql`UPDATE area5_gastos SET estado = 'PENDIENTE', importe = ${n.importe}::numeric, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ${g.id} AND empleado_id = ${g.empleadoId} AND estado = ${g.estado} AND cierre_id IS NULL`);
+      if (updated !== 1) throw new ApiError('ESTADO', 409, 'El gasto ha cambiado. Actualiza la pantalla antes de enviarlo.');
       await evento(tx, g.id, a.email, eraAclaracion ? 'ACLARACION_RESPONDIDA' : 'ENVIADO', respuesta || null);
       await avisarRevisores(tx, a.email, eraAclaracion ? 'RESPUESTA' : 'NUEVO_GASTO', `${emp.nombreCompleto}: ${eraAclaracion ? 'responde a tu aclaración' : 'nuevo gasto'} de ${eur(g.importe)} (${g.concepto.slice(0, 60)})`, g.id);
     });

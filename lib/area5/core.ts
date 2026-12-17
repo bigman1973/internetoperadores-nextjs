@@ -84,7 +84,7 @@ export interface GastoNormalizado {
 export function normalizarGasto(input: unknown, hoy = hoyIso()): GastoNormalizado {
   const g = gastoSchema.parse(input);
   const errFecha = fechaValida(g.fecha, hoy);
-  if (errFecha) throw new Error(errFecha);
+  if (errFecha) throw Object.assign(new Error(errFecha), { name: 'ValidacionArea5' });
   const avisos: string[] = [];
   if (g.tipo === 'KILOMETRAJE') {
     if (g.eurKm > KM_EXENTO_EUR) avisos.push(`El precio por km supera ${KM_EXENTO_EUR.toString().replace('.', ',')} €/km: el exceso tributa en nómina.`);
@@ -98,7 +98,7 @@ export function normalizarGasto(input: unknown, hoy = hoyIso()): GastoNormalizad
   if (tipoIva === null && importeIva !== null) {
     // Solo cuota: deducir el tipo más cercano.
     const base = g.importe - importeIva;
-    if (base <= 0) throw new Error('La cuota de IVA no puede ser mayor o igual que el importe');
+    if (base <= 0) throw Object.assign(new Error('La cuota de IVA no puede ser mayor o igual que el importe'), { name: 'ValidacionArea5' });
     const ratio = (importeIva / base) * 100;
     tipoIva = [...TIPOS_IVA].sort((a, b) => Math.abs(a - ratio) - Math.abs(b - ratio))[0];
   }

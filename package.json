@@ -17,7 +17,7 @@
     "test:area4:registry": "tsx --test scripts/test-area4-registry-unified.ts scripts/test-area4-section-assignments.ts scripts/test-area4-registry-gates.ts scripts/test-area4-crm-staging-import.ts scripts/test-tanda3c-isp-production-import.ts && tsx scripts/test-area4-registry-ui.tsx",
     "test:tanda3c": "tsx --test scripts/test-tanda3c-isp-production-import.ts",
     "test:area4:dashboard": "tsx --test scripts/test-area4-dashboard.ts scripts/test-area4-dashboard-margin.ts scripts/test-area4-dashboard-person-preview.ts",
-    "test:area5": "tsx scripts/test-area5-gastos.ts",
+    "test:area5": "tsx scripts/test-area5-gastos.ts && tsx scripts/test-area5-handlers.ts && tsx scripts/test-area5-nominas-sync.ts && tsx scripts/test-area5-personal-publico.ts && tsx scripts/test-nominas-discovery.ts",
     "test:draxton:actuaciones": "tsx scripts/test-draxton-actuaciones-core.ts && tsx scripts/test-draxton-actuaciones-store.ts && tsx scripts/test-draxton-actuaciones-api.ts && tsx scripts/test-draxton-actuaciones-privacy.ts && tsx scripts/test-draxton-actuaciones-import.ts && tsx scripts/test-draxton-actuaciones-import-store.ts && tsx --test scripts/test-draxton-actuaciones-export.ts && tsx --test scripts/test-draxton-actuaciones-ui-billing.ts && tsx scripts/test-draxton-actualizaciones-privacy.ts",
     "test:areas": "node scripts/areas/run-batteries.mjs",
     "test:areas:infra": "node --test scripts/areas/infrastructure.test.mjs scripts/areas/run-batteries-local-only.test.mjs",

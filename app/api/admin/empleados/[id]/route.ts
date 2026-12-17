@@ -2,12 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import prisma from '@/lib/prisma';
-
-const ROLES_PERMITIDOS = ['SUPER_ADMIN', 'GERENTE', 'CONTABILIDAD', 'RRHH'];
+import { checkAdminAreaRead, checkAdminAreaWrite } from '@/lib/api-admin-area-read';
+import { esPatchPersonalRrhh, esRevisorPersonalNativo, seleccionPersonalRrhh } from '@/lib/area5/personal-publico';
 
 /**
  * GET /api/admin/empleados/[id]
- * Detalle de un empleado con todas sus nóminas e imputaciones
+ * Ficha RRHH; nóminas, imputaciones y resumen solo para revisores nativos.
  */
 export async function GET(
   req: NextRequest,
@@ -15,14 +15,26 @@ export async function GET(
 ) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    if (!session?.user?.email || session.user.userType !== 'admin') {
       return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
     }
-    if (!ROLES_PERMITIDOS.includes(session.user.role || '')) {
-      return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
-    }
+    const denied = await checkAdminAreaRead('admin.empleados', ['CONTABILIDAD', 'RRHH'], session);
+    if (denied) return denied;
 
     const { id } = await params;
+
+    if (!esRevisorPersonalNativo(session.user.email, session.impersonation)) {
+      const empleado = await prisma.empleado.findUnique({
+        where: { id },
+        select: seleccionPersonalRrhh,
+      });
+      if (!empleado) {
+        return NextResponse.json({ error: 'Empleado no encontrado' }, { status: 404 });
+      }
+      return NextResponse.json({ empleado, vista: 'rrhh' }, {
+        headers: { 'Cache-Control': 'private, no-store' },
+      });
+    }
 
     const empleado = await prisma.empleado.findUnique({
       where: { id },
@@ -72,7 +84,7 @@ export async function GET(
     return NextResponse.json({ empleado, resumenAnual });
   } catch (error: any) {
     console.error('Error en GET /api/admin/empleados/[id]:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'No se pudo cargar la ficha del empleado' }, { status: 500 });
   }
 }
 
@@ -86,16 +98,37 @@ export async function PATCH(
 ) {
   try {
     const session = await getServerSession(authOptions);
-    if (!session?.user?.email) {
+    if (!session?.user?.email || session.user.userType !== 'admin') {
       return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
     }
-    if (!ROLES_PERMITIDOS.includes(session.user.role || '')) {
-      return NextResponse.json({ error: 'Sin permisos' }, { status: 403 });
-    }
+    const denied = await checkAdminAreaWrite('admin.empleados', ['CONTABILIDAD', 'RRHH'], session);
+    if (denied) return denied;
 
     const { id } = await params;
     const body = await req.json();
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return NextResponse.json({ error: 'Datos no válidos' }, { status: 400 });
+    }
+    const revisorNativo = esRevisorPersonalNativo(session.user.email, session.impersonation);
+    if (!revisorNativo && !esPatchPersonalRrhh(body)) {
+      return NextResponse.json({ error: 'Solo se permiten campos administrativos' }, { status: 403 });
+    }
     const { departamento, categoria, estado, costeHoraActual } = body;
+
+    if (!revisorNativo) {
+      const empleado = await prisma.empleado.update({
+        where: { id },
+        data: {
+          ...(departamento !== undefined && { departamento }),
+          ...(categoria !== undefined && { categoria }),
+          ...(estado !== undefined && { estado }),
+        },
+        select: seleccionPersonalRrhh,
+      });
+      return NextResponse.json({ empleado, vista: 'rrhh' }, {
+        headers: { 'Cache-Control': 'private, no-store' },
+      });
+    }
 
     const empleado = await prisma.empleado.update({
       where: { id },
@@ -110,6 +143,6 @@ export async function PATCH(
     return NextResponse.json({ empleado });
   } catch (error: any) {
     console.error('Error en PATCH /api/admin/empleados/[id]:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    return NextResponse.json({ error: 'No se pudo actualizar la ficha del empleado' }, { status: 500 });
   }
 }

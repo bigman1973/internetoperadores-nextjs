@@ -1,16 +1,30 @@
--- Área 5 · Gastos del trabajador y nóminas — registro en desarrollo_historial.
--- NO ejecutado: lo lanza la integradora cuando junte area5-gastos en staging (no se ha usado la BD de Railway).
--- El commit_hash queda a NULL a propósito: la integradora puede rellenarlo con el hash resultante del merge.
-INSERT INTO desarrollo_historial (titulo, descripcion, tipo, estado, autor, commit_hash, rama, fecha) VALUES
+-- Área 5: historial SOLO staging. Ejecutado en esta entrega tras verificar identidad.
+-- Conserva registros existentes; no duplica títulos ya registrados en staging.
+DO $$ BEGIN
+  IF current_database() <> 'io_staging_finanzas' OR current_user <> 'io_staging_finanzas' THEN
+    RAISE EXCEPTION 'Este historial solo se ejecuta con la identidad de staging';
+  END IF;
+END $$;
+INSERT INTO desarrollo_historial (titulo, descripcion, tipo, estado, autor, commit_hash, rama, fecha)
+SELECT v.titulo, v.descripcion, v.tipo, 'completado', 'Manus (Área 5)', NULL, 'staging', NOW()
+FROM (VALUES
 ('Área 5 · Gastos del trabajador: Mis gastos con OCR y kilometraje',
- 'Nueva pantalla /empleado/mis-gastos: el trabajador sube foto o PDF del ticket (se guarda en la propia BD, privado), con lectura automática (OCR) que solo propone y que el trabajador revisa; fecha, importe, IVA, concepto, cliente/proyecto y kilometraje (km × €/km). Borrador, envío, corrección tras petición de aclaración y avisos dentro del panel. Cada trabajador solo ve lo suyo.',
- 'feat', 'completado', 'Manus (Área 5)', NULL, 'area5-gastos', NOW()),
+ 'Portal privado: foto/PDF, OCR como propuesta revisada, fecha, importe, IVA, concepto, cliente/proyecto y kilometraje. Borrador, envío explícito y avisos.', 'feat'),
 ('Área 5 · Revisión de gastos por David y Víctor',
- 'Nueva pantalla /admin/gastos-nominas (solo revisores David y Víctor; Lorena no): aprobar, rechazar con motivo, pedir aclaración y reabrir. Nadie revisa sus propios gastos. Registro de eventos y avisos al trabajador. Tablas area5_* (migración aditiva 20261127_area5_gastos_nominas).',
- 'feat', 'completado', 'Manus (Área 5)', NULL, 'area5-gastos', NOW()),
+ 'Aprobar, rechazar con motivo, pedir aclaración y reabrir. Prohibida aprobación propia. Eventos y avisos privados; migración aditiva area5_.', 'feat'),
 ('Área 5 · Cierre mensual y paquete para la gestoría',
- 'Cierre por periodo AAAA-MM con los gastos aprobados por trabajador: Excel (resumen + detalle) y PDF por trabajador con los tickets. El correo a la gestoría queda como borrador (el panel no envía nada); una persona lo envía y lo marca como enviado.',
- 'feat', 'completado', 'Manus (Área 5)', NULL, 'area5-gastos', NOW()),
+ 'Cierre de gastos aprobados por trabajador, Excel y PDF con tickets. Correo borrador: una persona lo envía y marca el cierre enviado.', 'feat'),
 ('Área 5 · Cuadre de gastos aprobados con las nóminas',
- 'Importación de nóminas individuales guardando los conceptos de gasto (area5_nomina_conceptos, sin tocar la tabla nominas) y cuadre por trabajador entre gastos aprobados y nómina: CUADRA / DIFERENCIA / SIN NÓMINA / SIN DESGLOSE / REVISAR. Líneas ambiguas se marcan para revisión manual.',
- 'feat', 'completado', 'Manus (Área 5)', NULL, 'area5-gastos', NOW());
+ 'Importación de conceptos de nóminas individuales sin modificar nominas; cuadre, diferencias y revisión manual de líneas ambiguas.', 'feat'),
+('Área 5 · Interfaz móvil y revisión humana de tickets',
+ 'Subir gasto, revisar datos y confirmar. Cifras claras, una lista principal, detalles plegados y avisos con acción; capturas sintéticas móvil/escritorio. Sin envío automático.', 'ui'),
+('Área 5 · Personal RRHH sin salarios ni costes individuales',
+ 'GET lista y ficha explícitos sin salario para RRHH; costeHora reservado a David/Víctor nativos, nunca Lorena ni impersonación. Guardas globales y menú corresponden a Área 4.', 'fix'),
+('Área 5 · Parser mensual y dryRun de sincronización de nóminas',
+ 'PERIODO DE LIQUIDACION no es finiquito; PDF extraído una vez; conflictos de documento se validan antes de éxito/dryRun y en transacción. Regresiones sintéticas; incidente concreto Production no confirmado.', 'fix'),
+('Área 5 · Protección de gastos y cierres ante cambios concurrentes',
+ 'Edición/envío condicionados por propietario, estado y cierre, con rowcount estricto; deshacer cierre bajo FOR UPDATE y solo PREPARADO. Pruebas de handlers y SQL staging con rollback.', 'fix'),
+('Área 5 · Evidencia de nóminas sin conceptos de gasto',
+ 'Tabla aditiva area5_nomina_importaciones y UPSERT transaccional: conserva evidencia y conteo de PDF sin conceptos. Migración explícita solo staging, sin migrate deploy global.', 'feat')
+) AS v(titulo, descripcion, tipo)
+WHERE NOT EXISTS (SELECT 1 FROM desarrollo_historial h WHERE h.titulo = v.titulo AND h.rama = 'staging');

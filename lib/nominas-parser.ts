@@ -419,6 +419,8 @@ function parseNominaIndividual(text: string): ParseSummary {
     const endIdx = b + 1 < blockStarts.length ? blockStarts[b + 1] : lines.length;
     const block = lines.slice(startIdx, endIdx);
     const blockText = block.join('\n');
+    // El título del documento puede preceder al primer NIF de empresa.
+    const classificationText = b === 0 ? lines.slice(0, endIdx).join('\n') : blockText;
     
     // Extract employee NIF from the worker line (8 digits + letter at end of line)
     let nombre = '';
@@ -578,7 +580,8 @@ function parseNominaIndividual(text: string): ParseSummary {
     }
     
     nominas.push({
-      nombre, nif, tipo: /\b(?:FINIQUITO|LIQUIDACI[ÓO]N)\b/i.test(blockText) ? 'LIQUIDACION' : 'NOMINA', mes, anio, fechaCobro,
+      // «PERIODO DE LIQUIDACION» es una cabecera mensual, no un finiquito.
+      nombre, nif, tipo: /\b(?:FINIQUITO|DOCUMENTO\s+DE\s+LIQUIDACI[ÓO]N)\b/i.test(classificationText) ? 'LIQUIDACION' : 'NOMINA', mes, anio, fechaCobro,
       devengadoTotal: devengado,
       netoPercibir: neto,
       irpf,
@@ -614,11 +617,10 @@ function parseNominaIndividual(text: string): ParseSummary {
 // ============================================================
 
 /**
- * Parse any payroll PDF (auto-detects format)
+ * Parse already extracted payroll text (pure, auto-detects format).
+ * fileName is accepted for compatibility with the PDF entry point.
  */
-export async function parseCostesIOPdf(pdfBuffer: Buffer, fileName?: string): Promise<ParseSummary> {
-  const text = await extractPayrollPdfText(pdfBuffer);
-  
+export function parseCostesIOText(text: string, fileName?: string): ParseSummary {
   const format = detectFormat(text);
   
   if (format === 'costes_io') {
@@ -626,4 +628,9 @@ export async function parseCostesIOPdf(pdfBuffer: Buffer, fileName?: string): Pr
   } else {
     return parseNominaIndividual(text);
   }
+}
+
+/** Parse any payroll PDF, retaining the existing public contract. */
+export async function parseCostesIOPdf(pdfBuffer: Buffer, fileName?: string): Promise<ParseSummary> {
+  return parseCostesIOText(await extractPayrollPdfText(pdfBuffer), fileName);
 }
