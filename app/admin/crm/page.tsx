@@ -15,7 +15,7 @@ import './area1-resumen.css'
 export const dynamic = 'force-dynamic'
 
 /*
- * Área 1 · Resumen del CRM (/admin/crm). Marcado copiado de maqueta_crm_resumen_aprobada.html.
+ * Área 1 · Resumen del CRM (/admin/crm). Base de la maqueta, simplificada según Víctor (17/12).
  * Los datos son los reales del panel y se filtran en servidor según el rol (lib/area1-crm-resumen-vista.ts).
  * Donde aún no hay dato se muestra un estado vacío con el motivo; nunca cifras de ejemplo.
  */
@@ -69,12 +69,12 @@ export default async function CrmPage({ searchParams }: { searchParams: Promise<
 
   const kpis: Array<[string, string, string]> = [
     vista.nivel === 'COMERCIAL'
-      ? ['Mis clientes activos', '—', 'falta enlazar tu código de comercial de ISP con tu usuario']
+      ? ['Clientes activos', '—', 'pendiente de asociar tus clientes a tu usuario']
       : ['Clientes activos', d.kpis.clientesActivos == null ? '—' : n0(d.kpis.clientesActivos), d.kpis.clientesActivos == null ? 'pendiente de importar de ISP Gestión' : `de ISP Gestión, ${n0(d.kpis.clientesConFicha)} con ficha`],
     ['Leads abiertos', n0(d.kpis.leadsAbiertos), d.kpis.leadsAbiertos ? `${n0(d.kpis.leadsSinContactar)} sin contactar en 7 días` : (vista.alcance === 'MIO' ? 'ninguno asignado a ti' : 'ninguno abierto')],
-    ['Pipeline ponderado', fmtEur(d.kpis.ponderado), d.pipelines.some((p) => p.total) ? 'importe × probabilidad de la etapa' : 'sin negocios abiertos todavía'],
-    [`Ganado en ${mesTxt}`, n0(d.kpis.ganadosMes), d.kpis.ganadosMes ? `${fmtEur(d.kpis.ganadosImporte)} de importe` : 'ningún negocio ganado este mes'],
+    ['Ventas previstas', fmtEur(d.kpis.ponderado), 'Estimación según el importe y la probabilidad de cerrar cada venta.'],
     ['Reuniones esta semana', n0(d.kpis.reunionesSemana), 'registradas en el CRM'],
+    [`Ganado en ${mesTxt}`, n0(d.kpis.ganadosMes), d.kpis.ganadosMes ? `${fmtEur(d.kpis.ganadosImporte)} de importe` : 'ningún negocio ganado este mes'],
     d.kpis.vinculosPendientes !== undefined
       ? ['Vínculos ISP por confirmar', d.kpis.vinculosPendientes == null ? '—' : n0(d.kpis.vinculosPendientes), d.kpis.vinculosPendientes == null ? 'aún no se ha importado ISP' : 'fichas propuestas al importar']
       : ['Tareas vencidas', n0(d.kpis.tareasVencidas), vista.alcance === 'MIO' ? 'tuyas, sin completar' : 'del equipo, sin completar'],
@@ -93,6 +93,7 @@ export default async function CrmPage({ searchParams }: { searchParams: Promise<
     <div className={`io-ui area1-resumen ${ioFontClasses}`}>
       <header className="top">
         <div className="wrap">
+          <p className="intro">Consulta tus clientes, ventas y tareas; abre una ficha para continuar.</p>
           <div className="bar">
             <div className="brand"><b>internet<i>operadores</i></b><span className="eyebrow">CRM · <span>{hoyTxt}</span></span></div>
             <div className="scn">
@@ -111,21 +112,27 @@ export default async function CrmPage({ searchParams }: { searchParams: Promise<
             <Link href="/admin/crm/empresas">Empresas y autónomos <b>{n0(d.subnav.empresas)}</b></Link>
             <Link href="/admin/clientes">Clientes <b>{d.subnav.clientes == null ? '—' : n0(d.subnav.clientes)}</b></Link>
             <Link href="/admin/leads">Leads <b>{n0(d.subnav.leads)}</b></Link>
-            <Link href="/admin/crm/pipelines">Pipelines <b>{n0(d.subnav.pipelines)}</b></Link>
+            <Link href="/admin/crm/pipelines">Ventas en curso <b>{n0(d.subnav.pipelines)}</b></Link>
             <Link href="/admin/crm/listas">Listas <b>{n0(d.subnav.listas)} activas</b></Link>
             <Link href="/admin/crm/partners">Partners <b>{n0(d.subnav.partners)}</b></Link>
             {vista.puede.importarIsp && importacionesAbiertas && <Link href="/admin/crm/isp">Importar de ISP</Link>}
           </nav>
         </div>
         <div className="kpis">
-          {kpis.map(([l, v, s]) => <div className="kpi" key={l}><div className="eyebrow">{l}</div><div className="v">{v}</div><div className="s">{s}</div></div>)}
+          {kpis.slice(0, 4).map(([l, v, s]) => <div className="kpi" key={l}><div className="eyebrow">{l}</div><div className="v">{v}</div><div className="s">{s}</div></div>)}
         </div>
       </header>
 
       <main className="wrap">
         {enVerComo
-          ? <p className="small muted" style={{ margin: 0 }}>Viendo como <b>{vista.usuarioNombre}</b> ({NIVEL_TXT[vista.nivel]}): ves exactamente lo que ve su perfil. Sin cambios de datos en este modo.</p>
-          : <p className="small muted" style={{ margin: 0 }}>{vista.alcance === 'MIO' ? 'Lo tuyo' : 'Todo el equipo'} · perfil {NIVEL_TXT[vista.nivel]}. Datos reales del panel; donde aún no hay dato se indica el motivo.</p>}
+          ? <p className="small muted vista-aviso">Viendo como <b>{vista.usuarioNombre}</b>. Sin cambios de datos en este modo.</p>
+          : <p className="small muted vista-aviso">{vista.alcance === 'MIO' ? 'Tus clientes, ventas y tareas.' : 'Clientes, ventas y tareas de todo el equipo.'}</p>}
+        <details className="fold kpis-detalle">
+          <summary>Más indicadores</summary>
+          <div className="foldbody kpis secundarios">
+            {kpis.slice(4).map(([l, v, s]) => <div className="kpi" key={l}><div className="eyebrow">{l}</div><div className="v">{v}</div><div className="s">{s}</div></div>)}
+          </div>
+        </details>
 
         <div className="g2">
           <div className="panel">
@@ -180,28 +187,38 @@ export default async function CrmPage({ searchParams }: { searchParams: Promise<
           <div style={{ display: 'grid', gap: 18, minWidth: 0 }}>
             <div className="panel">
               <h2>Clientes a cuidar</h2>
+              <p className="help">Revisa los avisos pendientes de tus clientes.</p>
               {d.cuidar == null ? (
                 <>
-                  <p className="help">{vista.puede.avisosMargen ? 'Cruce con Rentabilidad.' : 'Tus clientes con avisos pendientes.'}</p>
                   <div className="empty">{vista.puede.avisosMargen
-                    ? 'Rentabilidad aún no tiene un cálculo guardado.'
-                    : 'Aún no hay clientes asignados a tu usuario: falta enlazar el comercial de ISP Gestión con los usuarios del panel.'}</div>
+                    ? 'Aún no hay avisos disponibles.'
+                    : 'Aún no hay clientes asignados a tu usuario.'}</div>
+                  <details className="fold">
+                    <summary>Detalle de los avisos</summary>
+                    <div className="foldbody muted">{vista.puede.avisosMargen
+                      ? 'Rentabilidad aún no tiene un cálculo guardado.'
+                      : 'Falta enlazar el comercial de ISP Gestión con los usuarios del panel.'}</div>
+                  </details>
                 </>
               ) : (
                 <>
-                  <p className="help">Cruce con Rentabilidad (cálculo de {d.cuidar.mes}).{vista.puede.importesMargen ? '' : ' Sin importes: los márgenes los ve el superadmin.'}</p>
                   {d.cuidar.items.length === 0
-                    ? <div className="empty">Ningún aviso de margen ni de vigencia en el último cálculo.</div>
+                    ? <div className="empty">No hay avisos pendientes en la información disponible.</div>
                     : d.cuidar.items.map((r, i) => (
                       <div className="item" key={i}><span className={`m ${r.nivel === 'bad' ? 'bad' : 'low'}`}>{r.nivel === 'bad' ? 'riesgo' : 'atención'}</span><div><div className="t">{r.nombre}</div><div className="w">{r.texto}</div></div>
                         {vista.puede.importesMargen ? <Link className="btn small" href="/admin/rentabilidad">Ver rentabilidad</Link> : <Link className="btn small" href={`/admin/crm/contactos?search=${encodeURIComponent(r.nombre)}`}>Ver ficha</Link>}
                       </div>
                     ))}
+                  <details className="fold">
+                    <summary>Detalle de los avisos</summary>
+                    <div className="foldbody muted">Información de Rentabilidad de {d.cuidar.mes}.{vista.puede.importesMargen ? '' : ' Sin importes: los márgenes los ve el superadmin.'}</div>
+                  </details>
                 </>
               )}
             </div>
-            <div className="panel">
-              <h2>Leads nuevos por origen</h2>
+            <details className="fold">
+              <summary>Leads nuevos por origen</summary>
+              <div className="foldbody">
               <p className="help">Últimos 30 días.{vista.alcance === 'MIO' ? ' Los asignados a ti.' : ' Todo lo que entra por la web y el asistente.'}</p>
               {d.origenes.length === 0
                 ? <div className="empty">Sin leads nuevos en los últimos 30 días.</div>
@@ -215,48 +232,62 @@ export default async function CrmPage({ searchParams }: { searchParams: Promise<
                     </svg>
                   </div>
                 )}
-            </div>
+              </div>
+            </details>
           </div>
         </div>
 
         <div className="panel">
-          <h2>Pipelines de venta</h2>
-          <p className="help">Valor en negociación por producto y etapa{vista.alcance === 'MIO' ? ' (tus negocios)' : ''}. Pulsa un pipeline para abrir su tablero Kanban.</p>
-          <div className="pipe">
-            {d.pipelines.length === 0 && <div className="empty">Aún no hay pipelines en el panel.</div>}
-            {d.pipelines.map((p) => {
-              const tot = p.total + p.ganados
-              return (
-                <Link className="prow" key={p.id} href={`/admin/crm/pipelines?pipeline=${encodeURIComponent(p.id)}`} style={{ cursor: 'pointer', color: 'inherit', textDecoration: 'none' }} title="Abrir tablero">
-                  <span>{p.nombre} <span className="muted">· {p.total}</span></span>
-                  <div className="pbar">
-                    {tot > 0 && p.etapas.map((e, i) => e.n > 0 && <span key={i} style={{ width: `${100 * e.n / tot}%`, background: COLORES_ETAPA[Math.min(i, COLORES_ETAPA.length - 1)] }} title={`${e.nombre}: ${e.n}`} />)}
-                    {p.ganados > 0 && <span style={{ width: `${100 * p.ganados / tot}%`, background: 'var(--good)' }} title={`Ganado este mes: ${p.ganados}`} />}
-                  </div>
-                  <span className="n">{fmtEur(p.valor)}</span>
-                </Link>
-              )
-            })}
-          </div>
-          <div className="stages">
-            {COLORES_ETAPA.slice(0, Math.max(1, Math.min(maxEtapas, 4))).map((c, i, a) => <span key={i}><i style={{ background: c }} />{i === 0 ? 'Primera etapa' : i === a.length - 1 ? 'Etapas finales' : `Etapa ${i + 1}`}</span>)}
-            <span><i style={{ background: 'var(--good)' }} />Ganado este mes</span>
-            <span style={{ marginLeft: 'auto' }}>Importe: valor del negocio en negociación</span>
-          </div>
+          <h2>Ventas en curso</h2>
+          <p className="help">Consulta el importe y el avance{vista.alcance === 'MIO' ? ' de tus ventas' : ' de las ventas'}. Pulsa un nombre para continuar.</p>
+          {d.pipelines.length === 0
+            ? <div className="empty">Aún no hay ventas en curso en el panel.</div>
+            : <div className="tablewrap" role="region" aria-label="Ventas en curso" tabIndex={0}>
+              <table className="ventas-table">
+                <caption className="sr-only">Ventas en curso por producto, con su avance e importe en negociación</caption>
+                <thead><tr><th scope="col">Venta</th><th scope="col" className="n">Abiertas</th><th scope="col">Avance</th><th scope="col" className="n">En negociación</th></tr></thead>
+                <tbody>{d.pipelines.map((p) => {
+                  const tot = p.total + p.ganados
+                  return (
+                    <tr key={p.id}>
+                      <th scope="row"><Link href={`/admin/crm/pipelines?pipeline=${encodeURIComponent(p.id)}`} title="Abrir ventas en curso">{p.nombre}</Link></th>
+                      <td className="n">{n0(p.total)}</td>
+                      <td><div className="pbar" role="img" aria-label={`${p.etapas.map((e) => `${e.nombre}: ${e.n}`).join('; ')}; ganadas este mes: ${p.ganados}`}>
+                        {tot > 0 && p.etapas.map((e, i) => e.n > 0 && <span key={i} style={{ width: `${100 * e.n / tot}%`, background: COLORES_ETAPA[Math.min(i, COLORES_ETAPA.length - 1)] }} title={`${e.nombre}: ${e.n}`} />)}
+                        {p.ganados > 0 && <span style={{ width: `${100 * p.ganados / tot}%`, background: 'var(--good)' }} title={`Ganado este mes: ${p.ganados}`} />}
+                      </div></td>
+                      <td className="n">{fmtEur(p.valor)}</td>
+                    </tr>
+                  )
+                })}</tbody>
+              </table>
+            </div>}
+          <details className="fold ventas-detalle">
+            <summary>Cómo leer el avance</summary>
+            <div className="foldbody stages">
+              {COLORES_ETAPA.slice(0, Math.max(1, Math.min(maxEtapas, 4))).map((c, i, a) => <span key={i}><i style={{ background: c }} />{i === 0 ? 'Primera etapa' : i === a.length - 1 ? 'Etapas finales' : `Etapa ${i + 1}`}</span>)}
+              <span><i style={{ background: 'var(--good)' }} />Ganado este mes</span>
+              <span>Importe: valor de las ventas en negociación.</span>
+            </div>
+          </details>
           {d.porComercial && (
-            <>
-              <h3>Por comercial</h3>
+            <details className="fold ventas-detalle">
+              <summary>Por comercial</summary>
+              <div className="foldbody">
               {d.porComercial.length === 0
                 ? <div className="empty">Sin negocios abiertos en el equipo.</div>
                 : (
-                  <div className="tablewrap"><table><thead><tr><th>Comercial</th><th className="n">Abiertos</th><th className="n">En negociación</th><th className="n">Ponderado</th></tr></thead>
+                  <div className="tablewrap"><table><caption className="sr-only">Ventas del equipo por comercial</caption><thead><tr><th scope="col">Comercial</th><th scope="col" className="n">Abiertos</th><th scope="col" className="n">En negociación</th><th scope="col" className="n">Ventas previstas</th></tr></thead>
                     <tbody>{d.porComercial.map((c) => <tr key={c.nombre}><td>{c.nombre}</td><td className="n">{c.n}</td><td className="n">{fmtEur(c.valor)}</td><td className="n">{fmtEur(c.ponderado)}</td></tr>)}</tbody></table></div>
                 )}
-            </>
+              </div>
+            </details>
           )}
         </div>
 
-        <div className="g3">
+        <details className="fold">
+          <summary>Más información</summary>
+          <div className="foldbody g3">
           <div className="panel">
             <h2>Base de contactos</h2>
             <div className="seg3"><div><span className="small muted">Particulares</span><b>{n0(d.base.particulares)}</b></div><div><span className="small muted">Empresas</span><b>{n0(d.base.empresas)}</b></div><div><span className="small muted">Partners</span><b>{n0(d.base.partners)}</b></div></div>
@@ -285,13 +316,14 @@ export default async function CrmPage({ searchParams }: { searchParams: Promise<
           {vista.puede.limpieza && d.limpieza && (
             <div className="panel">
               <h2>Limpieza de datos pendiente</h2>
-              <div className="q"><span className="big">{d.limpieza.vinculos == null ? '—' : n0(d.limpieza.vinculos)}</span><div className="small">{d.limpieza.vinculos == null ? 'Vínculos ISP ↔ ficha: aún no se ha importado ISP' : 'Vínculos ISP ↔ ficha por confirmar'}</div>{vista.puede.vinculosIsp && importacionesAbiertas ? <Link className="btn small" href="/admin/crm/isp">Revisar</Link> : <span />}</div>
+              <div className="q"><span className="big">{d.limpieza.vinculos == null ? '—' : n0(d.limpieza.vinculos)}</span><div className="small">{d.limpieza.vinculos == null ? 'Coincidencias entre ISP y fichas: aún no se ha importado ISP' : 'Coincidencias entre ISP y fichas por confirmar'}</div>{vista.puede.vinculosIsp && importacionesAbiertas ? <Link className="btn small" href="/admin/crm/isp/vinculos-bloque">Revisar coincidencias</Link> : <span />}</div>
               <div className="q"><span className="big">{d.limpieza.sinEmail == null ? '—' : n0(d.limpieza.sinEmail)}</span><div className="small">{d.limpieza.sinEmail == null ? 'Clientes sin correo: se calcula al importar ISP' : 'Clientes sin correo electrónico'}</div>{d.limpieza.sinEmail ? <Link className="btn small" href="/admin/clientes">Completar</Link> : <span />}</div>
               <div className="q"><span className="big">—</span><div className="small">Notas, reuniones y tareas de HubSpot sin ficha: se cuentan al simular el historial</div>{vista.puede.importarIsp && importacionesAbiertas ? <Link className="btn small" href="/admin/crm/hubspot-historial">Simular</Link> : <span />}</div>
               <div className="q"><span className="big">{d.brevoListasIO}</span><div className="small">Listas de Brevo marcadas como de IO; el resto de la cuenta del grupo queda bloqueado hasta clasificarlo</div><span /></div>
             </div>
           )}
-        </div>
+          </div>
+        </details>
       </main>
     </div>
   )

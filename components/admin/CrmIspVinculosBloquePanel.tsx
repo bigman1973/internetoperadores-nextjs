@@ -5,64 +5,138 @@ import type { ResultadoBloque, SimulacionBloque } from '@/lib/area1-isp-bloque'
 
 type Simulacion = SimulacionBloque & { prerrequisito?: 'SIN_MAESTRO' | null }
 const API = '/api/admin/crm/isp/vinculos/bloque'
+const avisoRecorte = 'Hay más de 2.000 propuestas. No se puede revisar el conjunto completo ni confirmar. Pide una revisión acotada.'
+class AvisoPanel extends Error {}
 
-export default function CrmIspVinculosBloquePanel({ production }: { production: boolean }) {
+function avisoError(body: { codigo?: string }, status: number, confirmando: boolean) {
+  if (body.codigo === 'BLOQUE_INCOMPLETO') return avisoRecorte
+  if (body.codigo === 'HASH_DISTINTO') return 'Las coincidencias han cambiado. Vuelve a revisarlas antes de confirmar.'
+  if (body.codigo === 'BLOQUE_VACIO') return 'No hay empresas coincidentes que confirmar. Vuelve a revisar.'
+  if (body.codigo === 'REVERTIDO') return 'No se confirmó ninguna empresa. Vuelve a revisar antes de intentarlo.'
+  if (body.codigo === 'NO_AUDITADO') return 'No se confirmó ninguna empresa y no se pudo guardar el registro. Pide ayuda antes de continuar.'
+  if (status === 401 || status === 403) return 'No tienes permiso para esta acción. Pide acceso al responsable.'
+  if (status === 404) return 'Esta revisión no está disponible. Pide ayuda al responsable.'
+  return confirmando
+    ? 'No se pudo comprobar el resultado. Vuelve a revisar antes de intentarlo; no repitas la confirmación.'
+    : 'No se pudo revisar. Inténtalo de nuevo.'
+}
+
+/** La página debe pasar el permiso del propietario vivo; no sustituye la autorización del servidor. */
+export default function CrmIspVinculosBloquePanel({ production, puedeConfirmar: autorizadoConfirmar = false }: {
+  production: boolean
+  puedeConfirmar?: boolean
+}) {
   const [simulacion, setSimulacion] = useState<Simulacion | null>(null)
   const [resultado, setResultado] = useState<ResultadoBloque | null>(null)
   const [ocupado, setOcupado] = useState(false)
   const [revisado, setRevisado] = useState(false)
-  const [frase, setFrase] = useState('')
   const [error, setError] = useState('')
-  const puedeConfirmar = !ocupado && simulacion !== null && simulacion.vinculos > 0
-    && simulacion.prerrequisito !== 'SIN_MAESTRO' && /^[a-f0-9]{64}$/.test(simulacion.hash)
-    && revisado && frase === 'CONFIRMAR_BLOQUE'
+  const revisionCompleta = simulacion !== null && simulacion.truncado === false
+    && simulacion.prerrequisito !== 'SIN_MAESTRO'
+  const puedeConfirmar = autorizadoConfirmar && !ocupado && revisionCompleta
+    && simulacion !== null && simulacion.vinculos !== null && simulacion.vinculos > 0
+    && /^[a-f0-9]{64}$/.test(simulacion.hash) && revisado
 
   async function simular() {
-    setOcupado(true); setError(''); setSimulacion(null); setResultado(null); setRevisado(false); setFrase('')
+    setOcupado(true); setError(''); setSimulacion(null); setResultado(null); setRevisado(false)
     try {
       const response = await fetch(API, { method: 'GET', cache: 'no-store', credentials: 'same-origin', mode: 'same-origin' })
       const body = await response.json()
-      if (!response.ok) throw new Error(body.error || 'No se pudo simular el bloque.')
-      if (!Number.isSafeInteger(body.vinculos) || body.vinculos < 0 || !/^[a-f0-9]{64}$/.test(body.hash)) throw new Error('Simulación no verificable.')
+      if (!response.ok) throw new AvisoPanel(avisoError(body, response.status, false))
+      const conteos = [body.vinculos, body.empresas, body.enlacesClienteWeb, body.contratos, body.excluidos?.total]
+      if (!/^[a-f0-9]{64}$/.test(body.hash) || typeof body.truncado !== 'boolean' || !Array.isArray(body.ejemplos)
+        || (body.truncado ? conteos.some((n) => n !== null && n !== undefined)
+          : conteos.some((n) => !Number.isSafeInteger(n) || n < 0))) {
+        throw new AvisoPanel('No se pudo comprobar la revisión. Vuelve a revisar antes de continuar.')
+      }
       setSimulacion(body)
-    } catch (e) { setError(e instanceof Error ? e.message : 'No se pudo simular el bloque.') }
+    } catch (e) { setError(e instanceof AvisoPanel ? e.message : 'No se pudo revisar. Inténtalo de nuevo.') }
     finally { setOcupado(false) }
   }
 
   async function confirmar() {
     if (!puedeConfirmar || !simulacion) return
     const hashEsperado = simulacion.hash
-    // One reviewed hash only. Success, failure and lost response all require a
-    // fresh simulation; there is no auto retry, batch loop or replay of Stage IDs.
-    setOcupado(true); setError(''); setSimulacion(null); setRevisado(false); setFrase('')
+    // Una sola revisión por intento: nunca reintentar ni confirmar automáticamente.
+    setOcupado(true); setError(''); setSimulacion(null); setRevisado(false)
     try {
       const response = await fetch(API, { method: 'POST', cache: 'no-store', credentials: 'same-origin', mode: 'same-origin',
         headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmacion: 'CONFIRMAR_BLOQUE', hashEsperado }) })
       const body = await response.json()
-      if (!response.ok) throw new Error(body.error || 'No se confirmó el bloque.')
+      if (!response.ok) throw new AvisoPanel(avisoError(body, response.status, true))
+      if (body.ok !== true || body.hash !== hashEsperado
+        || [body.vinculos, body.enlacesClienteWeb, body.obsoletas].some((n) => !Number.isSafeInteger(n) || n < 0)) {
+        throw new AvisoPanel('No se pudo comprobar el resultado. Vuelve a revisar; no repitas la confirmación.')
+      }
       setResultado(body)
-    } catch (e) { setError(e instanceof Error ? e.message : 'No se confirmó el bloque.') }
+    } catch (e) { setError(e instanceof AvisoPanel ? e.message : 'No se pudo comprobar el resultado. Vuelve a revisar; no repitas la confirmación.') }
     finally { setOcupado(false) }
   }
 
   return (
-    <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5">
-      <button type="button" disabled={ocupado} onClick={simular} className="rounded-md bg-slate-800 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">
-        {production ? 'Simular Production' : 'Simular bloque'}
-      </button>
-      {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
-      {simulacion && <div className="space-y-3 text-sm text-slate-700">
-        {simulacion.prerrequisito === 'SIN_MAESTRO' && <p role="status" className="font-semibold text-amber-800">SIN_MAESTRO: faltan los datos ISP locales en este entorno. No se puede confirmar. La preparación selectiva de datos requiere su aprobación independiente.</p>}
-        <p>Propuestas: {simulacion.vinculos} · Empresas: {simulacion.empresas} · Enlaces web previstos: {simulacion.enlacesClienteWeb} · Contratos: {simulacion.contratos} · Fichas nuevas: {simulacion.fichasNuevas}</p>
-        <p>Excluidas: {simulacion.excluidos.total} · Nombre distinto: {simulacion.excluidos.NOMBRE_DISTINTO} · Empresa compartida: {simulacion.excluidos.EMPRESA_COMPARTIDA} · Empresa inactiva: {simulacion.excluidos.EMPRESA_INACTIVA} · Cliente ya vinculado: {simulacion.excluidos.CLIENTE_YA_CON_EMPRESA}</p>
-        <p className="break-all">Huella de esta simulación: <code>{simulacion.hash}</code></p>
-        {simulacion.vinculos === 0 && <p role="status">BLOQUE_VACIO: no hay propuestas elegibles; confirmar permanece deshabilitado.</p>}
-        <p>Esta simulación no acredita aprobación ni éxito. Comparte los recuentos y esta huella con Claude para revisión. Víctor confirma sólo después de esa revisión; no uses una huella de Stage en Production.</p>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={revisado} disabled={ocupado || simulacion.vinculos === 0 || simulacion.prerrequisito === 'SIN_MAESTRO'} onChange={e => setRevisado(e.target.checked)} />Declaro que Claude ha revisado esta simulación y que Víctor autoriza este bloque.</label>
-        <label className="block">Confirmación literal<input value={frase} disabled={ocupado || simulacion.vinculos === 0 || simulacion.prerrequisito === 'SIN_MAESTRO'} onChange={e => setFrase(e.target.value)} placeholder="CONFIRMAR_BLOQUE" autoComplete="off" className="ml-2 rounded border border-slate-300 px-2 py-1" /></label>
-        <button type="button" disabled={!puedeConfirmar} onClick={confirmar} className="rounded-md bg-red-800 px-4 py-2 font-semibold text-white disabled:opacity-50">Víctor: confirmar bloque revisado</button>
+    <section aria-label="Empresas coincidentes" aria-busy={ocupado}
+      className="io-ui min-w-0 space-y-4 rounded-xl border border-[#E2DED8] bg-white p-4 text-[#2D2A26] sm:p-5"
+      style={{ fontFamily: 'var(--font-conciliar, "IO Roboto"), Roboto, sans-serif' }}>
+      <div className="space-y-2">
+        <p className="text-sm leading-6">Revisa las coincidencias de nombre y NIF. Después, Víctor puede confirmar las empresas revisadas.</p>
+        <p className="text-sm text-[#6F6A63]">Revisar no cambia datos. No se crean fichas ni se envían correos.{!production && ' Estás en un entorno de prueba.'}</p>
+        <button type="button" disabled={ocupado} onClick={simular}
+          className="min-h-11 w-full rounded-md bg-[#2D2A26] px-4 py-2 text-sm font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#FF5300] disabled:opacity-50 sm:w-auto">
+          {ocupado ? 'Procesando…' : 'Revisar coincidencias'}
+        </button>
+      </div>
+      {error && <p role="alert" className="text-sm text-red-800">{error}</p>}
+      {simulacion?.prerrequisito === 'SIN_MAESTRO' && <p role="status" className="text-sm text-amber-900">Faltan los datos de cuentas. No se puede confirmar; pide su preparación al responsable.</p>}
+      {simulacion?.truncado && <p role="alert" className="rounded-md bg-[#FFE6DA] p-3 text-sm">{avisoRecorte}</p>}
+      {revisionCompleta && simulacion && <div className="space-y-4 text-sm">
+        <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {[
+            ['Empresas coincidentes', simulacion.empresas],
+            ['Cuentas coincidentes', simulacion.vinculos],
+            ['Contratos asociados', simulacion.contratos],
+            ['Fuera de esta confirmación', simulacion.excluidos?.total],
+          ].map(([titulo, valor]) => <div key={String(titulo)} className="rounded-md bg-[#F7F6F4] p-3">
+            <dt className="text-xs text-[#6F6A63]">{titulo}</dt>
+            <dd className="mt-1 text-2xl font-semibold tabular-nums">{valor}</dd>
+          </div>)}
+        </dl>
+        {simulacion.vinculos === 0 && <p role="status">No hay empresas coincidentes que confirmar. Las demás requieren revisión individual.</p>}
+        <details className="rounded-md border border-[#E2DED8] p-3">
+          <summary className="cursor-pointer font-semibold focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#FF5300]">Ver coincidencias y motivos de exclusión</summary>
+          {simulacion.ejemplos.length > 0 && <div className="mt-3 overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <caption className="pb-2 text-left text-xs text-[#6F6A63]">Muestra de hasta 10 cuentas coincidentes, con NIF protegido.</caption>
+              <thead><tr className="border-b border-[#E2DED8]">
+                <th scope="col" className="p-2">Cuenta</th><th scope="col" className="p-2">NIF</th>
+                <th scope="col" className="p-2">Contratos</th><th scope="col" className="p-2">Ficha web</th>
+              </tr></thead>
+              <tbody>{simulacion.ejemplos.map((e, i) => <tr key={`${e.codigoIsp}-${i}`} className="border-b border-[#E2DED8]">
+                <td className="p-2">Coincidencia {i + 1}</td><td className="whitespace-nowrap p-2">{e.nif}</td>
+                <td className="p-2 tabular-nums">{e.contratos}</td><td className="p-2">{e.conClienteWeb ? 'Sí' : 'No'}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>}
+          {simulacion.excluidos && <div className="mt-3 space-y-1 text-[#6F6A63]">
+            <p>NIF diferente: {simulacion.excluidos.NIF_DISTINTO} · NIF ausente: {simulacion.excluidos.NIF_AUSENTE}</p>
+            <p>Nombre diferente: {simulacion.excluidos.NOMBRE_DISTINTO} · Empresa con varias cuentas o propuestas: {simulacion.excluidos.EMPRESA_COMPARTIDA}</p>
+            <p>Empresa inactiva: {simulacion.excluidos.EMPRESA_INACTIVA} · Cuenta ya vinculada: {simulacion.excluidos.CLIENTE_YA_CON_EMPRESA}</p>
+            <p>Una cuenta puede tener varios motivos. Las excluidas quedan para revisión individual.</p>
+          </div>}
+        </details>
+        {autorizadoConfirmar ? <div className="space-y-3 border-t border-[#E2DED8] pt-4">
+          <p className="font-semibold">Confirmación de Víctor</p>
+          <label className="flex items-start gap-2 leading-6">
+            <input type="checkbox" checked={revisado} disabled={ocupado || !simulacion.vinculos}
+              onChange={e => setRevisado(e.target.checked)} className="mt-1 h-4 w-4 shrink-0 accent-[#FF5300]" />
+            He revisado estas coincidencias y autorizo la confirmación de las empresas.
+          </label>
+          <button type="button" disabled={!puedeConfirmar} onClick={confirmar}
+            className="min-h-11 w-full rounded-md bg-[#FF5300] px-4 py-2 font-semibold text-[#2D2A26] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#2D2A26] disabled:opacity-50 sm:w-auto">
+            Confirmar empresas coincidentes
+          </button>
+        </div> : <p className="text-[#6F6A63]">Esta vista solo revisa. La confirmación corresponde a Víctor.</p>}
       </div>}
-      {resultado && <p role="status" className="text-sm text-green-800">Resultado nativo: {resultado.vinculos} vínculos confirmados, {resultado.enlacesClienteWeb} enlaces web y {resultado.obsoletas} propuestas obsoletas. Huella: <code className="break-all">{resultado.hash}</code>. Se requiere una simulación nueva para otra confirmación.</p>}
+      {resultado && <p role="status" className="text-sm text-green-800">Se confirmaron {resultado.vinculos} empresas y se añadieron {resultado.enlacesClienteWeb} enlaces a fichas web. Revisa de nuevo antes de otra confirmación.</p>}
     </section>
   )
 }

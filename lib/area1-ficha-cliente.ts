@@ -11,6 +11,7 @@ import type { NivelResumen } from './area1-crm-resumen-vista'
 import { leerSubidaCliente, type SubidaCliente } from './area1-subida-cliente'
 import { leerRentabilidadFicha, normalizarCodigoFicha, type RentabilidadFicha, type ProyeccionFichaRentabilidad } from './area1-ficha-rentabilidad'
 import { leerIdentidadIspEmpresa, identidadIspNoVerificable, type IdentidadIspEmpresa } from './area1-isp-identidad'
+import { leerFacturacionFichaLibro, type CoberturaLibroFicha } from './area1-ficha-facturacion'
 
 export const SIN_DATO = 'sin dato'
 const ZONA = 'Europe/Madrid'
@@ -216,7 +217,7 @@ export type FichaCliente = {
   datos: Array<[string, string]>
   comunicaciones: Array<[string, string, string]>
   contratos: ContratoFicha[]
-  facturacion: { meses: string[]; serie: Array<number | null>; hayFacturas: boolean; cobrado: number | null; pendiente: number | null; formaPago: string | null; facturas: FacturaFicha[]; anio: string }
+  facturacion: { meses: string[]; serie: Array<number | null>; hayFacturas: boolean; cobrado: number | null; pendiente: number | null; formaPago: string | null; facturas: FacturaFicha[]; anio: string; fuente?: 'LIBRO_COMPLETO_ISP'; estadoLibro?: 'COMPLETO' | 'PARCIAL' | 'SIN_DATO' | 'SIN_VINCULO'; cobertura?: CoberturaLibroFicha[]; fechaCorte?: string | null; avisoLibro?: string; fuenteCobros?: string; cobrosParciales?: boolean }
   rentabilidad: RentabilidadFicha | null
   subida: SubidaCliente | null
   contextoIa: ContextoResumenIa
@@ -262,7 +263,7 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
   const meses = ultimos12(hoy)
   const desde = new Date(`${meses[0]}-01T00:00:00Z`)
 
-  const [facturas, actividades, tareas, negocios, consent, hsDeals, pipelines] = await Promise.all([
+  const [facturas, actividades, tareas, negocios, consent, hsDeals, pipelines, libro] = await Promise.all([
     codigos.length ? prisma.factura.findMany({
       where: { codigoCliente: { in: [...new Set([...codigos, ...codigosNorm, ...codigosNorm.map((c) => c.padStart(6, '0'))])] }, fecha: { gte: desde } },
       select: { id: true, numeroDocumento: true, fecha: true, base: true, total: true, situacion: true, totalPendiente: true },
@@ -282,6 +283,7 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
     contactoIds.length ? prisma.area1CrmConsentimiento.findMany({ where: { contactoId: { in: contactoIds } }, select: { estado: true, rebote: true, canal: true } }) : Promise.resolve([]),
     contactoIds.length ? prisma.crmNegocioContacto.findMany({ where: { contactoId: { in: contactoIds } }, select: { negocio: { select: { hubspotId: true, nombre: true, pipelineHubspotId: true, importe: true, fechaCierre: true, cerrado: true, ganado: true, activo: true } } }, take: 60 }) : Promise.resolve([]),
     prisma.area1CrmPipeline.findMany({ select: { nombre: true, hubspotPipelineIds: true } }),
+    leerFacturacionFichaLibro(prisma, identidadIsp.cuentas, hoy),
   ])
 
   // Devoluciones de las facturas del cliente.
@@ -321,17 +323,20 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
   }).sort((a, b) => (a.estado === b.estado ? a.codigo.localeCompare(b.codigo) : a.estado === 'Activo' ? -1 : 1))
   const cuota = cuotaMensual(contratos)
 
-  // Facturación
-  const facturasF: FacturaFicha[] = facturas.filter((f) => mesDe(f.fecha) <= mesDe(hoy)).map((f) => ({
+  // Facturas registradas: sólo detalle/saldo. Nunca completan ni sustituyen el libro avanzado.
+  const facturasF: FacturaFicha[] = facturas.filter((f) => diaDe(f.fecha) <= diaDe(hoy)).map((f) => ({
     numero: f.numeroDocumento, fecha: fechaLarga(f.fecha), fechaIso: f.fecha.toISOString(), mes: mesDe(f.fecha),
     base: Number(f.base), total: Number(f.total), pendiente: Number(f.totalPendiente),
     estado: devueltas.has(f.id) && Number(f.totalPendiente) > 0 ? 'Devuelto' : f.situacion === 'COBRADA' ? 'Cobrada' : 'Pendiente',
   }))
-  const serie = serieMensual(facturasF, meses)
-  const facturado12 = serie.some(v => v !== null) ? serie.reduce<number>((s, v) => s + (v ?? 0), 0) : null
+  const serie = libro.serie
+  const facturado12 = libro.facturado12
   const anio = mesDe(hoy).slice(0, 4)
-  const cobrado = facturasF.length ? facturasF.filter((f) => f.mes.startsWith(anio)).reduce((s, f) => s + (f.total - f.pendiente), 0) : null
-  const pendiente = facturasF.length ? facturasF.reduce((s, f) => s + f.pendiente, 0) : null
+  // La emisión de una factura no demuestra un cobro. Pendiente es saldo registrado, no banco.
+  const cobrado = null
+  const codigoCompartido = new Set(identidadIsp.cuentas.map(c => c.codigo).filter(Boolean).map(c => normCodigo(c!))).size < identidadIsp.cuentas.filter(c => c.codigo).length
+  const cobrosParciales = facturas.length === 400 || codigoCompartido
+  const pendiente = facturasF.length && !cobrosParciales ? facturasF.reduce((s, f) => s + f.pendiente, 0) : null
   const pendientePorFactura = new Map(facturas.map((f) => [f.id, Number(f.totalPendiente)]))
   const devPend = devoluciones.filter((d) => d.facturaId != null && (pendientePorFactura.get(d.facturaId) || 0) > 0)
   const formaPago = contratosRaw.find((c) => c.formaPago)?.formaPago || clientesIsp.find((c) => c.formaPago)?.formaPago || null
@@ -406,7 +411,7 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
 
   const kpis: KpiFicha[] = [
     { etiqueta: 'Cuota mensual', valor: cuota.total == null ? SIN_DATO : eur(cuota.total), sub: contratos.length ? `${cuota.activos} ${cuota.activos === 1 ? 'contrato activo' : 'contratos activos'}${cuota.sinImporte ? ` · ${cuota.sinImporte} sin importe` : ''}` : 'sin contratos de ISP Gestión', go: 'contratos' },
-    { etiqueta: 'Facturado 12 meses', valor: facturado12 == null ? SIN_DATO : eur(facturado12), sub: facturado12 == null ? 'sin facturas en el panel' : 'base sin IVA · facturas desde enero de 2026', go: 'facturacion' },
+    { etiqueta: 'Facturado 12 meses', valor: facturado12 == null ? SIN_DATO : eur(facturado12), sub: facturado12 == null ? 'libro pendiente de completar' : `libro de ISP · base sin IVA · hasta ${libro.fechaCorte?.split('-').reverse().join('/')}`, go: 'facturacion' },
     verMargen
       ? { etiqueta: margenUltimo ? `Margen ${nombreMes(margenUltimo.mes)} ${margenUltimo.mes.slice(0, 4)}` : 'Margen último mes', valor: margenUltimo?.pct == null ? SIN_DATO : pct(margenUltimo.pct), clase: margenUltimo?.pct == null ? undefined : margenUltimo.pct < 0 ? 'bad' : margenUltimo.pct < 20 ? 'low' : 'ok', sub: margenUltimo?.hayEstimados && costeEstimado != null ? `incluye ${eur(costeEstimado, Number.isInteger(costeEstimado) ? 0 : 2)} de coste estimado` : margenUltimo?.margen == null ? 'sin dato de Rentabilidad' : '', go: 'rentabilidad' }
       : { etiqueta: 'Margen último mes', valor: 'sin acceso', sub: 'lo ven gerencia y superadmin', go: 'rentabilidad' },
@@ -418,9 +423,10 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
   const avisos = calcularAvisos({ margenPct: margenUltimo?.pct ?? null, mesMargen: margenUltimo?.mes || null, verMargen, pendiente, devueltos: devPend.length, devueltoImporte: devImporte, permanencias: contratos.filter((c) => c.estado === 'Activo' && c.finPermanenciaFecha).map((c) => c.finPermanenciaFecha!), hoy, subida })
   for (const texto of identidadIsp.discrepancias) avisos.push({ nivel: 'warn', titulo: texto.startsWith('discrepancia') ? 'discrepancia con ISP' : 'Origen ISP', texto })
   if (isp.some(c => c.presenteEnUltimoFichero === false) || contratosRaw.some(c => c.presenteEnUltimoFichero === false)) avisos.push({ nivel: 'info', titulo: 'Origen ISP histórico', texto: 'Hay datos ausentes del último fichero. Se conserva el snapshot: la ausencia no acredita una baja.' })
+  if (libro.estadoLibro !== 'COMPLETO') avisos.push({ nivel: 'warn', titulo: 'Facturación por completar', texto: libro.avisoLibro })
   if (contratosRaw.some(c => !/^mensual$/i.test(c.periodicidad || ''))) avisos.push({ nivel: 'info', titulo: 'Periodicidad de ISP', texto: 'La cuota mantiene la suma mensual existente; hay periodicidad distinta de mensual o sin dato. Consulta cada contrato de ISP.' })
   if (new Set([...contratosRaw.map(c => c.formaPago), ...clientesIsp.map(c => c.formaPago)].filter(Boolean)).size > 1) avisos.push({ nivel: 'warn', titulo: 'Formas de pago diferentes', texto: 'Las cuentas ISP tienen formas de pago distintas; el agregado conserva su selección existente, no acredita cobro bancario.' })
-  if (facturas.length === 400) avisos.push({ nivel: 'info', titulo: 'Cobertura de facturas limitada', texto: 'Se ha alcanzado el límite de 400 facturas de la lectura; el agregado puede ser parcial.' })
+  if (facturas.length === 400) avisos.push({ nivel: 'info', titulo: 'Saldo por comprobar', texto: 'Hay más facturas registradas; consulta el saldo completo en Facturación.' })
   if (identidadIsp.cuentas.length > 1) avisos.push({ nivel: 'info', titulo: 'Agregados de varias cuentas ISP', texto: 'Cuota, facturas, saldos y rentabilidad conservan el cruce existente de los códigos ligados. Son agregados de varias cuentas, no cifras atribuibles a una identidad fiscal única.' })
   const codigosPorCuenta = identidadIsp.cuentas.map(c => c.codigo).filter((c): c is string => Boolean(c)).map(normCodigo)
   if (new Set(codigosPorCuenta).size < codigosPorCuenta.length) avisos.push({ nivel: 'warn', titulo: 'Código ISP compartido', texto: 'Varias cuentas comparten código: la facturación por código no permite atribuir el agregado a una cuenta individual.' })
@@ -462,7 +468,8 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
       select: { puntos: true, createdAt: true },
     })
     const puntos = puntosResumenGuardado(cache?.puntos)
-    if (puntos?.length && cache) resumen = { puntos, origen: 'guardado', generado: cache.createdAt.toISOString() }
+    // La caché histórica no identifica la fuente de facturado; no reutilizar cifras del listado antiguo.
+    if (puntos?.length && cache && !puntos.some(p => /facturad|facturaci[oó]n|cobrad|cobro|saldo|pendiente/i.test(p))) resumen = { puntos, origen: 'guardado', generado: cache.createdAt.toISOString() }
   } catch { /* Caché no disponible: resumen local, sin generación ni escritura. */ }
 
   return {
@@ -470,7 +477,7 @@ export async function cargarFichaCliente(empresaId: string, nivel: NivelResumen,
     identidadIsp,
     empresa: { id: empresa.id, nombre: nombreFiscal, iniciales: iniciales(nombreFiscal), nif: identidadIsp.nif, tipo: tipo.txt, tagTipo: tipo.tag, codigoIsp, vinculoIsp, comercial, clienteDesde: desdeIsp ? String(desdeIsp.getFullYear()) : null, estado },
     kpis, eventos: eventos.slice(0, 150), tareas: tareas.map((t) => ({ ...vencimientoTarea(t.venceAt, hoy), titulo: t.titulo })), avisos, personas, negocios: todosNegocios, datos, comunicaciones, contratos,
-    facturacion: { meses, serie, hayFacturas: facturasF.length > 0, cobrado, pendiente, formaPago, facturas: facturasF.slice(0, 60), anio },
+    facturacion: { meses, serie, hayFacturas: libro.hayFacturas, cobrado, pendiente, formaPago, facturas: facturasF.slice(0, 60), anio, fuente: libro.fuente, estadoLibro: libro.estadoLibro, cobertura: libro.cobertura, fechaCorte: libro.fechaCorte, avisoLibro: libro.avisoLibro, fuenteCobros: 'Saldo de facturas registradas; cobros bancarios por comprobar', cobrosParciales },
     rentabilidad: rent, subida, contextoIa, resumen,
     correoPrincipal: { contactoId: personas.find((p) => p.email)?.id || null },
   }

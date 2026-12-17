@@ -78,7 +78,7 @@ export async function POST(request: Request) {
     const r = await confirmarBloque(prisma, { actorId: owner.actorId, actor: auth.actor.email, hashEsperado: body.hashEsperado })
     return NextResponse.json(r, { headers: SIN_CACHE })
   } catch (e) {
-    if (e instanceof ErrorBloque) return NextResponse.json({ error: e.codigo === 'HASH_DISTINTO' ? 'Las propuestas han cambiado desde la simulación. Vuelve a simular.' : 'No hay propuestas que confirmar en bloque.', codigo: e.codigo }, { status: e.status, headers: SIN_CACHE })
+    if (e instanceof ErrorBloque) return NextResponse.json({ error: e.codigo === 'HASH_DISTINTO' ? 'Las propuestas han cambiado. Vuelve a revisar.' : e.codigo === 'BLOQUE_INCOMPLETO' ? 'Hay demasiadas propuestas para comprobarlas juntas. Pide una revisión acotada.' : 'No hay propuestas que confirmar en bloque.', codigo: e.codigo }, { status: e.status, headers: SIN_CACHE })
     if (e instanceof ErrorImportacionNoAuditada) return NextResponse.json({ error: 'No se ha confirmado nada y no se pudo registrar el recibo de auditoría.', codigo: 'NO_AUDITADO' }, { status: 500, headers: SIN_CACHE })
     return NextResponse.json({ error: 'No se ha confirmado nada: se ha revertido el bloque completo.', codigo: 'REVERTIDO' }, { status: 500, headers: SIN_CACHE })
   }

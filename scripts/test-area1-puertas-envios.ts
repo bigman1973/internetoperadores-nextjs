@@ -24,6 +24,7 @@ t('actividades: correo y petición Outlook cierran antes de conexión/token/rese
   const post = s.slice(s.indexOf('export async function POST'))
   const puerta = post.indexOf("!m365LegacyEnabled('crm')")
   assert.ok(puerta > 0 && post.slice(puerta - 80, puerta).includes("type === 'CORREO' || requestedOutlook"))
+  assert.ok(post.includes("!m365LegacyEnabled('crm') || process.env.VERCEL_ENV === 'production'"))
   for (const x of ['getOutlookConnectionStatus(', 'getOutlookUserAccessToken(', 'createOutlookUserCalendarEvent(', 'enviarCorreoComoUsuario(', 'sendCrmEmail(', 'prisma.$transaction(', 'prisma.crmActividad.findUnique(']) {
     const i = post.indexOf(x); assert.ok(i < 0 || i > puerta, x)
   }
@@ -32,14 +33,14 @@ t('actividades: correo y petición Outlook cierran antes de conexión/token/rese
   assert.ok(post.includes('m365LegacyPendingBody()') && post.includes('status: 503'))
 })
 t('estado de conexión expone puerta CRM directa; UI informativa sin deshabilitar reintentos', () => {
-  assert.ok(leer('lib/outlook-user-connection.ts').includes("envios: m365LegacyEnabled('crm')"))
+  assert.ok(leer('lib/outlook-user-connection.ts').includes("envios: m365LegacyEnabled('crm') && process.env.VERCEL_ENV !== 'production'"))
   const c = leer('components/admin/CrmActivityComposer.tsx')
   assert.ok(c.includes('outlookConnection.envios === false') && c.includes('M365_LEGACY_PENDING_MESSAGE'))
   assert.ok(c.includes('type="submit" disabled={saving}') && c.includes('setPendingMessage(M365_LEGACY_PENDING_MESSAGE)'))
   const f = leer('components/admin/FichaCliente.tsx')
-  assert.ok(f.includes('M365_LEGACY_PENDING_MESSAGE') && f.includes('role="status" aria-live="polite"'))
+  assert.ok(f.includes('Correo y reuniones en Outlook: pendiente de activar.') && f.includes('role="status" aria-live="polite"'))
   assert.ok(f.includes('disabled={!puedeEscribir || ocupado != null} onClick={enviar}'))
-  assert.ok(f.includes('disabled={!m365.conexion.enabled} onChange={(e) => setEnOutlook'))
+  assert.ok(f.includes('{!outlookCerrado && <><label className="chk"') && f.includes('disabled={!m365.conexion.enabled} onChange={(e) => setEnOutlook'))
   assert.ok(!f.includes('Pendiente de activar:'))
 })
 t('correos recibidos: 404 sin M365 antes de autorizar o pedir token; botón oculto', () => {
@@ -47,7 +48,7 @@ t('correos recibidos: 404 sin M365 antes de autorizar o pedir token; botón ocul
   const s = leer('app/api/admin/crm/empresas/[id]/correos-recibidos/route.ts')
   const get = s.slice(s.indexOf('export async function GET'))
   assert.ok(get.indexOf('!m365Habilitado()') > 0 && get.indexOf('!m365Habilitado()') < get.indexOf('authorizeCrmEmpresas()') && get.indexOf('!m365Habilitado()') < get.indexOf('getOutlookUserAccessToken'))
-  assert.ok(leer('components/admin/FichaCliente.tsx').includes('m365.conexion.m365 === false ? null'))
+  assert.ok(leer('components/admin/FichaCliente.tsx').includes('outlookCerrado || !m365.conexion.enabled || m365.conexion.m365 === false ? null'))
 })
 t('bloque de vínculos: Production cerrado por defecto; excepción literal propia antes de auth, Stage conserva imports', () => {
   assert.equal(importacionesCrmCerradas(prod), true)
@@ -80,4 +81,4 @@ t('bloque de vínculos: Production cerrado por defecto; excepción literal propi
     assert.ok(b.indexOf('const puerta = puertaBloque(request)') > 0 && b.indexOf('if (puerta) return puerta') < b.indexOf('autorizarSuperadminIsp()'), m)
   }
 })
-console.log(`\n${ok}/5 OK`)
+console.log(`\n${ok}/${ok} OK`)

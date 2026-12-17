@@ -1,0 +1,43 @@
+{
+  "insertado": false,
+  "rama": "staging",
+  "commit_hash": null,
+  "nota": "Preparado para registro coordinado en staging después del SHA final y READY. No ejecutado en BD ni Production. La captura real del libro y la delegación de Lorena siguen pendientes.",
+  "registros": [
+    {
+      "titulo": "CRM: facturado exclusivo de libro ISP preparado",
+      "descripcion": "Adaptador y mapeo puros por ID ISP y mes, cobertura explícita, null para importes y conteos desconocidos y sin fallback Excel, listado 299 ni Rentabilidad. Caché aditiva preparada, no aplicada ni cargada; libro real pendiente de acreditación.",
+      "tipo": "feat",
+      "estado": "COMPLETADO",
+      "autor": "Manus"
+    },
+    {
+      "titulo": "CRM: ficha y resumen con orientación y detalle plegado",
+      "descripcion": "Cuatro datos principales, lenguaje sencillo, avisos con acción y una tabla principal. Borrador IA sólo por pulsación. Corrección del contrato de cobertura mensual entre loader e interfaz.",
+      "tipo": "ui",
+      "estado": "COMPLETADO",
+      "autor": "Manus"
+    },
+    {
+      "titulo": "CRM: seguridad de vínculos por NIF vivo",
+      "descripcion": "Revisión y confirmación comparan ambos documentos actuales y nombres, excluyen otra cuenta ligada y bloquean lecturas recortadas. Revisión invalidada si cambia la propuesta; sin confirmaciones reales ejecutadas.",
+      "tipo": "fix",
+      "estado": "COMPLETADO",
+      "autor": "Manus"
+    },
+    {
+      "titulo": "CRM: pantalla de coincidencias y revisión de empresas",
+      "descripcion": "Panel manual de coincidencias con permiso explícito del propietario, casilla humana y detalle plegado. Lista paginada de empresas sin correo ni acciones de escritura; fallo de lectura 503 sin totales cero ficticios. Delegación personal de Área 4 aún no incorporada.",
+      "tipo": "ui",
+      "estado": "COMPLETADO",
+      "autor": "Manus"
+    },
+    {
+      "titulo": "CRM: cierre explícito de comunicaciones en Production",
+      "descripcion": "Correo y creación de reuniones Outlook rechazados antes de tokens, reservas y proveedores incluso con legacy habilitado. Registro local y lectores personales intactos; UI pendiente de activar.",
+      "tipo": "fix",
+      "estado": "COMPLETADO",
+      "autor": "Manus"
+    }
+  ]
+}

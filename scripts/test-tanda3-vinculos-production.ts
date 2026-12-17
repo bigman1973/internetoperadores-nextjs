@@ -52,7 +52,7 @@ function seed() {
   const rows: any[] = [], clients: any[] = [], companies: any[] = []
   for (let i = 1; i <= 3; i++) {
     clients.push({ id: `r${i}`, ispClienteId: String(20 + i), codigo: `C${i}`, nombre: `Synthetic ${i} SL`, docNormalizado: 'B00000001', crmEmpresaId: null, crmContactoId: null, clienteWebId: 100 + i, contracts: 2 })
-    companies.push({ id: `e${i}`, nombre: i === 3 ? 'Different SL' : `SYNTHETIC ${i}, S.L.`, activo: true })
+    companies.push({ id: `e${i}`, nombre: i === 3 ? 'Different SL' : `SYNTHETIC ${i}, S.L.`, nif: 'B00000001', activo: true, ispClientesArea1: [] })
     rows.push({ id: `v${i}`, ispClienteRowId: `r${i}`, destinoId: `e${i}`, tipo: 'CRM_EMPRESA', confianza: 'ALTA', motivo: 'NIF', estado: 'PENDIENTE' })
   }
   return { rows, clients, companies, links: [] }
@@ -187,6 +187,10 @@ shared['@heroicons/react/24/outline'] = { ArrowLeftIcon: 'span' }
 shared['@/lib/middleware/auth'] = { requireAuth: forbiddenProvider }
 shared['@/components/admin/CrmIspImportPanel'] = { default: forbiddenProvider }
 shared['@/components/admin/CrmIspVinculosBloquePanel'] = { default: 'section' }
+shared['@/components/io-ui/kit'] = { IoShell: 'div' }
+shared['@/components/admin/CrmIspRevisionVinculos'] = { default: 'section' }
+shared['@/components/admin/CrmIspMandaPanel'] = { default: forbiddenProvider }
+shared['@/lib/area4/crm-isp-manda'] = { ispMandaEnabled: () => false }
 const dedicatedPage = load('app/admin/crm/isp/vinculos-bloque/page.tsx')
 const oldPage = load('app/admin/crm/isp/page.tsx')
 let hookValues: any[] = [], hookIndex = 0
@@ -252,9 +256,10 @@ test('registry NEW page and block V/C; historical 439/79 digests unchanged, no m
   const matches = registry.area4RegistrySurfaceMatches()
   const historic = matches.filter(m => m.surface.baselineDescriptor !== undefined)
   const digest = (values: any[]) => createHash('sha256').update(JSON.stringify(values.sort())).digest('hex')
-  assert.equal(historic.length, 439); assert.equal(registry.AREA4_SECTION_REGISTRY.length, 79)
+  const historicalSections = registry.AREA4_SECTION_REGISTRY.filter(s => s.baselineIdentity !== undefined)
+  assert.equal(historic.length, 439); assert.equal(historicalSections.length, 79)
   assert.equal(digest(historic.map(m => m.surface.baselineDescriptor)), registry.AREA4_BASELINE_DESCRIPTORS_SHA256)
-  assert.equal(digest(registry.AREA4_SECTION_REGISTRY.map(s => s.baselineIdentity)), registry.AREA4_BASELINE_IDENTITIES_SHA256)
+  assert.equal(digest(historicalSections.map(s => s.baselineIdentity)), registry.AREA4_BASELINE_IDENTITIES_SHA256)
   for (const path of [API, PAGE]) { const m = registry.area4RegisteredSurface(path, path === API ? 'api' : 'page')!; assert.equal(m.baseline, false); assert.equal(m.section.key, 'crm-isp'); assert.deepEqual(m.surface.actions, ['V', 'C']) }
   assert.equal(registry.area4RegisteredSurface(PAGE, 'page')!.surface.menu, undefined)
 })
@@ -473,11 +478,11 @@ test('dedicated page gate/owner and old page Production404; UI isolated zero gua
   continued(await boundary(req(PAGE))); assert.equal(businessReads, 0); assert.equal(entries.length, 0)
   env.AREA1_VINCULOS_BLOQUE_PRODUCCION = undefined; denied(await boundary(req(PAGE)), 403)
   assert.equal(gates.importacionesCrmCerradas(env), true)
-  assert.match(readFileSync('app/admin/crm/isp/page.tsx', 'utf8'), /if \(importacionesCrmCerradas\(\)\) notFound\(\)/)
+  assert.match(readFileSync('app/admin/crm/isp/page.tsx', 'utf8'), /if \(cargaCerrada && !manda\) notFound\(\)/)
 })
 
 test('actual SSR pages: new owner only, defaultoff/readonly/noacting; old import still404 before auth', async () => {
-  const element = await dedicatedPage.default(); assert.match(renderToStaticMarkup(element), /Simular Production/)
+  const element = await dedicatedPage.default(); assert.match(renderToStaticMarkup(element), /Compara las empresas propuestas/)
   await assert.rejects(oldPage.default(), /SYNTHETIC_NOT_FOUND/)
   for (const change of [{ AREA1_VINCULOS_BLOQUE_PRODUCCION: undefined }, { IO_PRODUCTION_READ_ONLY: '1' }, { FINANCE_DEPLOYMENT_READ_ONLY: '1' }]) {
     env = { ...PROD, ...change }; await assert.rejects(dedicatedPage.default(), /SYNTHETIC_NOT_FOUND/)
@@ -488,13 +493,16 @@ test('actual SSR pages: new owner only, defaultoff/readonly/noacting; old import
   assert.equal(businessReads, 0); assert.equal(mutations, 0); assert.equal(entries.length, 0)
 })
 
-test('actual component SSR: SIN_MAESTRO or zero disable confirmation even with checked review and literal phrase', () => {
+test('actual component SSR: SIN_MAESTRO or zero never permit confirmation even with owner and checked review', () => {
   for (const simulation of [{ hash: HASH, vinculos: 0, prerrequisito: 'SIN_MAESTRO' }, { hash: HASH, vinculos: 0, prerrequisito: null }, { hash: HASH, vinculos: 2, prerrequisito: 'SIN_MAESTRO' }]) {
     hookIndex = 0; hookValues = [{ empresas: 0, enlacesClienteWeb: 0, contratos: 0, fichasNuevas: 0,
-      excluidos: { total: 0, NOMBRE_DISTINTO: 0, EMPRESA_COMPARTIDA: 0, EMPRESA_INACTIVA: 0, CLIENTE_YA_CON_EMPRESA: 0 }, ...simulation }, null, false, true, 'CONFIRMAR_BLOQUE', '']
-    const html = renderToStaticMarkup(panel.default({ production: true }))
-    assert.match(html, /<button[^>]*disabled=""[^>]*>Víctor: confirmar bloque revisado<\/button>/)
-    if (simulation.prerrequisito === 'SIN_MAESTRO') assert.match(html, /SIN_MAESTRO/)
-    if (simulation.vinculos === 0) assert.match(html, /BLOQUE_VACIO/)
+      truncado: false, ejemplos: [], excluidos: { total: 0, NOMBRE_DISTINTO: 0, EMPRESA_COMPARTIDA: 0, EMPRESA_INACTIVA: 0, CLIENTE_YA_CON_EMPRESA: 0 }, ...simulation }, null, false, true, '']
+    const html = renderToStaticMarkup(panel.default({ production: true, puedeConfirmar: true }))
+    if (simulation.prerrequisito === 'SIN_MAESTRO') {
+      assert.match(html, /Faltan los datos de cuentas/); assert.doesNotMatch(html, /Confirmar empresas coincidentes/)
+    } else {
+      assert.match(html, /<button[^>]*disabled=""[^>]*>Confirmar empresas coincidentes<\/button>/)
+      assert.match(html, /No hay empresas coincidentes que confirmar/)
+    }
   }
 })

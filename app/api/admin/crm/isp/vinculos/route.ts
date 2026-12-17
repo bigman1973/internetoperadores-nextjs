@@ -29,12 +29,16 @@ export async function GET(request: Request) {
   const pagina = Math.max(1, Number(url.searchParams.get('pagina') || 1) || 1)
   if (!ESTADOS.has(estado) || (tipo && !TIPOS.has(tipo)) || (confianza && !CONFIANZAS.has(confianza)) || (motivo && !MOTIVOS.has(motivo))) return NextResponse.json({ error: 'Filtro no válido.' }, { status: 400 })
   const where: Prisma.IspVinculoArea1WhereInput = { estado, ...(tipo ? { tipo } : {}), ...(confianza ? { confianza } : {}), ...(motivo ? { motivo } : {}) }
+  const revisionEmpresas = tipo === 'CRM_EMPRESA'
   try {
     const [total, porTipo, filas] = await Promise.all([
       prisma.ispVinculoArea1.count({ where }),
-      prisma.ispVinculoArea1.groupBy({ by: ['tipo', 'confianza'], where: { estado }, _count: { _all: true } }),
+      prisma.ispVinculoArea1.groupBy({ by: ['tipo', 'confianza'], where: { estado, ...(revisionEmpresas ? { tipo: 'CRM_EMPRESA' } : {}) }, _count: { _all: true } }),
       prisma.ispVinculoArea1.findMany({ where, orderBy: [{ confianza: 'asc' }, { createdAt: 'asc' }], skip: (pagina - 1) * POR_PAGINA, take: POR_PAGINA,
-        include: { cliente: { select: { codigo: true, nombre: true, docNormalizado: true, email: true, segmentoCrm: true, clienteWebId: true } } } }),
+        select: { id: true, tipo: true, motivo: true, confianza: true, estado: true, destinoId: true,
+          revisadoPor: !revisionEmpresas, revisadoAt: !revisionEmpresas,
+          cliente: { select: { codigo: true, nombre: true, docNormalizado: true,
+            ...(!revisionEmpresas ? { email: true, segmentoCrm: true, clienteWebId: true } : {}) } } } }),
     ])
     // Etiquetas de destino para que la persona compare antes de confirmar.
     const contactos = filas.filter((f) => f.tipo === 'CRM_CONTACTO').map((f) => f.destinoId)
@@ -52,14 +56,19 @@ export async function GET(request: Request) {
     return NextResponse.json({
       total, pagina, porPagina: POR_PAGINA,
       porTipo: porTipo.map((p) => ({ tipo: p.tipo, confianza: p.confianza, total: p._count._all })),
-      vinculos: filas.map((f) => ({
+      vinculos: filas.map((f) => revisionEmpresas ? ({
+        id: f.id, motivo: f.motivo, confianza: f.confianza, estado: f.estado,
+        destino: de.find(e => e.id === f.destinoId)?.nombre || 'Empresa no encontrada',
+        destinoNif: de.find(e => e.id === f.destinoId)?.nif || null,
+        cliente: { codigo: f.cliente.codigo, nombre: f.cliente.nombre, docNormalizado: f.cliente.docNormalizado },
+      }) : ({
         id: f.id, tipo: f.tipo, motivo: f.motivo, confianza: f.confianza, estado: f.estado, destinoId: f.destinoId,
         destino: f.destinoId === 'NUEVO' ? 'Crear ficha nueva' : etiqueta.get(`${f.tipo}|${f.destinoId}`) || 'Destino no encontrado',
         cliente: f.cliente, revisadoPor: f.revisadoPor, revisadoAt: f.revisadoAt,
       })),
-    })
+    }, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch {
-    return NextResponse.json({ total: 0, pagina, porPagina: POR_PAGINA, porTipo: [], vinculos: [], aviso: 'Falta aplicar la migración 20261125_area1_isp_carga.' })
+    return NextResponse.json({ error: 'No se pueden leer las propuestas ahora. Reintenta la revisión.' }, { status: 503, headers: { 'Cache-Control': 'private, no-store' } })
   }
 }
 

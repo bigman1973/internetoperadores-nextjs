@@ -240,18 +240,30 @@ async function main() {
     assert.equal(f.calls.businessWrites, 1); assert.equal(f.calls.provider, 0); assert.equal(f.calls.tokens, 0); assert.equal(f.calls.connection, 0)
   })
   for (const viaOutlook of [undefined, false, true]) {
-    await test(`flag1 reabre correo viaOutlook=${String(viaOutlook)} con destinatarios originales to/cc/bcc`, async () => {
+    await test(`producción cerrada con flag1 viaOutlook=${String(viaOutlook)}: 503 sin efectos`, async () => {
       const f = fixture({ env: { [FLAG]: '1', VERCEL_ENV: 'production', AREA1_M365_PRODUCCION: '1' } })
+      const r = await f.post(mail({ viaOutlook }))
+      assert.equal(r.response.status, 503); assert.equal(r.response.headers.get('Cache-Control'), 'private, no-store')
+      assert.deepEqual(r.data, { error: MESSAGE, message: MESSAGE, code: CODE, codigo: CODE, success: false }); noEffects(f)
+    })
+    await test(`flag1 reabre correo preview viaOutlook=${String(viaOutlook)} sólo al destinatario de prueba`, async () => {
+      const f = fixture({ env: { [FLAG]: '1', VERCEL_ENV: 'preview', M365_STAGING_TEST_EMAIL: 'prueba@internetoperadores.com' } })
       const body = mail({ viaOutlook, to: 'A@EXAMPLE.TEST; a@example.test', cc: 'C@example.test', bcc: ['B@example.test'] })
       const r = await f.post(body)
       assert.equal(r.response.status, 200); assert.equal(r.data.success, true); assert.equal(r.data.acceptedByMicrosoft, true)
       assert.equal(f.calls.provider, 1); assert.equal(f.calls.businessWrites, 2); assert.equal(f.calls.tokens, viaOutlook ? 1 : 0)
       assert.equal(f.providers[0].type, viaOutlook ? 'delegated' : 'corporate')
-      assert.deepEqual(json(f.providers[0].input.to), ['a@example.test']); assert.deepEqual(json(f.providers[0].input.cc), ['c@example.test']); assert.deepEqual(json(f.providers[0].input.bcc), ['b@example.test'])
+      assert.deepEqual(json(f.providers[0].input.to), ['prueba@internetoperadores.com']); assert.deepEqual(json(f.providers[0].input.cc), []); assert.deepEqual(json(f.providers[0].input.bcc), [])
+      assert.equal(r.data.isolation, 'desviado'); assert.match(f.providers[0].input.subject, /STAGING.*3 destinatarios/)
       assert.equal(f.writes[0].data.resultado, 'ENVIO_PENDIENTE'); assert.equal(f.writes[1].data.resultado, 'ACEPTADO_GRAPH')
       assert.ok(f.order.indexOf('reserve') < f.order.indexOf('provider'))
     })
   }
+  await test('producción reunión externa con permisos de pruebas abiertos: 503 sin lectura/token/reserva', async () => {
+    const f = fixture({ env: { [FLAG]: '1', VERCEL_ENV: 'production', AREA1_M365_PRODUCCION: '1', M365_STAGING_CALENDARIO: '1', M365_STAGING_TEST_EMAIL: 'prueba@internetoperadores.com' } })
+    const r = await f.post(meeting({ onlineMeeting: true }))
+    assert.equal(r.response.status, 503); assert.equal(r.data.code, CODE); assert.equal(r.data.error, MESSAGE); noEffects(f)
+  })
   await test('flag1 reunión recorre reserva, token, creación y confirmación anteriores', async () => {
     const f = fixture({ env: { [FLAG]: '1', VERCEL_ENV: 'preview', M365_STAGING_CALENDARIO: '1', M365_STAGING_TEST_EMAIL: 'prueba@internetoperadores.com' } })
     const r = await f.post(meeting({ onlineMeeting: true })); assert.equal(r.data.linkedToOutlook, true)
@@ -266,23 +278,26 @@ async function main() {
   for (const [name, body, opts, status] of [
     ['sin permiso', mail(), { permission: false }, 403],
     ['acting', mail(), { session: { ...admin(), impersonation: { actorId: 4 } } }, 403],
-    ['Outlook desactivado producción', mail({ viaOutlook: true }), {}, 409],
+    ['Outlook desactivado producción', mail({ viaOutlook: true }), {}, 503],
     ['correo sin conexión', mail({ viaOutlook: true }), { connection: { connected: false } }, 428],
     ['correo sin scope', mail({ viaOutlook: true }), { connection: { mail: false } }, 428],
     ['reunión sin conexión', meeting(), { connection: { connected: false } }, 428],
     ['token caducado', mail({ viaOutlook: true }), { tokenError: true }, 401],
   ] as const) {
     await test(`flag1 no salta guardas: ${name}`, async () => {
-      const f = fixture({ ...opts, env: { [FLAG]: '1', VERCEL_ENV: 'production', ...(name !== 'Outlook desactivado producción' ? { AREA1_M365_PRODUCCION: '1' } : {}) } })
-      assert.equal((await f.post(body)).response.status, status); assert.equal(f.calls.provider, 0); assert.equal(f.calls.businessWrites, 0)
+      const production = name === 'Outlook desactivado producción'
+      const f = fixture({ ...opts, env: { [FLAG]: '1', VERCEL_ENV: production ? 'production' : 'preview', M365_STAGING_CALENDARIO: '1', M365_STAGING_TEST_EMAIL: 'prueba@internetoperadores.com' } })
+      const r = await f.post(body)
+      assert.equal(r.response.status, status); assert.equal(f.calls.provider, 0); assert.equal(f.calls.businessWrites, 0)
+      if (production) { assert.equal(r.data.code, CODE); noEffects(f) }
     })
   }
   await test('flag1 conserva propiedad de clientRequestId existente', async () => {
-    const f = fixture({ env: { [FLAG]: '1', VERCEL_ENV: 'production' }, existing: { creadoPorId: 8 } })
+    const f = fixture({ env: { [FLAG]: '1', VERCEL_ENV: 'preview', M365_STAGING_TEST_EMAIL: 'prueba@internetoperadores.com' }, existing: { creadoPorId: 8 } })
     assert.equal((await f.post(mail())).response.status, 409); assert.equal(f.calls.businessWrites, 0); assert.equal(f.calls.provider, 0)
   })
   await test('flag1 conserva idempotencia de correo completado', async () => {
-    const f = fixture({ env: { [FLAG]: '1', VERCEL_ENV: 'production' }, existing: { id: 'done', tipo: 'CORREO', resultado: 'ACEPTADO_GRAPH', creadoPorId: 7, createdAt: new Date(), metadatos: {} } })
+    const f = fixture({ env: { [FLAG]: '1', VERCEL_ENV: 'preview', M365_STAGING_TEST_EMAIL: 'prueba@internetoperadores.com' }, existing: { id: 'done', tipo: 'CORREO', resultado: 'ACEPTADO_GRAPH', creadoPorId: 7, createdAt: new Date(), metadatos: {} } })
     const r = await f.post(mail()); assert.equal(r.data.unchanged, true); assert.equal(f.calls.businessWrites, 0); assert.equal(f.calls.provider, 0)
   })
   const pendingBodies = [
