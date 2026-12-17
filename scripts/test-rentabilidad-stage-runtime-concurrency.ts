@@ -20,8 +20,8 @@ const serialLoop = `  for (const provider of ['ZOOM', 'CLOUD_101', 'ACENS', 'GOO
     responses.push(await getReconciliation({ provider, year: '2026' }, principal.actorId));
   }`;
 const concurrentLoop = `  const providers = ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'] as const;
-  for (let i = 0; i < providers.length; i += 2) {
-    const settled = await Promise.allSettled(providers.slice(i, i + 2).map(provider =>
+  for (let i = 0; i < providers.length; i += 4) {
+    const settled = await Promise.allSettled(providers.slice(i, i + 4).map(provider =>
       getReconciliation({ provider, year: '2026' }, principal.actorId)));
     for (const response of settled) {
       if (response.status === 'rejected') throw response.reason;
@@ -346,14 +346,18 @@ test('outside explicit integrations only reconciliation concurrency differs from
   assert.match(jobs, /DERIVED_LEASE_SECONDS = 245/);
 });
 
-test('real preparation holds at most two reads; waits whole batches and preserves provider/result order', async () => {
-  const h = harness(); h.hold(); const pending = h.run(); await turn();
-  assert.deepEqual(starts(h), ['start:ZOOM', 'start:CLOUD_101']); assert.equal(h.d.inFlight, 2);
-  h.resolve('CLOUD_101'); await turn(); assert.equal(h.d.inFlight, 1); assert.equal(starts(h).length, 2);
-  h.resolve('ZOOM'); await turn(); assert.deepEqual(starts(h), providers.map(p => `start:${p}`)); assert.equal(h.d.inFlight, 2);
-  h.resolve('GOOGLE_WORKSPACE'); await turn(); assert.equal(h.d.inFlight, 1); assert.ok(!h.events.includes('project:reconciliation'));
+test('real preparation holds all four reads; waits the whole batch and preserves provider/result order without pipeline overlap', async () => {
+  const h = harness(); h.hold(); let finished = false;
+  const pending = h.run().then(result => { finished = true; return result; }); await turn();
+  assert.deepEqual(starts(h), providers.map(p => `start:${p}`)); assert.equal(h.d.inFlight, 4);
+  assert.equal(finished, false); assert.equal(h.transactions.length, 1); assert.ok(!h.events.includes('project:reconciliation'));
+  for (const [i, provider] of (['CLOUD_101', 'ZOOM', 'GOOGLE_WORKSPACE'] as const).entries()) {
+    h.resolve(provider); await turn(); assert.equal(h.d.inFlight, 3 - i); assert.equal(starts(h).length, 4);
+    assert.equal(finished, false); assert.equal(h.transactions.length, 1); assert.ok(!h.events.includes('project:reconciliation'));
+    assert.ok(!h.events.includes('source:2'));
+  }
   h.resolve('ACENS'); const result = await pending;
-  assert.equal(h.d.maximum, 2); assert.equal(h.d.inFlight, 0); assert.deepEqual(Array.from(result, (r: any) => r.period), periods);
+  assert.equal(finished, true); assert.equal(h.d.maximum, 4); assert.equal(h.d.inFlight, 0); assert.deepEqual(Array.from(result, (r: any) => r.period), periods);
   for (const row of result) assert.deepEqual(json(row.report.responseOrder).map((r: any) => r.provider), Array.from(providers));
   assert.equal(h.transactions.length, 2); assert.equal(h.guards.length, 2); assert.notEqual(h.guards[0].tx, h.guards[1].tx);
   assert.deepEqual(h.details, [{ periods, revision: '40' }]); assert.equal(h.seenSources.length, 2);
@@ -372,7 +376,7 @@ test('synthetic frozen-clock JSON and hashes equal byte-pinned HEAD97 SERIAL und
     assert.equal(JSON.stringify(actual), JSON.stringify(reference)); assert.equal(hash(actual), hash(reference));
     assert.deepEqual(Array.from(actual, (r: any) => r.hash), Array.from(reference, (r: any) => r.hash));
     assert.deepEqual(parallel.seenSources, serial.seenSources);
-    assert.equal(parallel.d.maximum, 2); assert.equal(serial.d.maximum, 1);
+    assert.equal(parallel.d.maximum, 4); assert.equal(serial.d.maximum, 1);
   }
 });
 
@@ -380,7 +384,7 @@ test('current Dacast binding: real annual arithmetic, closing summaries and runt
   const parallel = harness(false, true), serial = harness(true, true);
   const actual = await parallel.run(), reference = await serial.run();
   assert.equal(JSON.stringify(actual), JSON.stringify(reference)); assert.equal(hash(actual), hash(reference));
-  assert.equal(parallel.d.maximum, 2); assert.equal(serial.d.maximum, 1);
+  assert.equal(parallel.d.maximum, 4); assert.equal(serial.d.maximum, 1);
   assert.equal(parallel.transactions.length, 2); assert.equal(parallel.guards.length, 2);
   assert.deepEqual(parallel.details, [{ periods, revision: '40' }]);
   assert.deepEqual(parallel.seenSources[0], parallel.seenSources[1]);
@@ -450,25 +454,33 @@ test('current Dacast invalid or ambiguous metadata never binds a PDF or adds cos
   assert.equal(failure.sealedSources.length, 0); assert.equal(failure.transactions.length, 1);
 });
 
-test('ordered rejection waits every read in the failing batch and starts no later batch or pipeline', async () => {
+test('ordered rejection waits all four reads and preserves the first original provider-order error without pipeline', async () => {
   for (const failures of [[0, 1], [1], [2, 3], [3]]) {
     const h = harness(); h.hold(); let finished = false;
     const observed = h.run().then(() => { finished = true; return null; }, (error: any) => { finished = true; return error; });
-    await turn(); const offset = failures[0] >= 2 ? 2 : 0;
-    if (offset) { h.resolve('CLOUD_101'); h.resolve('ZOOM'); await turn(); }
-    const left = providers[offset], right = providers[offset + 1];
-    const leftError = Error(`${left}_ORIGINAL_ERROR`), rightError = Error(`${right}_ORIGINAL_ERROR`);
-    h.reject(right, rightError); await turn();
-    assert.equal(finished, false); assert.equal(h.d.inFlight, 1); assert.equal(starts(h).length, offset + 2);
-    if (failures.includes(offset)) h.reject(left, leftError); else h.resolve(left);
-    assert.equal(await observed, failures.includes(offset) ? leftError : rightError);
-    assert.equal(h.d.inFlight, 0); assert.equal(h.d.maximum, 2); assert.equal(starts(h).length, offset + 2);
+    await turn(); assert.deepEqual(starts(h), providers.map(p => `start:${p}`)); assert.equal(h.d.inFlight, 4);
+    const errors = providers.map(provider => Error(`${provider}_ORIGINAL_ERROR`));
+    for (const index of [3, 2, 1, 0]) {
+      if (failures.includes(index)) h.reject(providers[index], errors[index]); else h.resolve(providers[index]);
+      if (index > 0) {
+        await turn(); assert.equal(finished, false); assert.equal(h.d.inFlight, index); assert.equal(starts(h).length, 4);
+        assert.equal(h.transactions.length, 1); assert.ok(!h.events.includes('project:reconciliation')); assert.ok(!h.events.includes('source:2'));
+      }
+    }
+    assert.equal(await observed, errors[failures[0]]);
+    assert.equal(h.d.inFlight, 0); assert.equal(h.d.maximum, 4); assert.equal(starts(h).length, 4);
     assert.equal(h.transactions.length, 1); assert.ok(!h.events.includes('project:reconciliation')); assert.ok(!h.events.includes('source:2'));
   }
   const h = harness(); h.hold(); let finished = false; const original = Error('ZOOM_FAILS_FIRST');
   const observed = h.run().catch((e: any) => { finished = true; return e; }); await turn();
-  h.reject('ZOOM', original); await turn(); assert.equal(finished, false); assert.equal(h.d.inFlight, 1);
-  h.resolve('CLOUD_101'); assert.equal(await observed, original); assert.equal(starts(h).length, 2);
+  assert.deepEqual(starts(h), providers.map(p => `start:${p}`)); assert.equal(h.d.inFlight, 4);
+  h.reject('ZOOM', original); await turn(); assert.equal(finished, false); assert.equal(h.d.inFlight, 3);
+  h.resolve('CLOUD_101'); await turn(); assert.equal(finished, false); assert.equal(h.d.inFlight, 2);
+  h.resolve('ACENS'); await turn(); assert.equal(finished, false); assert.equal(h.d.inFlight, 1);
+  assert.equal(h.transactions.length, 1); assert.ok(!h.events.includes('project:reconciliation')); assert.ok(!h.events.includes('source:2'));
+  h.resolve('GOOGLE_WORKSPACE'); assert.equal(await observed, original); assert.equal(starts(h).length, 4);
+  assert.equal(h.d.inFlight, 0); assert.equal(h.d.maximum, 4);
+  assert.equal(h.transactions.length, 1); assert.ok(!h.events.includes('project:reconciliation')); assert.ok(!h.events.includes('source:2'));
 });
 
 test('original contextHash mismatch rejects after all four reads, before projectors and final snapshot', async () => {
@@ -532,6 +544,7 @@ test('live derived ACL and original summary/head/coverage errors fail closed bef
 test('all four native getReconciliation retain their own RR/RO transactions, exact options, ACL and SQL', async () => {
   const h = harness(); h.d.native = true; const result = await h.run();
   assert.equal(result.length, 12); assert.equal(h.nativeTransactions.length, 4); assert.equal(h.transactions.length, 2);
+  assert.equal(h.d.maximum, 4); assert.equal(h.d.inFlight, 0);
   assert.deepEqual(h.nativeTransactions.map(t => t.provider), Array.from(providers));
   for (const transaction of h.nativeTransactions) {
     assert.equal(transaction.readOnly, true);
@@ -541,14 +554,18 @@ test('all four native getReconciliation retain their own RR/RO transactions, exa
   }
 });
 
-test('native reconciliation ACL and source SQL errors propagate unchanged; no failing-provider reads or batch2 afterward', async () => {
+test('native reconciliation ACL and source SQL errors propagate unchanged after all four reads; no failing-provider later reads or pipeline', async () => {
   const acl = harness(); acl.d.native = true; acl.d.nativeDenied = 'ZOOM';
   await assert.rejects(acl.run(), (error: any) => error.code === 'RENTABILIDAD_SUPERADMIN_REQUIRED');
-  assert.deepEqual(starts(acl), ['start:ZOOM', 'start:CLOUD_101']); assert.equal(acl.d.inFlight, 0);
+  assert.deepEqual(starts(acl), providers.map(p => `start:${p}`)); assert.equal(acl.d.inFlight, 0); assert.equal(acl.d.maximum, 4);
+  assert.equal(acl.nativeTransactions.length, 4); assert.ok(providers.every(provider => acl.events.includes(`settled:${provider}`)));
   assert.equal(acl.nativeTransactions[0].sql.length, 2); assert.equal(acl.transactions.length, 1); assert.ok(!acl.events.includes('project:reconciliation'));
+  assert.ok(!acl.events.includes('source:2'));
   const sql = harness(); sql.d.native = true; sql.d.nativeFail = 'ZOOM';
   await assert.rejects(sql.run(), (error: any) => error === sql.d.failure);
-  assert.deepEqual(starts(sql), ['start:ZOOM', 'start:CLOUD_101']); assert.equal(sql.d.inFlight, 0);
+  assert.deepEqual(starts(sql), providers.map(p => `start:${p}`)); assert.equal(sql.d.inFlight, 0); assert.equal(sql.d.maximum, 4);
+  assert.equal(sql.nativeTransactions.length, 4); assert.ok(providers.every(provider => sql.events.includes(`settled:${provider}`)));
   assert.match(sql.nativeTransactions[0].sql.at(-1), /FROM facturas_recibidas/);
   assert.equal(sql.transactions.length, 1); assert.ok(!sql.events.includes('project:reconciliation'));
+  assert.ok(!sql.events.includes('source:2'));
 });

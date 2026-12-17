@@ -110,8 +110,8 @@ export async function prepareStageRuntimePresentations(principal: DetailPrincipa
   // Existing read-only services, no session fabrication or provider network.
   const responses: ReconciliationResponse[] = [];
   const providers = ['ZOOM', 'CLOUD_101', 'ACENS', 'GOOGLE_WORKSPACE'] as const;
-  for (let i = 0; i < providers.length; i += 2) {
-    const settled = await Promise.allSettled(providers.slice(i, i + 2).map(provider =>
+  for (let i = 0; i < providers.length; i += 4) {
+    const settled = await Promise.allSettled(providers.slice(i, i + 4).map(provider =>
       getReconciliation({ provider, year: '2026' }, principal.actorId)));
     for (const response of settled) {
       if (response.status === 'rejected') throw response.reason;

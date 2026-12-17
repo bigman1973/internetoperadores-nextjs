@@ -162,6 +162,7 @@ export function assignReconciliationLines(lines: ReconciliationLine[], history: 
 }
 export function reconciliationContractCandidates(versions: any[], sales: any[], months: string[], tariffRules: any[] = []): ReconciliationContract[] {
   const result=new Map<string,ReconciliationContract>();
+  let indexedSales:Map<string,Map<any,any[]>>|undefined;
   for(const month of months){
     const last=new Date(Date.UTC(Number(month.slice(0,4)),Number(month.slice(5,7)),0)).toISOString().slice(0,10),by=new Map<string,any>();
     for(const v of versions){const p=v.payload??v,code=String(p.contractCode??p.codigoContratoIsp??v.key??'');if(!code)continue;const effective=p.effectiveFrom??p.vigenteDesde??'0000-00';if(String(effective).slice(0,7)>month)continue;const old=by.get(code),op=old?.payload??old;if(!old||effective>(op.effectiveFrom??op.vigenteDesde??'0000-00')||effective===(op.effectiveFrom??op.vigenteDesde??'0000-00')&&Number(v.version??0)>Number(old.version??0))by.set(code,v);}
@@ -169,7 +170,9 @@ export function reconciliationContractCandidates(versions: any[], sales: any[], 
       const description=String(p.description??p.descripcion??p.descripcionSede??''),tariff=String(p.tariff??p.tarifa??''),provider=p.provider??p.proveedor??null;
       const classification=classifyContract({...p,provider,product:p.product??p.productoId,tariff,clientName:p.clientName??p.nombreCliente,description},tariffRules);
       const c=result.get(code)??{contractCode:code,clientCode:String(p.clientCode??p.codigoCliente??''),clientName:String(p.clientName??p.nombreCliente??'Cliente sin identificar'),provider,product:canonicalProduct(classification.product),tariff,description,startDate:start,endDate:end,activeMonths:[],sales:[]};
-      c.activeMonths.push(month);const own=sales.filter(s=>String(s.contractCode??s.codigoContratoIsp)===code&&(s.month??s.mesServicio??String(s.fechaFuente).slice(0,7))===month);if(own.length)c.sales.push({month,amountCents:own.reduce((sum,s)=>sum+BigInt(s.amountCents??s.importeBaseCentimos??moneyToCents(s.importeBaseDecimal??s.baseAmount)),BigInt(0)).toString()});result.set(code,c);
+      // Build only when a candidate consumes sales; retain raw identities and defer money conversion.
+      if(!indexedSales){indexedSales=new Map();sales.forEach(s=>{const code=String(s.contractCode??s.codigoContratoIsp),month=s.month??s.mesServicio??String(s.fechaFuente).slice(0,7);let byMonth=indexedSales!.get(code);if(!byMonth){byMonth=new Map();indexedSales!.set(code,byMonth);}const own=byMonth.get(month);if(own)own.push(s);else byMonth.set(month,[s]);});}
+      c.activeMonths.push(month);const own=indexedSales.get(code)?.get(month)??[];if(own.length)c.sales.push({month,amountCents:own.reduce((sum,s)=>sum+BigInt(s.amountCents??s.importeBaseCentimos??moneyToCents(s.importeBaseDecimal??s.baseAmount)),BigInt(0)).toString()});result.set(code,c);
     }
   }
   return [...result.values()].sort((a,b)=>a.contractCode.localeCompare(b.contractCode));
