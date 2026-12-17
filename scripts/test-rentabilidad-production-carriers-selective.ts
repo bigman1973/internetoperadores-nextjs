@@ -71,8 +71,8 @@ test('only two exact-source plans; 121 declarations, recipient-pending and six r
   assert.equal(plans[0].pools.reduce((n,p)=>n+p.amountCents,0),329877);
   assert.equal(plans[1].pools.reduce((n,p)=>n+p.amountCents,0),259213);
   assert.equal(plans[0].pools.flatMap(p=>p.replaceSourceKeys).length,4); assert.equal(plans[1].pools.flatMap(p=>p.replaceSourceKeys).length,5);
-  assert.equal(plans[0].cancelledLines?.length,3); assert.equal(plans[0].cancelledLines?.reduce((n,l)=>n+l.amountCents,0),5833);
-  assert.equal(plans[1].cancelledLines?.length,3); assert.equal(plans[1].cancelledLines?.reduce((n,l)=>n+l.amountCents,0),4500);
+  assert.equal(plans[0].cancelledLines?.length,3); assert.equal(plans[0].cancelledLines?.reduce<number>((n,l)=>n+l.amountCents,0),5833);
+  assert.equal(plans[1].cancelledLines?.length,3); assert.equal(plans[1].cancelledLines?.reduce<number>((n,l)=>n+l.amountCents,0),4500);
   assert.equal(plans[1].pendingLines?.length,118); assert.equal(TELEFONICA_REAL_LINES.length,121);
   const corrupt=november();corrupt.products[1].sources[0].amount+=0.01;assert.throws(()=>buildProductionCarrierPlans(corrupt),/SOURCE_PENDING/);
 });

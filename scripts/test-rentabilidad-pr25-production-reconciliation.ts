@@ -18,6 +18,7 @@ import * as Zoom from '../lib/rentabilidad/reconciliation-zoom';
 import * as Groups from '../lib/rentabilidad/company-groups-pr25';
 import { projectReconciliationReport } from '../lib/rentabilidad/reconciliation-report';
 import { derivedPublicationStatus } from '../lib/rentabilidad/derived-publication-status';
+import { canonicalRedComponentesConfig, defaultRedComponentesConfig } from '../lib/rentabilidad/red-componentes';
 
 /** Closed VM: real store/core/runtime reader, synthetic connection + publication double.
  * No sockets, real Prisma client, env files, users/sessions, corpus or database commands.
@@ -27,6 +28,14 @@ const native=createRequire(import.meta.url),root=path.resolve(__dirname,'..');
 const copy=<T>(v:T):T=>JSON.parse(JSON.stringify(v));
 const hash=(v:unknown)=>Types.sourceHash(copy(v));
 const periods=Array.from({length:12},(_,i)=>`2026-${String(i+1).padStart(2,'0')}`);
+/** INPUT model, not a literal digest or a real carrier-classifying fixture. The
+ * real selective suite owns documentary sources; these legacy unit bases have
+ * only Cloud/Google and an explicitly empty carrier policy. */
+function unitCarrierInputs(){return {schema:'PR25_UNIT_CARRIER_POLICY_INPUTS_V1',version:'SYNTH_NEUTRAL_V1',month:'2026-11',rules:[],declarations:[],plans:[],execution:{classifier:'IDENTITY_EMPTY_POLICY',documentary:'IDENTITY_NO_CARRIER_SOURCES',revision:1}};}
+function assertNeutralCarrierReport(report:any){
+  assert(periods.includes(report.period));
+  for(const row of [...(report.products??[]),...(report.contracts??[]),...(report.clients??[]).flatMap((c:any)=>c.contracts??[])])assert(['Cloud 101','Google Workspace'].includes(row.product),'Carrier inputs outside this unit boundary');
+}
 const head={revision:'37',id:'00000000-0000-4000-8000-000000000099',version:20,hash:'a'.repeat(64)};
 const at='2026-12-14T15:00:00.000Z';
 const envBase={DATABASE_URL:'postgresql://postgres@yamanote.proxy.rlwy.net:34880/railway',VERCEL_ENV:'production',VERCEL_GIT_COMMIT_REF:'release/pr25-production-20261214',RENTABILIDAD_ENABLED:'1',RENTABILIDAD_PRODUCTION_READ_ONLY:'1',FINANCE_EXTERNAL_ACTIONS_DISABLED:'1',AREA4_OWNER_USER_ID:'3',RECONCILIATION_READ_WRITE:'1',IO_PRODUCTION_READ_ONLY:'0',FINANCE_DEPLOYMENT_READ_ONLY:'0'};
@@ -48,9 +57,9 @@ function harness(patch:Record<string,any>={}){
   let activeTransaction:number|null=null;
   const bases=new Map(periods.map(period=>[period,Detail.sealDetailReport(base(period),{environment:'PRODUCTION',period,mode:'real',head,sourcePin:'c'.repeat(64),preparedAt:at})]));
   const stored=new Map<string,{sourceHash:string;report:any;summary:any}>();
-  const state={actor:true,identity:{} as any,transaction:false,readOnly:false,isolation:'',commits:0,refreshes:0,fail:false,cas:false,drift:0,malformed:false,baseMissing:false,derivedInstalled:true,job:{phase:'COMPLETED',superseded:false,generation:'1',desiredGeneration:'1'},...patch};
+  const state={actor:true,identity:{} as any,transaction:false,readOnly:false,isolation:'',commits:0,refreshes:0,fail:false,cas:false,drift:0,malformed:false,baseMissing:false,derivedInstalled:true,job:{phase:'COMPLETED',superseded:false,generation:'1',desiredGeneration:'1'},carrierPolicyInputs:unitCarrierInputs(),...patch};
   const nativeHeads=()=>periods.map(period=>({period,id:(bases.get(period)!.report.snapshot as any).id,version:2,hash:'b'.repeat(64),detailHash:bases.get(period)!.reportHash,summaryHash:'d'.repeat(64)}));
-  const currentSourceHash=()=>hash({schema:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCHEMA,scope:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCOPE,revision:head.revision,publication:{id:head.id,version:head.version,hash:head.hash},heads:nativeHeads(),context:[],events:[{count:String(events.length),hash:hash({events,drift:state.drift}).slice(0,32)}],red:[{count:'0',hash:'0'.repeat(32)}],annualInvoices:[{count:'0',hash:'0'.repeat(32)}],annualBank:[{count:'0',hash:'0'.repeat(32)}],groups:Groups.PR25_COMPANY_GROUPS});
+  const currentSourceHash=()=>hash({schema:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCHEMA,scope:Runtime.PRODUCTION_RUNTIME_PRESENTATION_SCOPE,revision:head.revision,publication:{id:head.id,version:head.version,hash:head.hash},heads:nativeHeads(),context:[],events:[{count:String(events.length),hash:hash({events,drift:state.drift}).slice(0,32)}],red:[{count:'0',hash:'0'.repeat(32)}],annualInvoices:[{count:'0',hash:'0'.repeat(32)}],annualBank:[{count:'0',hash:'0'.repeat(32)}],groups:Groups.PR25_COMPANY_GROUPS,carrierPolicyDigest:hash(state.carrierPolicyInputs)});
   // Every new decision now requires an already complete CURRENT runtime base.
   // Seed that baseline without a command/event; failed refresh leaves it stale.
   for(const period of periods){const report=copy(bases.get(period)!.report),summary=Fast.prepareProductionPr25FastSummary(report.businessBlocks as any,report.snapshot as any,head.revision,at);
@@ -108,6 +117,11 @@ function harness(patch:Record<string,any>={}){
   };
   const pureTypes={...Types,sourceHash:hash};
   const common=(n:string):any=>{
+    if(n==='./production-carrier-policy')return {PRODUCTION_CARRIER_RULES:state.carrierPolicyInputs.rules,productionCarrierPolicyDigest:()=>hash(state.carrierPolicyInputs)};
+    if(n==='./classification-projection')return {projectClassifier(report:any,rules:any,config:any,options:any){assertNeutralCarrierReport(report);assert.equal(rules,state.carrierPolicyInputs.rules);assert.equal(rules.length,0);assert.deepEqual(copy(options),{enabled:true,environment:'PRODUCTION',basis:'NATIVE_MONTHLY_BEFORE_RECONCILIATION'});assert.deepEqual(copy(config),canonicalRedComponentesConfig(defaultRedComponentesConfig()));return report;}};
+    if(n==='./production-carrier-documentary')return {projectProductionCarrierDocumentaryReports(reports:any[]){assert.deepEqual(reports.map(r=>r.period),periods);reports.forEach(assertNeutralCarrierReport);return reports;}};
+    if(n==='./red-componentes-production')return {async readProductionRedComponentesVersions(_q:any){assert(state.transaction&&state.readOnly&&state.isolation==='repeatable read');return [];}};
+    if(n==='./red-componentes-production-projection')return {productionRedConfig(versions:any[],month:string){assert.deepEqual(copy(versions),[]);assert(periods.includes(month));return canonicalRedComponentesConfig(defaultRedComponentesConfig());}};
     if(n==='./types')return pureTypes;if(n==='zod')return native(n);if(n==='./bloques')return Blocks;if(n==='./fast-summary')return {...Fast,validateFastSummary:(v:any)=>Fast.validateFastSummary(copy(v))};if(n==='./detail-cache')return Detail;
     if(n==='./runtime-presentation')return Runtime;if(n==='../prisma')return {prisma};if(n==='./company-groups-pr25')return Groups;
     if(n==='./bloques-reader')return {assertBusinessBlocksSelect:(s:string)=>{assert(/^SELECT\b/.test(s)&&/\bLIMIT \d+/.test(s));}};
@@ -151,7 +165,7 @@ function harness(patch:Record<string,any>={}){
     const c=common(n);if(c!==undefined)return c;throw Error(`UNREVIEWED_STORE_IMPORT:${n}`);
   });
   const hits=async()=>{const result=[];for(const period of periods){result.push(await reader.readProductionRuntimePresentation(period,'summary'));result.push(await reader.readProductionRuntimePresentation(period,'report'));}return result;};
-  return {service,reader,state,env,events,statements,imports,bases,stored,hits,transactions};
+  return {service,reader,state,env,events,statements,imports,bases,stored,hits,transactions,currentSourceHash};
 }
 
 test('empty ledger reads four native providers/current bases, never staging fixture; mutation -> 12 real-reader HITs',async()=>{
@@ -241,4 +255,12 @@ test('Production command requires an explicit no-acting principal; missing/globa
   await assert.rejects(()=>p.service.mutateReconciliation(assign,3,{...commandPrincipal,globalReadOnly:true}));
   await assert.rejects(()=>p.service.mutateReconciliation(assign,3,{...commandPrincipal,isImpersonating:true}));
   assert.equal(p.events.length,0);assert.equal(p.statements.length,0);
+});
+
+test('carrier INPUT variation makes all current unit rows stale without append or GET repair',async()=>{
+  const p=harness(),before=p.currentSourceHash();assert((await p.hits()).every(Boolean));
+  p.state.carrierPolicyInputs.execution.revision++;assert.notEqual(p.currentSourceHash(),before);
+  for(const period of periods)await assert.rejects(()=>p.reader.readProductionRuntimePresentation(period,'summary'),(e:any)=>e.code==='RUNTIME_PRESENTATION_MISSING');
+  assert.equal(p.events.length,0);assert.equal(p.state.refreshes,0);assert.equal(p.stored.size,12);
+  assert([...p.stored.values()].every(row=>row.sourceHash===before));
 });
