@@ -6,6 +6,7 @@ import test, { after, beforeEach } from 'node:test'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { NextRequest, NextResponse } from 'next/server'
+import { z } from 'zod'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
 import * as registry from '../lib/area4/section-registry'
@@ -141,6 +142,7 @@ const shared: Record<string, any> = {
   '@/lib/finanzas/easy-access-profile': { isEasyOnlyFinanceUser: async () => false }, '@/lib/finanzas/easy-access-core': easyCore,
   'node:crypto': { randomUUID, createHash }, '@/lib/crm-isp-import-core': importCore,
   './crm-isp-import-core': importCore, 'node:async_hooks': { AsyncLocalStorage },
+  'zod': { z },
   '@/lib/brevo-config': { getBrevoApiKey: forbiddenIo },
   '@/lib/brevo-fetch': { brevoFetch: forbiddenIo },
 }
@@ -157,12 +159,16 @@ for (const [model, actions] of [['ispClienteArea1', ['update', 'updateMany']], [
 }
 shared['./policy'] = shared['@/lib/area4/policy']
 shared['@/lib/area4/live-admin'] = load('lib/area4/live-admin.ts')
+shared['./live-admin'] = shared['@/lib/area4/live-admin']
+shared['@/lib/area4/crm-vinculos-review'] = load('lib/area4/crm-vinculos-review.ts')
 shared['@/lib/area1-import-recibo'] = load('lib/area1-import-recibo.ts')
 const realOwner = shared['@/lib/area1-import-recibo'].propietarioImportacion
 shared['@/lib/area1-import-recibo'].propietarioImportacion = (...args: any[]) => { ownerChecks++; return realOwner(...args) }
 shared['@/lib/crm-isp-auth'] = load('lib/crm-isp-auth.ts')
 shared['@/lib/crm-isp-import'] = load('lib/crm-isp-import.ts')
 shared['@/lib/area1-isp-bloque'] = load('lib/area1-isp-bloque.ts')
+shared['@/lib/area5/core'] = load('lib/area5/core.ts')
+shared['@/lib/area4/payroll-access'] = load('lib/area4/payroll-access.ts')
 const handler = load('app/api/admin/crm/isp/vinculos/bloque/route.ts')
 const manualHandler = load('app/api/admin/crm/isp/vinculos/route.ts')
 const proxy = load('proxy.js', '\nmodule.exports.boundary = area4RegisteredAdminApiBoundary;')
@@ -183,6 +189,7 @@ const m365ActivityHandler = load('app/api/admin/crm/contactos/[id]/actividades/[
 shared['react/jsx-runtime'] = jsxRuntime
 shared['next/link'] = { default: 'a' }
 shared['next/navigation'] = { notFound: () => { throw new Error('SYNTHETIC_NOT_FOUND') } }
+shared['next/headers'] = { headers: async () => new Headers() }
 shared['@heroicons/react/24/outline'] = { ArrowLeftIcon: 'span' }
 shared['@/lib/middleware/auth'] = { requireAuth: forbiddenProvider }
 shared['@/components/admin/CrmIspImportPanel'] = { default: forbiddenProvider }

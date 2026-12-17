@@ -20,13 +20,14 @@ Correo y reuniones externas del CRM quedan cerrados en Production, incluso con e
 | Identidad y confirmación en bloque | 23 pruebas correctas; sin confirmaciones reales |
 | Ficha sencilla | 20 pruebas de SSR y callbacks correctas |
 | Compatibilidad y controles de la ficha | 40 pruebas de ficha y 34 de UI correctas |
-| Revisión mínima de empresas | 7 pruebas correctas; sin escrituras |
+| Revisión de empresas y helper de permisos | 78 pruebas correctas con fuentes reales en memoria; sin escrituras ni sesión real de Lorena |
 | Resumen sencillo | 14 pruebas de roles y CSS y 10 estáticas correctas; no aceptación visual |
 | Cierre de comunicaciones | 88 pruebas legacy y 79 de puerta única correctas |
-| Build | Correcto el 17/12 a las 23:38 sobre la base inicial; repetir tras integrar el último staging |
-| Batería de Área 4 | La base inicial falló por un 503 frente a 403 en la frontera documental; corrección de su propietario pendiente de integración |
+| Regresión de vínculos en Production | 20 pruebas correctas con proxy y helpers reales en memoria |
+| Build | Correcto sobre c16 a las 23:48 y sobre `7b621c35` + CRM a las 23:56; repetir tras el fix mínimo de Área 4 |
+| Batería de Área 4 | Correcta sobre `7b621c35` + CRM; fix documental integrado, sin rebajar negativas |
 | Despliegue propio de Área 1 | Pendiente de turno y SHA acordados con la integradora |
-| Revisión de Lorena | Helper de Área 4 escrito, SHA e integración pendientes; sólo V, sin E ni confirmar |
+| Revisión de Lorena | Helper publicado e integrado en GET, HEAD y página; sólo V. Su adopción y permiso personal todavía no están aplicados |
 | Libro real completo | Pendiente de manifiesto, estados, identidad de origen y frescura acreditados |
 | Caché aditiva `area1_crm_facturacion_libro` | Preparada, no aplicada ni cargada |
 | Historial de desarrollos | Registros preparados; no insertados aún |
@@ -35,13 +36,17 @@ La batería detectó una incompatibilidad real entre los estados de cobertura de
 
 La comprobación de CSS distingue ahora el contexto de cada regla móvil. No confunde un ajuste a 700 px con otro del kit a 1.000 px. Las pruebas de permisos no cambiaron.
 
-TypeScript global conserva errores previos ajenos a los archivos modificados. La comprobación dirigida no mostró errores en los cambios propios. Las baterías antiguas de render con imports no admitidos se identifican por separado; no acreditan el nuevo lector.
+TypeScript sobre c16 conservó 100 errores globales ajenos a los archivos modificados. La comprobación dirigida no mostró errores en los cambios propios. Las baterías antiguas de render con imports no admitidos se identifican por separado; no acreditan el nuevo lector.
+
+La revisión de empresas fuerza su ámbito en el servidor, aunque se manipule el filtro de tipo. Los HEAD sólo comprueban acceso y no consultan propuestas. La página conserva los parámetros repetidos y las cabeceras al comprobar la autorización. Los POST siguen reservados al propietario.
+
+El arnés de Production se actualizó para cargar las nuevas dependencias reales del proxy. Su fallo inicial era la ausencia del módulo salarial en la VM. Se conservaron todas las negativas y se recuperó el 20/20 sin editar piezas comunes.
 
 ## Cinco cosas que Víctor debe mirar
 
 1. **Ficha de una empresa vinculada:** nombre y contratos correctos; facturado «sin dato» mientras falte libro acreditado. Con una futura captura válida, comprobar doce meses, abonos y fecha de corte. Cobros y saldo deben seguir separados.
 2. **Vínculos:** revisar las coincidencias sin cambiar datos. Las diferencias de NIF, nombre o cuentas compartidas deben quedar fuera. Una propuesta modificada después de revisar debe impedir confirmar. La confirmación real queda para Víctor.
-3. **Revisión de Lorena:** cuando Área 4 la integre, comprobar que puede consultar empresas y filtrar motivos, pero no confirmar, importar, crear fichas ni acceder mediante actuación.
+3. **Revisión de Lorena:** cuando Víctor aplique su permiso personal mediante Área 4, comprobar que puede consultar empresas y filtrar motivos, pero no confirmar, importar, crear fichas ni acceder mediante actuación.
 4. **Actividad y comunicaciones:** poder registrar una nota o reunión local; ver «pendiente de activar» para envíos externos. No mandar correo ni crear eventos externos de Production durante la prueba.
 5. **Uso diario y móvil:** abrir ficha, resumen y vínculos; entender la acción siguiente sin explicación. Comprobar plegables, tabla y botones a 400 px. Medir el tiempo real de apertura y guardar dos o tres capturas; no dar por probado el objetivo de dos segundos.
 

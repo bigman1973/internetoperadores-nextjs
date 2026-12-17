@@ -7,6 +7,8 @@ import { ErrorVinculo, resolverVinculoEnTx } from '@/lib/crm-isp-import'
 import { propietarioImportacion } from '@/lib/area1-import-recibo'
 import { appendArea4Audit } from '@/lib/area4/audit'
 import { readArea4IspVinculosStagingCommand } from '@/lib/area4/crm-staging-import'
+import { requireArea4VinculosReview } from '@/lib/area4/crm-vinculos-review'
+import { requireArea4Owner } from '@/lib/area4/live-admin'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 120
@@ -19,11 +21,20 @@ const MOTIVOS = new Set(['NIF', 'EMAIL', 'NOMBRE', 'CODIGO', 'ID_ISP_CODIGO_DIST
 
 export async function GET(request: Request) {
   if (importacionesCrmCerradas()) return NextResponse.json({ error: 'No disponible.' }, { status: 404 })
-  const auth = await autorizarSuperadminIsp()
-  if (!auth.actor) return NextResponse.json({ error: 'No autorizado.' }, { status: auth.status })
+  let soloEmpresas = false
+  if (process.env.VERCEL_ENV === 'production') {
+    const auth = await autorizarSuperadminIsp()
+    if (!auth.actor) return NextResponse.json({ error: 'No autorizado.' }, { status: auth.status })
+  } else {
+    const lectura = await requireArea4VinculosReview(prisma, request)
+    if (!lectura.ok) return lectura.response
+    // La capacidad de revisión no concede el permiso general ni otras fichas.
+    const owner = await requireArea4Owner(prisma)
+    soloEmpresas = !owner.ok
+  }
   const url = new URL(request.url)
   const estado = url.searchParams.get('estado') || 'PENDIENTE'
-  const tipo = url.searchParams.get('tipo') || ''
+  const tipo = soloEmpresas ? 'CRM_EMPRESA' : url.searchParams.get('tipo') || ''
   const confianza = url.searchParams.get('confianza') || ''
   const motivo = url.searchParams.get('motivo') || ''
   const pagina = Math.max(1, Number(url.searchParams.get('pagina') || 1) || 1)
@@ -70,6 +81,18 @@ export async function GET(request: Request) {
   } catch {
     return NextResponse.json({ error: 'No se pueden leer las propuestas ahora. Reintenta la revisión.' }, { status: 503, headers: { 'Cache-Control': 'private, no-store' } })
   }
+}
+
+/** HEAD acredita únicamente acceso; no lee propuestas ni ejecuta GET. */
+export async function HEAD(request: Request) {
+  const headers = { 'Cache-Control': 'private, no-store' }
+  if (importacionesCrmCerradas()) return new NextResponse(null, { status: 404, headers })
+  if (process.env.VERCEL_ENV === 'production') {
+    const auth = await autorizarSuperadminIsp()
+    return new NextResponse(null, { status: auth.actor ? 200 : auth.status, headers })
+  }
+  const auth = await requireArea4VinculosReview(prisma, request)
+  return new NextResponse(null, { status: auth.ok ? 200 : auth.response.status, headers })
 }
 
 export async function POST(request: Request) {

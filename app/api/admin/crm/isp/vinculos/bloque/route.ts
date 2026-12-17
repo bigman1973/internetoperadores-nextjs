@@ -12,6 +12,7 @@ import {
   area4VinculosBloqueProductionOriginAllowed, area4VinculosBloqueProductionSurface,
 } from '@/lib/area4/crm-vinculos-production'
 import { readArea4IspVinculosBloqueStagingCommand } from '@/lib/area4/crm-staging-import'
+import { requireArea4VinculosReview } from '@/lib/area4/crm-vinculos-review'
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 export const maxDuration = 120
@@ -40,6 +41,11 @@ function puertaBloque(request: Request): NextResponse | null {
 export async function GET(request: Request) {
   const puerta = puertaBloque(request)
   if (puerta) return puerta
+  if (process.env.VERCEL_ENV !== 'production') {
+    const auth = await requireArea4VinculosReview(prisma, request)
+    if (!auth.ok) return auth.response
+    return NextResponse.json(await simularBloque(prisma), { headers: SIN_CACHE })
+  }
   const auth = await autorizarSuperadminIsp()
   if (!auth.actor) return NextResponse.json({ error: 'No autorizado.' }, { status: auth.status, headers: SIN_CACHE })
   const session = await getServerSession(authOptions)
@@ -55,6 +61,23 @@ export async function GET(request: Request) {
   }
   return NextResponse.json(await simularBloque(prisma), { headers: SIN_CACHE })
 }
+
+/** Sólo la guarda: HEAD no calcula el bloque ni consulta negocio. */
+export async function HEAD(request: Request) {
+  const puerta = puertaBloque(request)
+  if (puerta) return new NextResponse(null, { status: puerta.status, headers: SIN_CACHE })
+  if (process.env.VERCEL_ENV !== 'production') {
+    const auth = await requireArea4VinculosReview(prisma, request)
+    return new NextResponse(null, { status: auth.ok ? 200 : auth.response.status, headers: SIN_CACHE })
+  }
+  const auth = await autorizarSuperadminIsp()
+  if (!auth.actor) return new NextResponse(null, { status: auth.status, headers: SIN_CACHE })
+  const session = await getServerSession(authOptions)
+  if (session?.impersonation !== undefined && session?.impersonation !== null) return new NextResponse(null, { status: 403, headers: SIN_CACHE })
+  const owner = await propietarioImportacion()
+  return new NextResponse(null, { status: owner.ok && owner.actorId ? 200 : owner.response!.status, headers: SIN_CACHE })
+}
+
 export async function POST(request: Request) {
   const puerta = puertaBloque(request)
   if (puerta) return puerta
