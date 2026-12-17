@@ -7,7 +7,8 @@ import { configuredArea4OwnerId } from '../area4/policy';
 import { z } from 'zod';
 export type InvoiceQuery = (sql:string,args?:unknown[])=>Promise<any[]>;
 export interface InvoiceAccess {actorId:number;canUpload:boolean;canManagePermissions:boolean}
-const scope = new AsyncLocalStorage<{req:Request;actorId:number}>();
+type InvoiceOperation = 'upload'|'annul';
+const scope = new AsyncLocalStorage<{req:Request;actorId:number;operation:InvoiceOperation}>();
 export function assertInvoiceRuntime(write=false,env:Record<string,string|undefined>=process.env):void {
   assertRentabilidadConfiguration(env);
   if(env.VERCEL_ENV!=='preview'||env.VERCEL_GIT_COMMIT_REF!=='staging'||env.RENTABILIDAD_ENABLED!=='1'||env.FINANCE_EXTERNAL_ACTIONS_DISABLED!=='1') throw new InvoiceIntakeError('INVOICE_STAGING_REQUIRED',404);
@@ -32,7 +33,9 @@ export async function invoiceLiveAccess(q:InvoiceQuery,actorId:number,lock=false
 export const invoiceHeaders={'Cache-Control':'private, no-store, max-age=0','X-Content-Type-Options':'nosniff'};
 export function invoiceFailure(e:unknown):NextResponse {
   const err=e instanceof InvoiceIntakeError?e:new InvoiceIntakeError('INVOICE_OPERATION_FAILED',503);
-  return NextResponse.json({ok:false,code:err.code,error:err.recoverable?'Se conserva la reserva de la operación; el almacenamiento del PDF puede no estar confirmado. Reintenta el mismo PDF y metadatos con el mismo requestId o solicita revisión.':'No se pudo completar la operación. Revisa los permisos, el entorno y los campos.',recoverable:err.recoverable,...(err.receiptId?{receiptId:err.receiptId}:{})},{status:err.status,headers:invoiceHeaders});
+  const duplicate=['INVOICE_NUMBER_DUPLICATE','INVOICE_NATIVE_DUPLICATE_REVIEW','INVOICE_PDF_DUPLICATE'].includes(err.code);
+  const error=duplicate?(err.code==='INVOICE_PDF_DUPLICATE'?'Este PDF ya existe o tiene una recepción reservada en staging. Subida bloqueada.':'Ya existe una factura o recepción de este proveedor con ese número en staging, aunque tenga otra fecha. Subida bloqueada.'):err.recoverable?(err.code.startsWith('INVOICE_ANNULMENT')?'Se conserva la solicitud de anulación. El movimiento del PDF o su finalización pueden estar pendientes; reintenta con el mismo motivo y requestId o solicita revisión.':'Se conserva la reserva de la operación; el almacenamiento del PDF puede no estar confirmado. Reintenta el mismo PDF y metadatos con el mismo requestId o solicita revisión.'):'No se pudo completar la operación. Revisa los permisos, el entorno y los campos.';
+  return NextResponse.json({ok:false,code:err.code,error,recoverable:err.recoverable,...(err.receiptId?{receiptId:err.receiptId}:{})},{status:err.status,headers:invoiceHeaders});
 }
 export async function requireInvoiceAccess({write=false}:{write?:boolean}={}):Promise<InvoiceAccess|{error:NextResponse}> {
   try {
@@ -50,11 +53,13 @@ export function assertInvoiceRequest(req:Request,post=false):void {
 /** Only the actual invoice endpoint establishes a non-transferable provider scope. */
 export async function withInvoiceEndpoint<T>(req:Request,access:InvoiceAccess,fn:()=>Promise<T>):Promise<T> {
   assertInvoiceRequest(req,true);
-  if(req.method!=='POST'||new URL(req.url).pathname!=='/api/admin/rentabilidad/invoices')throw new InvoiceIntakeError('INVOICE_ENDPOINT_REQUIRED',403);
-  return scope.run({req,actorId:access.actorId},fn);
+  const path=new URL(req.url).pathname;
+  const operation:InvoiceOperation|null=path==='/api/admin/rentabilidad/invoices'?'upload':/^\/api\/admin\/rentabilidad\/invoices\/[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/annul$/i.test(path)?'annul':null;
+  if(req.method!=='POST'||!operation)throw new InvoiceIntakeError('INVOICE_ENDPOINT_REQUIRED',403);
+  return scope.run({req,actorId:access.actorId,operation},fn);
 }
-export async function assertInvoiceProviderAuthority():Promise<number> {
-  assertInvoiceRuntime(true);const s=scope.getStore();if(!s)throw new InvoiceIntakeError('INVOICE_ENDPOINT_REQUIRED',403);
+export async function assertInvoiceProviderAuthority(operation:InvoiceOperation='upload'):Promise<number> {
+  assertInvoiceRuntime(true);const s=scope.getStore();if(!s||s.operation!==operation)throw new InvoiceIntakeError('INVOICE_ENDPOINT_REQUIRED',403);
   assertInvoiceRequest(s.req,true);const a=await requireInvoiceAccess({write:true});
   if('error' in a||a.actorId!==s.actorId||!a.canUpload)throw new InvoiceIntakeError('INVOICE_ACCESS_REVOKED',403);
   return a.actorId;

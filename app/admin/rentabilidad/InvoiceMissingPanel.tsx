@@ -6,6 +6,7 @@ import type { InvoiceMatrixResponse, InvoiceMatrixRow, InvoicePermissionsRespons
 export const INVOICE_API = '/api/admin/rentabilidad/invoices';
 export type InvoiceMissingRow = InvoiceMatrixRow;
 export type InvoiceMissingResponse = InvoiceMatrixResponse;
+type InvoiceReceipt = InvoiceMatrixRow['invoices'][number];
 const monthNames = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 export function invoiceEstimateLabel(cents: string | null) {
   if (cents === null || !/^\d+$/.test(cents)) return 'Sin cuota conocida · revisar regla';
@@ -25,7 +26,11 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
   const [grantUser, setGrantUser] = useState(''), [grantReason, setGrantReason] = useState(''), [grantAllowed, setGrantAllowed] = useState(true);
   const [permissions, setPermissions] = useState<InvoicePermissionsResponse | null>(null);
   const lock = useRef(false), mounted = useRef(true);
-  const retry = useRef<{ signature: string; requestId: string } | null>(null);
+  const retry = useRef<{ signature: string; requestId: string; operation?: 'annulment'; receiptId?: string; reason?: string } | null>(null);
+  const operationController = useRef<AbortController | null>(null);
+  const [annulment, setAnnulment] = useState<{ row: InvoiceMissingRow; invoice: InvoiceReceipt } | null>(null);
+  const [annulmentReason, setAnnulmentReason] = useState(''), [annulmentConfirmed, setAnnulmentConfirmed] = useState(false);
+  const [annulmentPdf, setAnnulmentPdf] = useState('');
   const year = /^20\d{2}/.test(period) ? period.slice(0, 4) : '2026';
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
   const selectedMonth = /^20\d{2}-\d{2}$/.test(period) ? period : null;
@@ -50,17 +55,17 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
   useEffect(() => {
     mounted.current = true; const controller = new AbortController();
     if (!initialData) void load(controller.signal);
-    return () => { mounted.current = false; controller.abort(); };
+    return () => { mounted.current = false; controller.abort(); operationController.current?.abort(); };
     // The coverage request never blocks the saved report or its tabs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [year]);
   const rows = (data?.rows ?? []).filter(row => (!selectedMonth || row.serviceMonth === selectedMonth) && (!onlyMissing || row.missing || row.status === 'ESTIMADO' || row.status === 'PENDIENTE_PUBLICACION'));
   function choose(row: InvoiceMissingRow) {
-    if (busy || lock.current || retry.current !== null) { setError('Hay una subida no confirmada. Reintenta el mismo PDF y metadatos o recarga para revisar la reserva antes de iniciar otra operación.'); return; }
+    if (busy || lock.current || retry.current !== null) { setError('Hay una subida no confirmada o una anulación pendiente. Reintenta la misma operación y sus datos, o revisa la reserva; no inicies otra operación.'); return; }
     setSelected(row); setReplacement(''); setError('');
   }
   async function upload(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault(); if (!selected || !data?.canUpload || lock.current) return;
+    event.preventDefault(); if (!selected || annulment || !data?.canUpload || lock.current || retry.current?.operation === 'annulment') return;
     const form = new FormData(event.currentTarget), file = form.get('file');
     if (!(file instanceof File) || !/\.pdf$/i.test(file.name) || file.size === 0 || file.size > 4 * 1024 * 1024) { setError('Adjunta un PDF de hasta 4 MB.'); return; }
     lock.current = true; setBusy(true); setError(''); setNotice('');
@@ -81,7 +86,9 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
       if (retry.current && retry.current.signature !== signature) throw new Error('Hay una subida no confirmada con otros datos. Reintenta el mismo PDF y metadatos o recarga para revisar la reserva antes de iniciar otra operación.');
       retry.current ??= { signature, requestId: crypto.randomUUID() };
       form.set('requestId', retry.current.requestId);
-      const response = await fetch(INVOICE_API, { method: 'POST', body: form, credentials: 'same-origin', cache: 'no-store' });
+      if (!mounted.current) return;
+      const controller = new AbortController(); operationController.current = controller;
+      const response = await fetch(INVOICE_API, { method: 'POST', body: form, credentials: 'same-origin', cache: 'no-store', signal: controller.signal });
       const result = await response.json();
       if (!response.ok || result.ok !== true) {
         // Only an explicit pre-reservation rejection permits changing the payload.
@@ -91,12 +98,60 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
       }
       if (!mounted.current) return;
       setNotice('Factura registrada y subida auditada. La presentación anterior sigue disponible; actualiza la publicación para incorporar la nueva fuente. REAL exige cobertura e importes verificados.');
-      setSelected(null); setReplacement(''); retry.current = null; await load();
+      setSelected(null); setReplacement(''); retry.current = null; await load(operationController.current?.signal);
     } catch (failure) { if (mounted.current) setError(failure instanceof Error ? failure.message : 'Subida no confirmada. Reintenta con los mismos datos.'); }
-    finally { lock.current = false; if (mounted.current) setBusy(false); }
+    finally { operationController.current = null; lock.current = false; if (mounted.current) setBusy(false); }
+  }
+  function startAnnulment(row: InvoiceMissingRow, invoice: InvoiceReceipt) {
+    if (!data?.canUpload || !invoice.receiptId || invoice.receiptState !== 'ACTIVA' || busy || lock.current || retry.current) return;
+    setSelected(null); setReplacement(''); setAnnulment({ row, invoice });
+    setAnnulmentReason(''); setAnnulmentConfirmed(false); setError(''); setNotice(''); setAnnulmentPdf('');
+  }
+  async function annul(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!annulment || !data?.canUpload || lock.current || annulment.invoice.receiptState !== 'ACTIVA' || !annulment.invoice.receiptId) return;
+    const receiptId = annulment.invoice.receiptId, reason = annulmentReason.trim();
+    if (reason.length < 3 || reason.length > 1000 || !annulmentConfirmed) { setError('Escribe un motivo de 3 a 1000 caracteres y confirma la anulación.'); return; }
+    const signature = JSON.stringify({ operation: 'annulment', receiptId, reason });
+    if (retry.current && (retry.current.operation !== 'annulment' || retry.current.signature !== signature)) { setError('Hay una operación no confirmada. Reintenta la misma recepción con el mismo UUID y motivo; no inicies otra acción.'); return; }
+    lock.current = true; setBusy(true); setError(''); setNotice('');
+    const controller = new AbortController(); operationController.current = controller;
+    try {
+      retry.current ??= { signature, requestId: crypto.randomUUID(), operation: 'annulment', receiptId, reason };
+      const requestId = retry.current.requestId;
+      const response = await fetch(`${INVOICE_API}/${encodeURIComponent(receiptId)}/annul`, {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store', signal: controller.signal,
+        headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ requestId, reason }),
+      });
+      const result = await response.json();
+      if (!response.ok || result.ok !== true || result.status !== 'ANULADA' || result.receiptId !== receiptId || result.requestId !== requestId || result.pendingPublication !== true || typeof result.authenticatedWebUrl !== 'string' || !/^https:\/\//i.test(result.authenticatedWebUrl)) throw new Error(result.error ?? 'Respuesta de anulación no confirmada o incompatible.');
+      if (!mounted.current || controller.signal.aborted) return;
+      setNotice(`Recepción ANULADA, sin borrado. El PDF se conserva en _anuladas.${result.restoredInvoiceId ? ` Se ha restaurado la factura sustituida ${result.restoredInvoiceId} a su estado anterior, no necesariamente imputable.` : ''} Los derivados siguen pendientes de publicación; no se certifica REAL automáticamente.`);
+      setData(current => current ? { ...current, rows: current.rows.map(row => row.invoices.some(invoice => invoice.receiptId === receiptId) ? {
+        ...row, status: 'PENDIENTE_PUBLICACION', notice: 'Anulación confirmada; cobertura pendiente de refrescar y derivados pendientes de publicación.',
+        invoices: row.invoices.map(invoice => invoice.receiptId === receiptId ? { ...invoice, imputable: false, authenticatedWebUrl: result.authenticatedWebUrl, receiptState: 'ANULADA', annulmentReason: reason } : invoice),
+      } : row) } : current);
+      setAnnulmentPdf(result.authenticatedWebUrl); setAnnulment(null); setAnnulmentReason(''); setAnnulmentConfirmed(false);
+      retry.current = null; await load(controller.signal);
+    } catch (failure) {
+      if (mounted.current && !controller.signal.aborted) setError(`${failure instanceof Error ? failure.message : 'Anulación no confirmada.'} Operación recuperable o pendiente de revisión: reintenta esta recepción con el mismo UUID y motivo. No inicies otra operación ni asumas que ya está ANULADA.`);
+    } finally { operationController.current = null; lock.current = false; if (mounted.current) setBusy(false); }
+  }
+  function receiptDetails(row: InvoiceMissingRow) {
+    return row.invoices.length > 0 && <details className="small"><summary>Documentos y recepciones ({row.invoices.length})</summary><ul>{row.invoices.map(invoice => <li key={invoice.id}>
+      <b>{invoice.number}</b> · {invoice.date} · {invoice.imputable ? 'imputable' : 'no imputable'}
+      {invoice.authenticatedWebUrl && /^https:\/\//i.test(invoice.authenticatedWebUrl) && <> · <a href={invoice.authenticatedWebUrl} target="_blank" rel="noopener noreferrer">Ver PDF autenticado</a></>}
+      {invoice.receiptId ? <><div>Recepción {invoice.receiptId} · {invoice.receiptState ?? 'Estado pendiente de revisión'}</div>
+        {invoice.annulmentReason && <div>Motivo de anulación: {invoice.annulmentReason}</div>}
+        {(invoice.annulmentActorId !== undefined || invoice.annulmentAt) && <div>{invoice.annulmentActorId !== undefined ? `Actor ${invoice.annulmentActorId}` : 'Fecha de anulación'}{invoice.annulmentAt ? ` · ${invoice.annulmentAt}` : ''}</div>}
+        {invoice.receiptState === 'ANULADA' && <div>Sin borrado: PDF conservado en _anuladas; derivados pendientes de publicación.</div>}
+        {invoice.receiptState === 'ANULACION_PENDIENTE' && <div>Anulación pendiente de revisión; no iniciar otra anulación para esta recepción.</div>}
+        {data?.canUpload && invoice.receiptState === 'ACTIVA' && !busy && !lock.current && retry.current === null && <button type="button" className="btn small" onClick={() => startAnnulment(row, invoice)}>Anular recepción</button>}
+      </> : <div>Documento nativo/legado sin recepción: no anulable desde este panel.</div>}
+    </li>)}</ul></details>;
   }
   async function grant(event: React.FormEvent) {
-    event.preventDefault(); if (!data?.canManagePermissions || lock.current || !/^\d+$/.test(grantUser)) return;
+    event.preventDefault(); if (!data?.canManagePermissions || lock.current || retry.current !== null || !/^\d+$/.test(grantUser)) return;
     lock.current = true; setBusy(true); setError('');
     try {
       const current = await loadPermissions();
@@ -117,18 +172,20 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
     {loading && <p role="status" className="small">Consultando facturas; el informe sigue disponible…</p>}
     {error && <p role="alert" className="small" style={{ color: '#b91c1c' }}>{error}</p>}
     {notice && <p role="status" className="small">{notice}</p>}
+    {annulmentPdf && <p className="small"><a href={annulmentPdf} target="_blank" rel="noopener noreferrer">Ver PDF conservado en _anuladas (autenticado)</a></p>}
     {!loading && data && rows.length === 0 && <p className="small">No hay avisos en este filtro.</p>}
     {compact ? <>{rows.slice(0, 6).map(row => <div key={`${row.providerKey}:${row.serviceMonth}`} className="row" style={{ justifyContent: 'space-between', padding: '8px 0', gap: 12 }}>
-      <div><b>{invoiceMissingMessage(row)}</b><div className="small">{row.status} · {invoiceEstimateLabel(row.estimatedAmountCents)}{row.estimateBasis ? ` · ${row.estimateBasis}` : ''}</div></div>
-      <button type="button" className="btn small" disabled={!data?.canUpload || busy || retry.current !== null} onClick={() => choose(row)}>Adjuntar factura</button>
+      <div><b>{invoiceMissingMessage(row)}</b><div className="small">{row.status} · {invoiceEstimateLabel(row.estimatedAmountCents)}{row.estimateBasis ? ` · ${row.estimateBasis}` : ''}</div>{receiptDetails(row)}</div>
+      <button type="button" className="btn small" disabled={!data?.canUpload || busy || retry.current !== null} onClick={() => { if (annulment) { setError('Hay una anulación abierta. Confirma o cancela antes de adjuntar; si está pendiente, reintenta la misma operación o solicita revisión.'); return; } choose(row); }}>Adjuntar factura</button>
     </div>)}{rows.length > 6 && <a href={`/admin/rentabilidad/facturas-faltantes?year=${year}`}>Ver los {rows.length} avisos del filtro</a>}</> : <div style={{ overflowX: 'auto' }}><table className="tbl"><thead><tr><th>Proveedor</th>{months.map((month, i) => <th key={month}>{monthNames[i]}{i === 11 ? ' · abierto' : ''}</th>)}</tr></thead><tbody>
       {[...new Map((data?.rows ?? []).map(row => [row.providerKey, row.providerLabel])).entries()].map(([key, label]) => <tr key={key}><th>{label}</th>{months.map(month => {
         const row = rows.find(item => item.providerKey === key && item.serviceMonth === month);
-        return <td key={month}>{row ? <><span className="small">{row.status}</span><div className="small" title={row.estimateBasis ?? undefined}>{invoiceEstimateLabel(row.estimatedAmountCents)}</div><div className="small">{invoiceMissingMessage(row)}</div>{row.status !== 'NO_APLICA' && <button className="btn small" type="button" disabled={!data?.canUpload || busy || retry.current !== null} onClick={() => choose(row)}>Adjuntar factura</button>}</> : '—'}</td>;
+        return <td key={month}>{row ? <><span className="small">{row.status}</span><div className="small" title={row.estimateBasis ?? undefined}>{invoiceEstimateLabel(row.estimatedAmountCents)}</div><div className="small">{invoiceMissingMessage(row)}</div>{receiptDetails(row)}{row.status !== 'NO_APLICA' && <button className="btn small" type="button" disabled={!data?.canUpload || busy || retry.current !== null} onClick={() => { if (annulment) { setError('Hay una anulación abierta. Confirma o cancela antes de adjuntar; si está pendiente, reintenta la misma operación o solicita revisión.'); return; } choose(row); }}>Adjuntar factura</button>}</> : '—'}</td>;
       })}</tr>)}
     </tbody></table></div>}
     {selected && <form onSubmit={upload} className="panel" aria-label="Adjuntar factura" style={{ marginTop: 16 }}>
       <h3>Adjuntar factura · {selected.providerLabel} · {selected.serviceMonth}</h3>
+      {receiptDetails(selected)}
       <p className="small">Sólo el panel escribe en OneDrive, en el espacio aislado de staging por proveedor/año/mes. Confirma los datos de la factura, no los del movimiento bancario.</p>
       <div className="row" style={{ flexWrap: 'wrap', gap: 12 }}>
         <label>PDF, hasta 4 MB <input name="file" type="file" accept="application/pdf,.pdf" required /></label>
@@ -145,11 +202,19 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
       <label><input type="checkbox" name="confirmed" value="true" required /> He comprobado proveedor, base y periodo de servicio {selected.serviceMonth}.</label>
       <div className="row"><button type="submit" className="btn" disabled={busy}>{busy ? 'Registrando factura…' : 'Guardar factura'}</button><button type="button" className="btn ghost" disabled={busy || retry.current !== null} onClick={() => { setSelected(null); setReplacement(''); }}>Cancelar</button></div>
     </form>}
+    {annulment && !selected && <form onSubmit={annul} className="panel" aria-label="Anular recepción" style={{ marginTop: 16 }}>
+      <h3>Anular recepción · {annulment.invoice.number} · {annulment.row.providerLabel} · {annulment.row.serviceMonth}</h3>
+      <p className="small">La nueva recepción quedará ANULADA, sin borrar el PDF: se conservará en _anuladas. Si sustituyó otra factura, se restaura su estado anterior, no se fuerza a imputable (por ejemplo, 231001 puede seguir no imputable). Los derivados quedan pendientes de publicación; anular no certifica REAL.</p>
+      {retry.current?.operation === 'annulment' && <p role="status" className="small">Anulación no confirmada: conserva UUID {retry.current.requestId} y el mismo motivo. Reintenta o solicita revisión de esta recepción; no canceles para iniciar otra operación.</p>}
+      <label>Motivo de anulación <textarea name="annulmentReason" minLength={3} maxLength={1000} required rows={3} value={annulmentReason} readOnly={busy || retry.current?.operation === 'annulment'} onChange={event => setAnnulmentReason(event.target.value)} /></label>
+      <label><input type="checkbox" required checked={annulmentConfirmed} disabled={busy} onChange={event => setAnnulmentConfirmed(event.target.checked)} /> He comprobado que esta recepción debe anularse; el PDF se conservará en _anuladas.</label>
+      <div className="row"><button type="submit" className="btn" disabled={!data?.canUpload || busy || !annulmentConfirmed || annulmentReason.trim().length < 3 || annulmentReason.trim().length > 1000}>{busy ? 'Anulando recepción…' : retry.current?.operation === 'annulment' ? 'Reintentar la misma anulación' : 'Confirmar anulación'}</button><button type="button" className="btn ghost" disabled={busy || retry.current !== null} onClick={() => { if (lock.current || retry.current) return; setAnnulment(null); setAnnulmentReason(''); setAnnulmentConfirmed(false); }}>Cancelar</button></div>
+    </form>}
     {!compact && data?.canManagePermissions && <details style={{ marginTop: 16 }}><summary>Autorizar o revocar carga de facturas</summary>
       <p className="small">Sólo usuarios existentes. No crea usuarios ni sesiones; motivo y versión quedan registrados.</p>
-      <button className="btn small" type="button" disabled={busy} onClick={() => { void loadPermissions().catch(e => setError(e instanceof Error ? e.message : 'No se pudieron leer permisos.')); }}>Consultar autorizaciones</button>
+      <button className="btn small" type="button" disabled={busy || retry.current !== null} onClick={() => { void loadPermissions().catch(e => setError(e instanceof Error ? e.message : 'No se pudieron leer permisos.')); }}>Consultar autorizaciones</button>
       {permissions && <ul>{permissions.grants.map(g => <li key={g.userId}>Usuario {g.userId} · {g.allowed ? 'Autorizado' : 'Revocado'} · v{g.version} · actor {g.actorId} · {g.createdAt}</li>)}</ul>}
-      <form onSubmit={grant} className="row" style={{ flexWrap: 'wrap', gap: 12 }}><label>ID usuario existente <input value={grantUser} onChange={event => setGrantUser(event.target.value)} inputMode="numeric" required /></label><label>Motivo <input value={grantReason} onChange={event => setGrantReason(event.target.value)} minLength={3} maxLength={1000} required /></label><label><input type="checkbox" checked={grantAllowed} onChange={event => setGrantAllowed(event.target.checked)} /> Autorizar (desmarcar para revocar)</label><button className="btn small" disabled={busy}>Guardar permiso</button></form>
+      <form onSubmit={grant} className="row" style={{ flexWrap: 'wrap', gap: 12 }}><label>ID usuario existente <input value={grantUser} onChange={event => setGrantUser(event.target.value)} inputMode="numeric" required /></label><label>Motivo <input value={grantReason} onChange={event => setGrantReason(event.target.value)} minLength={3} maxLength={1000} required /></label><label><input type="checkbox" checked={grantAllowed} onChange={event => setGrantAllowed(event.target.checked)} /> Autorizar (desmarcar para revocar)</label><button className="btn small" disabled={busy || retry.current !== null}>Guardar permiso</button></form>
     </details>}
     {!data?.canUpload && data && <p className="small muted">Tu permiso permite consultar. Adjuntar requiere SUPER_ADMIN o autorización de Víctor.</p>}
   </section>;

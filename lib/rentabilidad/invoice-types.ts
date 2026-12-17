@@ -22,7 +22,7 @@ export interface InvoiceMatrixRow {
   providerKey:InvoiceProviderKey; providerLabel:string; serviceMonth:string; status:InvoiceStatus;
   origin?:'IO'|'VOLA'; reinvoiceStatus?:'BILLVOLA_PENDING_REINVOICE'|null;
   version:number; estimatedAmountCents:string|null; estimateBasis:string|null; missing:boolean; notice:string;
-  invoices:Array<{id:string;number:string;date:string;imputable:boolean;version?:number;authenticatedWebUrl?:string}>;
+  invoices:Array<{id:string;number:string;date:string;imputable:boolean;version?:number;authenticatedWebUrl?:string;receiptId?:string;receiptState?:'ACTIVA'|'ANULACION_PENDIENTE'|'ANULADA';annulmentReason?:string;annulmentActorId?:number;annulmentAt?:string}>;
 }
 export interface InvoiceMatrixResponse {ok:true;schema:typeof INVOICE_SCHEMA;year:number;canUpload:boolean;canManagePermissions:boolean;rows:InvoiceMatrixRow[]}
 export interface InvoiceUploadResponse {

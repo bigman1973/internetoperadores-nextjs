@@ -106,7 +106,10 @@ export function reconciliationInvoiceLines(invoice: Record<string, any>, provide
     const signature=reference||domain?canonicalReconciliationSignature({provider,reference,domain}):null;
     const key=`factura:${invoice.id}:${detail.length?`linea:${index}`:'cabecera'}`;
     const sourceVersion=String(invoice.sourceVersion??`${invoice.qualityVersion??1}:${invoice.natureVersion??1}`);
-    return {key,provider,amountCents:amounts[index],invoiceDate:date,month:serviceMonth,invoice:{table:'facturas_recibidas',id:String(invoice.id),number:invoice.number??null,detailOrigin:origin,index:detail.length?index:null},description,reference,domain,state:real&&budget?'REAL':'PENDIENTE',nativeState:String(invoice.state),reasons,sourceHash:sourceHash({invoiceHash,key,amountCents:amounts[index],sourceVersion}),sourceVersion,assignable:documentSafe&&budget&&amounts[index]!==null,signature,assignment:null};
+    // Rejected documents retain audit detail but no expense. A human receipt still
+    // under review is reference-only: the native estimate remains its sole budget.
+    const nonAdditive = invoice.state==='RECHAZADA' || invoice.state==='PENDIENTE_REVISION' && ocr?.source==='HUMAN_PANEL_METADATA_NOT_OCR';
+    return {key,provider,amountCents:amounts[index],invoiceDate:date,month:serviceMonth,invoice:{table:'facturas_recibidas',id:String(invoice.id),number:invoice.number??null,detailOrigin:origin,index:detail.length?index:null},description,reference,domain,state:real&&budget?'REAL':'PENDIENTE',nativeState:String(invoice.state),...(nonAdditive?{nonAdditive:true}:{}),reasons,sourceHash:sourceHash({invoiceHash,key,amountCents:amounts[index],sourceVersion}),sourceVersion,assignable:!nonAdditive&&documentSafe&&budget&&amounts[index]!==null,signature,assignment:null};
   });
 }
 export function manualGoogleLines(entry: ReconciliationHistory): ReconciliationLine[] {

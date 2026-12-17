@@ -10,17 +10,18 @@ import { loadInvoiceStore } from './test-rentabilidad-invoice-matrix';
 
 type Row = Record<string, any>;
 const clone = <T>(value: T): T => structuredClone(value);
-const pdf = Buffer.from('%PDF-1.7\nfixture fake PDF, no Graph call\n%%EOF');
+const pdfFor = (providerKey: string, invoiceNumber: string, serviceMonth: string) => Buffer.from(`%PDF-1.7\nfixture ${providerKey}|${invoiceNumber}|${serviceMonth}\n%%EOF`);
+const pdf = pdfFor('GOOGLE_WORKSPACE', 'INV/10', '2026-10');
 const baseFields = { providerKey: 'GOOGLE_WORKSPACE' as const, serviceMonth: '2026-10', invoiceNumber: 'INV/10', invoiceDate: '2026-11-02', netAmount: '100.25', reason: 'Factura sintética revisada por humano', requestId: randomUUID(), expectedVersion: 0, sourceCurrency: 'EUR' as const, extraction: { humanVerified: true as const, currency: 'EUR' as const, total: '100.25', lines: [{ description: 'Servicio', netAmount: '100.25', domain: 'example.test', reference: 'svc-1' }] } };
-const inputFor = (patch: Row = {}): ValidatedInvoice => ({ ...baseFields, requestId: randomUUID(), bytes: pdf, fileHash: createHash('sha256').update(pdf).digest('hex'), ...patch });
+export const inputFor = (patch: Row = {}): ValidatedInvoice => { const identity = { ...baseFields, ...patch }; const bytes = patch.bytes ?? pdfFor(identity.providerKey, identity.invoiceNumber, identity.serviceMonth); return { ...identity, requestId: randomUUID(), bytes, fileHash: patch.fileHash ?? createHash('sha256').update(bytes).digest('hex') }; };
 
 // SQL doubles are exhaustive and rollback failed transactions. Unknown imports,
 // SQL, ORM writes and provider calls are errors, never delegated to a real DB.
-function nativeProbe(patch: Row = {}) {
+export function nativeProbe(patch: Row = {}) {
   let state: Row = { receipts: [], periods: [], invoices: clone(patch.invoices ?? []), audit: [], revision: patch.initialRevision ?? 50 };
   const queries: Row[] = [], writes: Row[] = [], transactions: Row[] = [], graphCalls: Row[] = [], locks: string[] = [];
   let authorityCalls = 0;
-  const nativeDuplicate = (number: string, date: string) => state.invoices.filter((f: Row) => f.numFactura === number && f.fecha.toISOString().slice(0, 10) === date).map((f: Row) => ({ id: f.id, proveedor: f.proveedor }));
+  const nativeDuplicate = (number: string) => state.invoices.filter((f: Row) => String(f.numFactura ?? '').trim().toUpperCase() === number).map((f: Row) => ({ id: f.id, proveedor: f.proveedor }));
   const q = async (sql: string, ...args: any[]) => {
     queries.push({ sql, args });
     if (sql === 'SELECT pg_advisory_xact_lock(hashtextextended($1,0))::text AS locked') { locks.push(args[0]); return [{ locked: '' }]; }
@@ -33,7 +34,15 @@ function nativeProbe(patch: Row = {}) {
     if (sql === 'SELECT id,proveedor,num_factura,estado::text,updated_at::text FROM facturas_recibidas WHERE id=$1 LIMIT 1 FOR UPDATE') {
       const f = state.invoices.find((f: Row) => f.id === args[0]); return f ? [{ id: f.id, proveedor: f.proveedor, num_factura: f.numFactura, estado: f.estado, updated_at: f.updatedAt }] : [];
     }
-    if (sql === 'SELECT id,proveedor FROM facturas_recibidas WHERE num_factura=$1 AND fecha::date=$2::date LIMIT 100') return patch.duplicateLimit ? Array.from({ length: 100 }, (_, i) => ({ id: String(i), proveedor: 'Other' })) : nativeDuplicate(args[0], args[1]).slice(0, 100);
+    if (sql === "SELECT id,proveedor FROM facturas_recibidas WHERE upper(btrim(num_factura))=$1 LIMIT 100") return patch.duplicateLimit ? Array.from({ length: 100 }, (_, i) => ({ id: String(i), proveedor: 'Other' })) : nativeDuplicate(args[0]).slice(0, 100);
+    if (sql === "SELECT id::text,provider_key,file_hash FROM rentabilidad_invoice_receipts WHERE ($1::uuid IS NULL OR id<>$1::uuid) AND (file_hash=$2 OR (provider_key=$3 AND upper(btrim(payload->>'invoiceNumber'))=$4)) LIMIT 1") {
+      const hit = state.receipts.find((r: Row) => r.id !== args[0] && (r.file_hash === args[1] || (r.provider_key === args[2] && String(r.payload.invoiceNumber).trim().toUpperCase() === args[3])));
+      return hit ? [{ id: hit.id, provider_key: hit.provider_key, file_hash: hit.file_hash }] : [];
+    }
+    if (sql === "SELECT id FROM facturas_recibidas WHERE datos_ocr_raw::text LIKE $1 OR right(archivo_onedrive,69)=$2 OR right(onedrive_ruta_actual,69)=$2 LIMIT 1") {
+      const hash = String(args[1]).replace(/^_/, '').replace(/\.pdf$/, '');
+      return state.invoices.filter((f: Row) => String(f.datosOcrRaw ?? '').includes(hash) || String(f.archivoOneDrive ?? '').endsWith(String(args[1])) || String(f.oneDriveRutaActual ?? '').endsWith(String(args[1]))).slice(0, 1).map((f: Row) => ({ id: f.id }));
+    }
     if (sql.startsWith('INSERT INTO rentabilidad_invoice_receipts(actor_id,request_id,payload_hash,')) {
       assert.match(sql, /VALUES\(\$1,\$2::uuid,\$3,\$4,\$5,\$6,\$7,\$8::jsonb,'GRAPH_PENDING'\) RETURNING id::text,state,payload_hash,invoice_id,item_id,drive_id,authenticated_web_url$/);
       const payload = JSON.parse(args[7]);
@@ -64,13 +73,18 @@ function nativeProbe(patch: Row = {}) {
     if (sql === "UPDATE rentabilidad_invoice_receipts SET state='COMPLETE',invoice_id=$1,revision=$2::bigint,updated_at=clock_timestamp() WHERE id=$3::uuid") { const r = state.receipts.find((r: Row) => r.id === args[2]); assert(r); Object.assign(r, { state: 'COMPLETE', invoice_id: args[0], revision: args[1] }); writes.push({ kind: 'complete', id: r.id }); return 1; }
     throw Error(`UNEXPECTED_NATIVE_EXECUTE:${sql}`);
   };
+  let txTail = Promise.resolve();
   const prisma = { $transaction: async (fn: (tx: Row) => any, options: Row) => {
+    const run = txTail.then(async () => {
     assert.equal(options.isolationLevel, 'Serializable'); transactions.push(options);
     const before = clone(state), writeCount = writes.length;
     try { return await fn({ $queryRawUnsafe: q, $executeRawUnsafe: execute, facturaRecibida: {
       create: async ({ data }: Row) => { assert(!state.invoices.some((f: Row) => f.id === data.id)); const f = { ...data, updatedAt: `synthetic-v${state.revision + 1}` }; state.invoices.push(f); state.revision++; writes.push({ kind: 'native-create', id: data.id }); return clone(f); },
       update: async ({ where, data }: Row) => { assert.deepEqual(Object.keys(where), ['id']); assert.deepEqual(Object.keys(data), ['estado']); assert.equal(data.estado, 'RECHAZADA'); const f = state.invoices.find((f: Row) => f.id === where.id); assert(f); Object.assign(f, data, { updatedAt: `synthetic-v${state.revision + 1}` }); state.revision++; writes.push({ kind: 'native-reject', id: where.id }); return clone(f); },
     } }); } catch (e) { state = before; writes.splice(writeCount); throw e; }
+    });
+    txTail = run.catch(() => undefined);
+    return run;
   } };
   const evidence = (input: ValidatedInvoice) => ({ driveId: 'synthetic-drive', itemId: `synthetic-item-${input.requestId}`, authenticatedWebUrl: `https://tenant.sharepoint.com/${input.requestId}.pdf` });
   const graph = async (input: ValidatedInvoice, hash: string, recoverOnly: boolean) => { graphCalls.push({ requestId: input.requestId, hash, recoverOnly }); return evidence(input); };
@@ -157,8 +171,8 @@ async function backendTests(test: (name: string, fn: () => unknown) => Promise<v
   });
   await test('native duplicado documento revisado explícitamente sin sustitución automática', async () => {
     const p = nativeProbe(); const input = inputFor(); await p.service.createInvoice(3, input);
-    await assert.rejects(() => p.service.createInvoice(3, { ...input, requestId: randomUUID(), expectedVersion: 1 }), (e: any) => e.code === 'INVOICE_NATIVE_DUPLICATE_REVIEW'); assert.equal(p.graphCalls.length, 1); assert.equal(p.state().invoices.length, 1);
-    const cap = nativeProbe({ duplicateLimit: true }); await assert.rejects(() => cap.service.createInvoice(3, inputFor()), (e: any) => e.code === 'INVOICE_NATIVE_DUPLICATE_REVIEW'); assert.equal(cap.graphCalls.length, 0);
+    await assert.rejects(() => p.service.createInvoice(3, { ...input, requestId: randomUUID(), expectedVersion: 1 }), (e: any) => e.code === 'INVOICE_PDF_DUPLICATE'); assert.equal(p.graphCalls.length, 1); assert.equal(p.state().invoices.length, 1);
+    const cap = nativeProbe({ duplicateLimit: true }); await assert.rejects(() => cap.service.createInvoice(3, inputFor({ bytes: pdfFor('GOOGLE_WORKSPACE', 'NATIVE-LIMIT', '2026-10'), invoiceNumber: 'NATIVE-LIMIT' })), (e: any) => e.code === 'INVOICE_NATIVE_DUPLICATE_REVIEW'); assert.equal(cap.graphCalls.length, 0);
   });
   await test('native checkpoint conserva evidencia incluso ACL revocada, finalize prohíbe fuente', async () => {
     const { invoicePayloadHash } = await import('../lib/rentabilidad/invoice-helpers');
@@ -175,7 +189,7 @@ async function backendTests(test: (name: string, fn: () => unknown) => Promise<v
   });
   await test('native mismo PDF segunda request reserva UNIQUE antes de Graph sin ruta variable', async () => {
     const p = nativeProbe({ chainMissing: true }), input = inputFor(); await assert.rejects(() => p.service.createInvoice(3, input)); assert.equal(p.graphCalls.length, 1);
-    await assert.rejects(() => p.service.createInvoice(3, { ...input, requestId: randomUUID() }), (e: any) => e.code === '23505'); assert.equal(p.graphCalls.length, 1); assert.equal(p.state().receipts.length, 1);
+    await assert.rejects(() => p.service.createInvoice(3, { ...input, requestId: randomUUID() }), (e: any) => e.code === 'INVOICE_PDF_DUPLICATE'); assert.equal(p.graphCalls.length, 1); assert.equal(p.state().receipts.length, 1);
     assert.equal(p.state().receipts[0].storage_path, invoiceStoragePath(input, input.fileHash));
   });
   await test('native runtime/ACL niegan sin fuentes, Graph ni flags nuevos', async () => {
@@ -238,4 +252,4 @@ async function main() {
   await test('DDL sólo objetos nuevos y staging obligatorio', () => { assert(sql.includes("current_database()<>'io_staging_finanzas'")); assert(!/ALTER TABLE public\.facturas_recibidas/.test(sql)); assert(!sql.includes('CREATE TRIGGER rentabilidad_fast_get_revision')); assert(sql.includes('INVOICE_APPEND_ONLY')); });
   console.log(`PASS ${checks} offline assertion groups (14 native backend cases included); real Graph=0; real DB=0; real network=0; fake pure PUT=${putCount}; fake pure finalize=${finalAttempts}`);
 }
-main().catch(e => { console.error(e); process.exitCode = 1; });
+if (process.argv[1]?.endsWith('test-rentabilidad-invoice-intake.ts')) main().catch(e => { console.error(e); process.exitCode = 1; });
