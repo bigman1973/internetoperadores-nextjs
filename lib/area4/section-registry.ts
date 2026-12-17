@@ -2221,6 +2221,13 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         request: { multipartBodyLimit: 4 * 1024 * 1024 + 65536, requiredActions: { GET: ["V"], POST: ["V", "E"] } },
       },
       {
+        path: "/api/admin/rentabilidad/invoices/[receiptId]/annul",
+        kind: "api",
+        actions: ["V", "E", "C"],
+        availability: { stagingOnly: true },
+        request: { commandBodyLimit: 8192, requiredActions: { POST: ["V", "E", "C"] } },
+      },
+      {
         path: "/api/admin/rentabilidad/invoices/permissions",
         kind: "api",
         actions: ["V", "E", "C"],

@@ -95,7 +95,11 @@ test('actual multipart -> actual native finalizer double -> native material -> r
   const input = await parseInvoiceForm(form), payloadHash = invoicePayloadHash(3, input); let created: Row | null = null;
   const receipt = { id: '00000000-0000-4000-8000-000000000098', state: 'GRAPH_STORED', payload_hash: payloadHash, invoice_id: null,
     item_id: 'SYNTH-ITEM', drive_id: 'SYNTH-DRIVE', authenticated_web_url: 'https://synthetic.sharepoint.com/synthetic.pdf' };
+  const duplicateQueries: string[] = [];
   const tx = { $queryRawUnsafe: async (sql: string) => {
+    if (sql.includes('file_hash FROM rentabilidad_invoice_receipts') || sql.includes('SELECT id,proveedor FROM facturas_recibidas WHERE upper') || sql.includes('SELECT id FROM facturas_recibidas WHERE datos_ocr_raw')) {
+      assert.equal(created, null); assert.match(sql, /LIMIT \d+/); duplicateQueries.push(sql); return [];
+    }
     if (sql.includes('FROM rentabilidad_invoice_receipts')) return [receipt];
     if (sql.includes('FROM pg_trigger')) return [{ count: 2 }];
     if (sql.includes('FROM rentabilidad_get_revisions')) return [{ revision: '40' }];
@@ -105,6 +109,10 @@ test('actual multipart -> actual native finalizer double -> native material -> r
     './invoice-permissions': { assertInvoiceRuntime: () => {}, assertInvoiceProviderAuthority: async () => {}, invoiceLiveAccess: async () => ({}) },
     './invoice-graph': { uploadInvoiceToStaging: () => { throw Error('FORBIDDEN_GRAPH'); } }, '../prisma': { prisma: { $transaction: (fn: any) => fn(tx) } } });
   const completed = await intake.nativeInvoiceSagaStore.finalize(3, input, payloadHash, receipt);
+  assert.equal(duplicateQueries.length, 3);
+  assert(duplicateQueries.some(sql => sql.includes('file_hash FROM rentabilidad_invoice_receipts')));
+  assert(duplicateQueries.some(sql => sql.includes('WHERE upper(btrim(num_factura))')));
+  assert(duplicateQueries.some(sql => sql.includes('datos_ocr_raw::text LIKE')));
   assert.equal(completed.status, 'PENDIENTE_PUBLICACION'); assert(created);
   const d: Row = created as Row;
   const row = { ...document(), id: d.id, provider: d.proveedor, number: d.numFactura, date: d.fecha.toISOString().slice(0, 10), base: String(d.base), state: d.estado,

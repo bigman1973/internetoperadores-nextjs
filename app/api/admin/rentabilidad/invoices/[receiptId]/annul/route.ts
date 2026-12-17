@@ -20,6 +20,7 @@ export async function POST(req:NextRequest,context:{params:Promise<{receiptId:st
   try {for(;;){const next=await reader.read();if(next.done)break;length+=next.value.length;if(length>8192){await reader.cancel();throw new InvoiceIntakeError('INVOICE_REQUEST_TOO_LARGE',413);}chunks.push(next.value);}}finally{reader.releaseLock();}
   let raw:unknown;try{raw=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw new InvoiceIntakeError('INVOICE_ANNULMENT_INVALID');}
   const parsed=bodySchema.safeParse(raw);if(!parsed.success)throw new InvoiceIntakeError('INVOICE_ANNULMENT_INVALID');
-  const result=await withInvoiceEndpoint(req,access,()=>createAnnulment(access.actorId,{receiptId,...parsed.data},moveInvoiceToAnnulledStaging));
+  if(typeof parsed.data.requestId!=='string'||typeof parsed.data.reason!=='string')throw new InvoiceIntakeError('INVOICE_ANNULMENT_INVALID');
+  const result=await withInvoiceEndpoint(req,access,()=>createAnnulment(access.actorId,{receiptId,requestId:parsed.data.requestId,reason:parsed.data.reason},moveInvoiceToAnnulledStaging));
   return NextResponse.json({ok:true,status:'ANULADA',receiptId,requestId:parsed.data.requestId,restoredInvoiceId:result.restoredInvoiceId,authenticatedWebUrl:result.authenticatedWebUrl,pendingPublication:result.pendingpublication},{headers:invoiceHeaders});
 }catch(error){return invoiceFailure(error);}}

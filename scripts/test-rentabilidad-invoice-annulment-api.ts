@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { assertInvoiceRequest, invoiceFailure, invoiceHeaders, withInvoiceEndpoint } from '../lib/rentabilidad/invoice-permissions';
 import { InvoiceIntakeError } from '../lib/rentabilidad/invoice-helpers';
+import { area4RegisteredSurface, area4RegisteredSurfacePaths } from '../lib/area4/section-registry';
+import { area4CommandBodyLimit, area4RequestCapabilities } from '../lib/area4/request-policy';
 
 const route = readFileSync(new URL('../app/api/admin/rentabilidad/invoices/[receiptId]/annul/route.ts', import.meta.url), 'utf8');
 const migration = readFileSync(new URL('../prisma/migrations/20261217_220000_invoice_annulment_staging/migration.sql', import.meta.url), 'utf8');
@@ -17,7 +19,7 @@ const req = (init: RequestInit = {}, suffix = '') => new Request(`${url}${suffix
   body,
   ...init,
 });
-const rejects = async (fn: () => unknown, code?: string) => {
+const rejects = async (fn: () => Promise<unknown>, code?: string) => {
   await assert.rejects(fn, (error: unknown) => {
     if (!(error instanceof InvoiceIntakeError)) return false;
     return code === undefined || error.code === code;
@@ -28,6 +30,19 @@ async function main(): Promise<void> {
   let checks = 0;
   const check = (name: string, fn: () => unknown | Promise<unknown>) => Promise.resolve(fn()).then(() => { checks++; console.log('OK', name); });
 
+  await check('administrative boundary registers only the exact staging path with confirmation and 8KB cap', () => {
+    const path = new URL(url).pathname;
+    const surface = area4RegisteredSurface(path, 'api');
+    assert.ok(surface);
+    assert.equal(surface.section.areaCode, 'admin.rentabilidad');
+    assert.equal(surface.baseline, false);
+    assert.deepEqual(surface.surface.availability, { stagingOnly: true });
+    assert.deepEqual(surface.surface.actions, ['V', 'E', 'C']);
+    assert.equal(area4CommandBodyLimit(path, 'POST'), 8192);
+    assert.deepEqual(area4RequestCapabilities({ path, method: 'POST' }), ['lectura', 'escritura', 'confirmar']);
+    assert.equal(area4RegisteredSurfacePaths('api').filter(candidate => candidate === '/api/admin/rentabilidad/invoices/[receiptId]/annul').length, 1);
+    assert.equal(area4RegisteredSurface(`${path}/other`, 'api'), null);
+  });
   await check('route is POST-only, dynamic node runtime, strict UUID and strict JSON schema', () => {
     assert.match(route, /export async function POST/);
     assert.match(route, /export const dynamic='force-dynamic'/);
@@ -63,7 +78,7 @@ async function main(): Promise<void> {
     assert.deepEqual(result, { actorId: 3 });
     await rejects(() => withInvoiceEndpoint(new Request('https://staging.example.test/other', { method: 'POST', headers: { origin } }), access, async () => undefined), 'INVOICE_ENDPOINT_REQUIRED');
     await rejects(() => withInvoiceEndpoint(new Request(url, { method: 'GET', headers: { origin } }), access, async () => undefined), 'INVOICE_ENDPOINT_REQUIRED');
-    assert.match(route, /createAnnulment\(access\.actorId,\{receiptId,\.\.\.parsed\.data\}/);
+    assert.match(route, /createAnnulment\(access\.actorId,\{receiptId,requestId:parsed\.data\.requestId,reason:parsed\.data\.reason\}/);
     assert.doesNotMatch(route, /actorId\s*:\s*parsed|actorId\s*:\s*req/);
   });
   await check('response exposes normalized authenticated URL, idempotency fields and forensic failure retention', () => {
