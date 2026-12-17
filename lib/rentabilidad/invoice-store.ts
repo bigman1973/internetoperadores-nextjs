@@ -102,7 +102,7 @@ export const nativeInvoiceSagaStore:InvoiceSagaStore={
    await tx.facturaRecibida.update({where:{id:input.replacementInvoiceId},data:{estado:'RECHAZADA'}});
    await audit(tx,row.id,actorId,'REPLACED',{oldInvoiceId:input.replacementInvoiceId,newInvoiceId:id,before:old[0].state,after:'RECHAZADA',reason:input.reason});
   }
-  const rev=await q("SELECT revision::text AS revision FROM rentabilidad_get_revisions WHERE graph='stage-business-blocks-material-get-v1' ORDER BY revision DESC LIMIT 1");if(!rev[0])throw new InvoiceIntakeError('INVOICE_REVISION_REQUIRED',503);
+  const rev=await q("SELECT v.revision::text AS revision FROM rentabilidad_get_revisions v WHERE v.graph='stage-business-blocks-material-get-v1' ORDER BY v.revision DESC LIMIT 1");if(!rev[0])throw new InvoiceIntakeError('INVOICE_REVISION_REQUIRED',503);
   const version=input.expectedVersion+1;
   await tx.$executeRawUnsafe(`INSERT INTO rentabilidad_invoice_periods(receipt_id,invoice_id,provider_key,service_month,version,net_cents,currency,human_verified,extraction,replacement_invoice_id,revision,actor_id,reason) VALUES($1::uuid,$2,$3,$4,$5,$6::bigint,'EUR',$7,$8::jsonb,$9,$10::bigint,$11,$12)`,row.id,id,input.providerKey,input.serviceMonth,version,exactInvoiceCents(input.netAmount).toString(),valid,JSON.stringify(input.extraction??null),input.replacementInvoiceId??null,rev[0].revision,actorId,input.reason);
   await tx.$executeRawUnsafe("UPDATE rentabilidad_invoice_receipts SET state='COMPLETE',invoice_id=$1,revision=$2::bigint,updated_at=clock_timestamp() WHERE id=$3::uuid",id,rev[0].revision,row.id);
@@ -134,7 +134,7 @@ export async function getInvoiceMatrix(year:number,actorId:number):Promise<Invoi
      FROM facturas_recibidas f WHERE ((f.fecha >= $1::date AND f.fecha < $2::date) OR f.datos_ocr_raw LIKE '%HUMAN_PANEL_METADATA_NOT_OCR%') AND NOT EXISTS(SELECT 1 FROM rentabilidad_invoice_periods p WHERE p.invoice_id=f.id) ORDER BY f.id LIMIT 500 OFFSET $3`,[`${year-1}-01-01`,`${year+1}-01-01`,offset]);
    nativeDocs.push(...page);if(page.length<500)break;if(offset===9500)throw new InvoiceIntakeError('INVOICE_NATIVE_COVERAGE_REQUIRED',409);
   }
-  const current=await q("SELECT revision::text AS revision FROM rentabilidad_get_revisions WHERE graph='stage-business-blocks-material-get-v1' ORDER BY revision DESC LIMIT 1");
+  const current=await q("SELECT v.revision::text AS revision FROM rentabilidad_get_revisions v WHERE v.graph='stage-business-blocks-material-get-v1' ORDER BY v.revision DESC LIMIT 1");
   const publication=current[0]?await q(`SELECT id::text FROM rentabilidad_derived.publication_jobs j WHERE environment='STAGING' AND graph='stage-business-blocks-material-get-v1' AND revision=$1::bigint AND phase='COMPLETED' AND NOT superseded AND generation=desired_generation
     AND (SELECT count(DISTINCT period) FROM rentabilidad_runtime_presentations WHERE revision=j.revision AND period>=$2 AND period<=$3)=12
     AND (SELECT count(DISTINCT period) FROM rentabilidad_public_detail_reports WHERE environment='STAGING' AND mode='real' AND revision=j.revision AND period>=$2 AND period<=$3)=12 LIMIT 1`,[current[0].revision,`${year}-01`,`${year}-12`]):[];

@@ -106,7 +106,7 @@ export async function readRuntimeSelectionNative(q: RuntimeSelectionQuery, p: Ru
     C.summaryScope, C.summarySchema, RUNTIME_SELECTION_PERIODS, C.graph]);
 }
 async function currentSource(q: RuntimeSelectionQuery): Promise<RuntimeSelectionCurrentSource> {
-  const rows = await q('SELECT revision::text AS revision FROM public.rentabilidad_get_revisions WHERE graph=$1 ORDER BY revision DESC LIMIT 1', [C.graph]);
+  const rows = await q('SELECT v.revision::text AS revision FROM public.rentabilidad_get_revisions v WHERE v.graph=$1 ORDER BY v.revision DESC LIMIT 1', [C.graph]);
   if (rows.length !== 1 || !/^[1-9]\d*$/.test(rows[0].revision)) selectionFail('CURRENT_REVISION_REQUIRED');
   try {
     const s = await readRuntimeSource(async (sql, args = []) => {

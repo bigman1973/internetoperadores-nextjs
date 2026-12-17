@@ -170,6 +170,17 @@ test('native SQL is SELECT-only with exact original scope/revision JOIN and boun
   assert(sqlText.includes('f.snapshot_hash=r.snapshot_hash')); assert(sqlText.includes('LIMIT 13'));
   assert(!sqlText.includes('max(prepared_at)')); validateRuntimeSelectionNative(p, rows);
 });
+test('currentRevision query aliases the view and orders revisions numerically: 9, 44, 100', () => {
+  const store = fs.readFileSync(path.resolve(__dirname, '../lib/rentabilidad/runtime-selection-store.ts'), 'utf8');
+  const expected = 'SELECT v.revision::text AS revision FROM public.rentabilidad_get_revisions v WHERE v.graph=$1 ORDER BY v.revision DESC LIMIT 1';
+  assert(store.includes(`q('${expected}', [C.graph])`));
+  const revisions = ['9', '44', '100'];
+  const lexical = [...revisions].sort((a, b) => b.localeCompare(a));
+  const numeric = [...revisions].sort((a, b) => Number(b) - Number(a));
+  assert.deepEqual(lexical, ['9', '44', '100']);
+  assert.deepEqual(numeric, ['100', '44', '9']);
+  assert(!expected.includes('ORDER BY revision DESC'));
+});
 test('exact persisted report/December open YTD/null/signs returned, no financial arithmetic or pin mutation', async () => {
   const p = fixture(), m = p.months[11];
   const payload = { period: '2026-12', mode: 'real', snapshot: { id: m.id, version: m.version, sourceHash: m.hash },

@@ -17,7 +17,7 @@ const inputFor = (patch: Row = {}): ValidatedInvoice => ({ ...baseFields, reques
 // SQL doubles are exhaustive and rollback failed transactions. Unknown imports,
 // SQL, ORM writes and provider calls are errors, never delegated to a real DB.
 function nativeProbe(patch: Row = {}) {
-  let state: Row = { receipts: [], periods: [], invoices: clone(patch.invoices ?? []), audit: [], revision: 50 };
+  let state: Row = { receipts: [], periods: [], invoices: clone(patch.invoices ?? []), audit: [], revision: patch.initialRevision ?? 50 };
   const queries: Row[] = [], writes: Row[] = [], transactions: Row[] = [], graphCalls: Row[] = [], locks: string[] = [];
   let authorityCalls = 0;
   const nativeDuplicate = (number: string, date: string) => state.invoices.filter((f: Row) => f.numFactura === number && f.fecha.toISOString().slice(0, 10) === date).map((f: Row) => ({ id: f.id, proveedor: f.proveedor }));
@@ -47,7 +47,7 @@ function nativeProbe(patch: Row = {}) {
       assert.match(sql, /tgenabled='A'/); assert(sql.includes("tgname='rentabilidad_fast_get_revision'")); assert(sql.includes("tgname='rentabilidad_derived_revision'")); assert.match(sql, /LIMIT 1$/); return [{ count: patch.chainMissing ? 1 : 2 }];
     }
     if (sql === 'SELECT estado::text AS state FROM facturas_recibidas WHERE id=$1 LIMIT 1 FOR UPDATE') { const f = state.invoices.find((f: Row) => f.id === args[0]); return f ? [{ state: f.estado }] : []; }
-    if (sql === "SELECT revision::text AS revision FROM rentabilidad_get_revisions WHERE graph='stage-business-blocks-material-get-v1' ORDER BY revision DESC LIMIT 1") return patch.noRevision ? [] : [{ revision: String(state.revision) }];
+    if (sql === "SELECT v.revision::text AS revision FROM rentabilidad_get_revisions v WHERE v.graph='stage-business-blocks-material-get-v1' ORDER BY v.revision DESC LIMIT 1") return patch.noRevision ? [] : [{ revision: String(state.revision) }];
     throw Error(`UNEXPECTED_NATIVE_SQL:${sql}`);
   };
   const execute = async (sql: string, ...args: any[]) => {
@@ -79,6 +79,20 @@ function nativeProbe(patch: Row = {}) {
 }
 
 async function backendTests(test: (name: string, fn: () => unknown) => Promise<void>) {
+  await test('native recepción enlaza revisión numérica posterior, nunca alias texto 9/99/999', async () => {
+    for (const initialRevision of [44, 99, 999]) {
+      const p = nativeProbe({ initialRevision });
+      const result = await p.service.createInvoice(3, inputFor());
+      const expected = String(initialRevision + 1);
+      assert.equal(p.state().periods[0].revision, expected);
+      assert.equal(p.state().receipts[0].revision, expected);
+      assert.equal(result.status, 'PENDIENTE_PUBLICACION');
+      const sql = p.queries.find(q => q.sql.includes('FROM rentabilidad_get_revisions'))!.sql;
+      assert.match(sql, /SELECT v\.revision::text AS revision/);
+      assert.match(sql, /ORDER BY v\.revision DESC LIMIT 1$/);
+      assert.doesNotMatch(sql, /ORDER BY revision DESC/);
+    }
+  });
   await test('native backend conserva dos facturas mismo proveedor/mes sin replacement obligatorio', async () => {
     const p = nativeProbe(), first = inputFor({ invoiceNumber: 'MULTI/1' }), second = inputFor({ invoiceNumber: 'MULTI/2', expectedVersion: 1 });
     const a = await p.service.createInvoice(3, first), b = await p.service.createInvoice(3, second);

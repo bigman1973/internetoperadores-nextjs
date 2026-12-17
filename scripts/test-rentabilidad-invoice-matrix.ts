@@ -76,7 +76,7 @@ export function matrixProbe(patch: Row = {}) {
       assert(!/datos_ocr_raw\s*::|datos_ocr_raw\s*->/.test(sql));
       return documents.filter(d => ((d.date >= args[0] && d.date < args[1]) || String(d.datos_ocr_raw).includes('HUMAN_PANEL_METADATA_NOT_OCR')) && !periods.some(p => p.id === d.id)).sort((a, b) => a.id.localeCompare(b.id)).slice(Number(args[2]), Number(args[2]) + 500);
     }
-    if (sql === "SELECT revision::text AS revision FROM rentabilidad_get_revisions WHERE graph='stage-business-blocks-material-get-v1' ORDER BY revision DESC LIMIT 1") return patch.noRevision ? [] : [{ revision: patch.revision ?? '50' }];
+    if (sql === "SELECT v.revision::text AS revision FROM rentabilidad_get_revisions v WHERE v.graph='stage-business-blocks-material-get-v1' ORDER BY v.revision DESC LIMIT 1") return patch.noRevision ? [] : [{ revision: patch.revision ?? '50' }];
     if (sql.startsWith('SELECT id::text FROM rentabilidad_derived.publication_jobs j WHERE')) {
       assert.match(sql, /phase='COMPLETED' AND NOT superseded AND generation=desired_generation/);
       assert.match(sql, /count\(DISTINCT period\) FROM rentabilidad_runtime_presentations[\s\S]*=12/);
@@ -106,6 +106,17 @@ export function matrixProbe(patch: Row = {}) {
 async function main() {
   let checks = 0;
   const test = async (name: string, fn: () => any) => { await fn(); checks++; console.log('OK', name); };
+  await test('matriz usa revisión numérica 44/100 y no la revisión alias texto 9/99', async () => {
+    for (const revision of ['44', '100']) {
+      const p = matrixProbe({ revision, published: true, periods: [period({ revision })] });
+      assert.equal((await p.cell()).status, 'REAL');
+      const sql = p.queries.find(q => q.sql.includes('FROM rentabilidad_get_revisions'))!.sql;
+      assert.match(sql, /SELECT v\.revision::text AS revision/);
+      assert.match(sql, /ORDER BY v\.revision DESC LIMIT 1$/);
+      assert.doesNotMatch(sql, /ORDER BY revision DESC/);
+      assert.equal(p.queries.find(q => q.sql.startsWith('SELECT id::text FROM rentabilidad_derived.publication_jobs'))!.args[0], revision);
+    }
+  });
   await test('matriz completa 20×12; snapshot RO, LIMIT y cero Graph/writer', async () => {
     const p = matrixProbe(), result = await p.service.getInvoiceMatrix(2026, 3);
     assert.equal(result.rows.length, 240); assert.equal(result.canUpload, true); assert.equal(result.canManagePermissions, true);
