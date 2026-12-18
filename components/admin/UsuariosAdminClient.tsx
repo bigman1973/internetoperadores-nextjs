@@ -84,7 +84,7 @@ export default function UsuariosAdminClient({ initialSnapshot }: { initialSnapsh
 
   return <div className="area4-root" ref={rootRef}><IoShell>
     <TopBar eyebrow="Administración · Usuarios y permisos" tabs={tabs} controls={<>
-      <Pill tone={workspace.edited || proposalCount ? 'mod' : 'ok'}>{workspace.edited ? 'Cambios sin guardar' : proposalCount ? 'Propuesta sin aplicar' : 'Sin cambios'}</Pill>
+      <Pill tone={proposalCount ? 'mod' : 'ok'}>{!proposalCount ? 'Sin cambios pendientes' : workspace.edited ? 'Cambios sin guardar' : 'Cambios pendientes de aplicar'}</Pill>
       <button className="btn" type="button" disabled={busy} onClick={() => setDialog('invite')}>Invitar por correo</button>
       <button className="btn primary" type="button" disabled={busy} onClick={() => setDialog('new')}>+ Nuevo usuario</button>
     </>}>

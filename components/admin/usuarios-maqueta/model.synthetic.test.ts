@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { APPROVED_ROLES, USERS_SECTIONS } from '@/lib/area4/approved-roles'
 import { area4UsersRowIsBaseline } from '@/lib/area4/section-registry'
 import type { UsersPerson, UsersSnapshot } from '@/lib/area4/users-contract'
-import { cleanExtras, currentRoleKey, effectivePermissions, expandedPermissions, initialDrafts, localRows, normalizeActions, safeDrafts } from './model'
+import { cleanExtras, currentRoleKey, effectivePermissions, expandedPermissions, initialDrafts, localRows, normalizeActions, personDraft, safeDrafts } from './model'
 
 function fixture(): UsersSnapshot {
   const users: UsersPerson[] = [
@@ -29,6 +29,87 @@ function fixture(): UsersSnapshot {
     applyingAllowed: false, environmentLabel: 'Sintético sin BD', warnings: [],
   }
 }
+
+function appliedFixture(): UsersSnapshot {
+  const snapshot = fixture()
+  snapshot.users = [
+    { ...snapshot.users[0], currentRoleLabel: 'Empleado', current: { finanzas: 'V' }, next: { finanzas: 'V' } },
+    ...[201, 202].map(id => ({
+      ...snapshot.users[0], id, name: `Cuenta técnica sintética ${id}`, email: `tecnica${id}@example.test`,
+      currentRoleLabel: 'Empleado', role: 'draxton' as const, extras: {}, current: {}, next: {},
+    })),
+    snapshot.users[2],
+  ]
+  snapshot.proposal.drafts = snapshot.users.filter(person => !person.protected).map(personDraft)
+  snapshot.proposal.rows = snapshot.proposal.drafts.map(draft => {
+    const person = snapshot.users.find(item => item.id === draft.userId)!
+    return {
+      ...draft, name: person.name, currentRoleLabel: person.currentRoleLabel, changes: false,
+      differences: [{ section: 'admin.finanzas.detalle', label: 'Detalle sintético de intención', lost: 'X', gained: '' }],
+    }
+  })
+  return snapshot
+}
+
+test('plantilla aplicada con intención residual y etiqueta Empleado para Técnico Draxton cuenta cero', () => {
+  const snapshot = appliedFixture()
+  const drafts = initialDrafts(snapshot).map(draft => ({ ...draft, extras: { ...draft.extras } }))
+  const rows = localRows(snapshot, drafts)
+  assert.equal(snapshot.proposal.rows.length, 3)
+  assert.ok(snapshot.roles.find(role => role.key === 'draxton')?.name !== 'Empleado')
+  assert.ok(rows.filter(row => row.role === 'draxton').every(row => row.currentRoleLabel === 'Empleado'))
+  assert.deepEqual(rows.slice(0, 3).map(row => row.differences), snapshot.proposal.rows.map(row => row.differences))
+  assert.equal(rows.filter(row => row.changes).length, 0)
+})
+
+test('cambiar realmente el rol de un borrador aplicado sí cuenta aunque el servidor diga cero', () => {
+  const snapshot = appliedFixture()
+  const drafts = initialDrafts(snapshot).map(draft => draft.userId === 201 ? { ...draft, role: 'empleado' as const } : draft)
+  const rows = localRows(snapshot, drafts)
+  assert.deepEqual(rows.find(row => row.userId === 201)?.differences, [])
+  assert.deepEqual(rows.filter(row => row.changes).map(row => row.userId), [201])
+  assert.equal(localRows(snapshot, initialDrafts(snapshot)).filter(row => row.changes).length, 0)
+})
+
+test('cambiar realmente los extras de un borrador aplicado sí cuenta', () => {
+  const snapshot = appliedFixture()
+  const drafts = initialDrafts(snapshot).map(draft => draft.userId === 101 ? { ...draft, extras: { finanzas: 'VE' } } : draft)
+  const rows = localRows(snapshot, drafts)
+  assert.deepEqual(rows.find(row => row.userId === 101)?.differences, [{ section: 'finanzas', label: 'Conciliar', lost: '', gained: 'E' }])
+  assert.deepEqual(rows.filter(row => row.changes).map(row => row.userId), [101])
+})
+
+test('cambiar realmente el estado de un borrador aplicado sí cuenta', () => {
+  const snapshot = appliedFixture()
+  const drafts = initialDrafts(snapshot).map(draft => draft.userId === 101 ? { ...draft, active: false } : draft)
+  const rows = localRows(snapshot, drafts)
+  assert.deepEqual(rows.find(row => row.userId === 101)?.differences, [{ section: 'finanzas', label: 'Conciliar', lost: 'V', gained: '' }])
+  assert.deepEqual(rows.filter(row => row.changes).map(row => row.userId), [101])
+})
+
+test('servidor changes=true conserva el detalle granular y cuenta aunque la unión visual sea igual', () => {
+  const snapshot = appliedFixture()
+  snapshot.proposal.rows[0].changes = true
+  const rows = localRows(snapshot, initialDrafts(snapshot))
+  assert.deepEqual(snapshot.users[0].current, snapshot.users[0].next)
+  assert.deepEqual(rows[0].differences, snapshot.proposal.rows[0].differences)
+  assert.deepEqual(rows.filter(row => row.changes).map(row => row.userId), [101])
+})
+
+test('cuenta protegida nunca cuenta aunque tenga borrador manipulado y servidor changes=true', () => {
+  const snapshot = appliedFixture()
+  const person = snapshot.users.find(item => item.protected)!
+  const draft = { userId: person.id, role: 'empleado' as const, extras: {}, active: false }
+  snapshot.proposal.drafts.push(draft)
+  snapshot.proposal.rows.push({
+    ...draft, name: person.name, currentRoleLabel: person.currentRoleLabel, changes: true,
+    differences: [{ section: 'admin.finanzas', label: 'Conciliar sintético', lost: 'VECX', gained: '' }],
+  })
+  const row = localRows(snapshot, [...initialDrafts(snapshot), draft]).find(item => item.userId === person.id)!
+  assert.equal(row.changes, false)
+  assert.equal(row.blockedReason, person.protectionReason)
+  assert.equal(localRows(snapshot, [...initialDrafts(snapshot), draft]).filter(item => item.changes).length, 0)
+})
 
 test('E/C/X requieren V y letras quedan normalizadas', () => {
   assert.equal(normalizeActions('XCE'), 'VECX')
