@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { AREA4_ACTIONS } from '@/lib/area4/section-registry'
 import type { ActionLetter, ApprovedRole, ApprovedRoleKey } from '@/lib/area4/users-contract'
+import { AREA4_RECOMMENDATION_NOTES, AREA4_SEPARATE_ACCESS_PROPOSALS, recommendedSectionDrafts } from '@/lib/area4/section-recommendations'
 import type {
   Area4RegistrySnapshot, SectionAssignmentCommand, SectionAssignmentDraft,
   SectionAssignmentPending, SectionAssignmentProposal, SectionRoleSelection,
@@ -96,6 +97,7 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
   const [proposal, setProposal] = useState<SectionAssignmentProposal | null>(null)
   const [confirmed, setConfirmed] = useState(false)
   const [operation, setOperation] = useState<'review' | 'apply' | null>(null)
+  const [recommended, setRecommended] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const requestInFlight = useRef(false)
@@ -103,17 +105,22 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
   const busy = workspaceBusy || operation !== null
   const canApply = registryApplyAllowed({ assigningAllowed: registry?.assigningAllowed === true,
     proposal, confirmed, busy, registryRevision: registry?.revision })
+  const canConfirmRecommendation = recommended && registryApplyAllowed({ assigningAllowed: registry?.assigningAllowed === true,
+    proposal, confirmed: true, busy, registryRevision: registry?.revision })
 
   useEffect(() => { setProposal(null); setConfirmed(false) }, [registry?.revision])
 
-  function start() {
+  function start(useRecommendation = false) {
     if (busy || requestInFlight.current || !pending.length) return
-    setDrafts(createRegistryDrafts(pending))
+    const next = useRecommendation ? recommendedSectionDrafts(pending) : createRegistryDrafts(pending)
+    setDrafts(next)
+    setRecommended(useRecommendation)
     setProposal(null)
     setConfirmed(false)
     setError('')
     setNotice('')
     setOpen(true)
+    if (useRecommendation) void review(next)
   }
 
   function update(sectionKey: string, role: ApprovedRoleKey, letter: ActionLetter, checked: boolean) {
@@ -122,11 +129,12 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
       ? { ...draft, roles: { ...draft.roles, [role]: toggleRegistryAction(draft.roles[role], letter, checked) } } : draft))
     setProposal(null)
     setConfirmed(false)
+    setRecommended(false)
     setError('')
   }
 
-  async function review() {
-    if (busy || requestInFlight.current || !drafts.length) return
+  async function review(selection = drafts) {
+    if (busy || requestInFlight.current || !selection.length) return
     requestInFlight.current = true
     setOperation('review')
     setProposal(null)
@@ -136,11 +144,11 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
       // Solo preview: revisar no ejecuta assign-sections, ni adopta usuarios.
       const result = await readResult<{ sectionProposal?: SectionAssignmentProposal; proposal?: SectionAssignmentProposal }>(await fetch('/api/admin/usuarios/propuestas', {
         method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify(registryReviewCommand(drafts)),
+        body: JSON.stringify(registryReviewCommand(selection)),
       }))
       const next = result.sectionProposal ?? result.proposal
       if (!next || !/^[a-f0-9]{64}$/.test(next.revision) || !Array.isArray(next.rows) || !next.rows.length
-        || !Array.isArray(next.drafts) || JSON.stringify(registryReviewCommand(next.drafts)) !== JSON.stringify(registryReviewCommand(drafts))) {
+        || !Array.isArray(next.drafts) || JSON.stringify(registryReviewCommand(next.drafts)) !== JSON.stringify(registryReviewCommand(selection))) {
         throw new Error('La revisión del servidor no está completa o no coincide con la selección. Revisa de nuevo.')
       }
       setProposal(next)
@@ -148,8 +156,9 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
     finally { requestInFlight.current = false; setOperation(null) }
   }
 
-  async function apply() {
-    if (!canApply || !proposal || requestInFlight.current) return
+  async function apply(confirmRecommendation = false) {
+    const allowed = confirmRecommendation ? canConfirmRecommendation : canApply
+    if (!allowed || !proposal || requestInFlight.current) return
     requestInFlight.current = true
     setOperation('apply')
     setError('')
@@ -177,7 +186,8 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
     {pending.length > 0 && <div className="note area4-registry-notice" role="status">
       <div><b>Apartados nuevos sin asignar</b> <span className="tag P" aria-label={`${pending.length} apartados pendientes`}>{pending.length}</span>
         <p className="small muted">Elige qué roles podrán usarlos.</p></div>
-      <button type="button" className="btn" disabled={busy} onClick={start}>Asignar a roles</button>
+      <div className="row"><button type="button" className="btn primary" disabled={busy} onClick={() => start(true)}>Revisar propuesta recomendada</button>
+        <button type="button" className="btn" disabled={busy} onClick={() => start()}>Asignar a roles</button></div>
     </div>}
     {notice && <p className="small muted" role="status">{notice}</p>}
     {error && !open && <p className="area4-error" role="alert">{error}</p>}
@@ -185,8 +195,18 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
       <p>Elige las acciones de cada rol y revisa los cambios antes de confirmar.</p>
       <div className="note">Solo cambia las plantillas de roles, no los permisos actuales de las personas.</div>
       {!registry?.assigningAllowed && <p className="small muted">Aquí puedes revisar, pero no aplicar cambios.</p>}
-      <details><summary className="small muted">Cómo funcionan estos permisos</summary><p className="small muted">Todas las acciones empiezan sin marcar. Para editar, confirmar o exportar necesitas marcar Ver. Si quitas Ver, se retiran también las otras acciones. Los borradores de usuarios y los controles de cada apartado se conservan.</p></details>
-      <div className="area4-registry-sections">{drafts.map(draft => {
+      <details><summary className="small muted">Propuesta y decisiones que van aparte</summary>
+        {AREA4_RECOMMENDATION_NOTES.map(note => <p className="small muted" key={note}>{note}</p>)}
+        <ul>{AREA4_SEPARATE_ACCESS_PROPOSALS.map(item => <li key={item.label}><b>{item.label}:</b> {item.proposal} <span className="small muted">{item.limit}</span></li>)}</ul>
+      </details>
+      <details><summary className="small muted">Cómo funcionan estos permisos</summary><p className="small muted">La selección manual empieza sin marcar. La recomendación solo prepara un borrador que debes revisar y confirmar. Para editar, confirmar o exportar necesitas marcar Ver. Si quitas Ver, se retiran también las otras acciones. Los borradores de usuarios y los controles de cada apartado se conservan.</p></details>
+      {recommended && <div className="area4-registry-scroll"><table className="area4-registry-matrix">
+        <caption>Propuesta de los apartados pendientes, sin aplicar</caption>
+        <thead><tr><th scope="col">Apartado</th>{REGISTRY_ASSIGNMENT_ROLES.map(role => <th scope="col" key={role.key}>{roleName(roles, role.key)}</th>)}</tr></thead>
+        <tbody>{drafts.map(draft => <tr key={draft.sectionKey}><th scope="row">{pending.find(item => item.sectionKey === draft.sectionKey)?.label}</th>
+          {REGISTRY_ASSIGNMENT_ROLES.map(role => <td key={role.key}>{actionText(draft.roles[role.key])}</td>)}</tr>)}</tbody>
+      </table></div>}
+      <details><summary>Editar selección por rol</summary><div className="area4-registry-sections">{drafts.map(draft => {
         const section = pending.find(item => item.sectionKey === draft.sectionKey)
         if (!section) return <p className="area4-error" key={draft.sectionKey}>La sección {draft.sectionKey} ya no está pendiente. Cierra y vuelve a abrir para revisar el registro actual.</p>
         const supported = new Set(section.surfaces.flatMap(surface => surface.actions))
@@ -208,19 +228,21 @@ export default function RegistryAssignments({ registry, roles, busy: workspaceBu
             )}</tr>)}</tbody>
           </table></div>
         </fieldset>
-      })}</div>
+      })}</div></details>
       {proposal && <section className="area4-registry-review" aria-label="Revisión del servidor">
         <h3>Revisión del servidor · sin aplicar</h3>
         <details><summary className="small muted">Referencia de la revisión</summary><p className="small muted"><code className="area4-registry-revision">{proposal.revision}</code>. Si editas, tendrás que revisar y confirmar de nuevo.</p></details>
-        <RegistryAssignmentDiff proposal={proposal} roles={roles} />
-        <label className="chk area4-confirmation"><input type="checkbox" checked={confirmed} disabled={busy}
-          onChange={event => setConfirmed(event.target.checked)} />Confirmo que he revisado las diferencias de los seis roles y todas las superficies. Solo asigno plantillas; no adopto usuarios ni concedo permisos personales.</label>
+        <details><summary>Ver diferencias completas</summary><RegistryAssignmentDiff proposal={proposal} roles={roles} /></details>
+        {recommended ? <p className="small muted">Al pulsar «Confirmar propuesta» confirmas las diferencias de los seis roles y todas las funciones revisadas. Solo asignas estas plantillas; las decisiones indicadas aparte siguen pendientes.</p>
+          : <label className="chk area4-confirmation"><input type="checkbox" checked={confirmed} disabled={busy}
+            onChange={event => setConfirmed(event.target.checked)} />Confirmo que he revisado las diferencias de los seis roles y todas las superficies. Solo asigno plantillas; no adopto usuarios ni concedo permisos personales.</label>}
       </section>}
       {error && <p className="area4-error" role="alert">{error}</p>}
       <div className="row area4-buttons">
         <button type="button" className="btn" disabled={busy} onClick={() => setOpen(false)}>Cancelar sin aplicar</button>
         <button type="button" className="btn" disabled={busy || !drafts.length || drafts.some(draft => !pending.some(section => section.sectionKey === draft.sectionKey))} onClick={() => void review()}>{operation === 'review' ? 'Revisando…' : 'Revisar en servidor (sin aplicar)'}</button>
-        <button type="button" className="btn primary" disabled={!canApply} onClick={() => void apply()}>{operation === 'apply' ? 'Asignando…' : 'Confirmar y asignar plantillas'}</button>
+        {recommended ? <button type="button" className="btn primary" disabled={!canConfirmRecommendation} onClick={() => void apply(true)}>{operation === 'apply' ? 'Asignando…' : 'Confirmar propuesta'}</button>
+          : <button type="button" className="btn primary" disabled={!canApply} onClick={() => void apply()}>{operation === 'apply' ? 'Asignando…' : 'Confirmar y asignar plantillas'}</button>}
       </div>
     </Dialog>}
   </>

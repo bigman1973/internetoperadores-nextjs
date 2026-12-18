@@ -5,7 +5,9 @@ import ts from 'typescript'
 import * as React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { AREA4_ACTIONS } from '../lib/area4/section-registry'
+import { AREA4_ACTIONS, area4RegistrySurfaceMatches } from '../lib/area4/section-registry'
+import * as recommendations from '../lib/area4/section-recommendations'
+import { buildArea4RegistrySnapshot, buildSectionAssignmentProposal, emptyArea4SectionAssignmentState } from '../lib/area4/section-assignments'
 import type { Area4RegistrySnapshot, SectionAssignmentProposal } from '../lib/area4/section-assignments'
 import RegistryAssignments, {
   createRegistryDrafts, REGISTRY_ASSIGNMENT_ROLES, registryApplyAllowed, registryReviewCommand, toggleRegistryAction,
@@ -60,10 +62,12 @@ let legacyEnvelope = false
 const moduleObject: { exports: any } = { exports: {} }
 const reply = (data: unknown, ok = true) => ({ ok, json: async () => data })
 function makeProposal(drafts: any): SectionAssignmentProposal {
+  const current = liveProps.registry!
   return {
-    revision: 'd'.repeat(64), assignmentRevision: revision,
-    catalogueRevision: registry.catalogueRevision, baselineRevision: registry.baselineRevision, drafts,
-    rows: [{ ...registry.pending[0], before: { ...createRegistryDrafts(registry.pending)[0].roles, gerente: 'VEC' }, roles: drafts[0].roles }],
+    revision: 'd'.repeat(64), assignmentRevision: current.revision,
+    catalogueRevision: current.catalogueRevision, baselineRevision: current.baselineRevision, drafts,
+    rows: drafts.map((draft: any) => ({ ...current.pending.find(section => section.sectionKey === draft.sectionKey),
+      before: { ...createRegistryDrafts(current.pending)[0].roles, gerente: 'VEC' }, roles: draft.roles })),
   }
 }
 vm.runInNewContext(code, {
@@ -83,6 +87,7 @@ vm.runInNewContext(code, {
       },
     }
     if (name === '@/lib/area4/section-registry') return { AREA4_ACTIONS }
+    if (name === '@/lib/area4/section-recommendations') return recommendations
     if (name === './Dialog') return { __esModule: true, default: Dialog }
     // También demuestra que los imports type no cargan crypto, Prisma ni el backend.
     throw new Error(`Import de runtime inesperado: ${name}`)
@@ -233,7 +238,73 @@ async function main() {
   assert.ok(requests.every(request => ['preview-sections', 'assign-sections'].includes(request.command.action)))
   const parent = readFileSync('components/admin/UsuariosAdminClient.tsx', 'utf8')
   assert.match(parent, /<RegistryAssignments[^\n]+await workspace\.refreshSnapshot\(true\); await audit\.load\(\)/)
+
+  // Catálogo vigente: propuesta pura de los nueve; ninguna API, cuenta o permiso se modifica aquí.
+  const matches = area4RegistrySurfaceMatches()
+  const currentState = emptyArea4SectionAssignmentState(matches)
+  const realRegistry = { ...buildArea4RegistrySnapshot(currentState, {}, matches), assigningAllowed: false }
+  assert.equal(realRegistry.pending.length, 9)
+  const suggested = recommendations.recommendedSectionDrafts(realRegistry.pending)
+  assert.equal(suggested.length, 9)
+  assert.doesNotThrow(() => buildSectionAssignmentProposal(currentState, suggested, {}, 999, matches))
+  const rentabilidad = suggested.find(section => section.sectionKey === 'rentabilidad')!
+  assert.equal(rentabilidad.roles.superadmin, 'VEC')
+  assert.equal(rentabilidad.roles.gerente, '', 'La dependencia de lectura Gerente no abre Rentabilidad')
+  assert.ok(suggested.every(section => section.roles.draxton === '' && section.roles.empleado === ''))
+  assert.deepEqual(recommendations.recommendedSectionDrafts(registry.pending), createRegistryDrafts(registry.pending), 'Una clave desconocida no hereda permisos')
+  const restricted = [{ ...realRegistry.pending.find(section => section.sectionKey === 'crm.contactos')!, surfaces: [
+    { ...realRegistry.pending.find(section => section.sectionKey === 'crm.contactos')!.surfaces[0], actions: ['V'] as const },
+  ] }]
+  assert.equal(recommendations.recommendedSectionDrafts(restricted)[0].roles.comercial, 'V')
+  const immutable = JSON.stringify(suggested)
+  recommendations.recommendedSectionDrafts(realRegistry.pending)[0].roles.superadmin = ''
+  assert.equal(JSON.stringify(recommendations.recommendedSectionDrafts(realRegistry.pending)), immutable)
+
+  liveProps = { ...liveProps, registry: realRegistry }
+  tree = render()
+  const beforeRecommendation = requests.length
+  const beforeAssignments = requests.filter(request => request.command.action === 'assign-sections').length
+  const openRecommendation = button(tree, 'Revisar propuesta recomendada')
+  openRecommendation.props.onClick(); openRecommendation.props.onClick()
+  await tick()
+  tree = render()
+  assert.equal(requests.length, beforeRecommendation + 1, 'Abrir recomendación solo hace una revisión')
+  assert.equal(requests.at(-1)!.command.action, 'preview-sections')
+  assert.deepEqual(requests.at(-1)!.command.drafts, suggested)
+  assert.equal(requests.filter(request => request.command.action === 'assign-sections').length, beforeAssignments)
+  assert.ok(!nodes(tree).some(node => node.type === 'input' && !node.props['aria-label']), 'Ninguna casilla se confirma sola')
+  assert.match(renderToStaticMarkup(tree), /Facturas cobradas/)
+  assert.match(renderToStaticMarkup(tree), /persona con capacidad salarial está por decidir/)
+  assert.match(renderToStaticMarkup(tree), /Lorena queda excluida/)
+  assert.equal(button(tree, 'Confirmar propuesta').props.disabled, true, 'Sin flag no puede confirmar')
+  button(tree, 'Confirmar propuesta').props.onClick()
+  await tick()
+  assert.equal(requests.filter(request => request.command.action === 'assign-sections').length, beforeAssignments)
+
+  liveProps = { ...liveProps, registry: { ...realRegistry, assigningAllowed: true } }
+  tree = render()
+  const confirmRecommendation = button(tree, 'Confirmar propuesta')
+  assert.equal(confirmRecommendation.props.disabled, false)
+  confirmRecommendation.props.onClick(); confirmRecommendation.props.onClick()
+  await tick()
+  assert.equal(requests.filter(request => request.command.action === 'assign-sections').length, beforeAssignments + 1)
+  assert.deepEqual(requests.at(-1)!.command.drafts, suggested)
+  assert.equal(requests.at(-1)!.command.confirmed, true, 'Solo el clic explícito confirma')
+  applyResponse!()
+  await tick()
+  tree = render()
+  assert.equal(saved, 2)
+  assert.ok(!nodes(tree).some(node => node.type === Dialog))
+
+  // Un cambio de revisión nunca mantiene disponible el botón de confirmación.
+  button(tree, 'Revisar propuesta recomendada').props.onClick()
+  await tick()
+  tree = render()
+  assert.equal(button(tree, 'Confirmar propuesta').props.disabled, false)
+  liveProps = { ...liveProps, registry: { ...realRegistry, assigningAllowed: true, revision: 'f'.repeat(64) } }
+  tree = render()
+  assert.equal(button(tree, 'Confirmar propuesta').props.disabled, true)
   console.log(JSON.stringify({ ok: true, evidence: 'SYNTHETIC_REGISTRY_UI_SSR_AND_IN_MEMORY_INTERACTIONS', roles: 6,
-    httpRequests: 0, databaseWrites: 0, browserAcceptance: false, realSessions: false }))
+    recommendationSections: suggested.length, httpRequests: 0, databaseWrites: 0, browserAcceptance: false, realSessions: false }))
 }
 void main().catch(error => { console.error(error); process.exitCode = 1 })
