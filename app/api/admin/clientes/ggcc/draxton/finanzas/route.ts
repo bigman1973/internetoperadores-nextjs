@@ -10,6 +10,8 @@ import { readConfirmingPaidInvoiceEvidence } from '@/lib/finanzas/confirming-pai
 import { buildDraxtonFinanceReport, type DraxtonFiscalInvoice } from '@/lib/finanzas/draxton-finance-report'
 
 export const dynamic = 'force-dynamic'
+export const runtime = 'nodejs'
+export const maxDuration = 180
 const headers = { 'Cache-Control': 'private, no-store' }
 export async function GET(request: NextRequest) {
   try {
@@ -44,5 +46,34 @@ export async function GET(request: NextRequest) {
   } catch (error) {
     if (error instanceof Error && error.message === 'ACTOR_ADMIN_INACTIVO') return NextResponse.json({ error: 'Usuario no activo.' }, { status: 403, headers })
     return NextResponse.json({ error: 'No se pudo comprobar Finanzas Draxton. No se muestran ceros como si fueran datos verificados.' }, { status: 503, headers })
+  }
+}
+
+/** Importación explícita de originales existentes. El GET de la pantalla sigue
+ * siendo de sólo lectura; no se aceptan archivos, evidencias o rutas del cliente. */
+export async function POST(request: NextRequest) {
+  try {
+    const session = await getServerSession(authOptions)
+    if (!session?.user || session.user.userType !== 'admin') return NextResponse.json({ error: 'Inicia sesión como administrador.' }, { status: 401, headers })
+    if (session.impersonation || request.headers.has('x-io-impersonation-context')) return NextResponse.json({ error: 'Sal de «Actuar como» para leer e incorporar liquidaciones.' }, { status: 403, headers })
+    if (request.nextUrl.protocol !== 'https:' || request.headers.get('origin') !== request.nextUrl.origin) return NextResponse.json({ error: 'Origen no válido.' }, { status: 403, headers })
+    if (request.nextUrl.search) return NextResponse.json({ error: 'Esta acción no admite parámetros.' }, { status: 400, headers })
+    const [{ requireB4FinanceAccess }, { resolveLiveAdminPrincipal }, { isArea4Owner }, { readJsonLimited }] = await Promise.all([
+      import('@/lib/finanzas/reconciliation-auth'), import('@/lib/area4/live-admin'), import('@/lib/area4/policy'), import('@/lib/finanzas/sync-jobs/api-guards'),
+    ])
+    const access = await requireB4FinanceAccess('escritura', session)
+    if ('response' in access) return access.response
+    const principal = await resolveLiveAdminPrincipal(prisma, access.actor.id)
+    if (!principal || !isArea4Owner(principal)) return NextResponse.json({ error: 'Esta lectura e incorporación está reservada al propietario administrador.' }, { status: 403, headers })
+    if (process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1') return NextResponse.json({ error: 'Este despliegue está en modo de sólo lectura.' }, { status: 403, headers })
+    const body = await readJsonLimited(request, 256)
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== 1 || (body as { action?: unknown }).action !== 'leer_liquidaciones_onedrive') return NextResponse.json({ error: 'Acción no válida. Las rutas y los documentos se resuelven en el servidor.' }, { status: 400, headers })
+    await assertFinanceRuntimeReady()
+    const { importConfirmingFolders } = await import('@/lib/finanzas/confirming-folder-import')
+    return NextResponse.json(await importConfirmingFolders({ actorId: access.actor.id }), { headers })
+  } catch (error) {
+    const { HttpGuardError } = await import('@/lib/finanzas/sync-jobs/api-guards')
+    if (error instanceof HttpGuardError) return NextResponse.json({ error: 'Solicitud de lectura no válida.' }, { status: error.status, headers })
+    return NextResponse.json({ error: 'No se pudo completar la lectura de liquidaciones. Consulta los datos antes de repetir: una lectura incompleta no acredita todos los cobros.' }, { status: 503, headers })
   }
 }

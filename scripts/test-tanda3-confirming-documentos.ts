@@ -1,3 +1,4 @@
+// Los fixtures identifican el banco por contenido; el formato desconocido se rechaza con 422.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -112,7 +113,7 @@ async function pdf(text: readonly string[], rows: readonly { text: string; x: nu
   ])
 }
 const bbvaSummary = [
-  'Liquidació de bestretes', 'Data de liquidació 10/08/2026',
+  'BBVA', 'Liquidació de bestretes', 'Data de liquidació 10/08/2026',
   'Import nominal 300,00 EUR', 'Import comissió 1,50 EUR',
   'Impostos S/COM (IVA 21%) 0,32 EUR', 'Import interessos 4,00 EUR',
   'Import a deduir 5,82 EUR', 'Líquid a favor seu 294,18 EUR',
@@ -123,12 +124,13 @@ const bbvaRows = [
   ['DRAX26/901', 40, 460], ['01/01/2026', 194, 460], ['1,00', 292, 460], ['200,00', 357, 460], ['2.100', 429, 460], ['3,00', 504, 460],
   ['DRAX26/902', 40, 420], ['01/01/2026', 194, 420], ['0,50', 292, 420], ['100,00', 357, 420], ['2.100', 429, 420], ['1,00', 504, 420],
 ].map(([text, x, y]) => ({ text: String(text), x: Number(x), y: Number(y) }))
-const caixaSummary = ['Cliente CLIENTE SINTETICO', 'Fecha liquidación 03 mar 26',
+const caixaSummary = ['CaixaBank', 'Cliente CLIENTE SINTETICO', 'Fecha liquidación 03 mar 26',
   'Importe factura 1.000,00', 'Intereses 17,00', 'Comisiones 2,50',
   'IVA comisiones 0,50', 'Total a deducir 20,00', 'Importe neto 980,00']
 function workbook(bookType: 'xls' | 'xlsx' = 'xlsx', rows?: any[]) {
   const book = XLSX.utils.book_new()
   XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(rows ?? [{ 'Núm. factura': 'DRAX26/903', 'Importe factura': '1.000,00', 'Importe neto': '980,50', 'Fecha factura': '15 abr 26' }]), 'Synthetic')
+  XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([['CaixaBank']]), 'Banco')
   return Buffer.from(XLSX.write(book, { type: 'buffer', bookType }))
 }
 const memoryOnly = (h: ReturnType<typeof harness>) => assert.equal(h.counts().effects, 0)
@@ -168,7 +170,7 @@ test('Caixa PDF real binary: explicit IVA and net bank, discrepancy and absence 
 
 test('BBVA cesión PDF: nominal only, never liquidación or invented zero finance', async () => {
   const h = harness()
-  const bytes = await pdf(['CESIÓN DE CRÉDITOS'], [
+  const bytes = await pdf(['BBVA', 'CESIÓN DE CRÉDITOS'], [
     { text: 'NÚM. FACTURA', x: 30, y: 500 }, { text: 'IMPORTE/(EUR)', x: 320, y: 500 },
     { text: 'DRAX26/904', x: 34, y: 450 }, { text: '10-08-2026', x: 237, y: 450 }, { text: '123,45', x: 350, y: 450 },
   ])
@@ -200,9 +202,7 @@ test('Caixa XLS and XLSX binary fixtures: detail requires PDF, XLS net is not ba
 
 test('PDF filename cannot classify unrecognized document as bank liquidation or fabricate nominal zero', async () => {
   const h = harness()
-  const data = await h.lib.leerConfirmingDocumento({ nombre: 'Confirming BBVA documento.pdf', extension: 'pdf', bytes: await pdf(['DOCUMENTO SINTETICO SIN LIQUIDACION']) })
-  assert.equal(data.tipoDocumento, 'NO_CLASIFICADO'); assert.equal(data.importes.nominal, null)
-  assert.equal(data.importes.netoBancario, null); assert.equal(data.cuadre.estado, 'NO_APLICA')
+  await assert.rejects(h.lib.leerConfirmingDocumento({ nombre: 'Confirming BBVA documento.pdf', extension: 'pdf', bytes: await pdf(['DOCUMENTO SINTETICO SIN LIQUIDACION']) }), (error: any) => error.code === 'CONFIRMING_FORMAT_UNKNOWN' && error.status === 422)
   const missing = await h.lib.leerConfirmingDocumento({ nombre: 'Confirming BBVA sin nominal.pdf', extension: 'pdf', bytes: await pdf(bbvaSummary.filter(line => !line.startsWith('Import nominal'))) })
   assert.equal(missing.importes.nominal, null); assert.equal(missing.cuadre.estado, 'NO_VERIFICABLE')
   assert.equal(missing.cuadre.diferenciaCentimos, undefined)

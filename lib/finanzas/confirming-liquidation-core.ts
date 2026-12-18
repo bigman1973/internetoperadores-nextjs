@@ -58,6 +58,8 @@ export type ConfirmingLiquidationEvidence = Readonly<{
   /** Cuenta interna previamente identificada por revisión humana, no inferida del emisor. */
   cuentaDepositariaId: string | null
   documentos: readonly ConfirmingLiquidationSourceDocument[]
+  /** Sólo cuando el PDF Caixa contiene y acredita su detalle completo. Ausente en evidencias antiguas. */
+  detalleFacturasEnPdf?: true
   nominalCentimos: number | null
   interesesCentimos: number | null
   comisionCentimos: number | null
@@ -179,6 +181,7 @@ export function hashConfirmingLiquidationEvidence(evidence: Omit<ConfirmingLiqui
     estadoDocumental: evidence.estadoDocumental,
     fechaLiquidacion: evidence.fechaLiquidacion,
     cuentaDepositariaId: evidence.cuentaDepositariaId,
+    ...(evidence.detalleFacturasEnPdf === true ? { detalleFacturasEnPdf: true } : {}),
     documentos: [...evidence.documentos].sort((left, right) => left.id.localeCompare(right.id)).map(stableDocument),
     resumen: {
       nominalCentimos: evidence.nominalCentimos,
@@ -214,7 +217,9 @@ export function assessConfirmingLiquidationEvidence(evidence: ConfirmingLiquidat
   if (!isCivilDay(evidence.fechaLiquidacion)) blockers.push('LIQUIDACION_FECHA_AUSENTE_O_INVALIDA')
   if (!evidence.cuentaDepositariaId) blockers.push('LIQUIDACION_CUENTA_DEPOSITARIA_AUSENTE')
   if ((roles.get('LIQUIDACION_PDF')?.length ?? 0) !== 1) blockers.push('LIQUIDACION_FUENTE_PDF_AUSENTE')
-  if (evidence.banco === 'CAIXABANK' && (roles.get('DETALLE_FACTURAS_XLS')?.length ?? 0) !== 1) blockers.push('LIQUIDACION_DETALLE_XLS_AUSENTE')
+  const detailInPdf = evidence.banco === 'CAIXABANK' && evidence.detalleFacturasEnPdf === true
+  if (evidence.banco === 'CAIXABANK' && !detailInPdf && (roles.get('DETALLE_FACTURAS_XLS')?.length ?? 0) !== 1) blockers.push('LIQUIDACION_DETALLE_XLS_AUSENTE')
+  if (evidence.detalleFacturasEnPdf === true && (!detailInPdf || (roles.get('DETALLE_FACTURAS_XLS')?.length ?? 0) !== 0)) blockers.push('LIQUIDACION_FUENTE_DUPLICADA')
   if ([...roles.values()].some((items) => items.length > 1) || (roles.get('AVISO_CESION_PDF')?.length ?? 0) > 0) blockers.push('LIQUIDACION_FUENTE_DUPLICADA')
 
   const nominal = safeCents(evidence.nominalCentimos)

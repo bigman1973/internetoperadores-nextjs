@@ -1,6 +1,4 @@
-import pdfParse from 'pdf-parse'
-import * as XLSX from 'xlsx'
-import { parseConfirmingFile, detectarTipoConfirming } from './confirming-parser'
+import { parseConfirmingFile, extractConfirmingPdf, readConfirmingWorkbook, ConfirmingContentLimitError } from './confirming-parser'
 import type { ConfirmingCuadre, ConfirmingProcedencia, ConfirmingTipoDocumento } from './confirming-parser'
 
 /** Memory-only manual reader. Never imports a C11 lot or proves a bank collection. */
@@ -20,6 +18,8 @@ export type ConfirmingDocumentoLectura = Readonly<{
   archivo: { nombre: string; extension: string; bytes: number; sha256: string | null };
   banco: 'BBVA' | 'CaixaBank'; tipoDocumento: ConfirmingTipoDocumento;
   procedencia: ConfirmingProcedencia | null;
+  detalleFacturasPdfCompleto?: true;
+  documentReference?: string;
   fechaDocumento: string | null; fechaLiquidacion: string | null;
   importes: { nominal: number | null; intereses: number | null; comision: number | null;
     ivaComision: number | null; netoBancario: number | null; deducciones: number | null;
@@ -204,36 +204,16 @@ const positiveNominal = (value: unknown): number | null => typeof value === 'num
 /** Uses the real native BBVA/Caixa parser on bytes; no AI, provider, DB or file writes. */
 export async function leerConfirmingDocumento(file: ConfirmingManualFile): Promise<ConfirmingDocumentoLectura> {
   validateConfirmingDocumentosFile(file)
-  if (detectarTipoConfirming(file.nombre) === 'unknown') reject(422, 'CONFIRMING_FORMAT_UNKNOWN', 'El parser nativo no reconoce el formato. El nombre debe identificar Confirming BBVA o Confirming Caixa; no se infiere un banco.')
-  // PDF.js bundled by pdf-parse 1.1 can inspect a Buffer's entire backing store.
-  // Its internal Buffer clone/slice also pools small documents. Native PDF paths
-  // only need byte-array/hash semantics: a plain Uint8Array prevents slab parsing.
-  const bytes = file.extension === 'pdf' ? new Uint8Array(file.bytes) as unknown as Buffer : file.bytes
-  let pdfText: string | null = null
   try {
-    if (file.extension === 'pdf') {
-      const pdf = await pdfParse(bytes, { max: 81 })
-      if (pdf.numpages > 80 || pdf.text.length > 1024 * 1024) reject(413, 'CONFIRMING_DOCUMENT_LIMIT', 'El PDF supera los límites del lector manual.')
-      pdfText = pdf.text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').toUpperCase()
-    } else {
-      const book = XLSX.read(bytes, { type: 'buffer', sheetRows: MAX_LINES + 2 })
-      if (!book.SheetNames.length || book.SheetNames.length > 16) reject(413, 'CONFIRMING_WORKBOOK_LIMIT', 'Número de hojas no admitido.')
-      for (const name of book.SheetNames) {
-        const sheet = book.Sheets[name]
-        const ref = sheet['!fullref'] ?? sheet['!ref']
-        if (ref) {
-          const range = XLSX.utils.decode_range(ref)
-          if (range.e.r > MAX_LINES || range.e.c > 127) reject(413, 'CONFIRMING_WORKBOOK_LIMIT', 'La hoja supera 10.000 líneas o 128 columnas.')
-        }
-      }
-    }
-    const parsed = await parseConfirmingFile(bytes, file.nombre)
+    // A single bounded native extraction feeds both classification and parsing.
+    // No virtual filename, no bank hint from the browser.
+    const extracted = file.extension === 'pdf'
+      ? { pdf: await extractConfirmingPdf(file.bytes) }
+      : { workbook: readConfirmingWorkbook(file.bytes) }
+    const parsed = await parseConfirmingFile(file.bytes, file.nombre, extracted)
     if (!parsed) reject(422, 'CONFIRMING_FORMAT_UNKNOWN', 'Formato no reconocido por el parser nativo.')
     if (parsed.lineas.length > MAX_LINES) reject(413, 'CONFIRMING_DOCUMENT_LIMIT', 'El documento supera el límite de líneas.')
-    let tipoDocumento = parsed.tipoDocumento ?? 'NO_CLASIFICADO'
-    // The native BBVA dispatcher historically falls back to liquidation. A filename
-    // alone is never evidence of liquidation in this documentary-only projection.
-    if (parsed.banco === 'BBVA' && tipoDocumento === 'LIQUIDACION' && !/LIQUIDACIO[N]?\s+DE\s+BESTRETES|LIQUIDACION\s+DE\s+ANTICIPOS/.test(pdfText ?? '')) tipoDocumento = 'NO_CLASIFICADO'
+    const tipoDocumento = parsed.tipoDocumento ?? 'NO_CLASIFICADO'
     const xls = file.extension !== 'pdf'
     const lineas: ConfirmingDocumentoLinea[] = parsed.lineas.map(line => ({
       factura: line.numFactura, nominal: positiveNominal(line.importe),
@@ -267,7 +247,9 @@ export async function leerConfirmingDocumento(file: ConfirmingManualFile): Promi
     const avisos = ['Lectura manual temporal en memoria. El archivo no se ha archivado ni persistido.', 'El análisis documental no confirma cobros, no marca facturas pagadas y no crea ni modifica lotes C11.']
     if (tipoDocumento === 'AVISO_CESION') avisos.push('Cesión de créditos: no es una liquidación ni acredita un abono bancario.')
     if (xls) avisos.push('XLS/XLSX Caixa: sólo detalle de facturas. Requiere el PDF bancario para revisar la liquidación; no se infieren IVA, deducciones ni neto bancario del detalle.')
-    if (!lineas.length) avisos.push(parsed.banco === 'CaixaBank' && liquidacion ? 'El PDF Caixa contiene resumen; el detalle de facturas se revisa por separado en XLS/XLSX.' : 'No se han recuperado líneas nominales verificables.')
+    if (!lineas.length) avisos.push(parsed.banco === 'CaixaBank' && liquidacion ? 'Falta detalle: el PDF Caixa contiene resumen, pero no una tabla inequívoca de facturas con IDs y nominales. Debe aportarse detalle documental verificable, en el propio PDF o en XLS/XLSX separado.' : 'Falta detalle: no se han recuperado líneas nominales verificables.')
+    if (parsed.banco === 'CaixaBank' && liquidacion && lineas.length && !parsed.detalleFacturasPdfCompleto) avisos.push('Falta detalle completo verificable: la tabla PDF no se ha acreditado contra el nominal declarado. No se presenta como soporte autocontenido completo.')
+    if (parsed.detalleFacturasPdfCompleto) avisos.push('Tabla de facturas PDF verificada contra el nominal declarado; no requiere XLS para esta lectura documental. No implica cobro ni elegibilidad C11.')
     if (nominal === null || lineas.some(line => line.nominal === null)) avisos.push('Nominal no disponible o detalle incompleto: no se sustituye por cero ni se presenta un total parcial como completo.')
     if (liquidacion && Object.entries(importes).some(([key, value]) => key !== 'netoDetalleXlsSinIva' && value === null)) avisos.push('Faltan conceptos explícitos en el documento. Los campos ausentes permanecen no disponibles; no se calculan por diferencia ni por porcentaje.')
     if (tipoDocumento === 'NO_CLASIFICADO') avisos.push('No se ha acreditado el tipo documental por contenido. El nombre del archivo no convierte un documento en liquidación.')
@@ -277,12 +259,15 @@ export async function leerConfirmingDocumento(file: ConfirmingManualFile): Promi
       schema: 'CONFIRMING_DOCUMENTO_LECTURA_V1', lecturaManual: true, stagingOnly: true,
       archivo: { nombre: file.nombre, extension: file.extension, bytes: file.bytes.length, sha256: parsed.sourceHash ?? null },
       banco: parsed.banco, tipoDocumento, procedencia: parsed.procedencia ?? null,
+      ...(parsed.detalleFacturasPdfCompleto ? { detalleFacturasPdfCompleto: true as const } : {}),
+      ...(parsed.documentReference ? { documentReference: parsed.documentReference } : {}),
       fechaDocumento: parsed.fechaDocumento ?? null, fechaLiquidacion: parsed.fechaLiquidacion ?? null,
       importes, lineas, avisos, cuadre, confirmable: false, archivado: false, persistido: false,
       efectos: { businessWrites: 0, imports: 0, cobrosConfirmados: 0, facturasMarcadasPagadas: 0 },
     }
   } catch (error) {
     if (error instanceof ConfirmingDocumentosError) throw error
+    if (error instanceof ConfirmingContentLimitError) reject(413, 'CONFIRMING_DOCUMENT_LIMIT', 'El documento supera los límites del lector manual.')
     // Never leak parser raw text, invoice data, stack traces or provider configuration.
     reject(422, 'CONFIRMING_PARSE_FAILED', 'No se pudo leer el archivo con el parser nativo. No se ha archivado ni confirmado ningún cobro.')
   }

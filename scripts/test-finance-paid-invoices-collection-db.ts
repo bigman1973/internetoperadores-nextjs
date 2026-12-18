@@ -24,6 +24,8 @@ p = json.load(sys.stdin)
 db = sqlite3.connect(':memory:')
 db.row_factory = sqlite3.Row
 db.create_function('b4_importe_bancario_centimos', 1, lambda n: round(n*100) if n is not None else None)
+# This fixture has no C11 tables; model only PostgreSQL's catalog lookup.
+db.create_function('to_regclass', 1, lambda name: None)
 schemas = {
  'facturas_emitidas': 'id TEXT, fecha TEXT, estado TEXT, factura_isp_id INTEGER, serie TEXT, concepto TEXT, cif TEXT, proyecto_singular_id TEXT, origen_sistema TEXT, id_externo TEXT, importe_cobrado REAL, fecha_cobro TEXT',
  'facturas': 'id INTEGER, situacion TEXT, total TEXT, total_pendiente TEXT, remesa_id INTEGER, nif_cif TEXT, isp_gestion_id INTEGER, id_cliente INTEGER',
@@ -66,7 +68,11 @@ function database(fixtures: Fixtures) {
       calls.push(sql)
       assert.match(sql.trim(), /^SELECT\b/)
       assert.doesNotMatch(sql, /\b(?:INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|BEGIN|COMMIT|SET)\b/i)
-      assert.match(sql.trim(), /LIMIT 25001$/)
+      if (sql.startsWith("SELECT to_regclass('public.liquidaciones_confirming_documentales')")) {
+        assert.match(sql.trim(), /LIMIT 1$/)
+      } else {
+        assert.match(sql.trim(), /LIMIT 25001$/)
+      }
       assert.doesNotMatch(sql, /SELECT\s+\*|\b(?:ILIKE|LIKE)\b|fe\.id_externo|fe\.origen_sistema|fe\.importe_cobrado|fe\.fecha_cobro/)
       const child = spawnSync('python3', ['-c', sqliteRunner], { input: JSON.stringify({ fixtures, sql }), encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 })
       assert.equal(child.status, 0, child.stderr)

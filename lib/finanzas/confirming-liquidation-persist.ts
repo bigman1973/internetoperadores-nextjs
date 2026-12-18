@@ -89,6 +89,7 @@ function snapshot(evidence: ConfirmingLiquidationEvidence): Record<string, unkno
     fechaLiquidacion: evidence.fechaLiquidacion,
     cuentaDepositariaId: evidence.cuentaDepositariaId,
     sourceHash: evidence.sourceHash,
+    ...(evidence.detalleFacturasEnPdf === true ? { detalleFacturasEnPdf: true } : {}),
     documentos: evidence.documentos.map((document) => ({
       id: document.id,
       rol: document.rol,

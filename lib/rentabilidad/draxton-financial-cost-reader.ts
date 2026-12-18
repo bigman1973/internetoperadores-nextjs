@@ -46,7 +46,7 @@ const hash = (v: unknown) => createHash('sha256').update(JSON.stringify(v)).dige
 const json = (v: any): any => {if(typeof v!=='string')return v;try{return JSON.parse(v);}catch{return null;}};
 function c11Row(raw: any, documents: any[], lines: any[]): FinancialCostRow {
   const snapshot=json(raw.evidence);
-  const evidence:ConfirmingLiquidationEvidence|null=snapshot?.resumen ? {id:snapshot.liquidacionKey,confirmingId:snapshot.confirmingId,banco:raw.bank,tipoDocumento:raw.document_type,estadoDocumental:raw.document_state,fechaLiquidacion:snapshot.fechaLiquidacion,cuentaDepositariaId:snapshot.cuentaDepositariaId,documentos:snapshot.documentos,...snapshot.resumen,lineas:snapshot.lineas,sourceHash:snapshot.sourceHash} : null;
+  const evidence:ConfirmingLiquidationEvidence|null=snapshot?.resumen ? {id:snapshot.liquidacionKey,confirmingId:snapshot.confirmingId,banco:raw.bank,tipoDocumento:raw.document_type,estadoDocumental:raw.document_state,fechaLiquidacion:snapshot.fechaLiquidacion,cuentaDepositariaId:snapshot.cuentaDepositariaId,documentos:snapshot.documentos,...snapshot.resumen,...(snapshot.detalleFacturasEnPdf===true?{detalleFacturasEnPdf:true as const}:{}),lineas:snapshot.lineas,sourceHash:snapshot.sourceHash} : null;
   const blockers:string[]=[];
   if(!evidence)blockers.push('C11_EVIDENCE_MISSING');
   if(snapshot?.schema!=='CONFIRMING_LIQUIDATION_DOCUMENTAL_V1')blockers.push('C11_NATIVE_SNAPSHOT_SCHEMA_INVALID');

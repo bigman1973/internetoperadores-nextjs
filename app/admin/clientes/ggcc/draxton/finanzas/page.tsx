@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { ConfirmingFolderImportButton } from './ConfirmingFolderImportButton'
 import type { DraxtonFinanceResult } from '@/lib/finanzas/draxton-finance-report'
 import { ConfirmingAttachmentButton } from '@/app/admin/finanzas/clientes/ggcc-draxton/ConfirmingAttachmentButton'
 import { loadDraxtonFinance, DRAXTON_READ_ERROR } from '@/lib/finanzas/draxton-finance-client'
@@ -44,7 +45,7 @@ export default function DraxtonFinanzasPage() {
     <header className="flex flex-wrap items-start justify-between gap-4">
       <div className="min-w-0">
         <h1 className="text-xl font-bold">Finanzas Draxton</h1>
-        <p className="mt-1 max-w-3xl text-sm text-gray-600">Facturación por fecha de emisión. Cobrado nominal incluye confirming y los demás cobros nativos acreditados, sin duplicarlos. Sin confirmar no significa deuda confirmada.</p>
+        <p className="mt-1 max-w-3xl text-sm text-gray-600">Facturación por fecha de emisión. Cobrado nominal incluye los cobros confirmados, tanto por confirming como por otros medios, sin contarlos dos veces. Sin confirmar no significa deuda confirmada.</p>
       </div>
       <nav className="flex flex-wrap items-center gap-2" aria-label="Año e informes">
         <button type="button" aria-label="Año anterior" disabled={year <= 2000} onClick={() => changeYear(year - 1)} className="rounded-lg border px-3 py-2 disabled:opacity-50">←</button>
@@ -54,6 +55,7 @@ export default function DraxtonFinanzasPage() {
         <a target="_blank" rel="noopener noreferrer" className="rounded-lg border px-3 py-2 text-sm font-medium" href={`/api/admin/clientes/ggcc/draxton/finanzas/informe?anio=${year}&tipo=cliente`}>Informe Cliente</a>
       </nav>
     </header>
+    {year === 2026 && <section aria-label="Leer liquidaciones" className="rounded-xl border bg-white p-4"><ConfirmingFolderImportButton onSuccess={reload} /></section>}
     {loading && <p role="status" className="rounded-xl border bg-white p-6">Comprobando datos financieros…</p>}
     {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4"><p>{error}</p><button type="button" onClick={reload} className="mt-3 rounded-lg border px-3 py-2">Reintentar</button></div>}
     {!loading && !error && data && <>
@@ -61,13 +63,13 @@ export default function DraxtonFinanzasPage() {
         <Kpi label="Facturado neto" value={eur(data.resumen.totalBase)} note={`Base imponible · Total IVA incluido: ${eur(data.resumen.totalTotal)}`} />
         <Kpi label="Cobrado nominal" value={eur(data.resumen.totalCobrado)} note={`${data.resumen.cobradas} facturas completamente cobradas · IVA incluido`} />
         <Kpi label="Sin confirmar" value={eur(data.resumen.totalPendiente)} note={`${data.resumen.pendientes} sin confirmar · ${data.resumen.revision} por revisar · ${data.resumen.devueltas} devueltas · IVA incluido`} />
-        <Kpi label="Facturas" value={String(data.resumen.totalFacturas)} note="Inventario nativo del grupo · año de emisión" />
+        <Kpi label="Facturas" value={String(data.resumen.totalFacturas)} note="Facturas del grupo · año de emisión" />
       </section>
       {data.confirming.faltan > 0 && <section aria-label="Liquidaciones pendientes" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-200 bg-orange-50 p-4">
-        <div><h2 className="font-semibold">Falta liquidación de confirming</h2><p className="text-sm">{data.confirming.faltan} facturas sin cobro completo confirmado. Las otras cobradas nativas no se cuentan como faltantes.</p></div>
+        <div><h2 className="font-semibold">Falta liquidación de confirming</h2><p className="text-sm">{data.confirming.faltan} facturas sin cobro completo confirmado. Las facturas ya cobradas por otros medios no se cuentan como pendientes de liquidación.</p></div>
         <ConfirmingAttachmentButton onSuccess={() => reload()} />
       </section>}
-      {data.confirming.composicionRepetida > 0 && <p role="status" className="rounded-lg border bg-white p-3 text-sm">Composición repetida en {data.confirming.composicionRepetida} factura(s): documentos concordantes, nominal contado una sola vez.</p>}
+      {data.confirming.composicionRepetida > 0 && <p role="status" className="rounded-lg border bg-white p-3 text-sm">Facturas que aparecen en varios documentos: {data.confirming.composicionRepetida}. El importe de cada factura se cuenta una sola vez.</p>}
       <section className="min-w-0 rounded-xl border bg-white">
         <h2 className="border-b px-4 py-3 font-semibold">Resumen mensual por emisión</h2>
         <p className="px-4 py-3 text-sm text-gray-600">Doce meses del año; los cobros se atribuyen al mes de emisión de la factura, no al de liquidación. Diciembre no se presenta como cierre definitivo.</p>

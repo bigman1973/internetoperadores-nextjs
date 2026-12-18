@@ -1,0 +1,400 @@
+import { createHash, randomUUID } from 'node:crypto'
+import { Prisma } from '@prisma/client'
+import type { GraphItemWithPath } from './microsoft-graph'
+import type { ConfirmingParseResult } from './confirming-parser'
+import { validateConfirmingDocumentosFile, CONFIRMING_FILE_MAX_BYTES } from './confirming-documentos'
+import { exactSourceCents } from './bank-invoicing-core'
+import { PAID_INVOICES_DRAXTON_TAX_IDS } from './paid-invoices-collection-db'
+import { assessConfirmingLiquidationEvidence, type ConfirmingLiquidationEvidence } from './confirming-liquidation-core'
+import {
+  archivedAmountToCents, loadArchivedConfirmingLiquidation,
+  type ArchivedConfirmingDocumentBinding, type ArchivedConfirmingInventoryRecord,
+  type ExplicitLiquidationInvoiceBinding,
+} from './confirming-liquidation-loader'
+import { persistConfirmingLiquidationEvidenceTx } from './confirming-liquidation-persist'
+
+/** Server-only, explicitly invoked WRITE service. No route, automatic sync or Graph mutation.
+ * The authenticated canonical GGCC POST owns same-origin and signed impersonation policy.
+ * actorId must be its live authenticated actor, never a body/query parameter.
+ * Original files stay in their original drive/item/path. Only non-economic catalogue
+ * sources and native C11 evidence/audit are inserted. No fee invoice or cost is created:
+ * C11 already carries interest, commission and commission VAT for native cost readers.
+ */
+export type ConfirmingFolderInventory = Readonly<{
+  library: { siteId: string; driveId: string }
+  files: GraphItemWithPath[]
+  folders: Array<{ path: string; status: 'DISPONIBLE' | 'NO_EXISTE'; archivos: number }>
+}>
+export type ConfirmingFolderImportResult = {
+  carpetas: ConfirmingFolderInventory['folders']; leidos: number; importados: number; yaRegistrados: number
+  pendientes: Array<{ nombre: string; ruta: string; motivo: string }>
+}
+/** Optional parser contract: only a reference explicitly read from the CONTENT.
+ * Never populate it from a filename, date, contract, nominal or bank name.
+ * Missing references intentionally leave Caixa pairs pending.
+ */
+export type FolderConfirmingParse = ConfirmingParseResult & {
+  documentReference?: string
+  detalleFacturasPdfCompleto?: true
+}
+export type ConfirmingFolderImportTx = Pick<Prisma.TransactionClient,
+  '$queryRaw' | 'facturaRecibida' | 'usuarioAdmin' | 'permisoArea' | 'permisoUsuario' | 'auditoriaPermisosArea4'>
+export type ConfirmingFolderImportPorts = Readonly<{
+  list(): Promise<ConfirmingFolderInventory>
+  download(driveId: string, itemId: string): Promise<Buffer>
+  parse(bytes: Buffer, originalName: string): Promise<FolderConfirmingParse | null>
+  transaction<T>(work: (tx: ConfirmingFolderImportTx) => Promise<T>): Promise<T>
+  authorize(tx: ConfirmingFolderImportTx, actorId: number): Promise<void>
+}>
+export class ConfirmingFolderImportError extends Error {
+  constructor(public readonly status: number, public readonly code: string, message: string) { super(message) }
+}
+function fail(code: string, message: string, status = 409): never { throw new ConfirmingFolderImportError(status, code, message) }
+const sha = (value: Buffer | string) => createHash('sha256').update(value).digest('hex')
+const MAX_FILES = 1000
+const MAX_INVOICES = 25000
+const MAX_LINES = 10000
+const MAX_TOTAL_BYTES = 128 * 1024 * 1024
+const normalizeNumber = (value: string) => value.normalize('NFKC').trim().toLocaleUpperCase('es-ES').replace(/[\s\u00a0]+/g, '').replace(/[‐‑‒–—―]/g, '-')
+
+function isoDay(value: string | undefined): string | null {
+  if (!value) return null
+  const m = /^(\d{2})[/-](\d{2})[/-](\d{4})$/.exec(value)
+  const iso = m ? `${m[3]}-${m[2]}-${m[1]}` : value
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return null
+  const d = new Date(`${iso}T00:00:00Z`)
+  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === iso ? iso : null
+}
+function reference(parsed: FolderConfirmingParse): string | null {
+  const ref = parsed.documentReference
+  return typeof ref === 'string' && ref.length <= 160 && !/[\x00-\x1f\x7f]/.test(ref) && ref.trim()
+    ? ref.normalize('NFKC').trim().toLocaleUpperCase('es-ES') : null
+}
+/** Full IBAN only, whitespace-normalized. No suffix, bank or alias fallback. */
+export function normalizeConfirmingIban(value: string | undefined): string | null {
+  if (!value) return null
+  const iban = value.normalize('NFKC').replace(/\s/g, '').toUpperCase()
+  if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(iban)) return null
+  const rotated = iban.slice(4) + iban.slice(0, 4)
+  let remainder = 0
+  for (const c of rotated) {
+    const digits = /[A-Z]/.test(c) ? String(c.charCodeAt(0) - 55) : c
+    for (const digit of digits) remainder = (remainder * 10 + Number(digit)) % 97
+  }
+  return remainder === 1 ? iban : null
+}
+function stableUuid(value: string): string {
+  const h = sha(value)
+  return `${h.slice(0,8)}-${h.slice(8,12)}-5${h.slice(13,16)}-a${h.slice(17,20)}-${h.slice(20,32)}`
+}
+function graphKey(drive: string, item: string) { return `graph:${sha(JSON.stringify([drive, item]))}` }
+
+/** Defaults are lazy: importing this module does not connect to DB, call Graph or
+ * inspect env. Tests supply ports and never need a live database or credentials. */
+export const confirmingFolderImportPorts: ConfirmingFolderImportPorts = {
+  async list() {
+    const { listConfirmingFolderFiles } = await import('./confirming-folders')
+    return listConfirmingFolderFiles()
+  },
+  async download(drive, item) { return (await import('./microsoft-graph')).downloadFile(drive, item) },
+  async parse(bytes, name) { return (await import('./confirming-parser')).parseConfirmingFile(bytes, name) },
+  async transaction(work) {
+    const { default: prisma } = await import('@/lib/prisma')
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await prisma.$transaction(tx => work(tx), {
+          isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 10000, timeout: 60000,
+        })
+      } catch (error) {
+        if (attempt >= 2 || !error || typeof error !== 'object' || !('code' in error) || error.code !== 'P2034') throw error
+      }
+    }
+  },
+  async authorize(tx, actorId) {
+    // Existing native guard also verifies the transaction's actual database/user.
+    // The canonical POST owns the deployment-read-only and impersonation gates.
+    const { assertFinanceRuntimeReady } = await import('./finance-runtime-safety')
+    await assertFinanceRuntimeReady(tx)
+    await tx.$queryRaw(Prisma.sql`SELECT id FROM usuarios_admin WHERE id=${actorId} LIMIT 1 FOR SHARE`)
+    const { requireB4ActorAccess } = await import('./reconciliation-auth')
+    const access = await requireB4ActorAccess(actorId, 'escritura', tx)
+    if (!access.ok) fail('PERMISO_REVOCADO', 'Sin permiso financiero de escritura.', 403)
+    const { resolveLiveAdminPrincipal } = await import('@/lib/area4/live-admin')
+    const { isArea4Owner } = await import('@/lib/area4/policy')
+    const actor = await resolveLiveAdminPrincipal(tx, actorId)
+    if (!actor || !isArea4Owner(actor)) fail('ACTOR_NO_PROPIETARIO', 'Esta importación requiere al propietario activo.', 403)
+  },
+}
+
+type Prepared = {
+  item: GraphItemWithPath; key: string; extension: 'pdf' | 'xls' | 'xlsx'; hash: string
+  parsed: FolderConfirmingParse; record: ArchivedConfirmingInventoryRecord
+}
+type CurrentDocument = { hash: string; liquidacionId: string; rol: string; sourceHash: string; snapshot: Record<string, unknown>; state: string; type: string }
+async function lockOriginals(tx: ConfirmingFolderImportTx, driveId: string, items: readonly { id: string }[]) {
+  for (const id of [...new Set(items.map(i => i.id))].sort()) {
+    await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`confirming-original:${driveId}:${id}`},0))::text AS locked LIMIT 1`)
+  }
+}
+async function currentDocument(tx: ConfirmingFolderImportTx, drive: string, item: string): Promise<CurrentDocument | null> {
+  const rows = await tx.$queryRaw<CurrentDocument[]>(Prisma.sql`
+    SELECT d.hash_binario AS hash,d.liquidacion_id::text AS "liquidacionId",d.rol::text AS rol
+      ,l.fuente_hash AS "sourceHash",l.fuente_snapshot AS snapshot
+      ,l.estado_documental::text AS state,l.tipo_documento::text AS type
+    FROM documentos_liquidacion_confirming d
+    JOIN liquidaciones_confirming_documentales l ON l.id=d.liquidacion_id
+    WHERE d.onedrive_drive_id=${drive} AND d.onedrive_item_id=${item}
+      AND NOT EXISTS (SELECT 1 FROM liquidaciones_confirming_documentales n
+        WHERE n.confirming_id=l.confirming_id AND n.liquidacion_key=l.liquidacion_key AND n.version>l.version LIMIT 1)
+    ORDER BY d.liquidacion_id LIMIT 3
+  `)
+  if (rows.length > 1) fail('ORIGINAL_C11_AMBIGUO', 'El original pertenece a varias evidencias vigentes; requiere revisión.')
+  const row = rows[0]
+  if (!row) return null
+  const s = row.snapshot
+  if (row.state !== 'CUADRA' || row.type !== 'LIQUIDACION' || !s || s.schema !== 'CONFIRMING_LIQUIDATION_DOCUMENTAL_V1' || s.sourceHash !== row.sourceHash) fail('C11_VIGENCIA_NO_VERIFICABLE', 'La evidencia C11 existente requiere revisión de integridad.')
+  const summary = s.resumen as Record<string, unknown> | undefined
+  const evidence = { ...s, ...summary, id: s.liquidacionKey, tipoDocumento: 'LIQUIDACION', estadoDocumental: 'CUADRA' } as unknown as ConfirmingLiquidationEvidence
+  try {
+    if (!assessConfirmingLiquidationEvidence(evidence).cuadroExacto) fail('C11_VIGENCIA_NO_VERIFICABLE', 'La evidencia C11 existente requiere revisión de integridad.')
+  } catch { fail('C11_VIGENCIA_NO_VERIFICABLE', 'La evidencia C11 existente requiere revisión de integridad.') }
+  if (!evidence.documentos.some(doc => doc.oneDriveDriveId === drive && doc.oneDriveItemId === item && doc.hashBinario === row.hash && doc.rol === row.rol)) fail('C11_VIGENCIA_NO_VERIFICABLE', 'La procedencia de la evidencia C11 no coincide con su original.')
+  return row
+}
+
+export type ConfirmingInvoiceIdentity = { id: string; numero: string; fecha: string; totalText: string; draxton: boolean }
+/** Same identity-only census as paid-invoices-collection-db (census, tax identity,
+ * invoice-contract FK, singular-project FK). No group-name, invoice-series, fuzzy
+ * client matching, FE payment state, ISP status, B7 or B4 is used as identity proof.
+ * The canonical population is ALL FacturaEmitida, as in readBankInvoicingPopulation.
+ */
+async function readIdentityPopulation(tx: ConfirmingFolderImportTx): Promise<ConfirmingInvoiceIdentity[]> {
+  const rows = await tx.$queryRaw<ConfirmingInvoiceIdentity[]>(Prisma.sql`
+    SELECT fe.id,fe.num_factura AS numero,fe.fecha::date::text AS fecha,fe.total::text AS "totalText",
+      (EXISTS (SELECT 1 FROM empresas_grupo_draxton eg JOIN clientes_web cw ON cw.id=eg.cliente_web_id
+        WHERE cw.isp_gestion_id=f.id_cliente::text LIMIT 1)
+       OR UPPER(TRIM(COALESCE(fe.cif,''))) IN (${Prisma.join([...PAID_INVOICES_DRAXTON_TAX_IDS])})
+       OR UPPER(TRIM(COALESCE(f.nif_cif,''))) IN (${Prisma.join([...PAID_INVOICES_DRAXTON_TAX_IDS])})
+       OR EXISTS (SELECT 1 FROM facturas_contratos_draxton fc JOIN contratos_draxton c ON c.id=fc.contrato_draxton_id
+         WHERE fc.factura_id=f.id LIMIT 1)
+       OR EXISTS (SELECT 1 FROM proyectos_contratos_draxton p JOIN contratos_draxton c ON c.id=p.contrato_draxton_id
+         WHERE p.id=fe.proyecto_singular_id LIMIT 1)) AS draxton
+    FROM facturas_emitidas fe LEFT JOIN facturas f ON f.id=fe.factura_isp_id
+    ORDER BY fe.id LIMIT ${MAX_INVOICES + 1}
+  `)
+  if (rows.length > MAX_INVOICES) fail('CENSO_FACTURAS_INCOMPLETO', 'El censo supera el límite; no se busca sobre una población truncada.')
+  return rows
+}
+
+export function resolveConfirmingInvoiceBindings(parsed: FolderConfirmingParse, population: readonly ConfirmingInvoiceIdentity[], liquidationDate: string): ExplicitLiquidationInvoiceBinding[] {
+  if (!parsed.lineas.length || parsed.lineas.length > MAX_LINES) fail('DETALLE_FACTURAS_INCOMPLETO', 'Falta el detalle completo de facturas.')
+  const seen = new Set<string>()
+  return parsed.lineas.map(line => {
+    const number = normalizeNumber(line.numFactura)
+    const cents = archivedAmountToCents(line.importe)
+    if (!number || seen.has(number)) fail('FACTURA_DOCUMENTAL_AMBIGUA', 'Hay números de factura repetidos en el documento.')
+    seen.add(number)
+    if (cents === null || cents <= 0) fail('NOMINAL_FACTURA_INVALIDO', 'El nominal documental no es positivo y exacto.')
+    const matches = population.filter(invoice => invoice.draxton === true && normalizeNumber(invoice.numero) === number
+      && exactSourceCents(invoice.totalText) === cents && isoDay(invoice.fecha) !== null && invoice.fecha <= liquidationDate)
+    if (!matches.length) fail('FACTURA_EMITIDA_NO_RESUELTA', 'No existe identidad Draxton exacta por número, nominal y emisión no posterior a liquidación.')
+    if (matches.length !== 1) fail('FACTURA_EMITIDA_AMBIGUA', 'Más de una factura cumple la identidad documental exacta.')
+    // Native persistence currently rechecks literal canonical numbers. Do not
+    // rewrite a parser line or source document to make that check pass.
+    if (matches[0].numero !== line.numFactura) fail('NUMERO_CANONICO_DIFIERE', 'La identidad normalizada es única pero el número literal difiere; requiere revisión nativa.')
+    return { facturaEmitidaId: matches[0].id, numeroFactura: matches[0].numero, confirmingLineaId: null, fechaEmisionRegistrada: matches[0].fecha }
+  })
+}
+async function accountId(tx: ConfirmingFolderImportTx, parsed: FolderConfirmingParse): Promise<string> {
+  const iban = normalizeConfirmingIban(parsed.cuentaAbono)
+  if (!iban) fail('CUENTA_ABONO_NO_EXPLICITA', 'El documento no declara un IBAN completo y válido de la cuenta de abono.')
+  const accounts = await tx.$queryRaw<Array<{ id: string; iban: string }>>(Prisma.sql`
+    SELECT id,iban FROM cuentas_bancarias WHERE activa=true ORDER BY id LIMIT 1001 FOR KEY SHARE
+  `)
+  if (accounts.length > 1000) fail('CUENTAS_INCOMPLETAS', 'La población de cuentas activas supera el límite seguro.')
+  const matches = accounts.filter(account => normalizeConfirmingIban(account.iban) === iban)
+  if (matches.length !== 1) fail('CUENTA_ABONO_NO_RESUELTA', 'El IBAN documental no identifica una única cuenta activa; no se infiere por banco o sufijo.')
+  return matches[0].id
+}
+
+async function sourceBinding(tx: ConfirmingFolderImportTx, drive: string, file: Prepared): Promise<ArchivedConfirmingDocumentBinding> {
+  const rows = await tx.$queryRaw<Array<{ id: string; drive: string | null; path: string | null; currentPath: string | null; nature: string; metadata: string | null }>>(Prisma.sql`
+    SELECT id,onedrive_drive_id AS drive,archivo_onedrive AS path,onedrive_ruta_actual AS "currentPath",
+      naturaleza_documento::text AS nature,datos_ocr_raw AS metadata
+    FROM facturas_recibidas WHERE onedrive_item_id=${file.item.id} ORDER BY id LIMIT 2 FOR UPDATE
+  `)
+  if (rows.length > 1) fail('SOPORTE_ORIGINAL_AMBIGUO', 'La identidad Graph no identifica un soporte único.')
+  const existing = rows[0]
+  if (existing && (existing.drive !== drive && !(existing.drive === null && [existing.path, existing.currentPath].includes(file.item.fullPath)))) {
+    fail('SOPORTE_BIBLIOTECA_CONFLICTIVA', 'El soporte existente pertenece a otra biblioteca o carece de procedencia verificable.')
+  }
+  if (existing?.nature && existing.nature !== 'SOPORTE_CONFIRMING_CLIENTE') {
+    fail('SOPORTE_NO_MONETARIO_REQUIERE_REVISION', 'El original ya existe con otra naturaleza; no se reescriben importes ni se reclasifica silenciosamente.')
+  }
+  if (existing?.metadata) {
+    let metadata: unknown
+    try { metadata = JSON.parse(existing.metadata) } catch { metadata = null }
+    if (metadata && typeof metadata === 'object' && 'schema' in metadata && metadata.schema === 'CONFIRMING_FOLDER_SOURCE_V1'
+      && 'sha256' in metadata && metadata.sha256 !== file.hash) fail('ORIGINAL_MODIFICADO', 'El original ha cambiado desde su registro; no se sobrescribe su hash.')
+  }
+  const id = existing?.id ?? randomUUID()
+  if (!existing) {
+    // Required legacy numeric fields are structural placeholders ONLY. Nature,
+    // non-deductible VAT and incomplete OCR explicitly exclude supplier economics.
+    await tx.facturaRecibida.create({ data: {
+      id, proveedor: file.parsed.banco, fecha: new Date(`${isoDay(file.parsed.fechaLiquidacion) ?? new Date().toISOString().slice(0,10)}T00:00:00Z`),
+      base: 0, tipoIva: 0, importeIva: 0, total: 0, estado: 'PENDIENTE_REVISION',
+      naturalezaDocumento: 'SOPORTE_CONFIRMING_CLIENTE',
+      concepto: 'Original confirming de cliente; soporte no monetario. Sin gasto, compra ni cobro generado.',
+      archivoOneDrive: file.item.fullPath, oneDriveRutaActual: file.item.fullPath,
+      oneDriveDriveId: drive, oneDriveItemId: file.item.id, carpetaOrigen: file.item.folderPath,
+      estadoCarpeta: 'CONFIRMING', ocrCompletado: false, deducibleIva: false,
+      datosOcrRaw: JSON.stringify({ schema: 'CONFIRMING_FOLDER_SOURCE_V1', sha256: file.hash, driveId: drive, itemId: file.item.id }),
+    } })
+  }
+  return { inventarioKey: file.key, facturaRecibidaId: id,
+    archivoControladoId: `original:${sha(JSON.stringify([drive, file.item.id, file.hash]))}`,
+    oneDriveDriveId: drive, oneDriveItemId: file.item.id }
+}
+const REASONS: Readonly<Record<string, string>> = {
+  FORMATO_NO_ADMITIDO: 'Este archivo no es PDF, XLS ni XLSX.',
+  CONFIRMING_FILE_LIMIT: 'El archivo debe estar completo y ocupar como máximo 4 MiB.',
+  CONFIRMING_FILE_HEADER_INVALID: 'El contenido binario no corresponde al formato declarado.',
+  FORMATO_NO_RECONOCIDO_POR_CONTENIDO: 'El contenido no se reconoce como un documento confirming compatible.',
+  ORIGINAL_MODIFICADO: 'El contenido del original ha cambiado desde su registro. Requiere revisión; no se ha sobrescrito.',
+  HASH_BINARIO_NO_COINCIDE: 'La huella del parser no coincide con los bytes originales descargados.',
+  AVISO_CESION_NO_ES_LIQUIDACION: 'Es un aviso de cesión de créditos, no una liquidación.',
+  DETALLE_SIN_PAREJA_LIQUIDACION_IMPORTADA: 'Es un detalle de facturas sin liquidación asociada de forma inequívoca.',
+  DOCUMENTO_NO_ES_LIQUIDACION: 'El contenido no acredita una liquidación bancaria.',
+  IVA_COMISION_AUSENTE: 'Falta el IVA de comisión explícito. No se calcula por diferencia ni porcentaje.',
+  LIQUIDACION_ARCHIVADA_NO_CUADRA: 'Faltan conceptos explícitos o el documento no cuadra al céntimo.',
+  EVIDENCIA_LIQUIDACION_INVALIDA: 'El detalle y los importes no cumplen el cuadre documental completo.',
+}
+function simpleReason(code: string): string { return REASONS[code] ?? 'No se pudo completar la lectura o importación. Requiere revisión.' }
+function pendingReason(error: unknown): string {
+  if (error instanceof ConfirmingFolderImportError) return error.message
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string') return simpleReason(error.code)
+  return simpleReason('LECTURA_O_IMPORTACION_NO_COMPLETADA')
+}
+function rethrowFatal(error: unknown): void {
+  if (error instanceof ConfirmingFolderImportError && (error.status >= 500 || error.status === 403)) throw error
+  if (error instanceof Error && /^(STAGING_ISOLATION_REQUIRED|FINANCE_RUNTIME_)/.test(error.message)) throw error
+}
+
+/** Authorised server code may inject its already resolved library/files via list.
+ * Neither file IDs, paths, bank, account nor invoice bindings are accepted from UI.
+ * Files are processed sequentially; each C11 bundle is atomic and Serializable.
+ * leidos counts successfully downloaded, byte-validated originals, including replays;
+ * importados/yaRegistrados count principal liquidations (not detail XLS or fees).
+ */
+export async function importConfirmingFolders(input: { actorId: number }, ports: ConfirmingFolderImportPorts = confirmingFolderImportPorts): Promise<ConfirmingFolderImportResult> {
+  const actorId = input?.actorId
+  if (!Number.isSafeInteger(actorId) || actorId <= 0) fail('ACTOR_INVALIDO', 'Actor autenticado no válido.', 403)
+  await ports.transaction(tx => ports.authorize(tx, actorId))
+  const inventory = await ports.list()
+  if (!inventory.library.siteId || !inventory.library.driveId || inventory.files.length > MAX_FILES) fail('INVENTARIO_INCOMPLETO', 'No se admite un inventario incompleto o sin biblioteca controlada.')
+  const result: ConfirmingFolderImportResult = { carpetas: inventory.folders, leidos: 0, importados: 0, yaRegistrados: 0, pendientes: [] }
+  const prepared: Prepared[] = []
+  const drive = inventory.library.driveId
+  const seenItems = new Set<string>()
+  let bytesRead = 0
+  const originalHashes = new Map<string, string>()
+  const replays: Array<{ item: GraphItemWithPath; current: CurrentDocument }> = []
+  const pending = (item: GraphItemWithPath, reason: string) => result.pendientes.push({ nombre: item.name, ruta: item.fullPath, motivo: /^[A-Z][A-Z0-9_]+$/.test(reason) ? simpleReason(reason) : reason })
+  for (const item of [...inventory.files].sort((a,b) => a.fullPath.localeCompare(b.fullPath))) {
+    if (seenItems.has(item.id)) continue // Parent roots may overlap recursively.
+    seenItems.add(item.id)
+    try {
+      if (!item.id || !item.name || !item.fullPath || !item.folderPath || item.parentReference?.driveId && item.parentReference.driveId !== drive) fail('ORIGINAL_GRAPH_INVALIDO', 'Procedencia Graph incompleta o de otra biblioteca.')
+      const extension = /\.(pdf|xls|xlsx)$/i.exec(item.name)?.[1].toLowerCase() as Prepared['extension'] | undefined
+      if (!extension) { pending(item, 'FORMATO_NO_ADMITIDO'); continue }
+      if (typeof item.size === 'number' && item.size > CONFIRMING_FILE_MAX_BYTES) { pending(item, 'CONFIRMING_FILE_LIMIT'); continue }
+      const bytes = await ports.download(drive, item.id)
+      bytesRead += bytes.length
+      if (bytesRead > MAX_TOTAL_BYTES) fail('INVENTARIO_BYTES_LIMIT', 'El inventario supera el límite de lectura por acción.', 503)
+      validateConfirmingDocumentosFile({ nombre: item.name, extension, bytes })
+      result.leidos++
+      const hash = sha(bytes)
+      originalHashes.set(item.id, hash)
+      const current = await ports.transaction(async tx => {
+        await ports.authorize(tx, actorId)
+        await lockOriginals(tx, drive, [item])
+        return currentDocument(tx, drive, item.id)
+      })
+      if (current) {
+        if (current.hash !== hash) pending(item, 'ORIGINAL_MODIFICADO')
+        else replays.push({ item, current })
+        continue
+      }
+      // Native parser gets the ORIGINAL name, never a fabricated dispatch name.
+      // A standalone byte array avoids pdf-parse's pooled backing-buffer behaviour.
+      const parsed = await ports.parse(extension === 'pdf' ? new Uint8Array(bytes) as unknown as Buffer : bytes, item.name)
+      if (!parsed) { pending(item, 'FORMATO_NO_RECONOCIDO_POR_CONTENIDO'); continue }
+      if (parsed.sourceHash !== hash) fail('HASH_BINARIO_NO_COINCIDE', 'La huella del parser no coincide con los bytes descargados.')
+      if (!Array.isArray(parsed.lineas) || parsed.lineas.length > MAX_LINES) fail('DETALLE_FACTURAS_INCOMPLETO', 'Detalle ausente o demasiado grande.')
+      const key = graphKey(drive, item.id)
+      // Explicit allowlist: no rawText, debug text, inferred values or reparsing.
+      const record: ArchivedConfirmingInventoryRecord = { key, nombre: item.name, extension, sha256: hash, status: 'PARSED', parsed: {
+        banco: parsed.banco, tipoDocumento: parsed.tipoDocumento ?? 'NO_CLASIFICADO', sourceHash: hash,
+        fechaLiquidacion: parsed.fechaLiquidacion, totalRemesa: parsed.totalRemesa, netoBancario: parsed.netoBancario,
+        ...(parsed.detalleFacturasPdfCompleto === true ? { detalleFacturasPdfCompleto: true as const } : {}),
+        totalIntereses: parsed.totalIntereses, totalComisiones: parsed.totalComisiones, totalIvaComision: parsed.totalIvaComision,
+        totalDeducir: parsed.totalDeducir, cuadre: parsed.cuadre,
+        lineas: parsed.lineas.map(line => ({ numFactura: line.numFactura, importe: line.importe, intereses: line.intereses,
+          comision: line.comision, fechaFactura: line.fechaFactura, fechaPago: line.fechaPago, fechaVencimiento: line.fechaVencimiento })),
+      } }
+      prepared.push({ item, key, extension, hash, parsed, record })
+    } catch (error) { rethrowFatal(error); pending(item, pendingReason(error)) }
+  }
+  for (const replay of replays.filter(row => row.current.rol === 'LIQUIDACION_PDF')) {
+    const sources = replay.current.snapshot.documentos as ConfirmingLiquidationEvidence['documentos']
+    if (sources.every(doc => doc.oneDriveDriveId === drive && doc.oneDriveItemId !== null && originalHashes.get(doc.oneDriveItemId) === doc.hashBinario)) result.yaRegistrados++
+    else pending(replay.item, 'No se han verificado todos los originales de esta liquidación con sus huellas vigentes. Requiere revisión.')
+  }
+  const consumedDetails = new Set<string>()
+  for (const principal of prepared.filter(file => file.extension === 'pdf' && file.parsed.tipoDocumento === 'LIQUIDACION')) {
+    try {
+      let detail: Prepared | null = null
+      if (principal.parsed.banco === 'CaixaBank' && !(principal.parsed.detalleFacturasPdfCompleto === true && principal.parsed.lineas.length > 0)) {
+        const ref = reference(principal.parsed)
+        const principals = prepared.filter(file => file.extension === 'pdf' && file.parsed.tipoDocumento === 'LIQUIDACION' && file.parsed.banco === 'CaixaBank' && ref !== null && reference(file.parsed) === ref)
+        const details = prepared.filter(file => file.extension !== 'pdf' && file.parsed.tipoDocumento === 'DETALLE_FACTURAS' && file.parsed.banco === 'CaixaBank' && ref !== null && reference(file.parsed) === ref)
+        if (principals.length !== 1 || details.length !== 1) {
+          fail(ref ? 'PAREJA_CAIXA_NO_UNICA' : 'REFERENCIA_OPERACION_CAIXA_AUSENTE', 'No hay una pareja PDF/XLS única con referencia explícita compartida.')
+        }
+        detail = details[0]
+      }
+      const bundle = detail ? [principal, detail] : [principal]
+      const imported = await ports.transaction(async tx => {
+        await ports.authorize(tx, actorId)
+        await lockOriginals(tx, drive, bundle.map(file => file.item))
+        const current = await Promise.all(bundle.map(file => currentDocument(tx, drive, file.item.id)))
+        if (current.some((row,i) => row && row.hash !== bundle[i].hash)) fail('ORIGINAL_MODIFICADO', 'Un original cambió; se requiere revisión documental, no sobrescritura.')
+        if (current.every(Boolean) && new Set(current.map(row => row!.liquidacionId)).size === 1) return true
+        if (current.some(Boolean)) fail('ORIGINAL_C11_YA_UTILIZADO', 'Una fuente ya pertenece a otra evidencia vigente; no se reutiliza silenciosamente.')
+        const date = isoDay(principal.parsed.fechaLiquidacion)
+        if (!date) fail('FECHA_LIQUIDACION_AUSENTE', 'La liquidación requiere fecha explícita válida.')
+        const account = await accountId(tx, principal.parsed)
+        const bindings = resolveConfirmingInvoiceBindings((detail ?? principal).parsed, await readIdentityPopulation(tx), date)
+        const source = await sourceBinding(tx, drive, principal)
+        const detailSource = detail ? await sourceBinding(tx, drive, detail) : null
+        const loaded = loadArchivedConfirmingLiquidation({ inventory: bundle.map(file => file.record), manifest: {
+          liquidacionKey: principal.key, confirmingId: source.facturaRecibidaId,
+          banco: principal.parsed.banco === 'BBVA' ? 'BBVA' : 'CAIXABANK', cuentaDepositariaId: account,
+          documentoPrincipal: source, detalleFacturasXls: detailSource, bindings,
+        } })
+        const persisted = await persistConfirmingLiquidationEvidenceTx(tx, { actorRealId: actorId, actorEfectivoId: actorId,
+          idempotencyKey: stableUuid(JSON.stringify(['CONFIRMING_FOLDER_IMPORT_V1', actorId, ...bundle.map(file => [file.key, file.hash])])), evidence: loaded.evidence })
+        return persisted.existente || persisted.idempotente
+      })
+      if (detail) consumedDetails.add(detail.key)
+      if (imported) result.yaRegistrados++; else result.importados++
+    } catch (error) { rethrowFatal(error); pending(principal.item, pendingReason(error)) }
+  }
+  for (const file of prepared) {
+    if (file.parsed.tipoDocumento === 'LIQUIDACION' && file.extension === 'pdf' || consumedDetails.has(file.key)) continue
+    pending(file.item, file.parsed.tipoDocumento === 'AVISO_CESION' ? 'AVISO_CESION_NO_ES_LIQUIDACION'
+      : file.parsed.tipoDocumento === 'DETALLE_FACTURAS' ? 'DETALLE_SIN_PAREJA_LIQUIDACION_IMPORTADA' : 'DOCUMENTO_NO_ES_LIQUIDACION')
+  }
+  return result
+}
