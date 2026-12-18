@@ -63,6 +63,18 @@ async function main() {
     assert.match(source('components/admin/CrmIspVinculosBloquePanel.tsx'), /method: 'GET'/)
     assert.match(source('components/admin/CrmIspVinculosBloquePanel.tsx'), /if \(!puedeConfirmar \|\| !simulacion\) return/)
   })
+  check('el panel anidado anula los márgenes negativos y la altura mínima de io-ui', () => {
+    const section = html.match(/<section\b[^>]*>/)![0]
+    assert.match(section, /style="[^"]*margin:0;[^"]*min-height:0/)
+    // El estilo inline vence las reglas comunes en móvil y ambos breakpoints.
+    // Es una regresión de CSS/SSR, no una medición de geometría en el navegador.
+    for (const path of ['components/io-ui/io-ui.css', 'components/io-ui/io-ui.extra.css']) {
+      const css = source(path)
+      assert.match(css, /\.io-ui\{margin:-12px -12px 0;min-height:70vh/)
+      assert.match(css, /min-width:640px[^\n]*\.io-ui\{margin:-24px -24px 0/)
+      assert.match(css, /min-width:1024px[^\n]*\.io-ui\{margin:-32px -32px 0/)
+    }
+  })
   const Page = load('app/admin/crm/isp/vinculos-bloque/page.tsx', {
     'next/link': { __esModule: true, default: 'FixtureLink' },
     'next/navigation': { notFound: () => { throw new Error('NO_AUTORIZADO') } },

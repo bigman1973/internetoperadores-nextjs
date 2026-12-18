@@ -76,7 +76,7 @@ export default function CrmIspVinculosBloquePanel({ production, puedeConfirmar: 
   return (
     <section aria-label="Empresas coincidentes" aria-busy={ocupado}
       className="io-ui min-w-0 space-y-4 rounded-xl border border-[#E2DED8] bg-white p-4 text-[#2D2A26] sm:p-5"
-      style={{ fontFamily: 'var(--font-conciliar, "IO Roboto"), Roboto, sans-serif' }}>
+      style={{ margin: 0, minHeight: 0, fontFamily: 'var(--font-conciliar, "IO Roboto"), Roboto, sans-serif' }}>
       <div className="space-y-2">
         <p className="text-sm leading-6">Revisa las coincidencias de nombre y NIF. Después, Víctor puede confirmar las empresas revisadas.</p>
         <p className="text-sm text-[#6F6A63]">Revisar no cambia datos. No se crean fichas ni se envían correos.{!production && ' Estás en un entorno de prueba.'}</p>
