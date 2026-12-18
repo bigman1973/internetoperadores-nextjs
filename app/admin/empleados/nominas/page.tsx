@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
+import { ErrorRespuestaNominas, esObjetoNominas, fetchRespuestaNominas, mensajeErrorNominas, puedeImportarMes } from '@/lib/area5/nominas-respuesta';
 import {
   CloudArrowUpIcon,
   ArrowPathIcon,
@@ -57,12 +58,49 @@ interface SyncResult {
   success: boolean;
   dryRun?: boolean;
   anio: number;
-  resultados: { mes: number; success: boolean; summary?: { empleados: number }; error?: string; documentos?: number; liquidacionesEnResumen?: number; sinReciboIndividual?: number; empleadosFueraResumen?: number; davidSeparadoVerificado?: boolean; incidencias?: string[] }[];
+  resultados: { mes: number; success: boolean; summary?: { empleados: number }; error?: string; detalles?: readonly string[]; documentos?: number; liquidacionesEnResumen?: number; sinReciboIndividual?: number; empleadosFueraResumen?: number; davidSeparadoVerificado?: boolean; incidencias?: string[] }[];
   resumen: { totalArchivos: number; exitosos: number; fallidos: number; documentosVinculados?: number };
   error?: string;
 }
 
 const MESES = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
+
+const esContador = (value: unknown): value is number => Number.isInteger(value) && Number(value) >= 0;
+const esMes = (value: unknown): value is number => esContador(value) && value >= 1 && value <= 12;
+
+function esEstadoNominas(data: unknown): data is SyncStatus {
+  return esObjetoNominas(data) && Number.isInteger(data.anio)
+    && esContador(data.totalMesesDisponibles) && esContador(data.totalMesesCargados)
+    && Array.isArray(data.mesesCargados) && data.mesesCargados.every(esMes)
+    && Array.isArray(data.archivosOneDrive) && data.archivosOneDrive.every(file =>
+      esObjetoNominas(file) && typeof file.id === 'string' && typeof file.name === 'string'
+      && typeof file.month === 'string' && esMes(file.monthNum) && typeof file.loaded === 'boolean'
+      && typeof file.resumenDisponible === 'boolean'
+      && ['empleadosEnBD', 'archivosDetectados', 'individuales', 'liquidaciones'].every(key => esContador(file[key])));
+}
+
+function esResultadoSync(data: unknown): data is SyncResult {
+  return esObjetoNominas(data) && data.success === true && Number.isInteger(data.anio)
+    && typeof data.dryRun === 'boolean' && esObjetoNominas(data.resumen)
+    && ['totalArchivos', 'exitosos', 'fallidos'].every(key => esContador(data.resumen[key]))
+    && data.resumen.exitosos === 1 && data.resumen.fallidos === 0
+    && Array.isArray(data.resultados) && data.resultados.length === 1 && data.resultados.every(result =>
+      esObjetoNominas(result) && esMes(result.mes) && result.success === true
+      && esObjetoNominas(result.summary) && esContador(result.summary.empleados)
+      && ['documentos', 'liquidacionesEnResumen', 'sinReciboIndividual', 'empleadosFueraResumen'].every(key => result[key] === undefined || esContador(result[key]))
+      && (result.davidSeparadoVerificado === undefined || typeof result.davidSeparadoVerificado === 'boolean')
+      && (result.incidencias === undefined || (Array.isArray(result.incidencias) && result.incidencias.every(message => typeof message === 'string'))));
+}
+
+function esResultadoSubida(data: unknown): data is UploadResult {
+  return esObjetoNominas(data) && data.success === true && typeof data.archivo === 'string'
+    && esMes(data.mes) && Number.isInteger(data.anio) && Number(data.anio) >= 2024
+    && (Number(data.anio) < 2026 || (data.anio === 2026 && data.mes < 9))
+    && esContador(data.empleadosProcesados) && esContador(data.empleadosEnPDF)
+    && esObjetoNominas(data.resumen) && data.resumen.verificado === true
+    && ['totalBruto', 'totalNeto', 'totalIRPF', 'totalSSTrabajador', 'totalSSEmpresa', 'totalCosteEmpresa'].every(key => typeof data.resumen[key] === 'number' && Number.isFinite(data.resumen[key]))
+    && (data.noEncontrados === undefined || (Array.isArray(data.noEncontrados) && data.noEncontrados.every(name => typeof name === 'string')));
+}
 
 export default function NominasPage() {
   const [year, setYear] = useState(new Date().getFullYear());
@@ -74,8 +112,15 @@ export default function NominasPage() {
   const [syncResult, setSyncResult] = useState<SyncResult | null>(null);
   const [previewedMonths, setPreviewedMonths] = useState<number[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<ErrorRespuestaNominas | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const currentYearRef = useRef(year);
+  const actionInProgressRef = useRef(false);
+
+  function mostrarError(cause: unknown) {
+    setError(mensajeErrorNominas(cause));
+    setErrorInfo(cause instanceof ErrorRespuestaNominas ? cause : null);
+  }
 
   useEffect(() => {
     currentYearRef.current = year;
@@ -88,88 +133,113 @@ export default function NominasPage() {
   async function checkSyncStatus(selectedYear = year) {
     setLoading(true);
     setError(null);
+    setErrorInfo(null);
     try {
-      const res = await fetch(`/api/admin/nominas/sync?anio=${selectedYear}`);
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || 'Error al consultar estado');
-      }
-      const data = await res.json();
+      const data = await fetchRespuestaNominas(() => fetch(`/api/admin/nominas/sync?anio=${selectedYear}`), {
+        operacion: 'estado', validar: (value): value is SyncStatus => esEstadoNominas(value) && value.anio === selectedYear,
+      });
       if (currentYearRef.current === selectedYear) setSyncStatus(data);
-    } catch (e: any) {
-      if (currentYearRef.current === selectedYear) setError(e.message);
+    } catch (cause: unknown) {
+      if (currentYearRef.current === selectedYear) {
+        setSyncStatus(null);
+        setPreviewedMonths([]);
+        mostrarError(cause);
+      }
     } finally {
       if (currentYearRef.current === selectedYear) setLoading(false);
     }
   }
 
   async function handleSync(meses?: number[], dryRun = true) {
+    if (actionInProgressRef.current || loading) return;
+    const selectedYear = year;
+    const selected = [...new Set(meses || syncStatus?.archivosOneDrive.filter(f => !f.loaded).map(f => f.monthNum) || [])];
+    setErrorInfo(null);
+    if (!selected.length) {
+      setError('No hay meses pendientes de importar. Para revisar uno ya cargado, pulsa Comprobar en su fila.');
+      return;
+    }
+    if (!dryRun && (!meses || selected.length !== 1 || !previewedMonths.includes(selected[0]) || syncStatus?.anio !== selectedYear)) {
+      setError('Primero pulsa Comprobar y espera una comprobación correcta del mismo mes y año antes de importar.');
+      return;
+    }
+    actionInProgressRef.current = true;
     setSyncing(true);
     setSyncResult(null);
     setError(null);
+    // Una comprobación anterior no sobrevive a otro intento, ni siquiera si falla la red.
+    setPreviewedMonths(previous => previous.filter(month => !selected.includes(month)));
     try {
-      const selected = meses || syncStatus?.archivosOneDrive.filter(f => !f.loaded).map(f => f.monthNum) || [];
-      if (!selected.length) {
-        setError('No hay meses pendientes de importar. Para revisar uno ya cargado, pulsa Comprobar en su fila.');
-        return;
-      }
       const outcomes: SyncResult['resultados'] = [];
       let totalFiles = 0;
       for (const month of selected) {
-        const res = await fetch('/api/admin/nominas/sync', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ anio: year, meses: [month], dryRun }),
-        });
-        const data = await res.json();
-        if (!res.ok && !data.resultados) {
-          outcomes.push({ mes: month, success: false, error: data.error || 'Error al sincronizar' });
-          setPreviewedMonths(previous => previous.filter(value => value !== month));
-        } else {
+        let detener = false;
+        try {
+          const data = await fetchRespuestaNominas(() => fetch('/api/admin/nominas/sync', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ anio: selectedYear, meses: [month], dryRun }),
+          }), {
+            operacion: dryRun ? 'comprobar' : 'importar',
+            validar: (value): value is SyncResult => esResultadoSync(value)
+              && value.anio === selectedYear && value.dryRun === dryRun && value.resultados[0].mes === month
+              && (!dryRun || puedeImportarMes(value, selectedYear, month)),
+          });
+          if (currentYearRef.current !== selectedYear) return;
           outcomes.push(...data.resultados);
-          totalFiles += data.resumen?.totalArchivos || 0;
-          if (dryRun && data.resultados?.[0]?.success) setPreviewedMonths(previous => [...new Set([...previous, month])]);
-          if (dryRun && !data.resultados?.[0]?.success) setPreviewedMonths(previous => previous.filter(value => value !== month));
-          if (!dryRun) setPreviewedMonths(previous => previous.filter(value => value !== month));
+          totalFiles += data.resumen.totalArchivos;
+          if (dryRun && puedeImportarMes(data, selectedYear, month)) {
+            setPreviewedMonths(previous => [...new Set([...previous, month])]);
+          }
+        } catch (cause: unknown) {
+          if (currentYearRef.current !== selectedYear) return;
+          outcomes.push({ mes: month, success: false, error: mensajeErrorNominas(cause), detalles: cause instanceof ErrorRespuestaNominas ? cause.detalles : [] });
+          mostrarError(cause);
+          // No insistir con otros meses ante bloqueo, sesión, permisos o conexión.
+          detener = !(cause instanceof ErrorRespuestaNominas && cause.tipo === 'pdf');
         }
-        setSyncResult({ success: outcomes.every(r => r.success), dryRun, anio: year, resultados: [...outcomes], resumen: {
+        setSyncResult({ success: outcomes.every(r => r.success), dryRun, anio: selectedYear, resultados: [...outcomes], resumen: {
           totalArchivos: totalFiles, exitosos: outcomes.filter(r => r.success).length, fallidos: outcomes.filter(r => !r.success).length,
         } });
+        if (detener) break;
       }
-      // Refresh status
-      await checkSyncStatus(year);
-    } catch (e: any) {
-      setError(e.message);
+      // Comprobar no escribe. Solo una importación confirmada necesita refrescar el catálogo.
+      if (!dryRun && outcomes.length && outcomes.every(result => result.success)) await checkSyncStatus(selectedYear);
+    } catch (cause: unknown) {
+      mostrarError(cause);
     } finally {
+      actionInProgressRef.current = false;
       setSyncing(false);
     }
   }
 
   async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
-    if (!file) return;
+    if (!file || actionInProgressRef.current || loading) return;
 
+    actionInProgressRef.current = true;
     setUploading(true);
     setUploadResult(null);
     setError(null);
+    setErrorInfo(null);
+    setPreviewedMonths([]);
+    const selectedYear = year;
 
     try {
       const formData = new FormData();
       formData.append('file', file);
 
-      const res = await fetch('/api/admin/nominas/upload', {
+      const data = await fetchRespuestaNominas(() => fetch('/api/admin/nominas/upload', {
         method: 'POST',
         body: formData,
-      });
-      const data = await res.json();
+      }), { operacion: 'pdf', validar: esResultadoSubida });
+      if (currentYearRef.current !== selectedYear) return;
       setUploadResult(data);
-      if (data.success) {
-        // Refresh status
-        await checkSyncStatus(year);
-      }
-    } catch (e: any) {
-      setError(e.message);
+      await checkSyncStatus(selectedYear);
+    } catch (cause: unknown) {
+      if (currentYearRef.current === selectedYear) mostrarError(cause);
     } finally {
+      actionInProgressRef.current = false;
       setUploading(false);
       // Reset file input
       if (fileInputRef.current) fileInputRef.current.value = '';
@@ -185,7 +255,7 @@ export default function NominasPage() {
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <Link href="/admin/empleados" className="p-2 hover:bg-gray-100 rounded-lg">
+          <Link href="/admin/empleados" aria-label="Volver a empleados" className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center p-2 hover:bg-gray-100 rounded-lg">
             <ArrowLeftIcon className="h-5 w-5 text-gray-600" />
           </Link>
           <div>
@@ -195,8 +265,8 @@ export default function NominasPage() {
         </div>
         <label className="flex items-center gap-2 text-sm font-medium text-gray-700" htmlFor="payroll-year">
           Año
-          <select id="payroll-year" value={year} onChange={event => setYear(Number(event.target.value))}
-            className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500">
+          <select id="payroll-year" value={year} onChange={event => setYear(Number(event.target.value))} disabled={syncing || uploading || loading}
+            className="min-h-[44px] rounded-lg border border-gray-300 bg-white px-3 py-2 text-gray-900 focus:outline-none focus:ring-2 focus:ring-orange-500 disabled:opacity-50">
             {Array.from({ length: new Date().getFullYear() - 2023 }, (_, index) => 2024 + index).map(value =>
               <option key={value} value={value}>{value}</option>)}
           </select>
@@ -205,11 +275,20 @@ export default function NominasPage() {
 
       {/* Error global */}
       {error && (
-        <div className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-start gap-3">
+        <div role="alert" className="bg-red-50 border border-red-200 rounded-xl p-4 flex items-start gap-3">
           <XCircleIcon className="h-5 w-5 text-red-500 flex-shrink-0 mt-0.5" />
           <div>
-            <p className="text-sm font-medium text-red-800">Error</p>
+            <p className="text-sm font-medium text-red-800">{errorInfo?.tipo === 'bloqueo' ? 'Operación bloqueada por el entorno' : errorInfo?.tipo === 'pdf' ? 'Revisar PDF o conciliación del mes' : 'No se pudo completar la operación'}</p>
             <p className="text-sm text-red-700 mt-1">{error}</p>
+            {errorInfo && (errorInfo.estado || errorInfo.codigo || errorInfo.referencia) && (
+              <details className="mt-2 text-xs text-red-800">
+                <summary className="min-h-[44px] inline-flex items-center cursor-pointer font-medium">{errorInfo.detalles.length ? 'Ver motivo y detalles' : 'Detalles para soporte'}</summary>
+                {errorInfo.detalles.map((motivo, index) => <p key={index} className="mb-1">{motivo}</p>)}
+                <p>Tipo: {errorInfo.tipo}{errorInfo.estado ? ` · HTTP ${errorInfo.estado}` : ''}</p>
+                {errorInfo.codigo && <p>Código: {errorInfo.codigo}</p>}
+                {errorInfo.referencia && <p className="break-all">Referencia: {errorInfo.referencia}</p>}
+              </details>
+            )}
           </div>
         </div>
       )}
@@ -219,8 +298,8 @@ export default function NominasPage() {
         {/* Sincronizar con OneDrive */}
         <div className="bg-white rounded-xl border p-6 space-y-4">
           <div className="flex items-center gap-3">
-            <div className="p-2 bg-blue-50 rounded-lg">
-              <CloudArrowUpIcon className="h-6 w-6 text-blue-600" />
+            <div className="p-2 bg-orange-50 rounded-lg">
+              <CloudArrowUpIcon className="h-6 w-6 text-orange-600" />
             </div>
             <div>
               <h2 className="text-lg font-semibold text-gray-900">Sincronizar con OneDrive</h2>
@@ -241,7 +320,7 @@ export default function NominasPage() {
                 <span className="font-medium">{syncStatus.totalMesesDisponibles}</span> meses disponibles en OneDrive |{' '}
                 <span className="font-medium text-green-600">{syncStatus.totalMesesCargados}</span> meses cargados en BD
               </div>
-              <p className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+              <p className="rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-gray-900">
                 <strong>Comprobar</strong> solo lee y concilia los PDF: no guarda nóminas. Si el mes está correcto, pulsa después <strong>Importar</strong> en su misma fila. La nómina separada de David se valida aunque no figure en el resumen.
               </p>
 
@@ -260,13 +339,13 @@ export default function NominasPage() {
                     <div className="text-xs">
                       <div className="flex items-center gap-2">
                         {file.loaded && <span className="text-green-700">{file.empleadosEnBD} empleados</span>}
-                        <button onClick={() => handleSync([file.monthNum], true)} disabled={syncing || loading}
-                          className="text-blue-700 hover:text-blue-900 font-medium disabled:opacity-50">
+                        <button onClick={() => handleSync([file.monthNum], true)} disabled={syncing || loading || uploading}
+                          className="min-h-[44px] px-2 text-gray-900 hover:text-orange-700 font-medium disabled:opacity-50">
                           Comprobar
                         </button>
-                        <button onClick={() => handleSync([file.monthNum], false)} disabled={syncing || loading || !previewedMonths.includes(file.monthNum)}
+                        <button onClick={() => handleSync([file.monthNum], false)} disabled={syncing || loading || uploading || !previewedMonths.includes(file.monthNum)}
                           title={previewedMonths.includes(file.monthNum) ? 'Registrar el mes tras comprobarlo' : 'Primero pulsa Comprobar para conciliar el mes'}
-                          className="rounded-md bg-blue-600 px-2 py-1 font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-40">{file.loaded ? 'Actualizar' : 'Importar'}</button>
+                          className="min-h-[44px] rounded-md bg-orange-600 px-3 py-2 font-medium text-white hover:bg-orange-700 disabled:cursor-not-allowed disabled:opacity-40">{file.loaded ? 'Actualizar' : 'Importar'}</button>
                       </div>
                     </div>
                   </div>
@@ -276,13 +355,13 @@ export default function NominasPage() {
               {/* Sync all button */}
               <button
                 onClick={() => handleSync(undefined, true)}
-                disabled={syncing || loading}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed font-medium text-sm"
+                disabled={syncing || loading || uploading}
+                className="min-h-[44px] w-full flex items-center justify-center gap-2 px-4 py-2.5 bg-gray-900 text-white rounded-lg hover:bg-black disabled:opacity-50 disabled:cursor-not-allowed font-medium text-sm"
               >
                 {syncing ? (
                   <>
                     <ArrowPathIcon className="h-4 w-4 animate-spin" />
-                    Comprobando...
+                    {syncResult?.dryRun === false ? 'Importando...' : 'Procesando...'}
                   </>
                 ) : (
                   <>
@@ -294,8 +373,8 @@ export default function NominasPage() {
 
               <button
                 onClick={() => checkSyncStatus(year)}
-                disabled={loading}
-                className="w-full text-center text-sm text-gray-500 hover:text-gray-700"
+                disabled={loading || syncing || uploading}
+                className="min-h-[44px] w-full text-center text-sm text-gray-600 hover:text-gray-900 disabled:opacity-50"
               >
                 Refrescar estado
               </button>
@@ -316,16 +395,25 @@ export default function NominasPage() {
                     <XCircleIcon className="h-3.5 w-3.5 text-red-500" />
                   )}
                   <span>{MESES[r.mes]}: {r.success ? `${r.summary?.empleados || 0} empleados; ${r.documentos || 0} documentos ${syncResult.dryRun ? 'previstos' : 'vinculados'}` : r.error}</span>
+                  {!r.success && !!r.detalles?.length && <details className="basis-full text-xs text-amber-900">
+                    <summary className="min-h-[44px] inline-flex items-center cursor-pointer font-medium">Ver motivo de {MESES[r.mes]}</summary>
+                    {r.detalles.map((motivo, index) => <p key={index} className="mb-1">{motivo}</p>)}
+                  </details>}
                   {r.success && (r.liquidacionesEnResumen || r.sinReciboIndividual) ? <span className="text-xs text-amber-800">
                     {r.liquidacionesEnResumen || 0} liquidaciones incluidas en resumen; {r.sinReciboIndividual || 0} personas sin recibo individual.
                   </span> : null}
                   {r.success && r.davidSeparadoVerificado && <span className="text-xs font-medium text-green-800">David: recibo separado verificado{r.empleadosFueraResumen ? ` · ${r.empleadosFueraResumen} empleado(s) fuera del resumen` : ''}.</span>}
                 </div>
               ))}
-              {syncResult.resultados.flatMap(r => r.incidencias || []).map((message, index) => (
-                <p key={index} className="mt-1 text-amber-800">Atención: {message}</p>
-              ))}
-              {!syncResult.dryRun && syncResult.success && <Link href="/admin/empleados" className="mt-2 inline-block font-medium text-blue-800 underline">Ver costes de personal</Link>}
+              {syncResult.resultados.some(r => r.incidencias?.length) && (
+                <details className="mt-2">
+                  <summary className="min-h-[44px] inline-flex items-center cursor-pointer font-medium text-amber-900">Ver incidencias de conciliación</summary>
+                  {syncResult.resultados.flatMap(r => r.incidencias || []).map((message, index) => (
+                    <p key={index} className="mt-1 text-amber-800">Atención: {message}</p>
+                  ))}
+                </details>
+              )}
+              {!syncResult.dryRun && syncResult.success && <Link href="/admin/empleados" className="min-h-[44px] mt-2 inline-flex items-center font-medium text-gray-900 underline">Ver costes de personal</Link>}
             </div>
           )}
         </div>
@@ -353,7 +441,7 @@ export default function NominasPage() {
               <p className="text-sm text-gray-600 mb-3">
                 Arrastra un PDF aquí o haz clic para seleccionar
               </p>
-              <label className="inline-flex items-center gap-2 px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 cursor-pointer text-sm font-medium">
+              <label className={`min-h-[44px] inline-flex items-center gap-2 px-4 py-2 bg-orange-600 text-white rounded-lg hover:bg-orange-700 cursor-pointer text-sm font-medium ${uploading || syncing || loading ? 'opacity-50' : ''}`}>
                 <DocumentArrowUpIcon className="h-4 w-4" />
                 Seleccionar PDF
                 <input
@@ -362,7 +450,7 @@ export default function NominasPage() {
                   accept=".pdf"
                   onChange={handleUpload}
                   className="hidden"
-                  disabled={uploading}
+                  disabled={uploading || syncing || loading}
                 />
               </label>
             </div>
@@ -423,15 +511,15 @@ export default function NominasPage() {
       </div>
 
       {/* Información */}
-      <div className="bg-gray-50 rounded-xl border p-4 text-sm text-gray-600">
-        <h3 className="font-semibold text-gray-800 mb-2">Información</h3>
+      <details className="bg-gray-50 rounded-xl border p-4 text-sm text-gray-600">
+        <summary className="min-h-[44px] inline-flex items-center cursor-pointer font-semibold text-gray-800">Información y reglas de importación</summary>
         <ul className="space-y-1 list-disc list-inside">
           <li>Se reconocen &quot;COSTES INTERNET OPERADORES&quot;, nóminas individuales y liquidaciones del mismo mes; se excluye SOTIC XXI.</li>
           <li>Se conserva la fila mensual y su conciliación bancaria; el sistema actualiza los importes sin borrar las nóminas de otros empleados.</li>
           <li>El sistema verifica automáticamente que Bruto = Neto + IRPF + SS Trabajador.</li>
           <li>Los empleados se identifican por su NIF. Si un empleado del PDF no está en la BD, se reportará.</li>
         </ul>
-      </div>
+      </details>
     </div>
   );
 }

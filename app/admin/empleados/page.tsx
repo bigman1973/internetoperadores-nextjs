@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import dynamic from 'next/dynamic';
 import { useSession } from 'next-auth/react';
 import Link from 'next/link';
@@ -57,15 +57,20 @@ interface CondicionSalarial {
   createdAt: string;
 }
 
-interface Empleado {
+interface EmpleadoRrhh {
   id: string;
-  codigoNomina: string | null;
   nombreCompleto: string;
-  nif: string;
   email: string | null;
   departamento: string | null;
   categoria: string | null;
   estado: string;
+  fechaAlta: string | null;
+  fechaBaja: string | null;
+}
+
+interface Empleado extends EmpleadoRrhh {
+  codigoNomina: string | null;
+  nif: string;
   costeHoraActual: number | null;
   nominas: Nomina[];
   entregasACuenta: EntregaACuenta[];
@@ -85,6 +90,52 @@ interface Totales {
   totalOtrosCostesEmpresa: number;
   totalAnticipos: number;
   mesesConDatos: number;
+}
+
+type RespuestaPersonal =
+  | { vista: 'rrhh'; empleados: EmpleadoRrhh[] }
+  | { vista: 'salarial'; empleados: Empleado[]; totales: Totales };
+
+const CAMPOS_RRHH = ['id', 'nombreCompleto', 'email', 'departamento', 'categoria', 'estado', 'fechaAlta', 'fechaBaja'] as const;
+const esObjeto = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const tiene = (value: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(value, key);
+const esTextoNullable = (value: unknown) => value === null || typeof value === 'string';
+const esNumero = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
+const esNumeroNullable = (value: unknown) => value === null || esNumero(value);
+
+function esEmpleadoRrhh(value: unknown): value is EmpleadoRrhh {
+  return esObjeto(value) && CAMPOS_RRHH.every(key => tiene(value, key))
+    && ['id', 'nombreCompleto', 'estado'].every(key => typeof value[key] === 'string')
+    && ['email', 'departamento', 'categoria', 'fechaAlta', 'fechaBaja'].every(key => esTextoNullable(value[key]));
+}
+
+function leerPersonal(data: unknown): RespuestaPersonal {
+  if (!esObjeto(data) || tiene(data, 'error') || !tiene(data, 'empleados') || !Array.isArray(data.empleados) || !tiene(data, 'totales')) throw new Error('Respuesta de personal no válida');
+  if (tiene(data, 'vista') && data.vista === 'rrhh' && esObjeto(data.totales) && Object.keys(data.totales).length === 2
+    && ['totalEmpleados', 'totalActivos'].every(key => tiene(data.totales as Record<string, unknown>, key) && typeof data.totales[key] === 'number')
+    && data.empleados.every(emp => esEmpleadoRrhh(emp) && Object.keys(emp).length === CAMPOS_RRHH.length)) {
+    return { vista: 'rrhh', empleados: data.empleados };
+  }
+  // La ausencia del indicador RRHH no concede salarios: se exige el contrato completo.
+  const camposTotales = ['totalEmpleados', 'totalActivos', 'totalCosteEmpresa', 'totalDevengado', 'totalNeto', 'totalIRPF', 'totalSSTrabajador', 'totalSSEmpresa', 'totalOtrosCostesEmpresa', 'totalAnticipos', 'mesesConDatos'];
+  if (!tiene(data, 'vista') && esObjeto(data.totales)
+    && camposTotales.every(key => tiene(data.totales as Record<string, unknown>, key) && typeof data.totales[key] === 'number' && Number.isFinite(data.totales[key]))
+    && data.empleados.every(emp => esEmpleadoRrhh(emp) && esObjeto(emp)
+      && tiene(emp, 'nif') && typeof emp.nif === 'string'
+      && tiene(emp, 'codigoNomina') && esTextoNullable(emp.codigoNomina)
+      && tiene(emp, 'costeHoraActual') && esNumeroNullable(emp.costeHoraActual)
+      && tiene(emp, 'nominas') && Array.isArray(emp.nominas) && emp.nominas.every(nomina => esObjeto(nomina)
+        && ['mes', 'anio', 'devengadoTotal', 'netoPercibir'].every(key => tiene(nomina, key) && esNumero(nomina[key]))
+        && ['irpf', 'ssTrabajador', 'ssEmpresa', 'costeTotalEmpresa', 'gastosDesplazamiento'].every(key => tiene(nomina, key) && esNumeroNullable(nomina[key])))
+      && tiene(emp, 'entregasACuenta') && Array.isArray(emp.entregasACuenta) && emp.entregasACuenta.every(entrega => esObjeto(entrega)
+        && tiene(entrega, 'importe') && esNumero(entrega.importe) && tiene(entrega, 'tipoEntrega') && esTextoNullable(entrega.tipoEntrega))
+      && tiene(emp, 'condicionesSalariales') && Array.isArray(emp.condicionesSalariales) && emp.condicionesSalariales.every(condicion => esObjeto(condicion)
+        && tiene(condicion, 'fechaEfectiva') && typeof condicion.fechaEfectiva === 'string' && Number.isFinite(Date.parse(condicion.fechaEfectiva))
+        && tiene(condicion, 'brutoAnual') && esNumero(condicion.brutoAnual))
+      && esObjeto(emp._count) && typeof emp._count.imputaciones === 'number' && typeof emp._count.asignaciones === 'number')) {
+    return { vista: 'salarial', empleados: data.empleados as Empleado[], totales: data.totales as unknown as Totales };
+  }
+  throw new Error('Respuesta de personal no válida');
 }
 
 const MESES = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
@@ -211,9 +262,14 @@ function formatEur(val: number | null | undefined): string {
 
 export default function AdminEmpleadosPage() {
   const { data: session } = useSession();
-  const isSuperAdmin = session?.user?.role === 'SUPER_ADMIN';
-  const [empleados, setEmpleados] = useState<Empleado[]>([]);
-  const [totales, setTotales] = useState<Totales | null>(null);
+  const [respuesta, setRespuesta] = useState<RespuestaPersonal | null>(null);
+  const empleados = respuesta?.vista === 'salarial' ? respuesta.empleados : [];
+  const totales = respuesta?.vista === 'salarial' ? respuesta.totales : null;
+  // El rol solo conserva la restricción adicional de herramientas antiguas; nunca concede la vista salarial.
+  const isSuperAdmin = respuesta?.vista === 'salarial' && session?.user?.role === 'SUPER_ADMIN';
+  const peticion = useRef(0);
+  const consultaCargada = useRef('');
+  const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [filtroEstado, setFiltroEstado] = useState('todos');
   const [periodo, setPeriodo] = useState<Periodo>('mes');
@@ -228,10 +284,16 @@ export default function AdminEmpleadosPage() {
 
   useEffect(() => {
     fetchEmpleados();
+    return () => { peticion.current++; };
   }, [filtroEstado, periodo, mesSeleccionado]);
 
   async function fetchEmpleados() {
+    const actual = ++peticion.current;
+    const modalId = modalEmpleado?.id;
     setLoading(true);
+    setRespuesta(null);
+    setModalEmpleado(null);
+    setError('');
     try {
       const params = new URLSearchParams({
         estado: filtroEstado,
@@ -239,16 +301,22 @@ export default function AdminEmpleadosPage() {
         periodo,
         ...(periodo === 'mes' ? { mes: mesSeleccionado.toString() } : {}),
       });
-      const res = await fetch(`/api/admin/empleados?${params}`);
-      const data = await res.json();
-      const loadedEmployees: Empleado[] = data.empleados || [];
-      setEmpleados(loadedEmployees);
-      setModalEmpleado(current => current ? loadedEmployees.find(employee => employee.id === current.id) || null : null);
-      setTotales(data.totales || null);
+      const res = await fetch(`/api/admin/empleados?${params}`, { cache: 'no-store' });
+      if (!res.ok) throw new Error('No se pudo cargar el listado de empleados');
+      const data = leerPersonal(await res.json());
+      if (actual !== peticion.current) return;
+      consultaCargada.current = `${filtroEstado}:${periodo}:${mesSeleccionado}`;
+      setRespuesta(data);
+      if (modalId && data.vista === 'salarial') setModalEmpleado(data.empleados.find(emp => emp.id === modalId) || null);
     } catch (e) {
+      if (actual !== peticion.current) return;
+      consultaCargada.current = `${filtroEstado}:${periodo}:${mesSeleccionado}`;
+      setRespuesta(null);
+      setModalEmpleado(null);
+      setError('No se pudo cargar el listado de empleados');
       console.error(e);
     } finally {
-      setLoading(false);
+      if (actual === peticion.current) setLoading(false);
     }
   }
 
@@ -288,6 +356,34 @@ export default function AdminEmpleadosPage() {
       costeEmpresa: totales.costeEmpresa + (row.salarioAnual?.proyeccion12 || 0),
     }), { brutoTrabajador: 0, brutoPactado: 0, costeEmpresa: 0 });
   }, [employeeRows, periodo]);
+
+  if (loading || consultaCargada.current !== `${filtroEstado}:${periodo}:${mesSeleccionado}`) return <div role="status" className="py-20 text-center text-gray-400">Cargando personal...</div>;
+  if (error || !respuesta) return <div role="alert" className="py-20 text-center text-red-700">{error || 'No se pudo cargar el listado de empleados'}</div>;
+
+  if (respuesta.vista === 'rrhh') return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-4">
+        <div><h1 className="text-2xl font-bold text-gray-900">Personal</h1><p className="text-sm text-gray-500">Datos administrativos de empleados</p></div>
+        <select aria-label="Estado de empleados" value={filtroEstado} onChange={e => setFiltroEstado(e.target.value)} className="min-h-11 rounded-lg border px-3 py-2 text-sm">
+          <option value="todos">Todos</option><option value="ACTIVO">Activos</option><option value="BAJA">Baja</option>
+        </select>
+      </div>
+      <div className="overflow-x-auto rounded-xl border bg-white">
+        <table className="w-full text-sm">
+          <thead className="border-b bg-gray-50"><tr>{['ID', 'Nombre completo', 'Email', 'Departamento', 'Categoría', 'Estado', 'Fecha de alta', 'Fecha de baja'].map(campo => <th key={campo} className="px-4 py-3 text-left font-medium text-gray-600">{campo}</th>)}</tr></thead>
+          <tbody className="divide-y">
+            {respuesta.empleados.length === 0 ? <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">No hay empleados</td></tr> : respuesta.empleados.map(emp => (
+              <tr key={emp.id} className="hover:bg-gray-50">
+                <td className="px-4 py-3">{emp.id}</td><td className="px-4 py-3"><Link href={`/admin/empleados/${emp.id}`} className="font-medium hover:text-orange-600">{emp.nombreCompleto}</Link></td>
+                <td className="px-4 py-3">{emp.email || '—'}</td><td className="px-4 py-3">{emp.departamento || '—'}</td><td className="px-4 py-3">{emp.categoria || '—'}</td><td className="px-4 py-3">{emp.estado}</td>
+                <td className="px-4 py-3">{emp.fechaAlta?.split('T')[0] || '—'}</td><td className="px-4 py-3">{emp.fechaBaja?.split('T')[0] || '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
 
   return (
     <div className="space-y-6">

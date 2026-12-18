@@ -42,6 +42,7 @@ export default function MisGastosPage() {
   const [abierto, setAbierto] = useState<Gasto | null>(null);
   const [km, setKm] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  const galeriaRef = useRef<HTMLInputElement>(null);
   const pdfRef = useRef<HTMLInputElement>(null);
   const enlaceAbierto = useRef(false);
   const cargar = useCallback(async () => {
@@ -74,7 +75,7 @@ export default function MisGastosPage() {
       // La subida solo crea un borrador. No se envía sin la confirmación de la persona.
       setAbierto(d.gasto); await cargar();
     } catch (e) { setError(e instanceof Error ? e.message : 'No se pudo subir el ticket.'); }
-    finally { setSubiendo(false); if (fileRef.current) fileRef.current.value = ''; if (pdfRef.current) pdfRef.current.value = ''; }
+    finally { setSubiendo(false); if (fileRef.current) fileRef.current.value = ''; if (galeriaRef.current) galeriaRef.current.value = ''; if (pdfRef.current) pdfRef.current.value = ''; }
   }
   const lista = gastos || [];
   const aprobado = lista.filter(g => g.estado === 'APROBADO').reduce((s, g) => s + g.importe, 0);
@@ -85,13 +86,16 @@ export default function MisGastosPage() {
         <h1 className="text-2xl font-bold">Mis gastos</h1>
         <p className="mt-1 text-sm text-gray-600">{nombre ? `${nombre} · ` : ''}Sube un gasto, revisa los datos y envíalo para su aprobación.</p>
         <div className="mt-4 flex flex-wrap gap-2">
-          <input ref={fileRef} type="file" accept="image/*,application/pdf" capture="environment" className="hidden" onChange={e => e.target.files?.[0] && subir(e.target.files[0])} />
-          <input ref={pdfRef} type="file" accept="application/pdf" className="hidden" onChange={e => e.target.files?.[0] && subir(e.target.files[0])} />
-          <button type="button" disabled={subiendo} onClick={() => fileRef.current?.click()} className={principal}><CameraIcon aria-hidden="true" className="h-5 w-5" />{subiendo ? 'Leyendo el ticket…' : 'Subir gasto'}</button>
+          <input ref={fileRef} type="file" accept="image/*" capture="environment" aria-label="Foto del ticket" disabled={subiendo} className="hidden" onChange={e => e.target.files?.[0] && subir(e.target.files[0])} />
+          <input ref={galeriaRef} type="file" accept="image/*" aria-label="Foto de la galería" disabled={subiendo} className="hidden" onChange={e => e.target.files?.[0] && subir(e.target.files[0])} />
+          <input ref={pdfRef} type="file" accept="application/pdf" aria-label="PDF del ticket" disabled={subiendo} className="hidden" onChange={e => e.target.files?.[0] && subir(e.target.files[0])} />
+          <button type="button" disabled={subiendo} aria-describedby="ayuda-foto-gasto" onClick={() => fileRef.current?.click()} className={`${principal} w-full sm:w-auto`}><CameraIcon aria-hidden="true" className="h-5 w-5" />{subiendo ? 'Leyendo el ticket…' : 'Subir foto del gasto'}</button>
           <button type="button" disabled={subiendo} onClick={() => setKm(true)} className={secundario}><MapPinIcon aria-hidden="true" className="h-5 w-5" />Kilometraje</button>
+          <button type="button" disabled={subiendo} onClick={() => galeriaRef.current?.click()} className="min-h-11 px-2 text-sm font-medium underline">Elegir de galería</button>
           <button type="button" disabled={subiendo} onClick={() => pdfRef.current?.click()} className="min-h-11 px-2 text-sm font-medium underline">Adjuntar PDF</button>
         </div>
-        <p className="mt-2 text-xs text-gray-500">Foto o archivo → revisión de los datos → confirmar y enviar. Si falta algún dato obligatorio, complétalo antes de enviar.</p>
+        <ol aria-label="Tres pasos para enviar un gasto" className="mt-3 grid grid-cols-3 gap-2 text-sm font-medium"><li>1. Foto</li><li>2. Revisar datos</li><li>3. Confirmar y enviar</li></ol>
+        <p id="ayuda-foto-gasto" className="mt-2 text-xs text-gray-500">Haz la foto, revisa los datos propuestos y confirma. Si falta algún dato, complétalo antes de enviar.</p>
         {subiendo && <p role="status" className="mt-2 text-sm text-amber-800">Estamos preparando un borrador con las sugerencias de lectura. No se enviará automáticamente.</p>}
       </header>
       <ResumenGastos cifras={[
@@ -105,7 +109,7 @@ export default function MisGastosPage() {
       <section aria-label="Tus gastos">
         <h2 className="mb-3 font-semibold">Tus gastos</h2>
         {gastos === null && <p role="status" className="text-sm text-gray-500">Cargando gastos…</p>}
-        {gastos?.length === 0 && !error && <div className="rounded-xl border border-dashed border-gray-300 p-5"><p className="text-sm text-gray-600">Aún no has subido gastos. Empieza con una foto de tu ticket.</p><button type="button" onClick={() => fileRef.current?.click()} className={`${principal} mt-3`}>Subir gasto</button></div>}
+        {gastos?.length === 0 && !error && <div className="rounded-xl border border-dashed border-gray-300 p-5"><p className="text-sm text-gray-600">Aún no has subido gastos. Empieza con una foto de tu ticket.</p><button type="button" disabled={subiendo} aria-describedby="ayuda-foto-gasto" onClick={() => fileRef.current?.click()} className={`${principal} mt-3`}>Subir foto del gasto</button></div>}
         <ul className="space-y-2">{lista.map(g => <li key={g.id}>
           <button type="button" onClick={() => setAbierto(g)} className="flex min-h-14 w-full items-start justify-between gap-3 rounded-xl border border-gray-200 bg-white px-3 py-3 text-left hover:border-[#FF5300] sm:px-4">
             <div className="min-w-0"><p className="break-words font-medium">{g.concepto}</p><p className="mt-1 break-words text-xs text-gray-500">{g.fecha.split('-').reverse().join('/')} · {g.tipo === 'KILOMETRAJE' ? 'Kilometraje' : g.comercio || 'Ticket'}{g.tieneAdjunto && <PaperClipIcon aria-label="Con ticket adjunto" className="ml-1 inline h-3.5 w-3.5" />}</p></div>

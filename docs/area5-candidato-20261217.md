@@ -8,7 +8,21 @@ MÓVIL PRIMERO: subir un gasto con foto del ticket en 3 toques.
 
 Área 5 ya estaba integrada en staging; la rama de noviembre era un ancestro, no un desarrollo pendiente de merge. Esta entrega actualiza el flujo, su interfaz móvil y la privacidad de Personal. Production no se ha desplegado ni se han modificado variables de Vercel. El candidato requiere aceptación de Víctor y las guardas de Área 4 antes de publicarlo.
 
+La revisión de Claude de las 01:00 del 18/12 mantiene Área 5 abierta. La seguridad publicada no cierra los objetivos: identificar el error real de importación, completar foto móvil directa y aprobación en un toque, y ensayar el candidato del 30/12. Las capturas con sesión se harán por la mañana; no bloquean el desarrollo de esta tanda.
+
 El flujo es: trabajador sube ticket o kilometraje y confirma los datos → David/Víctor revisan → cierre mensual con Excel y PDF → una persona envía a gestoría → nómina individual y cuadre. El panel no envía correos. Una nómina sin conceptos de gasto queda registrada; si había gastos aprobados y no hay desglose, pide revisión en vez de inventar importes.
+
+## Tercera tanda · Revisión 01:00
+
+La acción principal móvil está dedicada a foto, con cámara trasera sugerida al navegador y botones separados de galería/PDF. La subida crea un borrador; la persona revisa la propuesta OCR y confirma antes de enviar. Se mantienen los campos obligatorios. Son tres pasos de interfaz: foto, revisión y confirmación; los controles de cámara del dispositivo o completar datos pueden exigir más toques y se comprobarán por la mañana.
+
+La aprobación es directa, sin diálogo adicional, y muestra «Aprobando…». Bloquea dobles pulsaciones y gastos propios; un error deja disponible el reintento sin mostrar un falso éxito. Dieciocho pruebas con componentes reales, hooks/fetch doblados y red cerrada cubren esas interacciones. No son una sesión, cámara ni OCR reales.
+
+La importación usa un lector defensivo de respuestas, sin mostrar HTML o errores brutos. Distingue bloqueo, sesión/permisos, conexión y validación del PDF. Los motivos conocidos se muestran en detalle plegado; una comprobación fallida revoca el permiso previo de importar. Treinta y una pruebas cubren el helper y la pantalla con dobles. El arreglo real del parser sigue preparado en staging; el incidente concreto de Production no está identificado.
+
+Como dependencia separada para Área 4, la lista y ficha de Personal reconocen la respuesta RRHH de ocho campos. No acceden a relaciones ausentes ni montan tarjetas, documentos o acciones salariales para RRHH. La rama de revisor conserva la vista previa; fallos y respuestas antiguas no recuperan datos de una vista anterior. Treinta y tres pruebas de componentes cubren el contrato y las carreras. El parche de dos pantallas y su test se ha entregado a Área 4 para su candidato selectivo; no cambia permisos ni APIs.
+
+Sobre la base `ef5dbe56` ya pasan las baterías completas de Área 5 y Área 4 y el typecheck focalizado de 22 raíces con cero diagnósticos. El build del SHA exacto y la publicación se consignarán en el acta de esta tercera tanda. No se publicará a la vez que la integradora.
 
 ## Segunda tanda · Identidad salarial SQL viva
 
@@ -34,6 +48,8 @@ Base staging `f9fbf0a9`. Batería: núcleo 10, handlers reales con dobles 22, pa
 
 Se han reproducido dos defectos de código: una cabecera «PERIODO DE LIQUIDACION» podía clasificar una nómina mensual como finiquito; la comprobación previa no detectaba un documento ya sustituido o enlazado a otra nómina. La sincronización también puede estar cerrada por la guarda global de comunicaciones. Esta guarda no se abre en esta entrega. No existe evidencia del error concreto de Production; hace falta su respuesta, mes/año y log correlacionado. No se ha ejecutado Graph ni una sincronización real.
 
+Revisión 01:00: Production sigue en `d55a92ab`, sin estos arreglos. El mismo recibo mensual sintético falla en su parser y se clasifica correctamente en staging. Las consultas recientes de logs no contienen el incidente; la búsqueda histórica de 24 horas fue rechazada por retención. El diagnóstico actualizado está en `docs/area5-diagnostico-sync-20261218.md`. No se declara resuelto el fallo de Production y no se atribuye al bloqueo global sin su respuesta real.
+
 ## Publicación selectiva
 
 1. Partir del main vigente cuando Víctor acepte, después de la publicación de Área 4; **no juntar staging completo**. Incluir solo los ficheros propios de Área 5, las correcciones del lector/sincronizador de nóminas y la separación RRHH de los handlers de empleados. Menú y permisos los entrega Área 4.
@@ -51,12 +67,12 @@ Si falla, volver al deployment anterior y revertir solo la entrega selectiva. La
 
 ## Las 5 cosas que Víctor debe mirar
 
-1. **Móvil del técnico:** «Subir gasto» abre la cámara/archivo; revisa fecha, concepto, importe e IVA y confirma. Nunca se envía sin revisión. Los tres pasos no eliminan campos obligatorios.
+1. **Móvil del técnico:** «Subir foto del gasto» abre directamente la cámara/selector; revisa fecha, concepto, importe e IVA y confirma. Nunca se envía sin revisión. Los tres pasos no eliminan campos obligatorios.
 2. **Privacidad:** un trabajador solo ve sus gastos y nóminas; Lorena puede usar RRHH sin salarios, costes individuales ni documentos de nómina, incluso entrando por URL. David/Víctor sí revisan; Jordi y otros no.
-3. **Revisión de David:** ticket visible, aprobar, rechazar con motivo o pedir aclaración. No puede aprobar su propio gasto; el trabajador recibe el aviso dentro del panel.
+3. **Revisión de David:** ticket visible, aprobar con un toque y ver confirmación, rechazar con motivo o pedir aclaración. No puede aprobar su propio gasto ni duplicar la acción; el trabajador recibe el aviso dentro del panel.
 4. **Gestoría:** cierre del mes con Excel y PDF por trabajador; correo como borrador, envío humano. Un cierre enviado no se deshace y sus importes ya no se editan.
 5. **Nómina y diferencias:** subir un PDF mensual, comprobar trabajador/mes/importes y ver qué cuadra, qué falta y qué difiere. Probar con un recibo real de la gestoría; la batería sintética no sustituye esa aceptación.
 
 ## Pendientes que bloquean la aceptación final
 
-Área 4 debe cubrir las rutas antiguas y nuevas, el menú, documentos y endpoints salariales. La identidad David/Víctor no sustituye sus guardas de sesión y permisos. La captura y el ensayo autenticados del flujo completo requieren sesión existente; no se han simulado como si fueran reales. La causa del incidente de sincronización de Production sigue pendiente de evidencia.
+Los contratos vivos de Área 4 y la autorización de las APIs propias ya están incorporados en staging. El menú, permisos y consentimientos siguen bajo su responsabilidad; su candidato selectivo se prepara aparte sobre main. La identidad David/Víctor no sustituye sus guardas de sesión y permisos. El ensayo autenticado del flujo completo requiere sesiones existentes y queda para la mañana. La causa del incidente concreto de Production sigue pendiente de su respuesta real. La publicación del 30/12 necesita el OK de Víctor.

@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef, type FormEvent } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import Link from 'next/link';
 import EmployeePrivateDocuments from '@/components/admin/EmployeePrivateDocuments';
@@ -48,17 +48,20 @@ interface Asignacion {
   proyecto: Proyecto;
 }
 
-interface Empleado {
+interface EmpleadoRrhh {
   id: string;
-  codigoNomina: string | null;
   nombreCompleto: string;
-  nif: string;
   email: string | null;
   departamento: string | null;
   categoria: string | null;
   estado: string;
   fechaAlta: string | null;
   fechaBaja: string | null;
+}
+
+interface Empleado extends EmpleadoRrhh {
+  codigoNomina: string | null;
+  nif: string;
   costeHoraActual: number | null;
   numAfiliacionSS: string | null;
   nominas: Nomina[];
@@ -74,31 +77,116 @@ interface ResumenAnual {
   promedioCosteEmpresaMensual: number;
 }
 
+type RespuestaPersonal =
+  | { vista: 'rrhh'; empleado: EmpleadoRrhh }
+  | { vista: 'salarial'; empleado: Empleado; resumenAnual: ResumenAnual };
+
+const CAMPOS_RRHH = ['id', 'nombreCompleto', 'email', 'departamento', 'categoria', 'estado', 'fechaAlta', 'fechaBaja'] as const;
+const esObjeto = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
+const tiene = (value: Record<string, unknown>, key: string) => Object.prototype.hasOwnProperty.call(value, key);
+const esTextoNullable = (value: unknown) => value === null || typeof value === 'string';
+const esNumero = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
+const esNumeroNullable = (value: unknown) => value === null || esNumero(value);
+
+function esEmpleadoRrhh(value: unknown): value is EmpleadoRrhh {
+  return esObjeto(value) && CAMPOS_RRHH.every(key => tiene(value, key))
+    && ['id', 'nombreCompleto', 'estado'].every(key => typeof value[key] === 'string')
+    && ['email', 'departamento', 'categoria', 'fechaAlta', 'fechaBaja'].every(key => esTextoNullable(value[key]));
+}
+
+function leerPersonal(data: unknown): RespuestaPersonal {
+  if (!esObjeto(data) || tiene(data, 'error') || !tiene(data, 'empleado') || !esEmpleadoRrhh(data.empleado)) throw new Error('Respuesta de personal no válida');
+  if (tiene(data, 'vista') && data.vista === 'rrhh' && Object.keys(data.empleado).length === CAMPOS_RRHH.length && !tiene(data, 'resumenAnual')) {
+    return { vista: 'rrhh', empleado: data.empleado };
+  }
+  const emp = data.empleado;
+  const camposResumen = ['mesesRegistrados', 'totalCosteEmpresa', 'totalNeto', 'totalSSEmpresa', 'totalIRPF', 'promedioCosteEmpresaMensual'];
+  if (!tiene(data, 'vista') && esObjeto(emp)
+    && tiene(emp, 'nif') && typeof emp.nif === 'string'
+    && tiene(emp, 'costeHoraActual') && esNumeroNullable(emp.costeHoraActual)
+    && tiene(emp, 'nominas') && Array.isArray(emp.nominas) && emp.nominas.every(nomina => esObjeto(nomina)
+      && ['mes', 'anio', 'devengadoTotal', 'netoPercibir'].every(key => tiene(nomina, key) && esNumero(nomina[key]))
+      && ['irpf', 'ssTrabajador', 'ssEmpresa', 'costeTotalEmpresa', 'liquidacionCoste'].every(key => tiene(nomina, key) && esNumeroNullable(nomina[key]))
+      && tiene(nomina, 'archivoUrl') && esTextoNullable(nomina.archivoUrl)
+      && tiene(nomina, 'documentos') && Array.isArray(nomina.documentos) && nomina.documentos.every(doc => esObjeto(doc) && typeof doc.driveItemId === 'string' && typeof doc.tipo === 'string'))
+    && tiene(emp, 'asignaciones') && Array.isArray(emp.asignaciones) && emp.asignaciones.every(asig => esObjeto(asig)
+      && esObjeto(asig.proyecto) && typeof asig.proyecto.nombre === 'string' && esTextoNullable(asig.proyecto.codigo)
+      && esTextoNullable(asig.rol) && esNumeroNullable(asig.porcentaje))
+    && tiene(data, 'resumenAnual') && esObjeto(data.resumenAnual) && camposResumen.every(key => tiene(data.resumenAnual as Record<string, unknown>, key) && typeof data.resumenAnual[key] === 'number' && Number.isFinite(data.resumenAnual[key]))) {
+    return { vista: 'salarial', empleado: emp as unknown as Empleado, resumenAnual: data.resumenAnual as unknown as ResumenAnual };
+  }
+  throw new Error('Respuesta de personal no válida');
+}
+
 const MESES = ['', 'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre'];
 
 export default function EmpleadoDetallePage() {
   const params = useParams();
   const router = useRouter();
-  const [empleado, setEmpleado] = useState<Empleado | null>(null);
-  const [resumenAnual, setResumenAnual] = useState<ResumenAnual | null>(null);
+  const [respuesta, setRespuesta] = useState<RespuestaPersonal | null>(null);
+  const peticion = useRef(0);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [guardado, setGuardado] = useState(false);
+  const [form, setForm] = useState({ departamento: '', categoria: '', estado: 'ACTIVO' });
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (params.id) fetchEmpleado();
+    fetchEmpleado();
+    return () => { peticion.current++; };
   }, [params.id]);
 
   async function fetchEmpleado() {
+    const actual = ++peticion.current;
     setLoading(true);
+    setSaving(false);
+    setRespuesta(null);
+    setError('');
+    setGuardado(false);
     try {
-      const res = await fetch(`/api/admin/empleados/${params.id}`);
+      if (typeof params.id !== 'string') throw new Error('No encontrado');
+      const res = await fetch(`/api/admin/empleados/${encodeURIComponent(params.id)}`, { cache: 'no-store' });
       if (!res.ok) throw new Error('No encontrado');
-      const data = await res.json();
-      setEmpleado(data.empleado);
-      setResumenAnual(data.resumenAnual);
+      const data = leerPersonal(await res.json());
+      if (data.empleado.id !== params.id) throw new Error('Empleado no encontrado');
+      if (actual !== peticion.current) return;
+      setRespuesta(data);
+      if (data.vista === 'rrhh') setForm({ departamento: data.empleado.departamento || '', categoria: data.empleado.categoria || '', estado: data.empleado.estado });
     } catch (e) {
+      if (actual !== peticion.current) return;
+      setRespuesta(null);
+      setError('No se pudo cargar la ficha del empleado');
       console.error(e);
     } finally {
-      setLoading(false);
+      if (actual === peticion.current) setLoading(false);
+    }
+  }
+
+  async function guardarDatos(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (respuesta?.vista !== 'rrhh' || saving) return;
+    const actual = ++peticion.current;
+    const id = respuesta.empleado.id;
+    setSaving(true);
+    setGuardado(false);
+    try {
+      const res = await fetch(`/api/admin/empleados/${encodeURIComponent(id)}`, {
+        method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ departamento: form.departamento || null, categoria: form.categoria || null, estado: form.estado }),
+      });
+      if (!res.ok) throw new Error('No se pudo guardar');
+      const data = leerPersonal(await res.json());
+      if (data.vista !== 'rrhh' || data.empleado.id !== id) throw new Error('Respuesta de personal no válida');
+      if (actual !== peticion.current) return;
+      setRespuesta(data);
+      setGuardado(true);
+    } catch (e) {
+      if (actual !== peticion.current) return;
+      setRespuesta(null);
+      setError('No se pudo guardar la ficha del empleado');
+      console.error(e);
+    } finally {
+      if (actual === peticion.current) setSaving(false);
     }
   }
 
@@ -107,13 +195,40 @@ export default function EmpleadoDetallePage() {
     return val.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
   }
 
-  if (loading) {
+  if (loading || (respuesta && respuesta.empleado.id !== params.id)) {
     return <div className="flex items-center justify-center py-20 text-gray-400">Cargando...</div>;
   }
 
-  if (!empleado) {
-    return <div className="flex items-center justify-center py-20 text-gray-400">Empleado no encontrado</div>;
+  if (error || !respuesta) {
+    return <div role="alert" className="py-20 text-center text-red-700">{error || 'Empleado no encontrado'}</div>;
   }
+
+  if (respuesta.vista === 'rrhh') {
+    const emp = respuesta.empleado;
+    return (
+      <div className="space-y-6">
+        <Link href="/admin/empleados" className="inline-flex min-h-11 items-center gap-2 text-sm text-gray-600"><ArrowLeftIcon className="h-5 w-5" />Volver a personal</Link>
+        <h1 className="text-2xl font-bold text-gray-900">{emp.nombreCompleto}</h1>
+        <dl className="grid grid-cols-1 gap-4 rounded-xl border bg-white p-5 md:grid-cols-2">
+          {([['ID', emp.id], ['Nombre completo', emp.nombreCompleto], ['Email', emp.email], ['Departamento', emp.departamento], ['Categoría', emp.categoria], ['Estado', emp.estado], ['Fecha de alta', emp.fechaAlta?.split('T')[0]], ['Fecha de baja', emp.fechaBaja?.split('T')[0]]] as const).map(([label, value]) => (
+            <div key={label}><dt className="text-xs text-gray-500">{label}</dt><dd className="text-sm font-medium text-gray-900">{value || '—'}</dd></div>
+          ))}
+        </dl>
+        <form onSubmit={guardarDatos} className="space-y-4 rounded-xl border bg-white p-5">
+          <h2 className="text-lg font-semibold text-gray-900">Editar datos administrativos</h2>
+          <fieldset disabled={saving} className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <label className="text-sm text-gray-600">Departamento<input value={form.departamento} onChange={e => { setGuardado(false); setForm({ ...form, departamento: e.target.value }); }} className="mt-1 block min-h-11 w-full rounded-lg border px-3 py-2" /></label>
+            <label className="text-sm text-gray-600">Categoría<input value={form.categoria} onChange={e => { setGuardado(false); setForm({ ...form, categoria: e.target.value }); }} className="mt-1 block min-h-11 w-full rounded-lg border px-3 py-2" /></label>
+            <label className="text-sm text-gray-600">Estado<select value={form.estado} onChange={e => { setGuardado(false); setForm({ ...form, estado: e.target.value }); }} className="mt-1 block min-h-11 w-full rounded-lg border px-3 py-2">{['ACTIVO', 'BAJA', 'EXCEDENCIA'].map(estado => <option key={estado} value={estado}>{estado}</option>)}</select></label>
+          </fieldset>
+          <button type="submit" disabled={saving} className="min-h-11 rounded-lg bg-orange-600 px-4 py-2 text-sm font-medium text-white disabled:opacity-50">{saving ? 'Guardando...' : 'Guardar datos administrativos'}</button>
+          {guardado && <p role="status" className="text-sm text-green-700">Datos administrativos guardados</p>}
+        </form>
+      </div>
+    );
+  }
+
+  const { empleado, resumenAnual } = respuesta;
 
   return (
     <div className="space-y-6">

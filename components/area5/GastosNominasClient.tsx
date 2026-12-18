@@ -42,6 +42,8 @@ function Revisar() {
   const [estado, setEstado] = useState('PENDIENTE'); const [emp, setEmp] = useState('');
   const [d, setD] = useState<{ gastos: G[]; resumen: { estado: string; n: number }[]; empleados: { id: string; nombre: string }[] } | null>(null);
   const [err, setErr] = useState(''); const [loading, setLoading] = useState(true); const [busy, setBusy] = useState(false);
+  const [decision, setDecision] = useState<{ id: string; accion: string } | null>(null); const [aviso, setAviso] = useState('');
+  const decisionEnCurso = useRef(false);
   const [motivo, setMotivo] = useState<{ g: G; accion: 'rechazar' | 'aclaracion' } | null>(null); const [texto, setTexto] = useState('');
   const cargar = useCallback(async () => {
     setLoading(true);
@@ -52,11 +54,14 @@ function Revisar() {
   }, [estado, emp]);
   useEffect(() => { cargar(); }, [cargar]);
   async function decidir(g: G, accion: string, m?: string) {
-    setBusy(true); setErr('');
+    if (decisionEnCurso.current || g.propio) return;
+    decisionEnCurso.current = true;
+    setBusy(true); setDecision({ id: g.id, accion }); setErr(''); setAviso('');
     try {
       const r = await fetch(`/api/admin/area5-gastos/${g.id}`, { method: 'POST', headers: J, body: JSON.stringify({ accion, motivo: m }) }); const j = await r.json();
-      if (!r.ok) throw new Error(j.error || 'No se pudo guardar la decisión.'); setMotivo(null); setTexto(''); await cargar();
-    } catch (e) { setErr(mensajeError(e, 'No se pudo guardar la decisión.')); } finally { setBusy(false); }
+      if (!r.ok) throw new Error(j.error || 'No se pudo guardar la decisión.');
+      setMotivo(null); setTexto(''); setAviso(accion === 'aprobar' ? 'Gasto aprobado. El abono en nómina se comprueba por separado.' : 'Decisión guardada.'); await cargar();
+    } catch (e) { setErr(mensajeError(e, 'No se pudo guardar la decisión.')); } finally { decisionEnCurso.current = false; setBusy(false); setDecision(null); }
   }
   const n = (e: string) => d ? d.resumen.find(x => x.estado === e)?.n ?? 0 : '—';
   return <div className="space-y-4">
@@ -66,12 +71,13 @@ function Revisar() {
     <div className="grid gap-3 sm:flex sm:flex-wrap"><label className="text-sm font-medium">Estado<select disabled={busy} className={`${inp} mt-1 block w-full`} value={estado} onChange={e => setEstado(e.target.value)}><option value="PENDIENTE">Por revisar</option><option value="ACLARACION">Aclaración solicitada</option><option value="APROBADO">Aprobados</option><option value="RECHAZADO">Rechazados</option><option value="todos">Todos</option></select></label>
       <label className="min-w-0 text-sm font-medium">Trabajador<select disabled={busy} className={`${inp} mt-1 block w-full`} value={emp} onChange={e => setEmp(e.target.value)}><option value="">Todos los trabajadores</option>{d?.empleados.map(x => <option key={x.id} value={x.id}>{x.nombre}</option>)}</select></label></div>
     {err && <p role="alert" className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-700">{err}</p>}
+    <p role="status" aria-atomic="true" className="text-sm text-[#2D2A26]">{decision ? decision.accion === 'aprobar' ? 'Aprobando gasto…' : 'Guardando decisión…' : aviso}</p>
     {loading && <p role="status" className="text-sm text-gray-500">Cargando la lista…</p>}
     {!loading && d?.gastos.length === 0 && <p className="rounded-xl border border-dashed border-gray-300 p-5 text-sm text-gray-600">No hay gastos en esta vista. Cambia el estado o el trabajador para consultar otros.</p>}
-    {!loading && <ul aria-label="Gastos del personal" className="space-y-3">{d?.gastos.map(g => <li key={g.id}><article className="rounded-xl border border-gray-200 bg-white p-3 sm:p-4">
+    {!loading && <ul aria-label="Gastos del personal" className="space-y-3">{d?.gastos.map(g => <li key={g.id}><article aria-busy={decision?.id === g.id} className="rounded-xl border border-gray-200 bg-white p-3 sm:p-4">
       <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="break-words font-semibold">{g.empleadoNombre}</h2><p className="mt-1 break-words text-sm">{g.concepto}</p><p className="mt-1 text-xs text-gray-500">{fecha(g.fecha)} · {g.tipo === 'KILOMETRAJE' ? 'Kilometraje' : 'Ticket'}</p></div>
         <div className="max-w-[46%] shrink-0 text-right"><p className="font-bold tabular-nums sm:text-lg">{eur(g.importe)}</p><span className={`mt-1 inline-block rounded-full px-2 py-1 text-xs font-medium ${estadoGasto[g.estado]?.color || 'bg-amber-100 text-amber-800'}`}>{estadoGasto[g.estado]?.titulo || 'Por revisar'}</span></div></div>
-      <div className="mt-3 flex flex-wrap items-center gap-2">{g.tieneAdjunto && <a className={secundario} href={`/api/empleado/mis-gastos/${g.id}/adjunto`} target="_blank" rel="noreferrer">Ver ticket</a>}{g.estado === 'PENDIENTE' && !g.propio && <button type="button" disabled={busy} className={`${btn} bg-emerald-700 text-white hover:bg-emerald-800`} onClick={() => decidir(g, 'aprobar')}>Aprobar gasto</button>}</div>
+      <div className="mt-3 flex flex-wrap items-center gap-2">{g.tieneAdjunto && <a className={secundario} href={`/api/empleado/mis-gastos/${g.id}/adjunto`} target="_blank" rel="noreferrer">Ver ticket</a>}{g.estado === 'PENDIENTE' && !g.propio && <button type="button" disabled={busy} className={`${btn} bg-emerald-700 text-white hover:bg-emerald-800`} onClick={() => decidir(g, 'aprobar')}>{decision?.id === g.id && decision.accion === 'aprobar' ? 'Aprobando…' : 'Aprobar gasto'}</button>}</div>
       {g.estado === 'PENDIENTE' && g.propio && <p className="mt-3 text-sm text-amber-800">Es tu gasto: debe revisarlo la otra persona.</p>}
       <details className="mt-3 border-t border-gray-100 pt-1"><summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">Detalle y otras acciones</summary>
         <dl className="grid gap-2 text-sm sm:grid-cols-2"><div><dt className="text-xs text-gray-500">{g.tipo === 'KILOMETRAJE' ? 'Trayecto' : 'Comercio e IVA'}</dt><dd className="break-words">{g.tipo === 'KILOMETRAJE' ? `${g.km} km × ${g.eurKm} €/km` : [g.comercio, g.tipoIva !== null ? `IVA ${g.tipoIva} % (${eur(g.importeIva)})` : 'Sin IVA indicado'].filter(Boolean).join(' · ')}</dd></div>{(g.cliente || g.proyecto) && <div><dt className="text-xs text-gray-500">Cliente y proyecto</dt><dd className="break-words">{[g.cliente, g.proyecto].filter(Boolean).join(' / ')}</dd></div>}</dl>
