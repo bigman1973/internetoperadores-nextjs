@@ -15,6 +15,7 @@ import {
 import { persistConfirmingLiquidationEvidenceTx } from './confirming-liquidation-persist'
 import type { BuiltPaidInvoicesReport } from './paid-invoices-report'
 import type { ConfirmingPaidInvoiceRead } from './confirming-paid-evidence'
+import { readRegisteredConfirmingSupportPaid } from './confirming-registered-support'
 
 /** Server-only, explicitly invoked WRITE service. No route, automatic sync or Graph mutation.
  * The authenticated canonical GGCC POST owns same-origin and signed impersonation policy.
@@ -243,9 +244,10 @@ export async function resolveConfirmingFolderAccount(tx: ConfirmingFolderImportT
   if (matches.length === 1) return { id: matches[0].id }
   if (matches.length > 1) fail('CUENTA_ABONO_NO_RESUELTA', 'El IBAN documental no identifica una única cuenta activa; no se infiere por banco o sufijo.')
   const date = isoDay(parsed.fechaLiquidacion), nominal = archivedAmountToCents(parsed.totalRemesa), net = archivedAmountToCents(parsed.netoBancario)
-  const authorized = parsed.banco === 'BBVA' && [
-    ['2026-09-04', 4356744, 4304468], ['2026-10-07', 1860869, 1837960], ['2026-12-14', 2227144, 2200120],
-  ].some(([day, amount, deposit]) => date === day && nominal === amount && net === deposit)
+  // Víctor authorises all BBVA liquidations of this same documented account on
+  // 19/12. The full audited IBAN and exact October deposit below still prove it;
+  // never resolve by suffix, bank name, a guessed contract or a changed account.
+  const authorized = parsed.banco === 'BBVA' && /^ES\d{2}0182\d{16}$/.test(iban) && date !== null && nominal !== null && nominal > 0 && net !== null && net > 0
   if (!authorized) fail('CUENTA_ABONO_NO_RESUELTA', 'El IBAN documental no identifica una única cuenta activa; no se infiere por banco o sufijo.')
   // Existing audited full IBAN + the exact real October deposit prove account
   // identity only. No global IBAN correction, bank-name match or movement update.
@@ -471,6 +473,11 @@ export async function importConfirmingFolders(input: { actorId: number }, ports:
   let bytesRead = 0
   const originalHashes = new Map<string, string>()
   const replays: Array<{ item: GraphItemWithPath; current: CurrentDocument }> = []
+  let registeredPaidRead: ReturnType<ConfirmingFolderImportPorts['readPaidReport']> | undefined
+  const readRegisteredPaid: ConfirmingFolderImportPorts['readPaidReport'] = async (tx, _from, _through) => {
+    registeredPaidRead ??= ports.readPaidReport(tx, '2026-01-01', new Date().toISOString().slice(0, 10))
+    return registeredPaidRead
+  }
   const pending = (item: GraphItemWithPath, reason: string) => result.pendientes.push({ nombre: item.name, ruta: item.fullPath, motivo: /^[A-Z][A-Z0-9_]+$/.test(reason) ? simpleReason(reason) : reason })
   const nonLiquidation = (item: GraphItemWithPath, code: string) => result.noLiquidaciones.push({ nombre: item.name, ruta: item.fullPath, motivo: simpleReason(code) })
   // Result classification only: no new binary/financial deduplication or audit writes.
@@ -494,16 +501,19 @@ export async function importConfirmingFolders(input: { actorId: number }, ports:
       result.leidos++
       const hash = sha(bytes)
       originalHashes.set(item.id, hash)
-      const current = await ports.transaction(async tx => {
+      const existing = await ports.transaction(async tx => {
         await ports.authorize(tx, actorId)
         await lockOriginals(tx, drive, [item])
-        return currentDocument(tx, drive, item.id)
+        const current = await currentDocument(tx, drive, item.id)
+        return { current, paid: current ? false : await readRegisteredConfirmingSupportPaid(tx, item, hash, readRegisteredPaid) }
       })
+      const current = existing.current
       if (current) {
         if (current.hash !== hash) pending(item, 'ORIGINAL_MODIFICADO')
         else replays.push({ item, current })
         continue
       }
+      if (existing.paid) { result.yaRegistrados++; continue }
       // Native parser gets the ORIGINAL name, never a fabricated dispatch name.
       // A standalone byte array avoids pdf-parse's pooled backing-buffer behaviour.
       const parsed = await ports.parse(extension === 'pdf' ? new Uint8Array(bytes) as unknown as Buffer : bytes, item.name)

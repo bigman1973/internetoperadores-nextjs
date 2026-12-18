@@ -65,6 +65,7 @@ function fixture(files = [item('a')], parses?: Record<string, FolderConfirmingPa
     else if (sql.includes('AS "hasC11"')) result = summaryRows
     else if (sql.includes('FROM cuentas_bancarias')) result = sql.includes('WHERE id=') ? accounts.filter(a => values.includes(a.id)) : accounts
     else if (sql.includes('AS "totalText"')) result = population
+    else if (sql.includes('SELECT id,datos_ocr_raw AS metadata FROM facturas_recibidas')) result = state.sources.filter(s => values.includes(s.oneDriveItemId) || values.includes(s.archivoOneDrive)).map(s => ({ id: s.id, metadata: s.datosOcrRaw }))
     else if (sql.includes('FROM facturas_recibidas WHERE onedrive_item_id=')) result = state.sources.filter(s => values.includes(s.oneDriveItemId)).map(s => ({ id: s.id, drive: s.oneDriveDriveId, path: s.archivoOneDrive, currentPath: s.oneDriveRutaActual, nature: s.naturalezaDocumento, metadata: s.datosOcrRaw }))
     else if (sql.includes('hasRegisteredFile')) result = state.sources.filter(s => values.includes(s.id)).map(s => ({ id: s.id, hasRegisteredFile: true }))
     else if (sql.includes('FROM facturas_emitidas fe') && sql.includes('AS "totalCentimos"')) result = population.filter(i => values.includes(i.id)).map(i => ({ id: i.id, numFactura: i.numero, fecha: i.fecha, totalCentimos: Number(i.totalText) * 100 }))
@@ -485,4 +486,97 @@ test('historical classification-only content without exact C11 never enters nati
   assert.equal(result.yaRegistrados, 0); assert.equal(result.importados, 0)
   assert.match(result.pendientes[0].motivo, /no se importa con este formato/)
   assertNoWrites(f)
+})
+
+function registeredSupportFixture(files = [item('a')]) {
+  const f = fixture(files)
+  const liquidationId = 'registered-paid-root', sourceHash = 'b'.repeat(64)
+  f.setCollection([collectionEvidence()])
+  f.setC11([{ id: liquidationId, sourceHash, snapshot: { sourceHash, lineas: [{ facturaEmitidaId: identity().id, numeroFactura: identity().numero, nominalCentimos: 10000 }] } }], {
+    coverage: 'AVAILABLE', warningCodes: [], invoices: [{ invoiceId: identity().id, coverage: 'PAID', nominalCents: 10000,
+      paymentDateISO: '2026-09-10', liquidations: [{ liquidationId, sourceHash }], reasonCodes: [] }],
+  })
+  return f
+}
+
+test('registered C11 support precedes unknown parser, BBVA account, other nature and other library without rewriting sources', async () => {
+  for (const [name, nature, drive] of [
+    ['Confirming Caixa 03.03.2026.pdf', 'SOPORTE_CONFIRMING_CLIENTE', 'drive-test'],
+    ['DPC_Confirming BBVA_16012026.pdf', 'SOPORTE_CONFIRMING_CLIENTE', 'drive-test'],
+    ['DEA_Confirming BBVA_20012026.pdf', 'FACTURA_RECIBIDA', 'drive-test'],
+    ['DPC_Confirming BBVA_04092026.pdf', 'FACTURA_RECIBIDA', 'legacy-other-drive'],
+    ['Confirming Caixa 16.04.2026.xls', 'SOPORTE_CONFIRMING_CLIENTE', 'drive-test'],
+  ]) {
+    const original = item('a', name), f = registeredSupportFixture([original])
+    f.parseMap.a = null as unknown as FolderConfirmingParse
+    f.state.sources.push({ id: 'native-bound-source', oneDriveDriveId: drive, oneDriveItemId: 'a', archivoOneDrive: original.fullPath,
+      oneDriveRutaActual: original.fullPath, naturalezaDocumento: nature, datosOcrRaw: '{}' })
+    const before = structuredClone(f.state)
+    const result = await run(f)
+    assert.deepEqual([result.importados, result.yaRegistrados, result.pendientes.length], [0, 1, 0])
+    assert.equal(f.calls.parse.length, 0); assert.equal(f.calls.paidReads, 1)
+    assert.deepEqual(f.state, before); assert.equal(f.calls.creates, 0); assert.equal(f.calls.persist, 0)
+  }
+})
+
+test('registered support with a returned or incomplete native payment stays pending, without economic writes', async () => {
+  for (const returned of [false, true]) {
+    const f = registeredSupportFixture()
+    f.state.sources.push({ id: 'bound-source', oneDriveDriveId: 'drive-test', oneDriveItemId: 'a', archivoOneDrive: item('a').fullPath,
+      oneDriveRutaActual: item('a').fullPath, naturalezaDocumento: 'FACTURA_RECIBIDA', datosOcrRaw: '{}' })
+    f.setCollection([collectionEvidence(identity(), { returned, ispPaid: returned })])
+    const result = await run(f)
+    assert.equal(result.yaRegistrados, 0); assert.equal(result.pendientes.length, 1)
+    assert.equal(f.calls.creates, 0); assert.equal(f.calls.persist, 0)
+  }
+})
+
+test('registered source binary change does not reuse a previous paid support', async () => {
+  const f = registeredSupportFixture()
+  f.state.sources.push({ id: 'bound-source', oneDriveDriveId: 'drive-test', oneDriveItemId: 'a', archivoOneDrive: item('a').fullPath,
+    oneDriveRutaActual: item('a').fullPath, naturalezaDocumento: 'SOPORTE_CONFIRMING_CLIENTE',
+    datosOcrRaw: JSON.stringify({ schema: 'CONFIRMING_FOLDER_SOURCE_V1', sha256: '0'.repeat(64) }) })
+  const result = await run(f)
+  assert.equal(result.yaRegistrados, 0); assert.match(result.pendientes[0].motivo, /ha cambiado/)
+  assert.equal(f.calls.creates, 0); assert.equal(f.calls.persist, 0)
+})
+
+test('31 synthetic originals leave only the September and October Caixa summaries for Lorena, paid collection unchanged', async () => {
+  const historical = Array.from({ length: 29 }, (_, i) => item(`old-${i}`, `historical-${i}.pdf`))
+  const files = [...historical, item('september', 'Confirming Caixa 02.09.2026.pdf'), item('october', 'Confirming Caixa 05.10.2026.pdf')]
+  const f = registeredSupportFixture(files)
+  for (const original of historical) {
+    f.state.sources.push({ id: `source-${original.id}`, oneDriveDriveId: 'legacy-drive', oneDriveItemId: original.id,
+      archivoOneDrive: original.fullPath, oneDriveRutaActual: original.fullPath, naturalezaDocumento: 'FACTURA_RECIBIDA', datosOcrRaw: '{}' })
+    f.parseMap[original.id] = null as unknown as FolderConfirmingParse
+  }
+  for (const [id, date, count, nominal] of [['september', '2026-09-02', 3, 16395.79], ['october', '2026-10-05', 5, 11763.53]] as const) {
+    f.parseMap[id] = parsed(f.bytes[id], { banco: 'CaixaBank', fechaLiquidacion: date, totalRemesa: nominal,
+      resumenCaixa: { clienteCif: 'B66605593', numeroFacturas: count }, lineas: [] })
+  }
+  const before = structuredClone(f.state), result = await run(f)
+  assert.deepEqual([result.leidos, result.importados, result.yaRegistrados, result.pendientes.length], [31, 0, 29, 2])
+  assert.deepEqual(result.pendientes.map(row => row.nombre).sort(), ['Confirming Caixa 02.09.2026.pdf', 'Confirming Caixa 05.10.2026.pdf'])
+  assert(result.pendientes.every(row => row.motivo.includes('Lorena debe bajar el detalle de CaixaBank')))
+  assert.deepEqual(f.state, before); assert.equal(f.calls.creates, 0); assert.equal(f.calls.persist, 0)
+})
+
+for (const [name, month] of [
+  ['Confirming CaixaBank-Santander MAYO 2026.pdf', '2026-05'],
+  ['Confirming CaixaBank-Santander DEA JUNIO 2026.pdf', '2026-06'],
+  ['Confirming CaixaBank-Santander DEA JULIO 2026.pdf', '2026-07'],
+] as const) test(`authorised historical summary without source: ${name}`, async () => {
+  const f = registeredSupportFixture([item('a', name)]); f.parseMap.a = null as unknown as FolderConfirmingParse
+  const result = await run(f)
+  assert.deepEqual([result.importados, result.yaRegistrados, result.pendientes.length], [0, 1, 0])
+  assert(f.calls.statements.some(s => s.sql.includes("to_char(l.fecha_liquidacion,'YYYY-MM')") && s.values.includes(month)))
+  assert.equal(f.calls.parse.length, 0); assertNoWrites(f)
+})
+
+test('unreadable September/October or an unknown historical name never uses the authorised summary exception', async () => {
+  for (const name of ['Confirming CaixaBank-Santander SEPTIEMBRE 2026.pdf', 'Confirming CaixaBank-Santander OCTUBRE 2026.pdf', 'another MAYO 2026.pdf']) {
+    const f = registeredSupportFixture([item('a', name)]); f.parseMap.a = null as unknown as FolderConfirmingParse
+    const result = await run(f)
+    assert.equal(result.yaRegistrados, 0); assert.equal(result.pendientes.length, 1); assertNoWrites(f)
+  }
 })

@@ -42,13 +42,13 @@ export function ConfirmingFolderImportButton({ onSuccess }: { onSuccess(): void 
     <p className="text-xs text-gray-600">Revisa las carpetas de confirming de 2026 y la nueva carpeta de 2027. Registra sólo las liquidaciones completas; no mueve ni renombra los originales.</p>
     {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm">{error}</p>}
     {result && <div role="status" className="space-y-2 rounded-lg border bg-white p-3 text-sm">
-      <p>{result.leidos} archivos leídos · {result.importados} liquidaciones incorporadas · {result.yaRegistrados} ya registradas · {result.pendientes.length} archivos por revisar.</p>
+      <p>{result.leidos} archivos leídos · {result.importados} liquidaciones incorporadas · {result.yaRegistrados} ya registrados · {result.pendientes.length} archivos por revisar.</p>
       <p>{result.noLiquidaciones.length} archivos no son liquidaciones adicionales: avisos de cesión y soportes ya verificados. No se incluyen entre los archivos por revisar.</p>
       {result.importados > 0 && <p>Los cobros ya están disponibles en Finanzas. Para incorporar los gastos al resumen de Rentabilidad, pulsa su botón habitual «Actualizar».</p>}
       <details><summary className="cursor-pointer font-medium">Carpetas revisadas</summary><ul className="mt-2 space-y-2">{result.carpetas.map(folder => <li key={folder.path} className="break-words">{folder.path}: {folder.status === 'DISPONIBLE' ? `${folder.archivos} archivos` : 'No existe; se comprobará en la próxima lectura'}.</li>)}</ul></details>
       {result.noLiquidaciones.length > 0 && <details><summary className="cursor-pointer font-medium">Archivos que no son liquidaciones adicionales ({result.noLiquidaciones.length})</summary><ul className="mt-2 space-y-3">{result.noLiquidaciones.map((row, index) => <li key={`${row.ruta}-${index}`} className="break-words"><p className="font-medium">{row.nombre}</p><p>{row.motivo}</p><p className="text-xs text-gray-600">{row.ruta}</p></li>)}</ul></details>}
       {result.pendientes.some(row => row.motivo.includes('Lorena debe bajar el detalle de CaixaBank')) && <p className="rounded-lg border border-orange-200 bg-orange-50 p-3">Falta saber qué facturas son: Lorena debe bajar el detalle de CaixaBank.</p>}
-      {result.pendientes.length > 0 && <details><summary className="cursor-pointer font-medium">Lista para Lorena: lo que falta ({result.pendientes.length})</summary><ul className="mt-2 space-y-3">{result.pendientes.map((row, index) => <li key={`${row.ruta}-${index}`} className="break-words"><p className="font-medium">{row.nombre}</p><p>{row.motivo}</p><p className="text-xs text-gray-600">{row.ruta}</p></li>)}</ul></details>}
+      {result.pendientes.length > 0 && <details><summary className="cursor-pointer font-medium">Lista para Lorena: {result.pendientes.length}</summary><ul className="mt-2 space-y-3">{result.pendientes.map((row, index) => <li key={`${row.ruta}-${index}`} className="break-words"><p className="font-medium">{row.nombre}</p><p>{row.motivo}</p><p className="text-xs text-gray-600">{row.ruta}</p></li>)}</ul></details>}
     </div>}
   </div>
 }
