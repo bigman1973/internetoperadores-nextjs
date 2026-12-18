@@ -63,6 +63,7 @@ const permissions = {
 const allowedPure = new Set([
   'lib/rentabilidad/invoice-types.ts', 'lib/rentabilidad/invoice-helpers.ts',
   'lib/rentabilidad/types.ts', 'lib/rentabilidad/engine.ts',
+  'lib/rentabilidad/invoice-monthly-cost-adapter.ts', 'lib/rentabilidad/monthly-cost-rules.ts',
   'lib/rentabilidad/devengo-servicios.ts', 'lib/rentabilidad/zoom-devengo.ts',
   'lib/rentabilidad/red-componentes.ts', 'lib/rentabilidad/reconciliation.ts',
   'lib/rentabilidad/reconciliation-types.ts', 'lib/rentabilidad/reconciliation-destinations.ts',
@@ -306,7 +307,7 @@ async function matrix(memory: SqlMemory, extra: Document[] = []): Promise<Invoic
     if (text.startsWith('SELECT DISTINCT ON(provider_key)')) return [];
     if (text.includes('FROM rentabilidad_invoice_periods p JOIN facturas_recibidas f')) {
       assert.deepEqual(args, ['2025-01', '2026-12']);
-      return [{ provider_key: memory.providerKey, service_month: memory.serviceMonth, version: 4, net_cents: String(Math.round(Number(memory.current.base) * 100)), human_verified: true,
+      return [{ provider_key: memory.providerKey, service_month: memory.serviceMonth, version: 4, currency: 'EUR', net_cents: String(Math.round(Number(memory.current.base) * 100)), human_verified: true,
         extraction: z.object({ extraction: z.unknown() }).parse(JSON.parse(memory.current.datosOcrRaw)).extraction,
         revision: '40', id: memory.current.id, num_factura: memory.current.number, date: memory.current.date,
         estado: memory.current.state, calidad: memory.current.quality, copia_de_id: null, conflicto_identidad: false, duplicado_externo: false,

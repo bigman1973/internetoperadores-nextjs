@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
 import { InvoiceIntakeError } from '../lib/rentabilidad/invoice-helpers';
-import { withInvoiceDestinationEndpoint, withInvoiceEndpoint, assertInvoiceProviderAuthority } from '../lib/rentabilidad/invoice-permissions';
+import { withInvoiceDestinationEndpoint, withInvoiceEndpoint, assertInvoiceProviderAuthority, assertInvoiceRequest, invoiceFailure } from '../lib/rentabilidad/invoice-permissions';
 import { area4RegisteredSurface } from '../lib/area4/section-registry';
 import type { InvoiceDestination } from '../lib/rentabilidad/invoice-destination';
 
@@ -100,7 +100,7 @@ test('actual proxy delegates exact destination GET to live documentary ACL, not 
   const evaluate=new Function('dependencies','privateBoundary','request','pathname','isImpersonating','isApi','principal','prisma',`return (async()=>{${gate}return 'OUTSIDE_DOCUMENTAL_GATE';})()`);
   let accessCalls=0,revoked=false;const dependencies={
     assertInvoiceRuntime(write:boolean){assert.equal(write,false);},
-    assertInvoiceRequest(request:Request){assert(!request.headers.has('x-io-actor-id'));},
+    assertInvoiceRequest, invoiceFailure,
     async invoiceLiveAccess(_query:unknown,actorId:number){accessCalls++;assert.equal(actorId,7);if(revoked)throw new InvoiceIntakeError('INVOICE_ACCESS_DENIED',403);return {canUpload:true,canManagePermissions:false};},
   };
   const run=(path='/api/admin/rentabilidad/invoices/destination',method='GET',headers={},acting=false)=>{
@@ -113,6 +113,8 @@ test('actual proxy delegates exact destination GET to live documentary ACL, not 
   assert.equal(await run('/api/admin/rentabilidad/invoices/destination/other'),'OUTSIDE_DOCUMENTAL_GATE');
   assert.equal((await run(undefined,'GET',{},true) as {status:number}).status,403);
   assert.equal((await run(undefined,'GET',{'next-action':'forged'}) as {status:number}).status,403);
-  await assert.rejects(()=>run(undefined,'GET',{'x-io-actor-id':'3'}));
-  revoked=true;await assert.rejects(()=>run(),denied('INVOICE_ACCESS_DENIED'));
+  const forged=await run(undefined,'GET',{'x-io-actor-id':'3'}) as Response;
+  assert.equal(forged.status,403);assert.equal((await forged.json()).code,'INVOICE_IMPERSONATION_FORBIDDEN');assert.equal(accessCalls,1);
+  revoked=true;const deniedAccess=await run() as Response;
+  assert.equal(deniedAccess.status,403);assert.equal((await deniedAccess.json()).code,'INVOICE_ACCESS_DENIED');assert.equal(accessCalls,2);
 });

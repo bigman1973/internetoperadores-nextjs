@@ -3,6 +3,7 @@ import { InvoiceIntakeError, exactInvoiceCents, invoiceHumanCoverageValid, invoi
 import { INVOICE_SCHEMA, INVOICE_PROVIDER_KEYS, type InvoiceProviderKey, type InvoiceMatrixResponse, type InvoiceUploadResponse } from './invoice-types';
 import { assertInvoiceRuntime, assertInvoiceIdentity, assertInvoiceProviderAuthority, invoiceLiveAccess, type InvoiceQuery } from './invoice-permissions';
 import { uploadInvoiceToStaging, type InvoiceGraphAdapter } from './invoice-graph';
+import { applyInvoiceMonthlyCosts, type MatrixCostEvidence } from './invoice-monthly-cost-adapter';
 
 type Receipt={id:string;state:string;payload_hash:string;invoice_id:string|null;item_id:string|null;drive_id:string|null;authenticated_web_url:string|null;version?:number;replacement_source_version?:string|null};
 export interface InvoiceSagaStore {
@@ -132,15 +133,15 @@ export async function getInvoiceMatrix(year:number,actorId:number):Promise<Invoi
  if(!Number.isInteger(year)||year<2000||year>2099)throw new InvoiceIntakeError('INVOICE_YEAR_INVALID');const db=await database();
  return db.$transaction(async tx=>{
   await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');const q=query(tx);const access=await invoiceLiveAccess(q,actorId);
-  const requirements=await q('SELECT DISTINCT ON(provider_key) provider_key,due_months,estimated_cents::text,estimate_basis FROM rentabilidad_invoice_requirements WHERE year=$1 ORDER BY provider_key,version DESC LIMIT 30',[year]);
-  const periods=await q(`SELECT p.provider_key,p.service_month,p.version,p.net_cents::text,p.human_verified,p.extraction,p.revision::text,f.id,f.num_factura,f.fecha::date::text AS date,f.estado::text,f.calidad::text,f.copia_de_id,f.conflicto_identidad,f.duplicado_externo,f.naturaleza_documento::text,coalesce(a.graph_web_url,r.authenticated_web_url) AS authenticated_web_url,r.id::text AS receipt_id,a.state AS annulment_state,a.reason AS annulment_reason,a.actor_id AS annulment_actor_id,a.completed_at::text AS annulment_at
+  const requirements=await q('SELECT DISTINCT ON(provider_key) provider_key,due_months,estimated_cents::text,estimate_basis,id::text,version FROM rentabilidad_invoice_requirements WHERE year=$1 ORDER BY provider_key,version DESC LIMIT 30',[year]);
+  const periods=await q(`SELECT p.provider_key,p.service_month,p.version,p.net_cents::text,p.human_verified,p.extraction,p.revision::text,p.currency,f.datos_ocr_raw,f.lineas_detalle,f.concepto,f.id,f.num_factura,f.fecha::date::text AS date,f.estado::text,f.calidad::text,f.copia_de_id,f.conflicto_identidad,f.duplicado_externo,f.naturaleza_documento::text,coalesce(a.graph_web_url,r.authenticated_web_url) AS authenticated_web_url,r.id::text AS receipt_id,a.state AS annulment_state,a.reason AS annulment_reason,a.actor_id AS annulment_actor_id,a.completed_at::text AS annulment_at
    FROM rentabilidad_invoice_periods p JOIN facturas_recibidas f ON f.id=p.invoice_id JOIN rentabilidad_invoice_receipts r ON r.id=p.receipt_id
    LEFT JOIN rentabilidad_invoice_annulments a ON a.receipt_id=r.id
    WHERE p.service_month >= $1 AND p.service_month <= $2 ORDER BY p.provider_key,p.service_month,p.version DESC LIMIT 2401`,[`${year-1}-01`,`${year}-12`]);
   if(periods.length>2400)throw new InvoiceIntakeError('INVOICE_MATRIX_COVERAGE_REQUIRED',409);
   const nativeDocs:NativeInvoiceDocument[]=[];
   for(let offset=0;offset<10000;offset+=500){
-   const page=await q(`SELECT f.id,f.proveedor,f.num_factura,f.fecha::date::text AS date,f.base::text,f.estado::text,f.calidad::text,f.copia_de_id,f.conflicto_identidad,f.duplicado_externo,f.naturaleza_documento::text,f.lineas_detalle,f.datos_ocr_raw,f.archivo_url,f.archivo_onedrive AS archivo_one_drive,f.onedrive_ruta_actual AS one_drive_ruta_actual,f.carpeta_origen
+   const page=await q(`SELECT f.id,f.proveedor,f.num_factura,f.fecha::date::text AS date,f.concepto,f.base::text,f.estado::text,f.calidad::text,f.copia_de_id,f.conflicto_identidad,f.duplicado_externo,f.naturaleza_documento::text,f.lineas_detalle,f.datos_ocr_raw,f.archivo_url,f.archivo_onedrive AS archivo_one_drive,f.onedrive_ruta_actual AS one_drive_ruta_actual,f.carpeta_origen
      FROM facturas_recibidas f WHERE ((f.fecha >= $1::date AND f.fecha < $2::date) OR f.datos_ocr_raw LIKE '%HUMAN_PANEL_METADATA_NOT_OCR%') AND NOT EXISTS(SELECT 1 FROM rentabilidad_invoice_periods p WHERE p.invoice_id=f.id) ORDER BY f.id LIMIT 500 OFFSET $3`,[`${year-1}-01-01`,`${year+1}-01-01`,offset]);
    nativeDocs.push(...page);if(page.length<500)break;if(offset===9500)throw new InvoiceIntakeError('INVOICE_NATIVE_COVERAGE_REQUIRED',409);
   }
@@ -152,41 +153,44 @@ export async function getInvoiceMatrix(year:number,actorId:number):Promise<Invoi
   const financialSources=publication.length?await q(`SELECT DISTINCT d.period,evidence->>'sourceId' AS invoice_id,'DETAIL'::text AS source_kind
     FROM rentabilidad_public_detail_reports d CROSS JOIN LATERAL jsonb_path_query(d.payload->'report'->'products','$[*].sources[*] ? (@.status == "REAL" && @.sourceId != null)') evidence
     WHERE d.environment='STAGING' AND d.mode='real' AND d.revision=$1::bigint AND d.period>=$2 AND d.period<=$3
+      AND EXISTS(SELECT 1 FROM rentabilidad_runtime_presentations rp WHERE rp.revision=d.revision AND rp.period=d.period LIMIT 1)
     UNION ALL SELECT DISTINCT r.period,evidence->>'invoiceId' AS invoice_id,'ANNUAL_DACAST'::text AS source_kind
     FROM rentabilidad_runtime_presentations r CROSS JOIN LATERAL jsonb_path_query(r.report->'products','$[*].sources[*] ? (@.status == "REAL" && @.source == "annual-service:dacast:4922:2026-10" && @.amount == 1834.58)') evidence
     WHERE r.revision=$1::bigint AND r.period='2026-10' AND evidence->'invoiceBinding'->>'version'='DACAST_ANNUAL_NATIVE_INVOICE_BINDING_V1'
       AND evidence->'invoiceBinding'->>'evidenceOnly'='true' AND evidence->'invoiceBinding'->>'confirmedCostUnchanged'='true'
-      AND evidence->'invoiceBinding'->>'bankReconciliationUnchanged'='true' LIMIT 2401`,[current[0].revision,`${year}-01`,`${year}-12`]):[];
+      AND evidence->'invoiceBinding'->>'bankReconciliationUnchanged'='true' LIMIT 2401`,[current[0].revision,`${year-1}-01`,`${year}-12`]):[];
   if(financialSources.length>2400)throw new InvoiceIntakeError('INVOICE_FINANCIAL_COVERAGE_REQUIRED',409);
-  const rows:InvoiceMatrixResponse['rows']=[];
-  for(const key of INVOICE_PROVIDER_KEYS)for(let month=1;month<=12;month++){
-   const serviceMonth=`${year}-${String(month).padStart(2,'0')}`,rule=requirements.find(r=>r.provider_key===key),ownPeriods=periods.filter(r=>r.provider_key===key&&r.service_month===serviceMonth),p=ownPeriods[0];
-   const due=!!rule?.due_months.includes(month);const validPeriods=ownPeriods.filter(p=>p.human_verified===true&&p.calidad==='VALIDA'&&['VALIDADA','CONTABILIZADA'].includes(p.estado)&&!p.copia_de_id&&!p.conflicto_identidad&&!p.duplicado_externo&&p.naturaleza_documento==='FACTURA_RECIBIDA'&&invoiceHumanCoverageValid(p.extraction,centsDecimal(p.net_cents)));const currentPeriods=ownPeriods.filter(p=>p.estado!=='RECHAZADA');const valid=validPeriods.length>0&&validPeriods.length===currentPeriods.length;
-   const published=!!publication.length&&ownPeriods.every(p=>BigInt(current[0].revision)>=BigInt(p.revision));
-   // Last known only strictly earlier service month: never use future invoices as historical estimates.
-   const previousPeriods=periods.filter(x=>x.provider_key===key&&x.service_month<serviceMonth&&x.human_verified===true&&x.calidad==='VALIDA'&&['VALIDADA','CONTABILIZADA'].includes(x.estado)&&!x.copia_de_id&&!x.conflicto_identidad&&!x.duplicado_externo&&x.naturaleza_documento==='FACTURA_RECIBIDA'&&invoiceHumanCoverageValid(x.extraction,centsDecimal(x.net_cents)));
-   const previousNative=nativeDocs.filter(d=>invoiceProviderKey(d.proveedor)===key&&nativeInvoiceSafe(d)).flatMap(d=>{
-    const m=nativeInvoiceServiceMonth(d)??(rule?.due_months.length===12?d.date.slice(0,7):null);return m&&m<serviceMonth?[{month:m,document:d}]:[];
-   });
-   const lastMonth=[...previousPeriods.map(x=>x.service_month),...previousNative.map(x=>x.month)].sort().at(-1);
-   let lastCents:string|null=null;
-   if(lastMonth)try{lastCents=(previousPeriods.filter(x=>x.service_month===lastMonth).reduce((sum,x)=>sum+BigInt(x.net_cents),BigInt(0))+previousNative.filter(x=>x.month===lastMonth).reduce((sum,x)=>sum+exactInvoiceCents(x.document.base),BigInt(0))).toString();}catch{}
-   let estimatedAmountCents:string|null=due?(lastCents??rule?.estimated_cents??null):null;let estimateBasis:string|null=lastCents!==null?'ULTIMA_CUOTA_CONOCIDA_SERVICIO_ANTERIOR':rule?.estimate_basis??null;
-   if(key==='VAN'&&year===2026&&month>=8){estimateBasis='DECLARACION_USUARIO_6650_EUR_ANUAL_DESDE_AGOSTO; reparto anual centimos: ene-nov 55417, dic 55413';estimatedAmountCents=month===12?'55413':'55417';}
+  const rows:InvoiceMatrixResponse['rows']=[],costEvidence:MatrixCostEvidence[]=[];
+  for(const key of INVOICE_PROVIDER_KEYS)for(let index=0;index<24;index++){
+   const month=index%12+1,serviceMonth=`${index<12?year-1:year}-${String(month).padStart(2,'0')}`,rule=requirements.find(r=>r.provider_key===key),ownPeriods=periods.filter(r=>r.provider_key===key&&r.service_month===serviceMonth),p=ownPeriods[0];
+   const due=!!rule?.due_months.includes(month);const validPeriods=ownPeriods.filter(p=>p.human_verified===true&&p.calidad==='VALIDA'&&['VALIDADA','CONTABILIZADA'].includes(p.estado)&&!p.copia_de_id&&!p.conflicto_identidad&&!p.duplicado_externo&&p.naturaleza_documento==='FACTURA_RECIBIDA'&&p.currency==='EUR'&&invoiceHumanCoverageValid(p.extraction,centsDecimal(p.net_cents)));const currentPeriods=ownPeriods.filter(p=>p.estado!=='RECHAZADA');const valid=validPeriods.length>0&&validPeriods.length===currentPeriods.length;
+   const published=!!publication.length&&currentPeriods.every(p=>BigInt(current[0].revision)>=BigInt(p.revision));
+   // Persisted fallback only. The existing monthly engine evaluates REAL history below.
+   const estimatedAmountCents:string|null=due?(rule?.estimated_cents??null):null,estimateBasis:string|null=due?(rule?.estimate_basis??null):null;
    const documents=nativeDocs.filter(d=>invoiceProviderKey(d.proveedor)===key&&(nativeInvoiceServiceMonth(d)===serviceMonth||(!nativeInvoiceServiceMonth(d)&&rule?.due_months.length===12&&d.date.slice(0,7)===serviceMonth)));
    const currentDocuments=documents.filter(d=>d.estado!=='RECHAZADA');const nativeSafe=currentDocuments.length>0&&currentDocuments.every(nativeInvoiceSafe);
    const nativeCoverage=nativeSafe&&currentDocuments.every(d=>nativeInvoiceServiceMonth(d)===serviceMonth&&nativeInvoiceHumanCoverage(d));
    const coverage=(currentPeriods.length>0||currentDocuments.length>0)&&(!currentPeriods.length||valid)&&(!currentDocuments.length||nativeCoverage);
    const integrated=([...currentPeriods,...currentDocuments].every(d=>financialSources.some(s=>s.period===serviceMonth&&s.invoice_id===d.id&&(key!=='DACAST'||s.source_kind==='ANNUAL_DACAST'))))&&['GOOGLE_WORKSPACE','CLOUD_101','ACENS','ZOOM','DACAST'].includes(key);
    const status=!due&&!p&&!documents.length?'NO_APLICA':!coverage?'ESTIMADO':!published?'PENDIENTE_PUBLICACION':!integrated?'ESTIMADO':'REAL';
+   for(const d of currentPeriods){
+    const valid=validPeriods.includes(d),metadata=parsedMetadata(d.datos_ocr_raw);
+    costEvidence.push(matrixCostEvidence(key,serviceMonth,d.id,d.net_cents,d.currency,d.extraction,metadata,d.lineas_detalle,d.concepto,false,status==='REAL'&&valid));
+   }
+   for(const d of currentDocuments){
+    let amount:string|null=null;try{amount=exactInvoiceCents(d.base).toString();}catch{/* unknown is not zero */}
+    const metadata=parsedMetadata(d.datos_ocr_raw);
+    costEvidence.push(matrixCostEvidence(key,serviceMonth,d.id,amount,typeof metadata.currency==='string'?metadata.currency:'XXX',metadata.extraction,metadata,d.lineas_detalle,d.concepto,nativeDocumentVola(d),status==='REAL'));
+   }
    rows.push({providerKey:key,providerLabel:INVOICE_PROVIDER_LABELS[key],serviceMonth,status,...(p?{origin:'IO' as const}:documents.length?{origin:documents.some(nativeDocumentVola)?'VOLA' as const:'IO' as const}:{}),reinvoiceStatus:documents.some(nativeDocumentVola)?'BILLVOLA_PENDING_REINVOICE':null,version:p?.version??0,estimatedAmountCents,estimateBasis,missing:due&&!currentPeriods.length&&!currentDocuments.length,notice:due&&!currentPeriods.length&&!currentDocuments.length?`Falta factura: ${INVOICE_PROVIDER_LABELS[key]} · ${serviceMonth}`:!coverage&&(ownPeriods.length||documents.length)?`Factura recibida, cobertura pendiente: ${INVOICE_PROVIDER_LABELS[key]} · ${serviceMonth}`:published&&!integrated&&coverage?`Factura recibida, integración documental pendiente: ${INVOICE_PROVIDER_LABELS[key]} · ${serviceMonth}`:'',invoices:[...ownPeriods.map(p=>({id:p.id,number:p.num_factura,date:p.date,imputable:validPeriods.includes(p),version:p.version,authenticatedWebUrl:p.authenticated_web_url,...(p.receipt_id?{receiptId:p.receipt_id,receiptState:p.annulment_state==='COMPLETE'?'ANULADA' as const:p.annulment_state?'ANULACION_PENDIENTE' as const:p.estado==='RECHAZADA'?'ANULADA' as const:'ACTIVA' as const,...(p.annulment_reason?{annulmentReason:p.annulment_reason,annulmentActorId:p.annulment_actor_id,annulmentAt:p.annulment_at??undefined}:{})}:{})})),...documents.map(d=>({id:d.id,number:d.num_factura??'',date:d.date,imputable:nativeInvoiceSafe(d)&&nativeInvoiceHumanCoverage(d)&&nativeInvoiceServiceMonth(d)===serviceMonth,version:0,...(nativeDocumentAuthenticatedUrl(d.archivo_url)?{authenticatedWebUrl:d.archivo_url!}:{})}))]});
   }
-  return {ok:true,schema:INVOICE_SCHEMA,year,canUpload:access.canUpload,canManagePermissions:access.canManagePermissions,rows};
+  applyInvoiceMonthlyCosts(rows,requirements,costEvidence);
+  return {ok:true,schema:INVOICE_SCHEMA,year,canUpload:access.canUpload,canManagePermissions:access.canManagePermissions,rows:rows.filter(r=>r.serviceMonth.startsWith(`${year}-`))};
  },{isolationLevel:'RepeatableRead',timeout:15000});
 }
 const centsDecimal=(c:string)=>{const n=BigInt(c);return `${n/BigInt(100)}.${(n%BigInt(100)).toString().padStart(2,'0')}`;};
 
-interface NativeInvoiceDocument {id:string;proveedor:string;num_factura:string|null;date:string;base:string;estado:string;calidad:string;copia_de_id:string|null;conflicto_identidad:boolean;duplicado_externo:boolean;naturaleza_documento:string;lineas_detalle:string|null;datos_ocr_raw:string|null;archivo_url:string|null;archivo_one_drive?:string|null;one_drive_ruta_actual?:string|null;carpeta_origen?:string|null}
+interface NativeInvoiceDocument {id:string;proveedor:string;num_factura:string|null;date:string;concepto?:string|null;base:string;estado:string;calidad:string;copia_de_id:string|null;conflicto_identidad:boolean;duplicado_externo:boolean;naturaleza_documento:string;lineas_detalle:string|null;datos_ocr_raw:string|null;archivo_url:string|null;archivo_one_drive?:string|null;one_drive_ruta_actual?:string|null;carpeta_origen?:string|null}
 function parsedMetadata(s:string|null):Record<string,unknown>{try{const v=JSON.parse(s??'{}');return v&&typeof v==='object'&&!Array.isArray(v)?v:{};}catch{return {};}}
 /** Exact historical annual declarations are display links, NEVER coverage proof. */
 export function nativeInvoiceServiceMonth(d:Pick<NativeInvoiceDocument,'id'|'datos_ocr_raw'|'lineas_detalle'>):string|null {
@@ -200,3 +204,21 @@ function nativeInvoiceHumanCoverage(d:NativeInvoiceDocument):boolean{const m=par
 function nativeDocumentAuthenticatedUrl(value:string|null):boolean {if(!value)return false;try{const u=new URL(value);return u.protocol==='https:'&&u.hostname.endsWith('.sharepoint.com')&&!u.search&&!u.hash&&!u.username&&!u.password;}catch{return false;}}
 
 function nativeDocumentVola(d:NativeInvoiceDocument):boolean {return [d.archivo_one_drive,d.one_drive_ruta_actual,d.carpeta_origen].some(p=>typeof p==='string'&&/(?:^|[\\/])vola(?:[\\/]|$)/i.test(p));}
+
+/** Provider-level persisted rules cover only the native IO net-EUR total.
+ * Explicit components, other currencies and VOLA never inherit that budget. */
+function matrixCostEvidence(provider:string,serviceMonth:string,id:string,amountCents:string|null,currency:string,extraction:unknown,metadata:Record<string,unknown>,detail:string|null,concept:string|null|undefined,vola:boolean,real:boolean):MatrixCostEvidence {
+ let component=typeof metadata.component==='string'&&metadata.component.trim()?metadata.component:'INVOICE_TOTAL';
+ let nativeLines:Record<string,any>[]=[];try{const parsed=JSON.parse(detail??'[]');if(Array.isArray(parsed))nativeLines=parsed.filter(l=>l&&typeof l==='object');}catch{}
+ const explicitComponents=[...new Set(nativeLines.map(l=>l.component).filter(c=>typeof c==='string'&&c.trim()))];
+ if(explicitComponents.length)component=explicitComponents.length===1?explicitComponents[0]:'MIXED_COMPONENTS';
+ const annualZoom=provider==='ZOOM'&&(
+  metadata.annualZoom===true||metadata.periodicityMonths===12||/annual|anual/i.test(component)||/\bannual\b|\banual\b/i.test(concept??'')
+  ||nativeLines.some(l=>l.annualZoom===true||l.periodicityMonths===12||/annual|anual/i.test(String(l.component??''))||/\bannual\b|\banual\b/i.test(String(l.descripcion??l.description??'')))
+ );
+ if(annualZoom)component='annualZoom';
+ const extractionLines=extraction&&typeof extraction==='object'&&Array.isArray((extraction as any).lines)?(extraction as any).lines:[];
+ const lines=extractionLines.map((line:any)=>{let amountCents:string|null=null;try{amountCents=exactInvoiceCents(line.netAmount).toString();}catch{}return {amountCents};});
+ const source=vola?'facturas_recibidas:VOLA':typeof metadata.costSource==='string'&&metadata.costSource.trim()?metadata.costSource:'facturas_recibidas:IO';
+ return {provider,source,component,currency:/^[A-Z]{3}$/.test(currency??'')?currency:'XXX',id,serviceMonth,amountCents,real,lines};
+}

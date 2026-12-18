@@ -205,7 +205,7 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
     } finally { operationController.current = null; lock.current = false; if (mounted.current) setBusy(false); }
   }
   function receiptDetails(row: InvoiceMissingRow) {
-    return row.invoices.length > 0 && <details className="small"><summary>Ver facturas y documentos ({row.invoices.length})</summary><ul>{row.invoices.map(invoice => <li key={invoice.id}>
+    return row.invoices.length > 0 && <><div className="small">{row.notice.includes('Coste conocido pendiente:') || row.notice.includes('Nueva línea:') ? row.notice : null}</div><details className="small"><summary>Ver facturas y documentos ({row.invoices.length})</summary><ul>{row.invoices.map(invoice => <li key={invoice.id}>
       <b>{invoice.number}</b> · {invoice.date} · {invoice.imputable ? 'Cuenta en el coste' : 'No cuenta en el coste'}
       {invoice.authenticatedWebUrl && /^https:\/\//i.test(invoice.authenticatedWebUrl) && <> · <a href={invoice.authenticatedWebUrl} target="_blank" rel="noopener noreferrer">Ver PDF autenticado</a></>}
       {invoice.receiptId ? <><div>{invoice.receiptState === 'ACTIVA' ? 'Factura activa' : invoice.receiptState === 'ANULADA' ? 'Factura anulada' : 'Estado pendiente de revisión'}</div>
@@ -215,7 +215,7 @@ export default function InvoiceMissingPanel({ period = '2026', compact = false, 
         {invoice.receiptState === 'ANULACION_PENDIENTE' && <div>Anulación pendiente de revisión. Reintenta la misma anulación o solicita ayuda; no inicies otra.</div>}
         {data?.canUpload && invoice.receiptState === 'ACTIVA' && !busy && !lock.current && retry.current === null && <button type="button" className="btn small" onClick={() => startAnnulment(row, invoice)}>Anular factura</button>}
       </> : <div>Documento anterior: no se puede anular desde aquí. Solicita su revisión.</div>}
-    </li>)}</ul></details>;
+    </li>)}</ul></details></>;
   }
   async function grant(event: React.FormEvent) {
     event.preventDefault(); if (!data?.canManagePermissions || lock.current || retry.current !== null || !/^\d+$/.test(grantUser)) return;

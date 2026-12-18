@@ -197,7 +197,7 @@ test('sin rechazo explícito no consulta replacement; legacy exacto conserva has
 
 test('matriz nativa: cobertura+publicación obligatorias; Dacast pendiente del binding anual por invoiceId, no sourceId bancario', async () => {
   const { state, next, old } = await replaced(), p = state.periods[0];
-  const period = { provider_key: 'DACAST', service_month: p.service_month, version: p.version, net_cents: p.net_cents, human_verified: p.human_verified, extraction: p.extraction, revision: p.revision,
+  const period = { provider_key: 'DACAST', service_month: p.service_month, version: p.version, currency: 'EUR', net_cents: p.net_cents, human_verified: p.human_verified, extraction: p.extraction, revision: p.revision,
     id: next.id, num_factura: next.numFactura, date: '2026-10-26', estado: next.estado, calidad: next.calidad, copia_de_id: null, conflicto_identidad: false, duplicado_externo: false, naturaleza_documento: 'FACTURA_RECIBIDA', authenticated_web_url: next.archivoUrl };
   const document = { id: oldId, proveedor: old.proveedor, num_factura: '231001', date: '2026-10-08', base: '1980', estado: 'RECHAZADA', calidad: 'VALIDA', copia_de_id: null, conflicto_identidad: false, duplicado_externo: false, naturaleza_documento: 'FACTURA_RECIBIDA', lineas_detalle: null, datos_ocr_raw: null, archivo_url: old.archivoUrl };
   const options = { requirements: [{ provider_key: 'DACAST', due_months: [10], estimated_cents: '183458', estimate_basis: 'SYNTHETIC_ANNUAL_PLAN' }], periods: [period], documents: [document], revision: String(state.revision) };

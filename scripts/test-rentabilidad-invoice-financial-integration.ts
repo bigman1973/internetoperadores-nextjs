@@ -106,6 +106,9 @@ test('actual multipart -> actual native finalizer double -> native material -> r
     return [];
   }, $executeRawUnsafe: async () => 1, facturaRecibida: { create: async ({ data }: Row) => { created = data; return data; } } };
   const intake = load('lib/rentabilidad/invoice-store.ts', { 'node:crypto': native('node:crypto'), './invoice-helpers': pure('invoice-helpers'), './invoice-types': pure('invoice-types'),
+    './invoice-monthly-cost-adapter': load('lib/rentabilidad/invoice-monthly-cost-adapter.ts', {
+      './monthly-cost-rules': load('lib/rentabilidad/monthly-cost-rules.ts', {}),
+    }),
     './invoice-permissions': { assertInvoiceRuntime: () => {}, assertInvoiceProviderAuthority: async () => {}, invoiceLiveAccess: async () => ({}) },
     './invoice-graph': { uploadInvoiceToStaging: () => { throw Error('FORBIDDEN_GRAPH'); } }, '../prisma': { prisma: { $transaction: (fn: any) => fn(tx) } } });
   const completed = await intake.nativeInvoiceSagaStore.finalize(3, input, payloadHash, receipt);

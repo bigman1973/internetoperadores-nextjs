@@ -12,7 +12,7 @@ import * as policy from '../lib/area4/policy';
 import type { InvoiceQuery } from '../lib/rentabilidad/invoice-permissions';
 import type * as InvoiceStore from '../lib/rentabilidad/invoice-store';
 
-// Shared by intake. Actual store and permissions execute inside a closed VM.
+// Shared by intake. Real modules share the fixture realm with closed imports.
 // No dotenv, process.env mutation, real Prisma, application sessions or Graph.
 export const invoiceTestEnv = Object.freeze({ DATABASE_URL: 'postgresql://io_staging_finanzas:synthetic@offline.invalid/io_staging_finanzas', FINANCE_STAGING_SANDBOX: '1', VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', RENTABILIDAD_ENABLED: '1', FINANCE_EXTERNAL_ACTIONS_DISABLED: '1', AREA4_OWNER_USER_ID: '3' });
 const local = createRequire(import.meta.url);
@@ -22,9 +22,14 @@ export function loadInvoiceStore(prisma: Row, options: { authority?: () => Promi
   const load = (file: string, requireFn: (name: string) => any) => {
     const mod = { exports: {} as any };
     const code = ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, esModuleInterop: true } }).outputText;
-    vm.runInNewContext(code, { module: mod, exports: mod.exports, require: requireFn, process: { env: e }, URL, Buffer, Request, Response, Headers, Date, console: { log() { throw Error('NO_LOGS'); }, error() { throw Error('NO_LOGS'); } } }, { filename: file, timeout: 5000 });
+    vm.compileFunction(code, ['module', 'exports', 'require', 'process', 'URL', 'Buffer', 'Request', 'Response', 'Headers', 'Date', 'console'], { filename: file })(mod, mod.exports, requireFn, Object.freeze({ env: e }), URL, Buffer, Request, Response, Headers, Date, { log() { throw Error('NO_LOGS'); }, error() { throw Error('NO_LOGS'); } });
     return mod.exports;
   };
+  const monthlyRules = load('lib/rentabilidad/monthly-cost-rules.ts', name => { throw Error(`UNEXPECTED_RULE_IMPORT:${name}`); });
+  const monthlyAdapter = load('lib/rentabilidad/invoice-monthly-cost-adapter.ts', name => {
+    if (name === './monthly-cost-rules') return monthlyRules;
+    throw Error(`UNEXPECTED_ADAPTER_IMPORT:${name}`);
+  });
   const permissions = load('lib/rentabilidad/invoice-permissions.ts', name => {
     if (name === 'node:async_hooks' || name === 'zod') return local(name);
     if (name === 'next/server') return { NextResponse: { json: (body: any, init: any) => ({ body, ...init }) } };
@@ -41,6 +46,7 @@ export function loadInvoiceStore(prisma: Row, options: { authority?: () => Promi
     if (name === './invoice-helpers') return helpers;
     if (name === './invoice-types') return types;
     if (name === './invoice-permissions') return permissions;
+    if (name === './invoice-monthly-cost-adapter') return monthlyAdapter;
     if (name === '../prisma') return { prisma };
     if (name === './invoice-graph') return { uploadInvoiceToStaging: options.graph ?? (async () => { throw Error('NO_GRAPH_ALLOWED'); }) };
     throw Error(`UNEXPECTED_STORE_IMPORT:${name}`);
@@ -48,11 +54,11 @@ export function loadInvoiceStore(prisma: Row, options: { authority?: () => Promi
 }
 
 const extraction = (amount = '100.25'): Row => ({ humanVerified: true, currency: 'EUR', total: amount, lines: [{ description: 'Servicio sintético offline', netAmount: amount }] });
-const period = (patch: Row = {}): Row => ({ provider_key: 'CLOUD_101', service_month: '2026-10', version: 1, net_cents: '10025', human_verified: true, extraction: extraction(), revision: '40', id: 'panel-1', num_factura: 'SYN/1', date: '2026-11-02', estado: 'VALIDADA', calidad: 'VALIDA', copia_de_id: null, conflicto_identidad: false, duplicado_externo: false, naturaleza_documento: 'FACTURA_RECIBIDA', authenticated_web_url: 'https://tenant.sharepoint.com/synthetic.pdf', ...patch });
+const period = (patch: Row = {}): Row => ({ provider_key: 'CLOUD_101', service_month: '2026-10', version: 1, currency: 'EUR', net_cents: '10025', human_verified: true, extraction: extraction(), revision: '40', id: 'panel-1', num_factura: 'SYN/1', date: '2026-11-02', estado: 'VALIDADA', calidad: 'VALIDA', copia_de_id: null, conflicto_identidad: false, duplicado_externo: false, naturaleza_documento: 'FACTURA_RECIBIDA', authenticated_web_url: 'https://tenant.sharepoint.com/synthetic.pdf', ...patch });
 const native = (patch: Row = {}): Row => ({ id: 'native-1', proveedor: 'Cloud 101, S.L.', num_factura: 'NATIVE/1', date: '2026-10-02', base: '100.25', estado: 'VALIDADA', calidad: 'VALIDA', copia_de_id: null, conflicto_identidad: false, duplicado_externo: false, naturaleza_documento: 'FACTURA_RECIBIDA', lineas_detalle: null, datos_ocr_raw: JSON.stringify({ source: 'HUMAN_PANEL_METADATA_NOT_OCR', serviceMonth: '2026-10', humanVerified: true, netOnly: true, currency: 'EUR', extraction: extraction() }), archivo_url: 'https://tenant.sharepoint.com/synthetic.pdf', ...patch });
 export function matrixProbe(patch: Row = {}) {
   const queries: Array<{ sql: string; args: any[] }> = [], transactions: Row[] = [], executes: string[] = [];
-  const requirements = patch.requirements ?? [{ provider_key: 'CLOUD_101', due_months: Array.from({ length: 12 }, (_, i) => i + 1), estimated_cents: '7777', estimate_basis: 'SYNTHETIC_RULE' }];
+  const requirements = (patch.requirements ?? [{ provider_key: 'CLOUD_101', due_months: Array.from({ length: 12 }, (_, i) => i + 1), estimated_cents: '7777', estimate_basis: 'SYNTHETIC_RULE' }]).map((r: Row) => ({ id: `requirement-${r.provider_key}`, version: 1, estimated_cents: null, estimate_basis: null, ...r }));
   const periods: Row[] = patch.periods ?? [], documents: Row[] = patch.documents ?? [];
   const query: InvoiceQuery = async (sql, args = []) => {
     queries.push({ sql, args });
@@ -60,9 +66,10 @@ export function matrixProbe(patch: Row = {}) {
     assert(!/\b(?:INSERT|UPDATE|DELETE|pg_advisory)\b/i.test(sql), `NO_WRITER_SQL:${sql}`);
     if (sql === "SELECT current_database() AS db,current_user AS usr,current_setting('session_replication_role') AS replication LIMIT 1") return [patch.identity ?? { db: 'io_staging_finanzas', usr: 'io_staging_finanzas', replication: 'origin' }];
     if (/^SELECT id,rol::text AS role FROM usuarios_admin WHERE/.test(sql)) { assert.equal(args[0], 3); return patch.denied ? [] : [{ id: 3, role: 'SUPER_ADMIN' }]; }
-    if (sql.startsWith('SELECT DISTINCT ON(provider_key) provider_key,due_months')) { assert.deepEqual(args, [2026]); assert.match(sql, /ORDER BY provider_key,version DESC LIMIT 30$/); return requirements; }
+    if (sql.startsWith('SELECT DISTINCT ON(provider_key) provider_key,due_months')) { assert.deepEqual(args, [2026]); assert.match(sql, /id::text,version FROM rentabilidad_invoice_requirements/); assert.match(sql, /ORDER BY provider_key,version DESC LIMIT 30$/); return requirements; }
     if (sql.startsWith('SELECT p.provider_key,p.service_month,p.version,')) {
       assert(!/DISTINCT\s+ON/i.test(sql), 'All documents are retained, not latest-per-period only');
+      assert.match(sql, /p.currency,f.datos_ocr_raw/);
       assert.match(sql, /ORDER BY p.provider_key,p.service_month,p.version DESC LIMIT 2401$/);
       assert.deepEqual(args, ['2025-01', '2026-12']);
       return [...periods].filter(p => p.service_month >= args[0] && p.service_month <= args[1]).sort((a, b) => a.provider_key.localeCompare(b.provider_key) || a.service_month.localeCompare(b.service_month) || b.version - a.version).slice(0, 2401);
@@ -87,8 +94,9 @@ export function matrixProbe(patch: Row = {}) {
     if (sql.startsWith('SELECT DISTINCT d.period,evidence')) {
       assert.match(sql, /d\.payload->'report'->'products'/); assert.match(sql, /@\.status == "REAL" && @\.sourceId != null/);
       assert.match(sql,/r\.report->'products'/);assert.match(sql,/annual-service:dacast:4922:2026-10/);assert.match(sql,/confirmedCostUnchanged/);assert.match(sql,/bankReconciliationUnchanged/);
-      assert.deepEqual(args, [patch.revision ?? '50', '2026-01', '2026-12']);
-      return patch.financialSources ?? [...periods.map(p=>({period:p.service_month,invoice_id:p.id})),...documents.map(d=>({period:'2026-10',invoice_id:d.id}))];
+      assert.match(sql, /d\.revision=\$1::bigint/); assert.match(sql, /EXISTS\(SELECT 1 FROM rentabilidad_runtime_presentations rp WHERE rp.revision=d.revision AND rp.period=d.period LIMIT 1\)/);
+      assert.deepEqual(args, [patch.revision ?? '50', '2025-01', '2026-12']);
+      return patch.financialSources ?? [...periods.map(p=>({period:p.service_month,invoice_id:p.id,source_kind:'DETAIL'})),...documents.map(d=>{ let metadata: Row = {}; try { metadata = JSON.parse(d.datos_ocr_raw ?? '{}') ?? {}; } catch {} return {period:metadata.serviceMonth,invoice_id:d.id,source_kind:'DETAIL'}; })];
     }
     throw Error(`UNEXPECTED_MATRIX_SQL:${sql}`);
   };
@@ -210,15 +218,30 @@ async function main() {
     assert.equal((await matrixProbe({ documents: [native()] }).cell()).invoices[0].authenticatedWebUrl, 'https://tenant.sharepoint.com/synthetic.pdf');
   });
   await test('estimación usa sólo servicio anterior nunca importe futuro', async () => {
-    const p = matrixProbe({ periods: [period({ service_month: '2026-11', net_cents: '99999' }), period({ service_month: '2026-09', net_cents: '5555', extraction: extraction('55.55') })] });
+    const periods = [period({ id: 'future', service_month: '2026-11', net_cents: '99999', extraction: extraction('999.99') }), period({ service_month: '2026-09', net_cents: '5555', extraction: extraction('55.55') })];
+    const p = matrixProbe({ published: true, periods });
     assert.equal((await p.cell()).estimatedAmountCents, '5555');
-    assert.equal((await matrixProbe({ periods: [period({ service_month: '2026-11' })] }).cell()).estimatedAmountCents, '7777');
+    assert.equal((await p.cell('CLOUD_101', '2026-09')).status, 'REAL');
+    for (const patch of [{}, { published: true, financialSources: [] }, { published: true, revision: '39' }]) {
+      const pending = matrixProbe({ ...patch, periods });
+      assert.equal((await pending.cell()).estimatedAmountCents, '7777');
+      assert.notEqual((await pending.cell('CLOUD_101', '2026-09')).status, 'REAL');
+    }
+    assert.equal((await matrixProbe({ published: true, periods: [period({ service_month: '2026-11' })] }).cell()).estimatedAmountCents, '7777');
   });
-  await test('estimación suma todas las facturas del último mes; nativa monthly sin OCR sólo estima', async () => {
+  await test('estimación suma conjunto REAL completo; nativa sin metadatos no es REAL ni cuota previa', async () => {
     const periods = [period({ id: 'past-1', service_month: '2026-09', net_cents: '10025' }), period({ id: 'past-2', version: 2, service_month: '2026-09', net_cents: '2000', extraction: extraction('20.00') }), period({ id: 'rejected-past', service_month: '2026-09', estado: 'RECHAZADA', net_cents: '99999' })];
     const documents = [native({ id: 'past-native', date: '2026-09-01', datos_ocr_raw: null, base: '5.00' }), native({ id: 'past-1', date: '2026-09-01', datos_ocr_raw: null, base: '100.25' }), native({ id: 'other-provider', proveedor: 'Acens', date: '2026-09-01', datos_ocr_raw: null, base: '999.00' })];
-    assert.equal((await matrixProbe({ periods, documents }).cell()).estimatedAmountCents, '12525');
-    const past = await matrixProbe({ documents: [documents[0]], published: true }).cell('CLOUD_101', '2026-09'); assert.equal(past.status, 'ESTIMADO'); assert.equal(past.missing, false);
+    const uncovered = matrixProbe({ periods, documents, published: true });
+    assert.equal((await uncovered.cell()).estimatedAmountCents, '7777');
+    assert.equal((await uncovered.cell('CLOUD_101', '2026-09')).status, 'ESTIMADO');
+    const coveredNative = native({ ...documents[0], datos_ocr_raw: JSON.stringify({ source: 'HUMAN_PANEL_METADATA_NOT_OCR', serviceMonth: '2026-09', humanVerified: true, netOnly: true, currency: 'EUR', extraction: extraction('5.00') }) });
+    const covered = matrixProbe({ periods, documents: [coveredNative, ...documents.slice(1)], published: true });
+    assert.equal((await covered.cell('CLOUD_101', '2026-09')).status, 'REAL');
+    assert.equal((await covered.cell()).estimatedAmountCents, '12525');
+    const noMetadata = matrixProbe({ documents: [documents[0]], published: true });
+    const past = await noMetadata.cell('CLOUD_101', '2026-09'); assert.equal(past.status, 'ESTIMADO'); assert.equal(past.missing, false);
+    assert.equal((await noMetadata.cell()).estimatedAmountCents, '7777');
   });
   await test('periodo de servicio conserva fuente humana fuera del año fiscal y última cuota de diciembre anterior', async () => {
     for (const date of ['2024-12-02', '2025-12-02', '2027-01-02']) {
@@ -226,12 +249,18 @@ async function main() {
       assert.equal(c.status, 'REAL'); assert.equal(c.missing, false); assert.equal(c.invoices[0].date, date);
     }
     const previous = native({ date: '2025-12-02', datos_ocr_raw: null, base: '12.34' });
-    assert.equal((await matrixProbe({ documents: [previous] }).cell('CLOUD_101', '2026-01')).estimatedAmountCents, '1234');
-    assert.equal((await matrixProbe({ periods: [period({ service_month: '2025-12' })] }).cell('CLOUD_101', '2026-01')).estimatedAmountCents, '10025');
+    assert.equal((await matrixProbe({ published: true, documents: [previous] }).cell('CLOUD_101', '2026-01')).estimatedAmountCents, '7777');
+    const previousPeriods = [period({ service_month: '2025-12' })];
+    assert.equal((await matrixProbe({ periods: previousPeriods }).cell('CLOUD_101', '2026-01')).estimatedAmountCents, '7777');
+    assert.equal((await matrixProbe({ published: true, periods: previousPeriods }).cell('CLOUD_101', '2026-01')).estimatedAmountCents, '10025');
+    assert.equal((await matrixProbe({ published: true, periods: previousPeriods, financialSources: [] }).cell('CLOUD_101', '2026-01')).estimatedAmountCents, '7777');
+    assert.equal((await matrixProbe({ published: true, periods: previousPeriods, financialSources: [{ period: '2026-12', invoice_id: 'panel-1', source_kind: 'DETAIL' }] }).cell('CLOUD_101', '2026-01')).estimatedAmountCents, '7777');
+    const previousCovered = native({ date: '2025-12-02', datos_ocr_raw: JSON.stringify({ source: 'HUMAN_PANEL_METADATA_NOT_OCR', serviceMonth: '2025-12', humanVerified: true, netOnly: true, currency: 'EUR', extraction: extraction('12.34') }), base: '12.34' });
+    assert.equal((await matrixProbe({ published: true, documents: [previousCovered] }).cell('CLOUD_101', '2026-01')).estimatedAmountCents, '1234');
   });
   await test('estimación de recibo previo exige naturaleza y conservación exactas; no confunde elegible con REAL', async () => {
     for (const invalid of [{ naturaleza_documento: 'OTRO' }, { net_cents: '12345' }, { extraction: extraction('1.00') }]) {
-      assert.equal((await matrixProbe({ periods: [period({ service_month: '2026-09', ...invalid })] }).cell()).estimatedAmountCents, '7777');
+      assert.equal((await matrixProbe({ published: true, periods: [period({ service_month: '2026-09', ...invalid })] }).cell()).estimatedAmountCents, '7777');
     }
     const incomplete = await matrixProbe({ published: true, documents: [native({ datos_ocr_raw: null })] }).cell();
     assert.equal(incomplete.status, 'ESTIMADO'); assert.equal(incomplete.invoices[0].imputable, false);
