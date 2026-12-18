@@ -7,7 +7,7 @@ const ts = require('typescript');
 const root = process.env.CONFIRMING_QA_SOURCE_ROOT || path.resolve(__dirname, '..');
 const source = fs.readFileSync(path.join(root, 'app/admin/clientes/ggcc/draxton/finanzas/ConfirmingFolderImportButton.tsx'), 'utf8');
 const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } }).outputText;
-const fixture = { leidos: 7, importados: 2, yaRegistrados: 3, carpetas: [], pendientes: [{ nombre: 'resumen.pdf', ruta: '2026/Confirming/resumen.pdf', motivo: 'Falta detalle de facturas.' }] };
+const fixture = { leidos: 7, importados: 2, yaRegistrados: 3, carpetas: [], noLiquidaciones: [], pendientes: [{ nombre: 'resumen.pdf', ruta: '2026/Confirming/resumen.pdf', motivo: 'Falta detalle de facturas.' }] };
 function harness(response = { ok: true, headers: new Headers({ 'content-type': 'application/json' }), json: async () => fixture }) {
   const setters = [], values = [];
   const react = { useRef: value => ({ current: value }), useState: value => { const n = setters.length; values[n] = value; const setter = next => { values[n] = next; }; setters.push(setter); return [value, setter]; } };

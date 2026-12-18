@@ -16,7 +16,7 @@ const helperText = fs.readFileSync(helperFile, 'utf8');
 const parserText = fs.readFileSync(parserFile, 'utf8');
 const denied = name => { throw new Error(`OFFLINE_DEPENDENCY_DENIED:${name}`); };
 function compile(text, file, resolver = denied) {
-  const compiled = ts.transpileModule(text, { compilerOptions: { target: ts.ScriptTarget.ES2022,
+  const compiled = ts.transpileModule(text, { fileName: file, compilerOptions: { target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.CommonJS, esModuleInterop: true }, reportDiagnostics: true });
   assert.equal((compiled.diagnostics || []).filter(d => d.category === ts.DiagnosticCategory.Error).length, 0);
   const module = { exports: {} };
@@ -24,6 +24,8 @@ function compile(text, file, resolver = denied) {
   return module.exports;
 }
 const helper = compile(helperText, helperFile);
+const summaryFile = path.join(ROOT, 'lib/finanzas/confirming-caixa-summary.ts');
+const summary = compile(fs.readFileSync(summaryFile, 'utf8'), summaryFile);
 const importHook = "import { isCaixaCatalanLiquidationContent, parseCaixaBankCatalanPDFText } from './confirming-caixa-catalan';";
 const invokeHook = `  if (isCaixaCatalanLiquidationContent(text, input.pages)) {
     // Reserved Catalan content never falls through to the Spanish parser.
@@ -37,6 +39,7 @@ assert.ok(parserText.includes(importHook), 'Real parser must import the Catalan 
 assert.ok(parserText.includes(invokeHook), 'Real parser must contain the fail-closed hook');
 const parser = compile(parserText, parserFile, name => {
   if (name === './confirming-caixa-catalan') return helper;
+  if (name === './confirming-caixa-summary') return summary;
   if (name === 'node:crypto') return require(name);
   if (name === 'pdf-parse') return () => denied('pdf-parse');
   if (name === 'xlsx') return native(name);
@@ -116,7 +119,7 @@ test('helper imports only the two erased parser types; strict typecheck against 
   assert.deepEqual(imports[0].importClause.namedBindings.elements.map(e => e.name.text).sort(), ['BBVACesionPositionalText', 'ConfirmingParseResult']);
   const virtualParser = path.join(path.dirname(helperFile), 'confirming-parser.ts');
   const parserAst = ts.createSourceFile(parserFile, parserText, ts.ScriptTarget.ES2022, true);
-  const contracts = parserAst.statements.filter(n => (ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n))
+  const contracts = "import type { CaixaSummary } from './confirming-caixa-summary';\n" + parserAst.statements.filter(n => (ts.isInterfaceDeclaration(n) || ts.isTypeAliasDeclaration(n))
     && n.pos < parserText.indexOf('type PdfTextItem')).map(n => n.getText(parserAst)).join('\n');
   const options = { strict: true, noEmit: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022,
     module: ts.ModuleKind.CommonJS, moduleResolution: ts.ModuleResolutionKind.Node10, types: [] };

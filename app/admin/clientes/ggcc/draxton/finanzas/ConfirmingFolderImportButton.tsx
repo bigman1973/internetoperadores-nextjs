@@ -6,6 +6,7 @@ type Result = {
   leidos: number; importados: number; yaRegistrados: number;
   carpetas: readonly { path: string; status: string; archivos: number }[];
   pendientes: readonly { nombre: string; ruta: string; motivo: string }[];
+  noLiquidaciones: readonly { nombre: string; ruta: string; motivo: string }[];
 }
 /** Always a deliberate POST. Opening Finance remains a read, not an import. */
 export function ConfirmingFolderImportButton({ onSuccess }: { onSuccess(): void }) {
@@ -29,7 +30,7 @@ export function ConfirmingFolderImportButton({ onSuccess }: { onSuccess(): void 
           || (typeof data.error === 'string' && data.error.startsWith('Sandbox de Finanzas:'))
         throw new Error(sandboxBlocked ? 'En pruebas este botón no está activo.' : typeof data.error === 'string' ? data.error : 'No se pudo completar la lectura de liquidaciones.')
       }
-      if (!Number.isSafeInteger(data.leidos) || !Number.isSafeInteger(data.importados) || !Number.isSafeInteger(data.yaRegistrados) || !Array.isArray(data.pendientes) || !Array.isArray(data.carpetas)) throw new Error('La respuesta de la lectura está incompleta. No se dan los cobros por comprobados.')
+      if (!Number.isSafeInteger(data.leidos) || !Number.isSafeInteger(data.importados) || !Number.isSafeInteger(data.yaRegistrados) || !Array.isArray(data.pendientes) || !Array.isArray(data.noLiquidaciones) || !Array.isArray(data.carpetas)) throw new Error('La respuesta de la lectura está incompleta. No se dan los cobros por comprobados.')
       setResult(data)
       onSuccess()
     } catch (failure) {
@@ -42,8 +43,10 @@ export function ConfirmingFolderImportButton({ onSuccess }: { onSuccess(): void 
     {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm">{error}</p>}
     {result && <div role="status" className="space-y-2 rounded-lg border bg-white p-3 text-sm">
       <p>{result.leidos} archivos leídos · {result.importados} liquidaciones incorporadas · {result.yaRegistrados} ya registradas · {result.pendientes.length} archivos por revisar.</p>
+      <p>{result.noLiquidaciones.length} archivos no son liquidaciones adicionales: avisos de cesión y soportes ya verificados. No se incluyen entre los archivos por revisar.</p>
       {result.importados > 0 && <p>Los cobros ya están disponibles en Finanzas. Para incorporar los gastos al resumen de Rentabilidad, pulsa su botón habitual «Actualizar».</p>}
       <details><summary className="cursor-pointer font-medium">Carpetas revisadas</summary><ul className="mt-2 space-y-2">{result.carpetas.map(folder => <li key={folder.path} className="break-words">{folder.path}: {folder.status === 'DISPONIBLE' ? `${folder.archivos} archivos` : 'No existe; se comprobará en la próxima lectura'}.</li>)}</ul></details>
+      {result.noLiquidaciones.length > 0 && <details><summary className="cursor-pointer font-medium">Archivos que no son liquidaciones adicionales ({result.noLiquidaciones.length})</summary><ul className="mt-2 space-y-3">{result.noLiquidaciones.map((row, index) => <li key={`${row.ruta}-${index}`} className="break-words"><p className="font-medium">{row.nombre}</p><p>{row.motivo}</p><p className="text-xs text-gray-600">{row.ruta}</p></li>)}</ul></details>}
       {result.pendientes.length > 0 && <details><summary className="cursor-pointer font-medium">Archivos que necesitan revisión</summary><ul className="mt-2 space-y-3">{result.pendientes.map((row, index) => <li key={`${row.ruta}-${index}`} className="break-words"><p className="font-medium">{row.nombre}</p><p>{row.motivo}</p><p className="text-xs text-gray-600">{row.ruta}</p></li>)}</ul></details>}
     </div>}
   </div>

@@ -128,10 +128,11 @@ test('mutated Graph original does not silently replace support or version', asyn
   assert.equal(f.state.roots.length, 1); assert.equal(f.state.sources.length, 1)
 })
 
-test('cesión is pending, not a liquidation, cost, purchase or collection', async () => {
+test('explicit cesión is a non-liquidation, not pending, cost, purchase or collection', async () => {
   const f = fixture(); f.parseMap.a = parsed(f.bytes.a, { tipoDocumento: 'AVISO_CESION' })
   const result = await run(f)
-  assert.match(result.pendientes[0].motivo, /cesión/); assert.equal(result.importados, 0)
+  assert.deepEqual(result.pendientes, []); assert.equal(result.noLiquidaciones.length, 1)
+  assert.match(result.noLiquidaciones[0].motivo, /cesión/); assert.equal(result.importados, 0)
   assert.equal(f.state.roots.length, 0); assert.equal(f.state.sources.length, 0)
 })
 
@@ -187,10 +188,13 @@ test('Caixa may credit any active exact full-IBAN account, not an issuer-bank ma
   f.setAccounts([{ id: 'santander-synthetic-no-hardcoded-id', iban: IBAN }])
   const result = await run(f)
   assert.equal(result.importados, 1); assert.deepEqual(result.pendientes, [])
+  assert.equal(result.noLiquidaciones.length, 1); assert.match(result.noLiquidaciones[0].motivo, /utilizado como soporte/)
   assert.equal(f.state.sources.length, 2); assert.equal(f.state.roots[0].snapshot.cuentaDepositariaId, 'santander-synthetic-no-hardcoded-id')
   assert.equal(f.state.roots[0].snapshot.lineas[0].fechaLineaDocumental, '2026-09-05')
   const replay = await run(f)
   assert.equal(replay.yaRegistrados, 1); assert.equal(f.calls.parse.length, 2)
+  assert.deepEqual(replay.pendientes, []); assert.equal(replay.noLiquidaciones.length, 1)
+  assert.match(replay.noLiquidaciones[0].motivo, /ya registrada/)
 })
 
 test('Caixa same date/name/nominal without explicit shared operation ref does not pair', async () => {

@@ -12,6 +12,7 @@
  * La compatibilidad con nuevos originales no se presume desde fixtures sintéticas.
  */
 
+import { parseAuthorizedCaixaSummary, type CaixaSummary } from './confirming-caixa-summary';
 import { isCaixaCatalanLiquidationContent, parseCaixaBankCatalanPDFText } from './confirming-caixa-catalan';
 import { createHash } from 'node:crypto';
 import pdfParse from 'pdf-parse';
@@ -72,6 +73,8 @@ export interface ConfirmingParseResult {
   nombreOriginal?: string;
   /** Tabla PDF inequívoca; suma nominal exacta contra el resumen explícito. No es elegibilidad C11. */
   detalleFacturasPdfCompleto?: true;
+  /** Resumen original autorizado: NO declara una lista de facturas. */
+  resumenCaixa?: CaixaSummary;
   /** Referencia de operación/liquidación declarada, nunca contrato, fecha ni nombre. */
   documentReference?: string;
   sociedad?: string;        // DPC (Draxton Powertrain & Chassis) o DEA (Draxton Europe & Asia)
@@ -919,6 +922,8 @@ export async function parseConfirmingFile(
   const pdfMagic = Buffer.from(buffer.subarray(0, 5)).equals(Buffer.from('%PDF-'));
   if (pdfMagic) {
     const pdf = extracted.pdf ?? await extractConfirmingPdf(buffer);
+    const authorizedSummary = parseAuthorizedCaixaSummary(pdf.text, createHash('sha256').update(buffer).digest('hex'), fileName);
+    if (authorizedSummary) return authorizedSummary;
     const banco = bankByContent(pdf.text);
     if (!banco) return null;
     if (banco === 'BBVA') {

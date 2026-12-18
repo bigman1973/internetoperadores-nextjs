@@ -121,6 +121,7 @@ export async function readConfirmingPaidInvoiceEvidence(db: B7ReadDatabase): Pro
       comisionCentimos: root.commission, ivaComisionCentimos: root.vat, deduccionTotalCentimos: root.deduction,
       netoBancarioCentimos: root.net, documentos: snapDocs, lineas: snapLines, sourceHash: root.hash,
       ...(snapshot?.detalleFacturasEnPdf === true ? { detalleFacturasEnPdf: true as const } : {}),
+      ...(snapshot?.pruebaCuenta !== undefined ? { pruebaCuenta: snapshot.pruebaCuenta } : {}),
     } as ConfirmingLiquidationEvidence
     try { reasons.push(...assessConfirmingLiquidationEvidence(evidence).bloqueos) } catch { reasons.push('CONFIRMING_SNAPSHOT_INVALID') }
     const identitiesValid = ownLines.every(line => line.liveInvoiceId === line.facturaEmitidaId

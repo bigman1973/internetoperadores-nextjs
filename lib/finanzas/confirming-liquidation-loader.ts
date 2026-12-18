@@ -1,5 +1,8 @@
 import {
   assessConfirmingLiquidationEvidence,
+  copyConfirmingAccountProof,
+  isValidConfirmingAccountProof,
+  type ConfirmingAccountProof,
   hashConfirmingLiquidationEvidence,
   type ConfirmingLiquidationBank,
   type ConfirmingLiquidationEvidence,
@@ -94,6 +97,7 @@ export type ArchivedLiquidationManifest = Readonly<{
   confirmingId: string
   banco: ConfirmingLiquidationBank
   cuentaDepositariaId: string
+  pruebaCuenta?: ConfirmingAccountProof
   documentoPrincipal: ArchivedConfirmingDocumentBinding
   detalleFacturasXls: ArchivedConfirmingDocumentBinding | null
   bindings: readonly ExplicitLiquidationInvoiceBinding[]
@@ -269,7 +273,11 @@ export function loadArchivedConfirmingLiquidation(input: Readonly<{
     ...summary,
     lineas,
   }
-  const evidence: ConfirmingLiquidationEvidence = { ...draft, sourceHash: hashConfirmingLiquidationEvidence(draft) }
+  if (manifest.pruebaCuenta !== undefined && !isValidConfirmingAccountProof(manifest.pruebaCuenta, draft)) {
+    fail('LIQUIDACION_PRUEBA_CUENTA_INVALIDA', 'La prueba de cuenta se limita a las tres liquidaciones BBVA explícitas y al ancla exacta de octubre.')
+  }
+  const withProof = { ...draft, ...(manifest.pruebaCuenta !== undefined ? { pruebaCuenta: copyConfirmingAccountProof(manifest.pruebaCuenta) } : {}) }
+  const evidence: ConfirmingLiquidationEvidence = { ...withProof, sourceHash: hashConfirmingLiquidationEvidence(withProof) }
   const assessment = assessConfirmingLiquidationEvidence(evidence)
   if (!assessment.cuadroExacto) fail('EVIDENCIA_LIQUIDACION_INVALIDA', `La evidencia archivada incumple el contrato: ${assessment.bloqueos.join(',')}.`)
   return { schema: CONFIRMING_ARCHIVED_LOADER_SCHEMA, evidence, assessment }
