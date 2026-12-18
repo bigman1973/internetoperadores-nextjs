@@ -282,13 +282,14 @@ export async function readIspCompleteBook(options: Readonly<{
     if (!remoteIds.has(c.clientRemoteId)) add('BOOK_CONTRACT_CLIENT_MISSING', 'contratos_todos', c.id);
     if (c.state === 'UNKNOWN' || !c.validFrom || !c.openEnd && !c.validThrough || c.state === 'CANCELLED' && c.openEnd) add('BOOK_CONTRACT_VALIDITY_MISSING', 'contratos_todos', c.id);
   }
-  const activeContracts = contracts.filter(c => c.state === 'ACTIVE' && c.validFrom && c.validFrom <= plan.asOf &&
-    (c.openEnd || c.validThrough !== null && c.validThrough >= plan.asOf) && remoteIds.get(c.clientRemoteId)?.state === 'ACTIVE' &&
+  // Business census: current means no discharge date, not XLSX/client status or
+  // a future discharge. This read-only list never changes a contract lifecycle.
+  const activeContracts = contracts.filter(c => c.openEnd === true && c.validThrough === null && remoteIds.has(c.clientRemoteId) &&
     ![c.id, c.code].some(k => duplicateContracts.has(k)) &&
     ![remoteIds.get(c.clientRemoteId)?.id, c.clientRemoteId, remoteIds.get(c.clientRemoteId)?.code].some(k => k !== undefined && duplicateClients.has(k)) &&
     !issues.some(i => i.scope === 'contratos_todos' && i.key === c.id || i.scope === 'clientes' && i.key === remoteIds.get(c.clientRemoteId)?.id) &&
     reference(normalizers.evidence.contractIdentity) && reference(normalizers.evidence.clientIdentity) &&
-    reference(normalizers.evidence.contractLifecycle) && reference(normalizers.evidence.clientLifecycle));
+    reference(normalizers.evidence.contractLifecycle));
   const assessedInvoices = invoices.map(invoice => {
     const key = completeBookDocumentKey(invoice), reasons: string[] = [];
     const reject = (code: string) => { reasons.push(code); add(code, invoice.date.slice(0, 7), key); };

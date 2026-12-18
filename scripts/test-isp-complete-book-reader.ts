@@ -145,15 +145,40 @@ test('client ISP_ID and REMOTE namespaces explicit; ID-as-code and local PK neve
   const r = await readIspCompleteBook(setup(f)); assert.ok(has(r, 'BOOK_LINE_CONTRACT_ID_CODE_UNRESOLVED')); assert.equal(r.invoices[0].incomeNetDecimalExact, null);
 });
 
-test('inactive/cancelled contracts never reactivate; historical validity and future activation explicit', async () => {
+test('discharged contracts never enter the current census; historical validity remains explicit', async () => {
   const f = defaults(); f.contracts = [{ ...contract, state: 'INACTIVE', openEnd: false, validThrough: '2026-12-31' }];
   const r = await readIspCompleteBook(setup(f)); assert.deepEqual(r.activeContracts, []);
   assert.equal(r.contracts[0].state, 'INACTIVE'); assert.equal(r.invoices[0].incomeNetDecimalExact, '0.3');
   assert.equal(r.invoices[1].incomeNetDecimalExact, null); assert.ok(has(r, 'BOOK_LINE_OUTSIDE_CONTRACT_VALIDITY'));
   f.contracts = [{ ...contract, state: 'CANCELLED', openEnd: false, validThrough: '2026-12-31' }];
   const cancelled = await readIspCompleteBook(setup(f)); assert.deepEqual(cancelled.activeContracts, []); assert.equal(cancelled.contracts[0].state, 'CANCELLED');
-  f.contracts = [{ ...contract, validFrom: '2027-03-01' }]; assert.deepEqual((await readIspCompleteBook(setup(f))).activeContracts, []);
-  f.contracts = [contract]; f.clients = [{ ...client, state: 'INACTIVE' }]; assert.deepEqual((await readIspCompleteBook(setup(f))).activeContracts, []);
+});
+
+test('current census means no discharge date, independently of start, contract state or client state; no mutation', async () => {
+  for (const state of ['ACTIVE', 'INACTIVE', 'CANCELLED', 'UNKNOWN'] as const) {
+    const f = defaults();
+    f.contracts = [{ ...contract, state, validFrom: '2027-03-01' }];
+    f.clients = [{ ...client, state: 'INACTIVE' }];
+    const before = JSON.stringify(f), r = await readIspCompleteBook(setup(f));
+    assert.deepEqual(r.activeContracts, f.contracts);
+    assert.equal(r.contracts[0].state, state); assert.equal(r.clients[0].state, 'INACTIVE');
+    assert.equal(JSON.stringify(f), before);
+    assert.ok(r.invoices.every(i => i.incomeNetDecimalExact === null));
+    assert.ok(has(r, 'BOOK_LINE_OUTSIDE_CONTRACT_VALIDITY'));
+  }
+});
+
+test('ACTIVE contracts with a discharge date at or after asOf are not current; historical invoices stay valid', async () => {
+  for (const validThrough of [asOf, '2027-03-01']) {
+    const f = defaults(); f.contracts = [{ ...contract, openEnd: false, validThrough }];
+    const r = await readIspCompleteBook(setup(f));
+    assert.equal(r.complete, true); assert.deepEqual(r.missing, []);
+    assert.deepEqual(r.activeContracts, []); assert.deepEqual(r.contracts, f.contracts);
+    assert.equal(r.contracts[0].state, 'ACTIVE');
+    assert.deepEqual(r.invoices.map(i => i.reasons), [[], []]);
+    assert.deepEqual(r.invoices.map(i => i.incomeNetDecimalExact), ['0.3', '0.3']);
+    assert.deepEqual(r.invoices.map(i => i.incomeNetCents), ['30', '30']);
+  }
 });
 
 test('cancelled/draft/duplicate/unsafe/unknown documents and duplicate source identities never income', async () => {

@@ -1,6 +1,7 @@
 import 'server-only'
 import { inspect } from 'node:util'
 import { financeEnvironment } from '../finanzas/finance-environment'
+import { isIspObservedBookTerminal } from './isp-book-terminal-evidence'
 
 /** Transport only. No legacy client, writer, database connection, sync or pagination loop.
  * Authority: instruction 30/11/2026 supersedes the delivery's obsolete proxy hostname.
@@ -538,7 +539,10 @@ export function createIspAdvancedClient(options: IspAdvancedClientOptions = {}):
           if(extracted.records.length>(page.mostrar??100)) fail('ISP_ADVANCED_RESPONSE_INVALID')
           return result(operation,extracted.records,extracted.envelope,attempts,page.mostrar??100)
         } catch(error) {
-          throw new IspAdvancedError(error instanceof IspAdvancedError?error.code:'ISP_ADVANCED_RESPONSE_INVALID',responseEvidence(text,type,httpStatus))
+          const code=error instanceof IspAdvancedError?error.code:'ISP_ADVANCED_RESPONSE_INVALID'
+          const evidence=responseEvidence(text,type,httpStatus)
+          if(code==='ISP_ADVANCED_RESPONSE_INVALID'&&page.pagina>0&&isIspObservedBookTerminal(operation,page.pagina,evidence)) return result(operation,[],'TERMINAL_MESSAGE',attempts,100)
+          throw new IspAdvancedError(code,evidence)
         }
       },billed?0:retries,billed)
     },
