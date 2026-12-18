@@ -28,7 +28,7 @@ const ZOOM_ALERT_INFO: Record<string, { type: string; title: string }> = {
   ZOOM_SALES_NOT_PROVIDED: { type:'ZOOM_CENSO_VENTAS_PENDIENTE', title:'Censo nativo de ventas Zoom no proporcionado: casado por cliente pendiente.' },
 };
 function financial(metric: BusinessMetric, previous: any = {}) {
-  return { ...previous, financialProjection:'NATIVE_INVOICE_LEDGER_ONCE', income: metric.income, rawIncome: metric.income, cost: metric.cost, rawCost: metric.cost,
+  return { ...previous, ...((metric as BusinessMetric & { draxtonFinancialCost?: unknown }).draxtonFinancialCost ? { draxtonFinancialCost: (metric as BusinessMetric & { draxtonFinancialCost?: unknown }).draxtonFinancialCost } : {}), financialProjection:'NATIVE_INVOICE_LEDGER_ONCE', income: metric.income, rawIncome: metric.income, cost: metric.cost, rawCost: metric.cost,
     knownCost: metric.knownCost, estimatedCost: metric.estimatedCost, rawEstimatedCost: metric.estimatedCost,
     margin: metric.margin, marginPct: metric.marginPct, marginIncome: metric.marginIncome, excludedMarginIncome: metric.excludedMarginIncome,
     incomePending: metric.income === null, costPending: metric.cost === null, pending: metric.status === 'PENDIENTE', status: metric.status,

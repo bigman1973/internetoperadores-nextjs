@@ -1,6 +1,7 @@
 'use client';
 import { useEffect, useRef, useState } from 'react';
 import { Note, eur } from '@/components/io-ui/kit';
+import DraxtonFinancialCostPanel from './DraxtonFinancialCostPanel';
 import PlazasPendientes from '@/app/admin/clientes/ggcc/draxton/PlazasPendientes';
 import type { DraxtonPlazasDTO } from '@/lib/rentabilidad/draxton-plazas';
 import { committeeState, committeeStateLabel, committeeBasisLabel, technicalBasis, technicalGaps, committeeGap, DRAXTON_SCOPE_TEXT, commissionIdentityLabel, commissionCoverageLabel, commissionHasInvoice, draxtonBillingNotice, type CommitteeMetric, type DraxtonProjects, type DraxtonBillingSource } from './committee-presentation';
@@ -62,6 +63,7 @@ export default function DraxtonGrupo({ month, consolidated, groupMetric, project
         {commercialCommission?.includedOnce && commissionAmountKnown && commercialCommission.additionalCost === 0 && <p className="small muted" role="note">El coste de Draxton ya incluye {money(commercialCommission.amount)} de comisión comercial contratada, descontada una sola vez. Coste adicional: 0 €. Referencia estimada; sin factura vinculada.</p>}
         {commercialCommission && (!commercialCommission.includedOnce || !commissionAmountKnown) && <p className="small muted" role="note">Comisión comercial contratada: {money(commercialCommission.amount)}. {commercialCommission.includedOnce ? 'Incluida una sola vez según el informe; importe pendiente de fuente.' : 'Inclusión en el coste pendiente de acreditar.'} Referencia estimada; sin factura vinculada.</p>}
         {commercialCommission && <details className="small"><summary>Detalle técnico</summary><div>Estado de la comisión: <code>{commercialCommission.state}</code></div><div>Incluida una vez: {commercialCommission.includedOnce ? 'Sí' : 'No'}</div><div>Coste adicional de origen: {commercialCommission.additionalCost}</div></details>}
+        <DraxtonFinancialCostPanel cost={groupMetric.draxtonFinancialCost} month={month} />
       </>}
       {consolidated && <div className="small" aria-label="Estado del consolidado en Draxton"><b>Estado del consolidado:</b> <span className={`pill ${committeeState(consolidated) === 'REAL' && !billingPending ? 'ok' : 'mod'}`}>{committeeStateLabel(consolidated)}</span><p className="muted">{committeeBasisLabel(consolidated)}</p>{technicalGaps(consolidated).length > 0 && <div><b>Falta por cubrir:</b><ul>{[...new Set(technicalGaps(consolidated).map(committeeGap))].map(gap => <li key={gap}>{gap}</li>)}</ul></div>}<details><summary>Detalle técnico</summary><div>Estado: <code>{consolidated.state ?? 'PENDIENTE'}</code></div><div>Fuente:</div><ul>{technicalBasis(consolidated).map((code, i) => <li key={i}><code>{code}</code></li>)}</ul><div>Brechas:</div><ul>{technicalGaps(consolidated).map((code, i) => <li key={i}><code>{code}</code></li>)}</ul></details></div>}
       {groupMetric && <p className="small" aria-label="Estado mensual Draxton"><b>Estado mensual Draxton:</b> {committeeStateLabel(groupMetric)} · Bolsa de personal: {groupMetric.personalPool == null ? 'Pendiente' : eur(groupMetric.personalPool, 2)}</p>}

@@ -1,5 +1,6 @@
 import type { B7ReadDatabase } from './bank-invoicing-db'
 import { exactSourceCents } from './bank-invoicing-core'
+import { readConfirmingPaidInvoiceEvidence, type ConfirmingPaidInvoiceEvidence, type ConfirmingPaidInvoiceRead } from './confirming-paid-evidence'
 
 export interface PaidInvoiceCollectionEvidence {
   invoiceId: string
@@ -15,6 +16,7 @@ export interface PaidInvoiceCollectionEvidence {
   draxton?: boolean
   localPaid?: boolean
   recovered?: boolean
+  confirming?: ConfirmingPaidInvoiceEvidence
 }
 
 /** Identidades fiscales explícitas acreditadas; no son patrones de nombre/serie. */
@@ -182,7 +184,7 @@ function sum(values: number[]): bigint { return values.reduce((n, value) => n + 
  * transaction, writer or inferred identity is created here. Overflow aborts the
  * whole read rather than publishing a truncated financial population.
  */
-export async function readPaidInvoiceCollectionEvidence(db: B7ReadDatabase): Promise<PaidInvoiceCollectionEvidence[]> {
+export async function readPaidInvoiceCollectionEvidence(db: B7ReadDatabase, confirmingRead?: ConfirmingPaidInvoiceRead): Promise<PaidInvoiceCollectionEvidence[]> {
   const [invoices, subs, legacyReturns, b6Returns, references] = await Promise.all([
     db.$queryRawUnsafe<InvoiceRow[]>(INVOICES_SQL),
     db.$queryRawUnsafe<SubRow[]>(SUB_REMITTANCES_SQL),
@@ -207,7 +209,7 @@ export async function readPaidInvoiceCollectionEvidence(db: B7ReadDatabase): Pro
       owners.add(row.remittanceId); movementOwners.set(row.movementId, owners)
     }
   }
-  return invoices.map(row => {
+  const collection = invoices.map(row => {
     const refs = refsByInvoice.get(row.invoiceId) ?? []
     const result: PaidInvoiceCollectionEvidence = {
       invoiceId: row.invoiceId, ispPaid: false, returned: false, remittancePaid: false, paymentDateISO: null,
@@ -306,5 +308,22 @@ export async function readPaidInvoiceCollectionEvidence(db: B7ReadDatabase): Pro
       if (result.recovered) result.recovered = false
     }
     return result
+  })
+  if (!collection.some(row => row.draxton)) return collection
+  const confirming = confirmingRead ?? await readConfirmingPaidInvoiceEvidence(db)
+  const byId = group(confirming.invoices, row => row.invoiceId)
+  return collection.map(row => {
+    if (!row.draxton) return row
+    const matches = byId.get(row.invoiceId) ?? []
+    if (!matches.length) return row
+    if (matches.length !== 1) return { ...row, invalidReason: 'CONFIRMING_DUPLICATE_EVIDENCE' }
+    const proof = matches[0]
+    if (proof.coverage !== 'PAID') return { ...row, confirming: proof, invalidReason: 'CONFIRMING_DOCUMENTAL_REVIEW' }
+    // The documentary FK/nominal and actual liquidation outrank stale local/ISP
+    // status and remittance bank candidates. Cancelled financing is rejected by
+    // the native revocation ledger in the helper; no bank link is invented here.
+    const structural = ['DUPLICATE_INVOICE_ID','INVALID_OR_FUTURE_INVOICE_DATE','CANCELLED_INVOICE','BROKEN_ISP_FOREIGN_KEY']
+    if (row.invalidReason && structural.includes(row.invalidReason)) return { ...row, confirming: proof }
+    return { ...row, confirming: proof, returned: false, invalidReason: undefined, paymentDateISO: proof.paymentDateISO }
   })
 }

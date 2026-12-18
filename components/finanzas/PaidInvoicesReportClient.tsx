@@ -36,7 +36,7 @@ const bankCoverageText = (coverage: BankCoverage) => coverage.status === 'KNOWN'
   ? `Banco actualizado hasta el ${spanishDate(coverage.asOf)}`
   : coverage.status === 'PARTIAL' ? 'Faltan extractos de algunas cuentas bancarias.'
     : 'Todavía no consta hasta qué día está actualizado el banco.';
-const paymentSourceLabel = (source: string) => ({ B4_DIRECTO: 'Banco directo', B4_REMESA: 'Remesa bancaria', REMESA: 'Remesa bancaria', ISP: 'Cobrada en ISP', RECOBRO: 'Recobro bancario' }[source] ?? 'Sin dato');
+const paymentSourceLabel = (source: string) => ({ B4_DIRECTO: 'Banco directo', B4_REMESA: 'Remesa bancaria', REMESA: 'Remesa bancaria', ISP: 'Cobrada en ISP', RECOBRO: 'Recobro bancario', CONFIRMING: 'Confirming · liquidación documentada' }[source] ?? 'Sin dato');
 const record = (v: unknown): v is Record<string, unknown> => Boolean(v && typeof v === 'object' && !Array.isArray(v));
 const nullableCents = (v: unknown) => v === null || (typeof v === 'number' && Number.isSafeInteger(v));
 const nonnegativeInteger = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0;
@@ -54,9 +54,9 @@ const isRow = (v: unknown): v is Row => {
     && typeof v.targetCents === 'number' && Number.isSafeInteger(v.targetCents) && v.targetCents !== 0
     && v.paidDocumentaryCents === v.targetCents && v.remainingCents === 0 && v.paymentState === 'COBRADA_CALCULADA'
     && nullableCents(v.cashCents) && nullableCents(v.attributableCashDifferenceCents)
-    && Array.isArray(v.paymentSources) && v.paymentSources.length > 0 && v.paymentSources.length <= 5
+    && Array.isArray(v.paymentSources) && v.paymentSources.length > 0 && v.paymentSources.length <= 6
     && new Set(v.paymentSources).size === v.paymentSources.length
-    && v.paymentSources.every(source => ['B4_DIRECTO', 'B4_REMESA', 'REMESA', 'ISP', 'RECOBRO'].includes(source))
+    && v.paymentSources.every(source => ['B4_DIRECTO', 'B4_REMESA', 'REMESA', 'ISP', 'RECOBRO', 'CONFIRMING'].includes(source))
     && (v.paymentDateISO === undefined || v.paymentDateISO === null || typeof v.paymentDateISO === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v.paymentDateISO))
     && (v.contractReferences === undefined || Array.isArray(v.contractReferences) && v.contractReferences.every(reference => typeof reference === 'string'));
 };

@@ -13,7 +13,7 @@ export interface PaidInvoicesReportFilters {
 }
 
 /** Fuentes de ESTE informe. La evidencia adicional nunca se hace pasar por B4. */
-export type PaidInvoiceReportPaymentSource = InvoiceSettlement['paymentSources'][number] | 'ISP' | 'REMESA' | 'RECOBRO'
+export type PaidInvoiceReportPaymentSource = InvoiceSettlement['paymentSources'][number] | 'ISP' | 'REMESA' | 'RECOBRO' | 'CONFIRMING'
 
 export interface PaidInvoiceReportRow {
   invoiceId: string
@@ -169,6 +169,13 @@ function evidenceShape(value: PaidInvoiceCollectionEvidence): boolean {
     && (value.invalidReason === undefined || typeof value.invalidReason === 'string')
     && (value.recovered === undefined || typeof value.recovered === 'boolean')
     && (value.localPaid === undefined || typeof value.localPaid === 'boolean')
+    && (value.confirming === undefined || (value.confirming.invoiceId === value.invoiceId
+      && ['PAID','REVIEW','UNAVAILABLE'].includes(value.confirming.coverage)
+      && Array.isArray(value.confirming.liquidations) && Array.isArray(value.confirming.reasonCodes)
+      && (value.confirming.coverage !== 'PAID' || (Number.isSafeInteger(value.confirming.nominalCents)
+        && value.confirming.nominalCents! > 0 && validDay(value.confirming.paymentDateISO)
+        && value.confirming.liquidations.length > 0
+        && value.confirming.reasonCodes.every(code => code === 'CONFIRMING_CONCORDANT_DOCUMENTS')))))
     && (!value.remittancePaid || (typeof value.remittanceId === 'string' && value.remittanceId.trim().length > 0))
 }
 
@@ -301,7 +308,12 @@ export function buildPaidInvoicesReport(result: BankInvoicingResult, filters: Pa
       excluded.review++
       continue
     }
-    const collectionConfirms = !!entry && (entry.ispPaid || entry.remittancePaid || entry.recovered) && canConfirmWithCollection(invoice)
+    const confirmingConfirms = entry?.draxton === true && entry.confirming?.coverage === 'PAID'
+      && entry.confirming.nominalCents === invoice.targetCents && canConfirmWithCollection(invoice)
+    if (entry?.confirming?.coverage === 'PAID' && !confirmingConfirms) {
+      excluded.review++; reviewItems.push(exclude('INVALID_COLLECTION_EVIDENCE')); continue
+    }
+    const collectionConfirms = confirmingConfirms || (!!entry && (entry.ispPaid || entry.remittancePaid || entry.recovered) && canConfirmWithCollection(invoice))
     if (invoice.paymentState === 'PENDIENTE_COBRO_REVISION' && !collectionConfirms) {
       excluded.review++
       reviewItems.push(exclude('NATIVE_REVIEW'))
@@ -321,19 +333,22 @@ export function buildPaidInvoicesReport(result: BankInvoicingResult, filters: Pa
     }
     // Se proyecta sólo el importe para sumar; NO se introducen ISP/REMESA en paymentSources B7.
     selected.push({ ...invoice, paidDocumentaryCents: invoice.targetCents!, remainingCents: 0,
-      paymentState: 'COBRADA_CALCULADA', reasons: [] })
+      paymentState: 'COBRADA_CALCULADA', reasons: [],
+      ...(confirmingConfirms && invoice.paymentState !== 'COBRADA_CALCULADA' ? { cashCents: null, attributableCashDifferenceCents: null } : {}) })
     const paymentSources: PaidInvoiceReportPaymentSource[] = invoice.paymentState === 'COBRADA_CALCULADA' ? [...invoice.paymentSources] : []
     if (entry?.ispPaid) paymentSources.push('ISP')
     if (entry?.remittancePaid) paymentSources.push('REMESA')
     if (entry?.recovered) paymentSources.push('RECOBRO')
-    const paymentDay = entry ? issueDay(entry.paymentDateISO) : null
-    const paymentDateISO = paymentDay !== null && paymentDay >= day ? entry!.paymentDateISO : null
+    if (confirmingConfirms) paymentSources.push('CONFIRMING')
+    const paymentDay = confirmingConfirms ? entry!.confirming!.paymentDateISO : entry ? issueDay(entry.paymentDateISO) : null
+    const paymentDateISO = confirmingConfirms ? paymentDay : paymentDay !== null && paymentDay >= day ? entry!.paymentDateISO : null
     items.push({
       invoiceId: invoice.invoiceId, numFactura: invoice.numFactura, cliente: invoice.cliente,
       fechaEmisionISO: invoice.fechaISO!, emissionMonth: day.slice(0, 7),
       paymentDateISO, paymentMonth: paymentDateISO?.slice(0, 7) ?? null,
       targetCents: invoice.targetCents!, paidDocumentaryCents: invoice.targetCents!, remainingCents: 0,
-      cashCents: invoice.cashCents, attributableCashDifferenceCents: invoice.attributableCashDifferenceCents,
+      cashCents: confirmingConfirms && invoice.paymentState !== 'COBRADA_CALCULADA' ? null : invoice.cashCents,
+      attributableCashDifferenceCents: confirmingConfirms && invoice.paymentState !== 'COBRADA_CALCULADA' ? null : invoice.attributableCashDifferenceCents,
       paymentSources, paymentState: 'COBRADA_CALCULADA', ...collectionMetadata(entry),
     })
   }

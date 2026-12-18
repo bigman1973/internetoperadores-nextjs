@@ -46,6 +46,7 @@ const sourceLabels: Record<PaidInvoiceReportPaymentSource, string> = {
   B4_DIRECTO: 'Cobro directo bancario', B4_REMESA: 'Remesa bancaria',
   ISP: 'ISP: marcada cobrada', REMESA: 'Remesa cargada y no devuelta',
   RECOBRO: 'Recobro bancario posterior acreditado',
+  CONFIRMING: 'Confirming: liquidación documentada',
 }
 
 /** Lista blanca legible: sin IDs internos, hashes, motivos de fuente ni índices. */

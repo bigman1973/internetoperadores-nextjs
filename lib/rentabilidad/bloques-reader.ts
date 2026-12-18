@@ -1,3 +1,4 @@
+import { readDraxtonFinancialCosts, applyDraxtonFinancialCosts } from './draxton-financial-cost-reader';
 import { recoverMeetingMirrors, readZoomInvoiceMonthCosts, captureBusinessBlocksInput } from './meeting-reader';
 import { buildBusinessBlocks, type BusinessBlocks, type BusinessBlocksInput, type NativeSale, type NativePurchase, type NativeLink } from './bloques';
 import { projectEstimatedPublicPersonal, reviewedDraxtonOneOff } from './bloques-public-year';
@@ -292,7 +293,8 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
         : year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash,
       snapshots: snapshots.map(s => ({ month: s.month, id: s.id, version: s.version })) } };
   captureInput?.(captureBusinessBlocksInput(input));
-  const blocks = buildBusinessBlocks(input);
+  const financialCosts = await readDraxtonFinancialCosts(query, period.slice(0, 4));
+  const blocks = applyDraxtonFinancialCosts(buildBusinessBlocks(input), financialCosts, input.report);
   if (captureProjection) captureProjection((await import('./meeting-report')).projectMeetingReport(report, blocks, input));
   if (year) blocks.notes.push(`Matriz pública anual común ${year.month} v${year.version}: costes de Contratos y referencias del mismo ejercicio para todos los meses. Lectura derivada; no modifica las fotos antiguas. Bolsa 2026 estimada de 8.587,60 €/mes por orden de Víctor 05/12.`);
   return blocks;
