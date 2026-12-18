@@ -115,3 +115,10 @@ test('HTTP: adaptador puro sin runtime, DB, red ni cálculo alternativo', () => 
   assert.doesNotMatch(source, /process\s*\.|fetch\s*\(|Prisma|readBankInvoicing|calculateBankInvoicing|\bany\b/)
   assert.match(source, /buildPaidInvoicesReport\(/)
 })
+
+test('HTTP: grupo Draxton explícito, sin sustituir cliente literal ni admitir mezclas ambiguas', () => {
+  assert.equal(parse('&grupo=DRAXTON').filters.grupo, 'DRAXTON')
+  for (const extra of ['&grupo=', '&grupo=draxton', '&grupo=OTRO', '&grupo=DRAXTON&grupo=DRAXTON', '&grupo=DRAXTON&cliente=DRAXTON']) {
+    assert.throws(() => parse(extra), PaidInvoicesHttpError)
+  }
+})

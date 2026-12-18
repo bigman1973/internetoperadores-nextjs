@@ -20,7 +20,7 @@ function population(invoices: InvoiceSettlement[]): BankInvoicingResult {
     calculationBasis: 'B4_ACTIVE_APLICADA_NO_REVERTIDA_JUSTIFICADO_DOCUMENTO__B6_EXPLICITA__RECIBO_REMESA_B7_V1' }
 }
 const report = (invoices: InvoiceSettlement[]) => buildPaidInvoicesReport(population(invoices), filters)
-const read = (input = report([row('a')])) => XLSX.read(writePaidInvoicesXlsx(input), { type: 'buffer', cellNF: true })
+const read = (input: import('../lib/finanzas/paid-invoices-report').PaidInvoicesReport = report([row('a')])) => XLSX.read(writePaidInvoicesXlsx(input), { type: 'buffer', cellNF: true })
 
 test('XLSX: tres hojas legibles, buffer puro y nombre fijo sin cliente', () => {
   const input = report([row('a', 100)])
@@ -93,7 +93,7 @@ test('XLSX: exporta toda población filtrada, resumen equivalente a JSON no pág
   const json = paidInvoicesJsonResponse(filtered, input, query)
   const workbook = read(filtered)
   assert.equal(json.items.length, 1); assert.equal(json.total, 2)
-  assert.equal(workbook.Sheets['Facturas cobradas']['!ref'], 'A1:J3')
+  assert.equal(workbook.Sheets['Facturas cobradas']['!ref'], 'A1:P3')
   assert.equal(workbook.Sheets['Facturas cobradas'].A2.v, 'F-first')
   assert.equal(workbook.Sheets['Facturas cobradas'].A3.v, 'F-second')
   const aggregates = [json.summary.facturado, json.summary.cobroDocumentalConfirmado, json.summary.pendienteNoConfirmado, json.summary.diferenciasCaja.atribuible, json.summary.diferenciasCaja.sinAtribuir]
@@ -139,7 +139,7 @@ test('XLSX: cliente exacto en Criterio tampoco es fórmula, sin prefijos ni trim
 test('XLSX: población vacía válida conserva cabeceras y summary nativo', () => {
   const input = report([])
   const workbook = read(input)
-  assert.equal(workbook.Sheets['Facturas cobradas']['!ref'], 'A1:J1')
+  assert.equal(workbook.Sheets['Facturas cobradas']['!ref'], 'A1:P1')
   assert.equal(workbook.Sheets.Resumen.B2.v, 0)
   assert.equal(workbook.Sheets.Resumen.B7.v, 0)
   assert.equal(workbook.Sheets.Resumen.B6.v, 'Sin dato')
@@ -174,4 +174,111 @@ test('XLSX: no metadata sensible, IDs, hashes, diagnósticos ni personal; no mut
   assert.equal(JSON.stringify(input), before)
   const source = readFileSync(new URL('../lib/finanzas/paid-invoices-xlsx.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(source, /fetch\s*\(|writeFile|process\s*\.|\bany\b|summarizeBankInvoicing|calculateBankInvoicing/)
+})
+
+const collection = (invoiceId: string, patch: Partial<import('../lib/finanzas/paid-invoices-collection-db').PaidInvoiceCollectionEvidence> = {}): import('../lib/finanzas/paid-invoices-collection-db').PaidInvoiceCollectionEvidence => ({
+  invoiceId, ispPaid: false, returned: false, remittancePaid: false, paymentDateISO: null,
+  remittanceId: null, contractReferences: [], series: null, concept: null, ...patch,
+})
+const pendingRow = (id: string): InvoiceSettlement => ({ ...row(id, 100), paidDocumentaryCents: 0,
+  remainingCents: 100, paymentSources: [], paymentState: 'PENDIENTE_COBRO' })
+
+test('XLSX: origen ISP y remesa explícito, sin duplicar y con fecha/mes ausentes Sin dato', () => {
+  const input = buildPaidInvoicesReport(population([pendingRow('both')]), filters,
+    [collection('both', { ispPaid: true, remittancePaid: true, remittanceId: 'secret-remittance' })])
+  const workbook = read(input)
+  const sheet = workbook.Sheets['Facturas cobradas']
+  assert.equal(sheet.I2.v, 'ISP: marcada cobrada, Remesa cargada y no devuelta')
+  assert.equal(sheet.K2.v, '2026-10')
+  assert.equal(sheet.L2.v, 'Sin dato')
+  assert.equal(sheet.M2.v, 'Sin dato')
+  assert.equal(sheet.E2.v, 1)
+  assert.equal(workbook.Sheets.Resumen.B7.v, 1)
+  assert.doesNotMatch(JSON.stringify(workbook), /secret-remittance/)
+})
+
+test('XLSX: diferencia mes emisión y cobro real y conserva contratos, serie y concepto literal', () => {
+  const input = buildPaidInvoicesReport(population([pendingRow('isp')]), filters, [collection('isp', {
+    ispPaid: true, paymentDateISO: '2026-12-01', contractReferences: ['DRAX-01', '=1+2'], series: 'DRAX', concept: '@Telecom',
+  })])
+  const sheet = read(input).Sheets['Facturas cobradas']
+  assert.equal(sheet.K2.v, '2026-10'); assert.equal(sheet.L2.v, '2026-12-01'); assert.equal(sheet.M2.v, '2026-12')
+  assert.equal(sheet.N2.v, 'DRAX-01, =1+2'); assert.equal(sheet.O2.v, 'DRAX'); assert.equal(sheet.P2.v, '@Telecom')
+  for (const address of ['N2', 'O2', 'P2']) { assert.equal(sheet[address].t, 's'); assert.equal(sheet[address].f, undefined) }
+})
+
+test('XLSX: tres hojas con secciones devueltas/pendientes/revisión claramente fuera del total', () => {
+  const invalid: InvoiceSettlement = { ...pendingRow('review'), targetCents: null, paidDocumentaryCents: null,
+    remainingCents: null, paymentState: 'PENDIENTE_COBRO_REVISION', reasons: ['IMPORTE_FUENTE_INEXACTO_O_AUSENTE'] }
+  const input = buildPaidInvoicesReport(population([row('paid', 100), row('returned', 300), pendingRow('pending'), invalid]), filters,
+    [collection('returned', { returned: true, ispPaid: true })])
+  const workbook = read(input)
+  assert.deepEqual(workbook.SheetNames, ['Facturas cobradas', 'Resumen', 'Criterio'])
+  const details = XLSX.utils.sheet_to_json(workbook.Sheets['Facturas cobradas'], { header: 1 }) as unknown[][]
+  assert.equal(details[1][0], 'F-paid')
+  const visible = JSON.stringify(details)
+  assert.match(visible, /DEVUELTAS — excluidas del total cobrado/)
+  assert.match(visible, /PENDIENTES REALES — excluidas del total cobrado/)
+  assert.match(visible, /EN REVISIÓN — excluidas del total cobrado/)
+  assert.match(visible, /F-returned/)
+  assert.match(visible, /Devolución vigente/)
+  assert.equal(workbook.Sheets.Resumen.B2.v, 1)
+  assert.equal(workbook.Sheets.Resumen.B7.v, 1)
+  assert.equal(workbook.Sheets.Resumen.B13.v, 1)
+  assert.equal(workbook.Sheets.Resumen.B14.v, 1)
+  assert.equal(workbook.Sheets.Resumen.B16.v, 1)
+})
+
+test('XLSX: resumen mensual por emisión con meses calendario vacíos, signos y no base imponible', () => {
+  const input = buildPaidInvoicesReport(population([row('positive', 100), row('negative', -5)]),
+    { fechaEmisionDesdeISO: '2026-09-01', fechaEmisionHastaISO: '2026-11-30' })
+  const workbook = read(input)
+  const sheet = workbook.Sheets.Resumen
+  assert.match(sheet.A18.v, /EMISIÓN — NO mes de cobro.*NO base imponible/)
+  assert.equal(sheet.A20.v, '2026-09'); assert.equal(sheet.B20.v, 0); assert.equal(sheet.C20.v, 0)
+  assert.equal(sheet.A21.v, '2026-10'); assert.equal(sheet.B21.v, 2); assert.equal(sheet.C21.v, 0.95)
+  assert.equal(sheet.A22.v, '2026-11'); assert.equal(sheet.B22.v, 0); assert.equal(sheet.C22.v, 0)
+})
+
+test('XLSX: motivos seguros de exclusión conservan texto como texto, sin fórmulas ni motivos internos', () => {
+  const input = buildPaidInvoicesReport(population([{ ...row('secret-id', 100), numFactura: '=1+2' }]), filters,
+    [collection('secret-id', { invalidReason: 'secret-source' })])
+  const workbook = read(input)
+  const cells = Object.entries(workbook.Sheets['Facturas cobradas']).filter(([key]) => !key.startsWith('!')).map(([, cell]) => cell)
+  const number = cells.find(cell => cell.v === '=1+2')!
+  assert.equal(number.t, 's'); assert.equal(number.f, undefined)
+  assert.doesNotMatch(JSON.stringify(workbook), /secret-id|secret-source|INVALID_COLLECTION_EVIDENCE/)
+})
+
+test('XLSX: fixtures antiguos sin campos nuevos siguen admitidos y no inventan datos', () => {
+  const original = report([row('old', 100)])
+  const { monthly: _monthly, returnedItems: _returned, pendingItems: _pending, reviewItems: _review, ...legacy } = original
+  const input: import('../lib/finanzas/paid-invoices-report').PaidInvoicesReport = {
+    ...legacy, items: legacy.items.map(({ paymentDateISO: _payment, paymentMonth: _month, emissionMonth: _emission,
+      remittanceId: _remittance, contractReferences: _contracts, concept: _concept, series: _series, ...item }) => item),
+  }
+  const workbook = read(input)
+  assert.equal(workbook.Sheets['Facturas cobradas'].K2.v, '2026-10')
+  assert.equal(workbook.Sheets['Facturas cobradas'].L2.v, 'Sin dato')
+  assert.equal(workbook.Sheets['Facturas cobradas'].M2.v, 'Sin dato')
+})
+
+test('XLSX: filtro de grupo acreditado documentado, sin etiqueta de cliente inventada', () => {
+  const input = buildPaidInvoicesReport(population([row('group', 100, 'Empresa fiscal acreditada')]), { ...filters, grupo: 'DRAXTON' },
+    [collection('group', { draxton: true })])
+  const workbook = read(input)
+  assert.equal(workbook.Sheets.Criterio.B4.v, 'Todos (sin filtro)')
+  const criterion = JSON.stringify(workbook.Sheets.Criterio)
+  assert.match(criterion, /DRAXTON: censo empresarial.*acreditados/)
+  assert.match(criterion, /empresas del grupo sin Draxton en su nombre/)
+  assert.equal(workbook.Sheets['Facturas cobradas'].B2.v, 'Empresa fiscal acreditada')
+})
+
+test('XLSX: recobro bancario acreditado conserva origen y fecha, sin códigos internos', () => {
+  const input = buildPaidInvoicesReport(population([pendingRow('recovered')]), filters,
+    [collection('recovered', { recovered: true, paymentDateISO: '2026-11-02' })])
+  const workbook = read(input); const sheet = workbook.Sheets['Facturas cobradas']
+  assert.equal(sheet.I2.v, 'Recobro bancario posterior acreditado')
+  assert.equal(sheet.L2.v, '2026-11-02')
+  assert.doesNotMatch(JSON.stringify(workbook), /RECOBRO|B4_DIRECTO/)
 })

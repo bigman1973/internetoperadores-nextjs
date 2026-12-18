@@ -212,8 +212,8 @@ test('ejecución real: KPIs top-level globales con más facturas que la página 
   const html = ui.html(); assert.match(html, /Número de facturas<\/p><p[^>]*>101<\/p>/);
   assert.match(html, /Total facturado<\/p><p[^>]*>1234,56/); assert.match(html, /Cobro confirmado<\/p><p[^>]*>1234,56/);
   assert.match(html, /Diferencia de caja<\/p><p[^>]*>-2,50/); assert.match(html, /Página 1 de 3/);
-  assert.match(html, /Excluidas: 7 pendientes \(incluyen 2 parciales\) y 3 en revisión/);
-  assert.match(html, /Cobertura bancaria: PARTIAL/); assert.match(html, /Cuentas con corte conocido: 2 de 4/);
+  assert.match(html, /0 devueltas<\/strong>, 7 pendientes de cobro \(incluyen 2 parciales\) y 3 por revisar/);
+  assert.match(html, /Faltan extractos de algunas cuentas bancarias/); assert.match(html, /Extractos actualizados: 2 de 4 cuentas/);
   const tbody = ui.find(node => node.type === 'tbody');
   assert.deepEqual(children(tbody.props.children).filter(node => node.type === 'tr').map(node => node.key), ['invoice-a', 'invoice-b']);
   assert.equal((html.match(/>F-001<\/td>/g) ?? []).length, 2); ui.unmount();
@@ -396,3 +396,42 @@ test('ejecución real: desmontaje aborta consulta/Excel y sus respuestas no act�
   assert.equal(exporting.calls[1].init.signal?.aborted, true); exporting.calls[1].pending.resolve(xlsxResponse()); await pending;
   assert.equal(exporting.downloads.length, 0); assert.equal(exporting.created.length, 0); assert.doesNotMatch(exporting.html(), /role="alert"/);
 });
+
+test('ejecución real: banco actualizado expresa el corte real sin códigos internos', async () => {
+  const ui = harness(); await load(ui, report({ bankCoverage: { status: 'KNOWN', asOf: '2026-11-20', activeAccountCount: 5, accountsWithKnownCutoff: 5 } }));
+  assert.match(ui.html(), /Banco actualizado hasta el 20\/11\/2026/)
+  assert.doesNotMatch(ui.html(), /Cobertura bancaria:|KNOWN|PARTIAL|UNKNOWN/)
+  ui.unmount()
+})
+
+test('ejecución real: remesa e ISP aparecen como fuentes y se distinguen devueltas y pendientes', async () => {
+  const ui = harness(); await load(ui, report({
+    items: [{ ...row, paymentSources: ['REMESA', 'ISP', 'RECOBRO'], paymentDateISO: '2026-11-02', contractReferences: ['PC25-00599'] }],
+    excluded: { pending: 2, partiallyPaid: 1, review: 1, returned: 1 },
+    monthly: [{ month: '2026-10', invoiceCount: 101, totalCents: 123456 }],
+    returnedItems: [{ invoiceId: 'returned', numFactura: 'DEV-001', cliente: 'Draxton', fechaEmisionISO: '2026-10-01', targetCents: 500, reason: 'Recibo devuelto por el banco.' }],
+    pendingItems: [{ invoiceId: 'pending', numFactura: 'PEND-001', cliente: 'Draxton', fechaEmisionISO: '2026-10-01', targetCents: 700, reason: 'No consta cobro completo.' }],
+  }));
+  const html = ui.html()
+  assert.match(html, /Remesa bancaria · Cobrada en ISP/); assert.match(html, /Cobro: 02\/11\/2026/)
+  assert.match(html, /Recobro bancario/)
+  assert.match(html, /PC25-00599/); assert.match(html, /1 devueltas/); assert.match(html, /2 pendientes de cobro/)
+  assert.match(html, /DEV-001/); assert.match(html, /PEND-001/); assert.match(html, /Recibo devuelto por el banco/)
+  assert.match(html, /Facturas cobradas por mes de emisión/); assert.match(html, /2026-10/)
+  assert.doesNotMatch(html, /B4_DIRECTO|B4_REMESA/)
+  ui.unmount()
+})
+
+test('ejecución real: Todo Draxton consulta y exporta el grupo completo sin cliente literal', async () => {
+  const ui = harness(); ui.change('Cliente exacto', 'DRAXTON')
+  ui.find(node => node.type === 'input' && node.props['aria-label'] === 'Todo el grupo Draxton').props.onChange({ target: { checked: true } })
+  assert.equal(ui.calls.length, 0)
+  const pending = ui.submit(); assert(pending)
+  const params = new URL(ui.calls[0].url, 'https://offline.invalid').searchParams
+  assert.equal(params.get('grupo'), 'DRAXTON'); assert.equal(params.has('cliente'), false)
+  ui.calls[0].pending.resolve(jsonResponse()); await pending
+  const download = ui.button('Descargar Excel').props.onClick()
+  const excel = new URL(ui.calls[1].url, 'https://offline.invalid').searchParams
+  assert.equal(excel.get('grupo'), 'DRAXTON'); assert.equal(excel.has('cliente'), false)
+  ui.calls[1].pending.resolve(xlsxResponse()); await download; ui.unmount()
+})

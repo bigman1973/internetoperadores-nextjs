@@ -8,6 +8,7 @@ import { assertFinanceRuntimeReady } from '@/lib/finanzas/finance-runtime-safety
 import { readBankInvoicingPopulation, type B7ReadDatabase } from '@/lib/finanzas/bank-invoicing-db';
 import { summarizeBankInvoicing, type BankInvoicingSummary, type InvoiceSettlement } from '@/lib/finanzas/bank-invoicing-core';
 import { buildPaidInvoicesReport } from '@/lib/finanzas/paid-invoices-report';
+import { readPaidInvoiceCollectionEvidence } from '@/lib/finanzas/paid-invoices-collection-db';
 import { parsePaidInvoicesHttpQuery, paidInvoicesJsonResponse, PaidInvoicesHttpError } from '@/lib/finanzas/paid-invoices-http';
 import { writePaidInvoicesXlsx, paidInvoicesXlsxFilename, PAID_INVOICES_XLSX_CONTENT_TYPE } from '@/lib/finanzas/paid-invoices-xlsx';
 
@@ -127,7 +128,8 @@ async function paidInvoicesGet(searchParams: URLSearchParams, sessionUserId: unk
         enabled: true,
         assertIsolatedStaging: () => assertFinanceRuntimeReady(tx),
       });
-      return { population, report: buildPaidInvoicesReport(population, query.filters) };
+      const evidence = await readPaidInvoiceCollectionEvidence(database);
+      return { population, report: buildPaidInvoicesReport(population, query.filters, evidence) };
     }, { isolationLevel: 'RepeatableRead', maxWait: 10_000, timeout: 60_000 });
     if (query.formato === 'xlsx') {
       return new NextResponse(new Uint8Array(writePaidInvoicesXlsx(report)), {

@@ -8,6 +8,7 @@ import ts from 'typescript'
 import { summarizeBankInvoicing } from '../lib/finanzas/bank-invoicing-core'
 import type { BankInvoicingResult, InvoiceSettlement } from '../lib/finanzas/bank-invoicing-core'
 import type { B7ReadDatabase, B7ReaderOptions } from '../lib/finanzas/bank-invoicing-db'
+import type { PaidInvoiceCollectionEvidence } from '../lib/finanzas/paid-invoices-collection-db'
 import * as reportModule from '../lib/finanzas/paid-invoices-report'
 import * as httpModule from '../lib/finanzas/paid-invoices-http'
 import * as xlsxModule from '../lib/finanzas/paid-invoices-xlsx'
@@ -45,6 +46,8 @@ interface Options {
   runtimeFailure?: 'before' | 'inside' | 'population'
   populationFailure?: boolean
   population?: BankInvoicingResult
+  evidence?: PaidInvoiceCollectionEvidence[]
+  evidenceFailure?: boolean
 }
 function harness(options: Options = {}) {
   const events: string[] = []
@@ -107,6 +110,12 @@ function harness(options: Options = {}) {
     '@/lib/finanzas/paid-invoices-report': reportModule,
     '@/lib/finanzas/paid-invoices-http': httpModule,
     '@/lib/finanzas/paid-invoices-xlsx': xlsxModule,
+    '@/lib/finanzas/paid-invoices-collection-db': { readPaidInvoiceCollectionEvidence: async (database: B7ReadDatabase) => {
+      assert.equal(Object.keys(database).join(), '$queryRawUnsafe')
+      events.push('collections')
+      if (options.evidenceFailure) throw new Error('secret-source-error')
+      return options.evidence ?? []
+    } },
   }
   const exports: { GET?: (request: { url: string }) => Promise<Response> } = {}
   vm.runInNewContext(compiled, {
@@ -165,8 +174,8 @@ test('GET: runtime staging rechazado fuera o dentro del snapshot nunca cae a leg
 test('GET: orden ACL → runtime → read only → runtime tx → actor vivo → B7 guardado', async () => {
   const h = harness(); const response = await h.get(`${base}&cliente=Draxton&page=2&limit=1`)
   privateResponse(response, 200)
-  assert.deepEqual(h.events, ['session', 'acl', 'runtime-before', 'transaction', 'read-only', 'runtime-inside', 'actor', 'population', 'runtime-population', 'source', 'commit-read-only'])
-  const expectedReport = reportModule.buildPaidInvoicesReport(h.population, { fechaEmisionDesdeISO: '2026-10-01', fechaEmisionHastaISO: '2026-10-31', cliente: 'Draxton' })
+  assert.deepEqual(h.events, ['session', 'acl', 'runtime-before', 'transaction', 'read-only', 'runtime-inside', 'actor', 'population', 'runtime-population', 'source', 'collections', 'commit-read-only'])
+  const expectedReport = reportModule.buildPaidInvoicesReport(h.population, { fechaEmisionDesdeISO: '2026-10-01', fechaEmisionHastaISO: '2026-10-31', cliente: 'Draxton' }, [])
   const expected = httpModule.paidInvoicesJsonResponse(expectedReport, h.population, httpModule.parsePaidInvoicesHttpQuery(new URLSearchParams(`${base}&cliente=Draxton&page=2&limit=1`)))
   assert.deepEqual(await response.json(), expected)
   assert.equal(expected.summary.facturado.cents, 95); assert.equal(expected.total, 2); assert.equal(expected.items[0].targetCents, -5)
@@ -179,7 +188,7 @@ test('GET: XLSX attachment fijo, export completo equivalente a JSON summary, no 
   assert.equal(response.headers.get('content-disposition'), 'attachment; filename="facturas-cobradas-2026-10-01-2026-10-31.xlsx"')
   assert.doesNotMatch(response.headers.get('content-disposition')!, /Draxton/)
   const workbook = XLSX.read(Buffer.from(await response.arrayBuffer()), { type: 'buffer', cellNF: true })
-  assert.equal(workbook.Sheets['Facturas cobradas']['!ref'], 'A1:J3')
+  assert.equal(workbook.Sheets['Facturas cobradas']['!ref'], 'A1:P3')
   assert.equal(workbook.Sheets['Facturas cobradas'].A2.v, 'F-a'); assert.equal(workbook.Sheets['Facturas cobradas'].A3.v, 'F-b')
   assert.equal(workbook.Sheets.Resumen.B2.v, 0.95); assert.equal(workbook.Sheets.Resumen.B6.v, 'Sin dato')
 })
@@ -188,7 +197,7 @@ test('GET: cliente literal sin heurísticas y null no es un cliente especial', a
   for (const cliente of ['draxton', ' Draxton ', 'Verdura', 'null', '']) {
     const h = harness(); const response = await h.get(`${base}&cliente=${encodeURIComponent(cliente)}`)
     privateResponse(response, 200)
-    const expectedReport = reportModule.buildPaidInvoicesReport(h.population, { fechaEmisionDesdeISO: '2026-10-01', fechaEmisionHastaISO: '2026-10-31', cliente })
+    const expectedReport = reportModule.buildPaidInvoicesReport(h.population, { fechaEmisionDesdeISO: '2026-10-01', fechaEmisionHastaISO: '2026-10-31', cliente }, [])
     assert.deepEqual(await response.json(), httpModule.paidInvoicesJsonResponse(expectedReport, h.population, httpModule.parsePaidInvoicesHttpQuery(new URLSearchParams(`${base}&cliente=${encodeURIComponent(cliente)}`))))
   }
 })
@@ -207,7 +216,7 @@ test('GET: overflow agregado, null y fechas emisión inclusivas equivalentes JSO
   population.invoices = [paid('max-a', Number.MAX_SAFE_INTEGER), paid('max-b', Number.MAX_SAFE_INTEGER),
     { ...paid('before'), fechaISO: '2026-09-30' }, { ...paid('first'), fechaISO: '2026-10-01' },
     { ...paid('after'), fechaISO: '2026-11-01' }]
-  const report = reportModule.buildPaidInvoicesReport(population, httpModule.parsePaidInvoicesHttpQuery(new URLSearchParams(base)).filters)
+  const report = reportModule.buildPaidInvoicesReport(population, httpModule.parsePaidInvoicesHttpQuery(new URLSearchParams(base)).filters, [])
   const jsonHarness = harness({ population }); const response = await jsonHarness.get(`${base}&limit=1`)
   privateResponse(response, 200)
   assert.deepEqual(await response.json(), httpModule.paidInvoicesJsonResponse(report, population, httpModule.parsePaidInvoicesHttpQuery(new URLSearchParams(`${base}&limit=1`))))
@@ -215,7 +224,7 @@ test('GET: overflow agregado, null y fechas emisión inclusivas equivalentes JSO
   const xlsxHarness = harness({ population }); const xlsx = await xlsxHarness.get(`${base}&limit=1&formato=xlsx`)
   privateResponse(xlsx, 200)
   const workbook = XLSX.read(Buffer.from(await xlsx.arrayBuffer()), { type: 'buffer' })
-  assert.equal(workbook.Sheets['Facturas cobradas']['!ref'], 'A1:J4')
+  assert.equal(workbook.Sheets['Facturas cobradas']['!ref'], 'A1:P4')
   assert.equal(workbook.Sheets['Facturas cobradas'].D2.v, '90071992547409.91')
   assert.equal(workbook.Sheets.Resumen.B2.v, 'Sin dato')
 })
@@ -228,4 +237,35 @@ test('GET: rama histórica y POST/PUT byte-identical respecto al HEAD acordado',
   assert.doesNotMatch(newBranch, /\bany\b|\bas\b|facturaEmitida\.|fechaCobro|salario|comision|contains|insensitive/)
   assert.match(newBranch, /assertIsolatedStaging: \(\) => assertFinanceRuntimeReady\(tx\)/)
   assert.match(source, /if \(searchParams\.has\('informe'\)\) return paidInvoicesGet/)
+})
+
+test('GET: remesa histórica e ISP se consultan dentro del mismo snapshot y no suman dos veces', async () => {
+  const input = fixture()
+  input.invoices = [{ ...paid('recovered'), paymentState: 'PENDIENTE_COBRO', paidDocumentaryCents: 0, remainingCents: 100, paymentSources: [] }]
+  const evidence: PaidInvoiceCollectionEvidence[] = [{ invoiceId: 'recovered', ispPaid: true, returned: false,
+    remittancePaid: true, paymentDateISO: '2026-11-02', remittanceId: 'remesa-explicita', contractReferences: ['PC25-00599'], series: 'DRAX', concept: 'Guardias', draxton: true }]
+  const h = harness({ population: input, evidence })
+  const response = await h.get(`${base}&grupo=DRAXTON`)
+  privateResponse(response, 200)
+  const json = await response.json()
+  assert.equal(json.total, 1); assert.equal(json.summary.facturado.cents, 100)
+  assert.equal(json.items[0].remainingCents, 0)
+  assert(json.items[0].paymentSources.includes('REMESA')); assert(json.items[0].paymentSources.includes('ISP'))
+  assert(h.events.indexOf('collections') > h.events.indexOf('source'))
+  assert(h.events.indexOf('collections') < h.events.indexOf('commit-read-only'))
+})
+
+test('GET: devolución prevalece sobre cobrada ISP y el fallo de fuentes nunca devuelve un informe parcial', async () => {
+  const evidence: PaidInvoiceCollectionEvidence[] = [{ invoiceId: 'a', ispPaid: true, returned: true,
+    remittancePaid: true, paymentDateISO: null, remittanceId: 'r', contractReferences: [], series: 'DRAX', concept: null }]
+  const h = harness({ evidence }); const response = await h.get(base)
+  privateResponse(response, 200)
+  const json = await response.json()
+  assert(!json.items.some((item: { invoiceId: string }) => item.invoiceId === 'a'))
+  assert.equal(json.excluded.returned, 1)
+  for (const formato of ['json', 'xlsx']) {
+    const failed = harness({ evidenceFailure: true }); const error = await failed.get(`${base}&formato=${formato}`)
+    privateResponse(error, 500); assert.doesNotMatch(await error.text(), /secret-source/)
+    assert(!failed.events.includes('commit-read-only'))
+  }
 })

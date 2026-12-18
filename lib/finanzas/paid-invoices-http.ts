@@ -17,7 +17,7 @@ export class PaidInvoicesHttpError extends Error {
   }
 }
 
-const allowed = new Set(['informe', 'desde', 'hasta', 'cliente', 'page', 'limit', 'formato'])
+const allowed = new Set(['informe', 'desde', 'hasta', 'cliente', 'grupo', 'page', 'limit', 'formato'])
 
 function positiveInteger(value: string, maximum: number): number {
   if (!/^\d+$/.test(value)) throw new PaidInvoicesHttpError()
@@ -36,10 +36,12 @@ export function parsePaidInvoicesHttpQuery(params: URLSearchParams): PaidInvoice
   if (params.get('informe') !== 'cobradas') throw new PaidInvoicesHttpError()
   const formato = params.get('formato') ?? 'json'
   if (formato !== 'json' && formato !== 'xlsx') throw new PaidInvoicesHttpError()
+  if (params.has('grupo') && (params.get('grupo') !== 'DRAXTON' || params.has('cliente'))) throw new PaidInvoicesHttpError()
   const filters: PaidInvoicesReportFilters = {
     fechaEmisionDesdeISO: params.get('desde') ?? '',
     fechaEmisionHastaISO: params.get('hasta') ?? '',
     ...(params.has('cliente') ? { cliente: params.get('cliente')! } : {}),
+    ...(params.has('grupo') ? { grupo: 'DRAXTON' as const } : {}),
   }
   try {
     // La proyección sólo necesita invoices; no se reconstruye ni se consulta B7.
@@ -73,5 +75,6 @@ export function paidInvoicesJsonResponse(report: PaidInvoicesReport, population:
     totalPages: Math.ceil(report.items.length / query.limit),
     bankCoverage: population.bankCoverage,
     calculationBasis: population.calculationBasis,
+    collectionBasis: 'BANCO_DIRECTO_REMESA_ABONADA_ISP_SIN_DEVOLUCION',
   }
 }
