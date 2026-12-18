@@ -12,6 +12,7 @@
  * La compatibilidad con nuevos originales no se presume desde fixtures sintéticas.
  */
 
+import { isCaixaCatalanLiquidationContent, parseCaixaBankCatalanPDFText } from './confirming-caixa-catalan';
 import { createHash } from 'node:crypto';
 import pdfParse from 'pdf-parse';
 import * as XLSX from 'xlsx';
@@ -840,6 +841,13 @@ function extractCaixaPdfTable(pages: readonly (readonly BBVACesionPositionalText
 export function parseCaixaBankPDFText(text: string, input: {
   fileName?: string; sourceHash?: string; pages?: readonly (readonly BBVACesionPositionalText[])[];
 } = {}): ConfirmingParseResult {
+  if (isCaixaCatalanLiquidationContent(text, input.pages)) {
+    // Reserved Catalan content never falls through to the Spanish parser.
+    return parseCaixaBankCatalanPDFText(text, input) ?? {
+      banco: 'CaixaBank', tipoDocumento: 'NO_CLASIFICADO', sourceHash: input.sourceHash,
+      nombreOriginal: input.fileName, totalRemesa: null, lineas: [], cuadre: { estado: 'NO_VERIFICABLE' },
+    };
+  }
   const cliente = text.match(/Cliente\s*\n?\s*(.+)/i)?.[1]?.trim();
   const fechaLiquidacion = fechaLiquidacionCaixa(text);
   const cuentaAbono = text.match(/Cuenta\s+(?:de\s+)?abono\s*:?\s*([^\r\n]+)/i)?.[1]?.trim();

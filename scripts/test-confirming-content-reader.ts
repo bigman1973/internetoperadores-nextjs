@@ -262,6 +262,7 @@ test('extracción PDF única compartida: lector sólo llama una vez a pdf-parse'
     }, { filename: file })
     return module.exports as any
   }
+  dependencies['./confirming-caixa-catalan'] = load('lib/finanzas/confirming-caixa-catalan.ts')
   dependencies['./confirming-parser'] = load('lib/finanzas/confirming-parser.ts')
   const lib = load('lib/finanzas/confirming-documentos.ts')
   await lib.leerConfirmingDocumento({ nombre: 'random.pdf', extension: 'pdf', bytes: pdf(BBVA, BBVA_ROWS) })
