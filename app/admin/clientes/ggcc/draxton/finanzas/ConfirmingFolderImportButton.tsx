@@ -24,7 +24,11 @@ export function ConfirmingFolderImportButton({ onSuccess }: { onSuccess(): void 
       })
       if (!response.headers.get('content-type')?.includes('application/json')) throw new Error('No se pudo leer la respuesta. Comprueba el acceso a staging antes de repetir.')
       const data = await response.json()
-      if (!response.ok) throw new Error(typeof data.error === 'string' ? data.error : 'No se pudo completar la lectura de liquidaciones.')
+      if (!response.ok) {
+        const sandboxBlocked = data.code === 'FINANCE_EXTERNAL_ACTIONS_DISABLED' || data.codigo === 'FINANCE_EXTERNAL_ACTIONS_DISABLED'
+          || (typeof data.error === 'string' && data.error.startsWith('Sandbox de Finanzas:'))
+        throw new Error(sandboxBlocked ? 'En pruebas este botón no está activo.' : typeof data.error === 'string' ? data.error : 'No se pudo completar la lectura de liquidaciones.')
+      }
       if (!Number.isSafeInteger(data.leidos) || !Number.isSafeInteger(data.importados) || !Number.isSafeInteger(data.yaRegistrados) || !Array.isArray(data.pendientes) || !Array.isArray(data.carpetas)) throw new Error('La respuesta de la lectura está incompleta. No se dan los cobros por comprobados.')
       setResult(data)
       onSuccess()

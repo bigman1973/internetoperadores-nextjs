@@ -820,9 +820,20 @@ export async function proxy(request) {
     const crmLocalActivityAllowed = crmActivityCommand !== null && !crmActivityCommand.errorStatus
       && (empresaActivityPath ? (await import('@/lib/crm-empresa-actividad-core')).isEmpresaLocalActivityCommand(crmActivityCommand.body) : isM365LegacyLocalActivity(crmActivityCommand.body));
     // Se amplía por bloques validados, nunca por toda el área financiera.
+    // Víctor: lectura de originales Graph e incorporación C11 sólo en staging.
+    // La sesión, permisos vivos, actuación y readonly se siguen verificando.
+    const confirmingFolderReadPath = path === '/api/admin/clientes/ggcc/draxton/finanzas'
+      && request.method === 'POST' && process.env.VERCEL_ENV === 'preview'
+      && process.env.VERCEL_GIT_COMMIT_REF === 'staging' && !request.nextUrl.search
+      && request.nextUrl.protocol === 'https:' && request.headers.get('origin') === request.nextUrl.origin;
+    const confirmingFolderReadCommand = confirmingFolderReadPath ? await area4JsonCommand(request, 256) : null;
+    const confirmingFolderReadAllowed = confirmingFolderReadCommand !== null && !confirmingFolderReadCommand.errorStatus
+      && Object.keys(confirmingFolderReadCommand.body).length === 1
+      && confirmingFolderReadCommand.body.action === 'leer_liquidaciones_onedrive';
     const allowed = path === '/api/admin/finanzas/sincronizar-onedrive'
       // Only these registered POSTs pass the sandbox; live owner, V/E/C,
       // confirmation and durable audit are mandatory below, before dispatch.
+      || confirmingFolderReadAllowed
       || crmImportAllowed
       || crmLocalActivityAllowed
       // El control valida su propia sesión real, CSRF/origen y entorno; esta
@@ -882,7 +893,7 @@ export async function proxy(request) {
       if (request.method === 'POST' && (m365LegacyMailRouteFromPath(path) || crmActivityPath)) {
         return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
       }
-      return NextResponse.json({ error: 'Sandbox de Finanzas: esta acción está bloqueada en staging; no se envían comunicaciones ni se ejecutan sincronizaciones ajenas a los bloques autorizados.' }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
+      return NextResponse.json({ error: 'En pruebas este botón no está activo.', codigo: 'FINANCE_EXTERNAL_ACTIONS_DISABLED' }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } });
     }
   }
   const path = request.nextUrl.pathname;

@@ -39,5 +39,13 @@ function harness(response = { ok: true, headers: new Headers({ 'content-type': '
   pass('HTML de acceso, permisos y respuesta incompleta no se presentan como importación correcta');
   assert.match(source, /pulsa su botón habitual «Actualizar»/); assert.match(source, /2027/); assert.doesNotMatch(source, /useEffect|setInterval|setTimeout/);
   pass('Los gastos usan el publicador nativo; no hay cron, bucles ni importación desde GET');
+  for (const body of [
+    { error: 'Sandbox de Finanzas: esta acción está bloqueada en staging; no se envían comunicaciones ni se ejecutan sincronizaciones ajenas a los bloques autorizados.' },
+    { error: 'Aviso técnico', codigo: 'FINANCE_EXTERNAL_ACTIONS_DISABLED' },
+  ]) {
+    const failure = harness({ ok: false, headers: new Headers({ 'content-type': 'application/json' }), json: async () => body });
+    await failure.click(); assert.equal(failure.values[2], 'En pruebas este botón no está activo.'); assert.equal(failure.stats().refreshed, 0);
+  }
+  pass('El bloqueo de pruebas se muestra sin jerga y no se confunde con una lectura correcta');
   console.log(`PASS ${n} pruebas de interacción sintética; no son capturas ni una revisión autenticada.`);
 })().catch(error => { console.error(error); process.exitCode = 1; });
