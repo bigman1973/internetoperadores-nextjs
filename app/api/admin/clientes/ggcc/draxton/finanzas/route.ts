@@ -36,9 +36,10 @@ export async function GET(request: NextRequest) {
       const evidence = await readPaidInvoiceCollectionEvidence(db, confirming)
       const report = buildPaidInvoicesReport(population, { grupo: 'DRAXTON', fechaEmisionDesdeISO: `${year}-01-01`, fechaEmisionHastaISO: `${year}-12-31` }, evidence)
       const ids = [...report.items, ...report.pendingItems, ...report.reviewItems, ...report.returnedItems].map(row => row.invoiceId)
-      const rows = ids.length ? await tx.facturaEmitida.findMany({ where: { id: { in: ids } }, select: { id: true, numFactura: true, fecha: true, cliente: true, base: true, importeIva: true, total: true, estado: true }, take: 25001, orderBy: [{ fecha: 'asc' }, { id: 'asc' }] }) : []
+      const rows = ids.length ? await tx.facturaEmitida.findMany({ where: { id: { in: ids } }, select: { id: true, numFactura: true, fecha: true, fechaVencimiento: true, cliente: true, base: true, importeIva: true, total: true, estado: true }, take: 25001, orderBy: [{ fecha: 'asc' }, { id: 'asc' }] }) : []
       if (rows.length > 25000) throw new Error('DRAXTON_POPULATION_LIMIT')
       const fiscal: DraxtonFiscalInvoice[] = rows.map(row => ({ id: row.id, numero: row.numFactura, fecha: row.fecha.toISOString().slice(0, 10), cliente: row.cliente,
+        fechaVencimiento: row.fechaVencimiento?.toISOString().slice(0, 10) ?? null,
         baseText: String(row.base), ivaText: String(row.importeIva), totalText: String(row.total), estadoFiscal: row.estado }))
       return buildDraxtonFinanceReport(year, report, confirming, fiscal, population.bankCoverage)
     }, { isolationLevel: 'RepeatableRead', maxWait: 10000, timeout: 60000 })

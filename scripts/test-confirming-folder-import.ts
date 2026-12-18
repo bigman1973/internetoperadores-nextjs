@@ -8,10 +8,13 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { Prisma } from '@prisma/client'
 import {
-  importConfirmingFolders, normalizeConfirmingIban, resolveConfirmingInvoiceBindings,
+  importConfirmingFolders, normalizeConfirmingIban, resolveConfirmingInvoiceBindings, confirmingFolderImportPorts, ConfirmingFolderImportError,
   type ConfirmingFolderImportPorts, type ConfirmingFolderImportTx,
   type ConfirmingInvoiceIdentity, type FolderConfirmingParse,
 } from '../lib/finanzas/confirming-folder-import'
+import { calculateBankInvoicing, type BankInvoicingResult } from '../lib/finanzas/bank-invoicing-core'
+import { buildPaidInvoicesReport } from '../lib/finanzas/paid-invoices-report'
+import type { PaidInvoiceCollectionEvidence } from '../lib/finanzas/paid-invoices-collection-db'
 import type { GraphItemWithPath } from '../lib/finanzas/microsoft-graph'
 
 const IBAN = 'ES9121000418450200051332' // public synthetic/checksum example; no real access
@@ -34,10 +37,16 @@ function fixture(files = [item('a')], parses?: Record<string, FolderConfirmingPa
   let state: State = { roots: [], docs: [], sources: [], lines: [], audits: [] }
   let population = [identity()]
   let accounts = [{ id: 'account-test', iban: IBAN }]
+  let calculated: BankInvoicingResult | undefined
+  let collection: PaidInvoiceCollectionEvidence[] | undefined
+  let summaryRows: Array<ConfirmingInvoiceIdentity & { hasC11: boolean }> = []
+  let c11Matches: any[] = []
+  let confirming = { coverage: 'AVAILABLE' as const, warningCodes: [] as string[], invoices: [] as any[] }
   const bytes: Record<string, Buffer> = Object.fromEntries(files.map(f => [f.id, /\.xls$/.test(f.name) ? xls(f.id) : pdf(f.id)]))
   const parseMap = parses ?? Object.fromEntries(files.map(f => [f.id, parsed(bytes[f.id])]))
-  const calls = { parse: [] as string[], downloads: [] as string[], statements: [] as { sql: string; values: unknown[] }[], auth: 0, creates: 0, transactions: 0, persist: 0 }
+  const calls = { parse: [] as string[], downloads: [] as string[], statements: [] as { sql: string; values: unknown[] }[], auth: 0, creates: 0, transactions: 0, persist: 0, paidReads: 0 }
   let revoked = false
+  let revokeOnAuth = Infinity
   let failAtAudit = false
   let inside = false
   async function query<T>(statement: Prisma.Sql): Promise<T> {
@@ -52,7 +61,9 @@ function fixture(files = [item('a')], parses?: Record<string, FolderConfirmingPa
         const root = state.roots.find(r => r.id === d.liquidationId)!
         return { hash: d.hash, liquidacionId: d.liquidationId, rol: d.rol, sourceHash: root.sourceHash, snapshot: root.snapshot, state: 'CUADRA', type: 'LIQUIDACION' }
       })
-    } else if (sql.includes('FROM cuentas_bancarias')) result = sql.includes('WHERE id=') ? accounts.filter(a => values.includes(a.id)) : accounts
+    } else if (sql.includes('SELECT l.id::text AS id,l.fuente_hash')) result = c11Matches
+    else if (sql.includes('AS "hasC11"')) result = summaryRows
+    else if (sql.includes('FROM cuentas_bancarias')) result = sql.includes('WHERE id=') ? accounts.filter(a => values.includes(a.id)) : accounts
     else if (sql.includes('AS "totalText"')) result = population
     else if (sql.includes('FROM facturas_recibidas WHERE onedrive_item_id=')) result = state.sources.filter(s => values.includes(s.oneDriveItemId)).map(s => ({ id: s.id, drive: s.oneDriveDriveId, path: s.archivoOneDrive, currentPath: s.oneDriveRutaActual, nature: s.naturalezaDocumento, metadata: s.datosOcrRaw }))
     else if (sql.includes('hasRegisteredFile')) result = state.sources.filter(s => values.includes(s.id)).map(s => ({ id: s.id, hasRegisteredFile: true }))
@@ -79,14 +90,26 @@ function fixture(files = [item('a')], parses?: Record<string, FolderConfirmingPa
     async list() { assert(calls.auth > 0); return { library: { siteId: 'site-test', driveId: 'drive-test' }, files, folders: [{ path: 'authorized/root', status: 'DISPONIBLE', archivos: files.length }, { path: 'optional/missing', status: 'NO_EXISTE', archivos: 0 }] } },
     async download(drive, id) { assert.equal(drive, 'drive-test'); assert.equal(inside, false); calls.downloads.push(id); return bytes[id] },
     async parse(buffer, name) { assert.equal(inside, false); const f = files.find(i => i.name === name)!; assert.equal(hash(Buffer.from(buffer)), hash(bytes[f.id])); calls.parse.push(name); return parseMap[f.id] },
+    async readPaidReport(_tx, from, through) {
+      assert(inside); assert.equal(_tx, tx); calls.paidReads++
+      const native = calculated ?? calculateBankInvoicing({ invoices: population.map(i => ({ id: i.id, numFactura: i.numero,
+        cliente: 'Synthetic', fechaISO: i.fecha, fechaVencimientoISO: null, facturaISPId: null, sourceTotalText: i.totalText, b2Economic: true })) })
+      const evidence = collection ?? population.map(i => ({ invoiceId: i.id, draxton: i.draxton, ispPaid: false, returned: false,
+        remittancePaid: false, paymentDateISO: null, remittanceId: null, contractReferences: [], series: null, concept: null }))
+      return { confirming, report: buildPaidInvoicesReport(native, { grupo: 'DRAXTON', fechaEmisionDesdeISO: from, fechaEmisionHastaISO: through }, evidence) }
+    },
     async transaction(work) {
       assert.equal(inside, false); inside = true; calls.transactions++
       const before = structuredClone(state)
       try { return await work(tx) } catch (error) { state = before; throw error } finally { inside = false }
     },
-    async authorize(_tx, actor) { assert(inside); assert.equal(actor, ACTOR); calls.auth++; if (revoked) { const e = new Error('actor revoked') as any; e.code = 'REVOKED'; throw e } },
+    async authorize(_tx, actor) { assert(inside); assert.equal(actor, ACTOR); calls.auth++; if (revoked || calls.auth === revokeOnAuth) throw new ConfirmingFolderImportError(403, 'PERMISO_REVOCADO', 'actor revoked') },
   }
-  return { ports, calls, bytes, parseMap, get state() { return state }, setPopulation(p: ConfirmingInvoiceIdentity[]) { population = p }, setAccounts(a: typeof accounts) { accounts = a }, revoke() { revoked = true }, failAudit() { failAtAudit = true } }
+  return { ports, calls, bytes, parseMap, get state() { return state }, setPopulation(p: ConfirmingInvoiceIdentity[]) { population = p },
+    setAccounts(a: typeof accounts) { accounts = a }, setCollection(e: PaidInvoiceCollectionEvidence[]) { collection = e },
+    setCalculated(c: BankInvoicingResult) { calculated = c }, setSummaryRows(rows: typeof summaryRows) { summaryRows = rows },
+    setC11(rows: typeof c11Matches, proof: typeof confirming) { c11Matches = rows; confirming = proof },
+    revoke() { revoked = true }, revokeAtAuth(n: number) { revokeOnAuth = n }, failAudit() { failAtAudit = true } }
 }
 
 const run = (f: ReturnType<typeof fixture>) => importConfirmingFolders({ actorId: ACTOR }, f.ports)
@@ -285,4 +308,181 @@ test('service has real defaults and no Graph PUT/upload/move, legacy writes or f
   assert.doesNotMatch(service,/putConfirmingOriginal|archiveConfirmingWithPorts|attachConfirming\(|method:\s*['"]PUT|uploadFile\(|moveFile\(/)
   assert.doesNotMatch(service,/facturaEmitida\.(?:create|update|upsert)|confirmingLinea\.(?:create|update|upsert)|gasto\.(?:create|update|upsert)|movimientoBancario\.(?:create|update|upsert)/)
   assert.doesNotMatch(service,/INSERT INTO (?:gastos|confirming_lineas|movimientos_bancarios|documentos_conciliables)|UPDATE facturas_emitidas/)
+})
+
+const collectionEvidence = (i = identity(), overrides: Partial<PaidInvoiceCollectionEvidence> = {}): PaidInvoiceCollectionEvidence => ({
+  invoiceId: i.id, draxton: i.draxton, ispPaid: true, returned: false, remittancePaid: false,
+  paymentDateISO: null, remittanceId: null, contractReferences: [], series: null, concept: null, ...overrides,
+})
+function paidCaixaFixture(extension = 'pdf') {
+  const f = fixture([item('a', `unrelated-name.${extension}`)])
+  f.parseMap.a = parsed(f.bytes.a, { banco: 'CaixaBank', detalleFacturasPdfCompleto: undefined,
+    documentReference: undefined, tipoDocumento: extension === 'pdf' ? 'LIQUIDACION' : 'DETALLE_FACTURAS' })
+  f.setCollection([collectionEvidence()]); f.setAccounts([])
+  return f
+}
+function assertNoWrites(f: ReturnType<typeof fixture>) {
+  assert.deepEqual(f.state, { roots: [], docs: [], sources: [], lines: [], audits: [] })
+  assert.equal(f.calls.creates, 0); assert.equal(f.calls.persist, 0)
+  assert(f.calls.statements.every(s => !/\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b/.test(s.sql)))
+}
+
+test('Caixa all paid: explicit PDF invoice identity + exact nominal precedes missing XLS/reference/account, no writes', async () => {
+  const f = paidCaixaFixture()
+  const result = await run(f)
+  assert.deepEqual([result.importados, result.yaRegistrados, result.pendientes.length], [0, 1, 0])
+  assert.equal(f.calls.paidReads, 1); assertNoWrites(f)
+  assert.equal(f.calls.statements.some(s => /FROM cuentas_bancarias/.test(s.sql)), false)
+  const replay = await run(f)
+  assert.equal(replay.yaRegistrados, 1); assertNoWrites(f)
+})
+
+test('Caixa all paid orphan XLS: no liquidation date invented, no new principal counted', async () => {
+  const f = paidCaixaFixture('xls'); f.parseMap.a.fechaLiquidacion = undefined
+  const result = await run(f)
+  assert.deepEqual([result.importados, result.yaRegistrados, result.pendientes.length], [0, 0, 0])
+  assert.equal(result.noLiquidaciones.length, 1)
+  assert.match(result.noLiquidaciones[0].motivo, /ya registrado.*completamente cobradas/)
+  assertNoWrites(f)
+})
+
+test('Caixa partial collection remains pending despite paid neighbouring month invoices', async () => {
+  const f = paidCaixaFixture()
+  f.setCollection([collectionEvidence(identity(), { ispPaid: false })])
+  f.setCalculated(calculateBankInvoicing({ invoices: [{ id: 'issued-test-1', numFactura: 'SYN/001', cliente: 'Synthetic',
+    fechaISO: '2026-09-01', fechaVencimientoISO: null, facturaISPId: null, sourceTotalText: '100', b2Economic: true }], directDocumentLines: [{
+    lineId: 'partial', movementId: 'partial-bank', invoiceId: 'issued-test-1', signedCents: 2500,
+    active: true, documentActive: true, documentKind: 'FACTURA_EMITIDA', wrapperTargetCents: 10000,
+    operationApplied: true, operationReverted: false, movementJustified: true,
+    physicalBankCents: 2500, sumAllActiveCents: 2500, activeDocumentLineCount: 1, allActiveLinesApplied: true,
+  }] }))
+  const result = await run(f)
+  assert.equal(result.yaRegistrados, 0); assert.equal(result.pendientes.length, 1)
+  assert.match(result.pendientes[0].motivo, /referencia explícita compartida/); assertNoWrites(f)
+})
+
+test('Caixa one pending invoice vetoes whole document and all-paid global totals never substitute identity', async () => {
+  const f = paidCaixaFixture(), second = identity({ id: 'issued-test-2', numero: 'SYN/002' })
+  f.setPopulation([identity(), second]); f.setCollection([collectionEvidence(), collectionEvidence(second, { ispPaid: false })])
+  f.parseMap.a.totalRemesa = 200
+  f.parseMap.a.lineas.push({ numFactura: 'SYN/002', importe: 100 })
+  const result = await run(f)
+  assert.equal(result.yaRegistrados, 0); assert.equal(result.pendientes.length, 1); assertNoWrites(f)
+})
+
+test('Caixa duplicate, cancelled/returned, unresolved and invalid nominal cannot be hidden as already paid', async () => {
+  for (const change of [
+    (f: ReturnType<typeof fixture>) => f.parseMap.a.lineas.push({ ...f.parseMap.a.lineas[0] }),
+    (f: ReturnType<typeof fixture>) => f.setPopulation([identity(), identity({ id: 'duplicate' })]),
+    (f: ReturnType<typeof fixture>) => f.setPopulation([identity({ totalText: '99.99' })]),
+    (f: ReturnType<typeof fixture>) => f.setPopulation([identity({ draxton: false })]),
+    (f: ReturnType<typeof fixture>) => f.setCollection([collectionEvidence(), collectionEvidence()]),
+    (f: ReturnType<typeof fixture>) => f.setCollection([collectionEvidence(identity(), { returned: true })]),
+    (f: ReturnType<typeof fixture>) => f.setCollection([collectionEvidence(identity(), { invalidReason: 'CANCELLED_INVOICE' })]),
+    (f: ReturnType<typeof fixture>) => { f.parseMap.a.totalRemesa = 100.01 },
+  ]) {
+    const f = paidCaixaFixture(); change(f)
+    const result = await run(f)
+    assert.equal(result.yaRegistrados, 0); assert.equal(result.pendientes.length, 1); assertNoWrites(f)
+  }
+})
+
+test('Caixa paid classification preserves changed-original and different source-nature checks', async () => {
+  for (const changed of [false, true]) {
+    const f = paidCaixaFixture()
+    f.state.sources.push({ id: 'registered', oneDriveDriveId: 'drive-test', oneDriveItemId: 'a', archivoOneDrive: item('a').fullPath,
+      oneDriveRutaActual: item('a').fullPath, naturalezaDocumento: changed ? 'SOPORTE_CONFIRMING_CLIENTE' : 'FACTURA_RECIBIDA',
+      datosOcrRaw: JSON.stringify({ schema: 'CONFIRMING_FOLDER_SOURCE_V1', sha256: '0'.repeat(64) }) })
+    const result = await run(f)
+    assert.equal(result.yaRegistrados, 0); assert.match(result.pendientes[0].motivo, changed ? /ha cambiado/ : /otra naturaleza/)
+    assert.equal(f.calls.creates, 0); assert.equal(f.calls.persist, 0)
+  }
+})
+
+test('Caixa revocation at classification TX aborts before native report and all writes', async () => {
+  const f = paidCaixaFixture(); f.revokeAtAuth(3)
+  await assert.rejects(run(f), /actor revoked/)
+  assert.equal(f.calls.paidReads, 0); assert.equal(f.calls.auth, 3); assertNoWrites(f)
+})
+
+test('Caixa no-detail summary requires exact live validated C11 financial identity, never all-paid month', async () => {
+  for (const invalid of [null, 'no-proof', 'nominal', 'iban', 'multiple', 'returned']) {
+    const f = paidCaixaFixture(); f.setAccounts([{ id: 'account-test', iban: IBAN }])
+    f.parseMap.a.lineas = []
+    const sourceHash = 'a'.repeat(64), liquidationId = 'exact-existing-c11'
+    const snapshot = { sourceHash, lineas: [{ facturaEmitidaId: identity().id, numeroFactura: identity().numero, nominalCentimos: 10000 }] }
+    const root = { id: liquidationId, sourceHash, snapshot, iban: invalid === 'iban' ? 'ES90 2100 0418 4502 0005 1332' : IBAN }
+    const proof = { coverage: 'AVAILABLE' as const, warningCodes: [], invoices: invalid === 'no-proof' ? [] : [{
+      invoiceId: identity().id, coverage: 'PAID', nominalCents: invalid === 'nominal' ? 9999 : 10000,
+      paymentDateISO: '2026-09-10', liquidations: [{ liquidationId, confirmingId: 'existing-source', version: 1, sourceHash }], reasonCodes: [],
+    }] }
+    f.setC11(invalid === 'multiple' ? [root, { ...root, id: 'another-existing-c11' }] : [root], proof)
+    if (invalid === 'multiple') proof.invoices[0].liquidations.push({ liquidationId: 'another-existing-c11', confirmingId: 'existing-source-2', version: 1, sourceHash })
+    if (invalid === 'returned') f.setCollection([collectionEvidence(identity(), { returned: true })])
+    const result = await run(f)
+    assert.equal(result.yaRegistrados, invalid === null ? 1 : 0)
+    assert.equal(result.pendientes.length, invalid === null ? 0 : 1); assertNoWrites(f)
+    if (invalid !== 'no-proof') {
+      const query = f.calls.statements.find(s => s.sql.includes('SELECT l.id::text AS id,l.fuente_hash'))!
+      assert(query.sql.includes('l.intereses_centimos=') && query.sql.includes('l.comision_centimos=') && query.sql.includes('l.iva_comision_centimos=') && query.sql.includes('l.neto_bancario_centimos='))
+      assert(query.sql.includes('n.version>l.version')); assert(query.values.includes(10000) && query.values.includes(9876))
+    }
+  }
+})
+
+test('Caixa summaries keep all four/ten exact combinations in pending list with literal Lorena instruction', async () => {
+  const missingDetail = 'Falta saber qué facturas son: Lorena debe bajar el detalle de CaixaBank'
+  for (const [count, totalRows, expected] of [[3, 4, 4], [3, 5, 10]] as const) {
+    const f = fixture(), rows = Array.from({ length: totalRows }, (_, i) => identity({ id: `issued-${i}`, numero: `SYN/${i}` }))
+    f.parseMap.a = parsed(f.bytes.a, { banco: 'CaixaBank', resumenCaixa: { clienteCif: 'B66605593', numeroFacturas: count }, totalRemesa: count * 100, lineas: [] })
+    f.setPopulation(rows); f.setSummaryRows(rows.map(row => ({ ...row, hasC11: false })))
+    const result = await run(f)
+    assert.equal(result.yaRegistrados, 0); assert.equal(result.pendientes.length, 1)
+    const reason = result.pendientes[0].motivo
+    assert(reason.includes(missingDetail)); assert(reason.includes(`Hay ${expected} combinaciones exactas`))
+    assert.equal([...reason.matchAll(/\d+: SYN\//g)].length, expected)
+    assert(reason.includes('No se ha marcado ningún cobro')); assertNoWrites(f)
+  }
+})
+
+test('Caixa unique/zero combinations still need detail, and unreadable content is never inferred from name', async () => {
+  for (const number of [0, 3]) {
+    const f = fixture(), rows = Array.from({ length: number }, (_, i) => identity({ id: `issued-${i}`, numero: `SYN/${i}` }))
+    f.parseMap.a = parsed(f.bytes.a, { banco: 'CaixaBank', resumenCaixa: { clienteCif: 'B66605593', numeroFacturas: 3 }, totalRemesa: 300, lineas: [] })
+    f.setPopulation(rows); f.setSummaryRows(rows.map(row => ({ ...row, hasC11: false })))
+    const result = await run(f)
+    assert.equal(result.yaRegistrados, 0); assert.match(result.pendientes[0].motivo, /Falta saber qué facturas son: Lorena debe bajar el detalle de CaixaBank/); assertNoWrites(f)
+  }
+  const f = paidCaixaFixture(); f.parseMap.a = null as unknown as FolderConfirmingParse
+  const result = await run(f)
+  assert.equal(result.yaRegistrados, 0); assert.match(result.pendientes[0].motivo, /no se reconoce/); assert.equal(f.calls.paidReads, 0); assertNoWrites(f)
+})
+
+test('paid report port defaults remain real native readers, not a mocked production authority', () => {
+  assert.equal(typeof confirmingFolderImportPorts.readPaidReport, 'function')
+  const service = readFileSync(new URL('../lib/finanzas/confirming-folder-import.ts', import.meta.url), 'utf8')
+  assert.match(service, /readBankInvoicingPopulation\(tx,/)
+  assert.match(service, /readPaidInvoiceCollectionEvidence\(tx, confirming\)/)
+  assert.match(service, /readConfirmingPaidInvoiceEvidence\(tx\)/)
+  assert.match(service, /buildPaidInvoicesReport\(population,/)
+})
+
+test('multiple Caixa already-paid documents share one native report snapshot, each original is authorised', async () => {
+  const f = fixture([item('p'), item('q'), item('x', 'unrelated.xls')])
+  for (const id of ['p', 'q', 'x']) f.parseMap[id] = parsed(f.bytes[id], { banco: 'CaixaBank',
+    tipoDocumento: id === 'x' ? 'DETALLE_FACTURAS' : 'LIQUIDACION', documentReference: undefined })
+  f.setCollection([collectionEvidence()]); f.setAccounts([])
+  const result = await run(f)
+  assert.equal(result.yaRegistrados, 2); assert.deepEqual(result.pendientes, [])
+  assert.equal(result.noLiquidaciones.length, 1); assert.equal(f.calls.paidReads, 1)
+  assert.equal(f.calls.auth, 7); assertNoWrites(f)
+})
+
+test('historical classification-only content without exact C11 never enters native import', async () => {
+  const f = paidCaixaFixture()
+  f.parseMap.a.lineas = []; f.parseMap.a.clasificacionCobroSolo = true; f.parseMap.a.clienteCifDocumental = 'B66605593'
+  const result = await run(f)
+  assert.equal(result.yaRegistrados, 0); assert.equal(result.importados, 0)
+  assert.match(result.pendientes[0].motivo, /no se importa con este formato/)
+  assertNoWrites(f)
 })

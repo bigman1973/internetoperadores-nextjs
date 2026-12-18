@@ -47,5 +47,9 @@ function harness(response = { ok: true, headers: new Headers({ 'content-type': '
     await failure.click(); assert.equal(failure.values[2], 'En pruebas este botón no está activo.'); assert.equal(failure.stats().refreshed, 0);
   }
   pass('El bloqueo de pruebas se muestra sin jerga y no se confunde con una lectura correcta');
+  assert.match(source, /Lista para Lorena: lo que falta/);
+  assert.match(source, /Falta saber qué facturas son: Lorena debe bajar el detalle de CaixaBank/);
+  assert.match(source, /result\.pendientes\.map/);
+  pass('Las alternativas quedan en la lista de Lorena con el aviso normal y sin ocultar otros pendientes');
   console.log(`PASS ${n} pruebas de interacción sintética; no son capturas ni una revisión autenticada.`);
 })().catch(error => { console.error(error); process.exitCode = 1; });
