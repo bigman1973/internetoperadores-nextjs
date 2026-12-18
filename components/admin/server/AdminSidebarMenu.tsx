@@ -37,7 +37,7 @@ function NavItem({ item, isChild = false, depth = 0 }: { item: SidebarNavigation
           {label}
           <AdminSidebarChevron className="ml-auto h-4 w-4 shrink-0 text-gray-400" />
         </summary>
-        {!item.containerOnly && <a href={item.href} className={className} aria-label={`Abrir ${item.name}`}>{label}</a>}
+        {!item.containerOnly && <a href={item.href} data-admin-sidebar-exact={item.exact ? 'true' : undefined} data-admin-sidebar-depth={depth} className={className} aria-label={`Abrir ${item.name}`}>{label}</a>}
         {children}
       </details>
     </li>
@@ -45,7 +45,7 @@ function NavItem({ item, isChild = false, depth = 0 }: { item: SidebarNavigation
   return (
     <li>
       {/* En SSR se usa un ancla normal: no hay prefetch ni JS de navegación inicial. */}
-      {item.containerOnly ? <span className={className}>{label}</span> : <a href={item.href} className={className}>{label}</a>}
+      {item.containerOnly ? <span className={className}>{label}</span> : <a href={item.href} data-admin-sidebar-exact={item.exact ? 'true' : undefined} data-admin-sidebar-depth={depth} className={className}>{label}</a>}
       {children}
     </li>
   )
