@@ -31,11 +31,11 @@ export default async function CrmIspVinculosBloquePage({ searchParams }: PagePro
   if (production && !puedeConfirmar) notFound()
   return <IoShell>
     <main className="wrap" style={{ display: 'grid', gap: 18, paddingTop: 24, paddingBottom: 32 }}>
-      <header>
-        <Link href="/admin/crm" className="btn small">Volver al CRM</Link>
-        <h1>Revisar vínculos de clientes</h1>
-        <p className="help">Compara las empresas propuestas; Víctor confirma juntas las coincidencias seguras.</p>
-      </header>
+      <div className="area1-vinculos-heading" style={{ display: 'grid', gap: 8, minWidth: 0 }}>
+        <Link href="/admin/crm" className="btn small" style={{ justifySelf: 'start' }}>Volver al CRM</Link>
+        <h1 style={{ margin: 0, fontFamily: 'var(--f-display)', fontSize: 26, lineHeight: 1.2, fontWeight: 700 }}>Revisar vínculos de clientes</h1>
+        <p className="help" style={{ margin: 0 }}>Compara las empresas propuestas; Víctor confirma juntas las coincidencias seguras.</p>
+      </div>
       <CrmIspVinculosBloquePanel production={production} puedeConfirmar={puedeConfirmar} />
       {!production && <CrmIspRevisionVinculos />}
     </main>

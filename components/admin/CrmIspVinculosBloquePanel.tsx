@@ -81,6 +81,7 @@ export default function CrmIspVinculosBloquePanel({ production, puedeConfirmar: 
         <p className="text-sm leading-6">Revisa las coincidencias de nombre y NIF. Después, Víctor puede confirmar las empresas revisadas.</p>
         <p className="text-sm text-[#6F6A63]">Revisar no cambia datos. No se crean fichas ni se envían correos.{!production && ' Estás en un entorno de prueba.'}</p>
         <button type="button" disabled={ocupado} onClick={simular}
+          style={{ color: '#FFFFFF', backgroundColor: '#2D2A26' }}
           className="min-h-11 w-full rounded-md bg-[#2D2A26] px-4 py-2 text-sm font-semibold text-white focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#FF5300] disabled:opacity-50 sm:w-auto">
           {ocupado ? 'Procesando…' : 'Revisar coincidencias'}
         </button>
