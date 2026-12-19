@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import { MagnifyingGlassIcon, DocumentTextIcon, CheckBadgeIcon, ClockIcon, ExclamationTriangleIcon } from '@heroicons/react/24/outline';
+import PaidInvoicesReportClient from '../../../../components/finanzas/PaidInvoicesReportClient';
 
 interface FacturaEmitida {
   id: string;
@@ -64,6 +65,7 @@ const ESTADOS = {
 const SERIES = ['CLL', 'INST', 'PROY', 'DRX', 'VOLA'];
 
 export default function FacturasEmitidasPage() {
+  const [vista, setVista] = useState<'todas' | 'cobradas'>('todas');
   const [facturas, setFacturas] = useState<FacturaEmitida[]>([]);
   const [resumen, setResumen] = useState<Resumen | null>(null);
   const [total, setTotal] = useState(0);
@@ -72,8 +74,12 @@ export default function FacturasEmitidasPage() {
   const [filtros, setFiltros] = useState({ estado: '', serie: '', buscar: '', desde: '', hasta: '' });
 
   useEffect(() => {
+    if (vista !== 'todas') {
+      setLoading(false);
+      return;
+    }
     fetchFacturas();
-  }, [page, filtros]);
+  }, [page, filtros, vista]);
 
   async function fetchFacturas() {
     setLoading(true);
@@ -114,6 +120,11 @@ export default function FacturasEmitidasPage() {
 
   return (
     <div className="p-6 space-y-4">
+      <div role="tablist" aria-label="Vista de facturas" className="flex flex-wrap gap-2 border-b pb-3">
+        <button type="button" role="tab" aria-selected={vista === 'todas'} onClick={() => setVista('todas')} className={`min-h-11 rounded-lg px-4 text-sm font-semibold ${vista === 'todas' ? 'bg-[#2D2A26] text-white' : 'border bg-white text-[#2D2A26]'}`}>Todas las facturas</button>
+        <button type="button" role="tab" aria-selected={vista === 'cobradas'} onClick={() => setVista('cobradas')} className={`min-h-11 rounded-lg px-4 text-sm font-semibold ${vista === 'cobradas' ? 'bg-[#FF5300] text-white' : 'border bg-white text-[#2D2A26]'}`}>Facturas cobradas</button>
+      </div>
+      {vista === 'cobradas' ? <PaidInvoicesReportClient /> : <>
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">Facturas Emitidas</h1>
@@ -297,6 +308,7 @@ export default function FacturasEmitidasPage() {
           </div>
         )}
       </div>
+      </>}
     </div>
   );
 }

@@ -1,3 +1,5 @@
+import { readDraxtonFinancialCosts, applyDraxtonFinancialCosts } from './draxton-financial-cost-reader';
+import { readNativeHumanRows, bindNativeHumanMatrix, nativeHumanPresentation } from './invoice-native-reader-material';
 import { readNativeSalesCursorPages } from './native-sales-cursor';
 import { recoverMeetingMirrors, readZoomInvoiceMonthCosts, captureBusinessBlocksInput } from './meeting-reader';
 import { buildBusinessBlocks, type BusinessBlocks, type BusinessBlocksInput, type NativeSale, type NativePurchase, type NativeLink } from './bloques';
@@ -201,7 +203,7 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
   const yearRows = production ? [] : await query(yearSql, [`${period.slice(0, 4)}-01`, `${Number(period.slice(0, 4)) + 1}-01`]);
   const year = publicYear ? { id: publicYear.source.snapshotId, month: publicYear.source.snapshotMonth, version: publicYear.source.snapshotVersion, source_hash: publicYear.source.sourceHash, annual_monthly: publicYear.monthly, monthly_costs: publicYear.monthlyCosts, project_references: publicYear.projectReferences, scope_contracts: publicYear.scopeContracts } : yearRows.find(r => Array.isArray(r.annual_monthly) && r.monthly_costs && typeof r.monthly_costs === 'object');
   const annualMonthly = year?.annual_monthly ?? report.monthly ?? [];
-  const enrichedReport = { ...report, references: year ? year.project_references ?? [] : report.references,
+  let enrichedReport = { ...report, references: year ? year.project_references ?? [] : report.references,
     monthly: annualMonthly.map((m: any) => ({ ...m, products: (m.products ?? []).map((p: any) => {
     if (Object.prototype.hasOwnProperty.call(p, 'sources')) return p;
     const native = (snapshots.find(s => s.month === m.month)?.product_sources ?? []).find((n: any) => n.product === p.product);
@@ -209,6 +211,10 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
     const rawValue = (o: any, key: string) => Object.prototype.hasOwnProperty.call(o, `raw${key[0].toUpperCase()}${key.slice(1)}`) ? o[`raw${key[0].toUpperCase()}${key.slice(1)}`] : o[key];
     return native && rawValue(p, 'income') === native.income && rawValue(p, 'cost') === native.cost ? { ...p, sources: native.sources ?? [] } : { ...p, pending: true };
   }) })) };
+  // Inside the caller-owned guarded snapshot, AFTER annual selection and BEFORE every consumer.
+  const acceptedReport = enrichedReport;
+  if (production && report.mode === 'real') enrichedReport = bindNativeHumanMatrix(enrichedReport,
+    await readNativeHumanRows(query, pages), report, options.publishedSnapshots ?? []);
   const neededPurchases = [...new Set([...links.map(l => l.purchaseId), ...sourceIds(enrichedReport)])];
   const purchaseRows = neededPurchases.length ? await pages(query, `SELECT id,proveedor AS provider,num_factura AS number,fecha::date::text AS date,base::text AS base,estado::text AS state,calidad::text AS quality,naturaleza_documento::text AS nature,
     copia_de_id AS copy_of_id,conflicto_identidad AS identity_conflict,duplicado_externo AS external_duplicate
@@ -299,8 +305,9 @@ export async function readBusinessBlocksSource(query: BusinessBlocksReadQuery, r
       sourceHash: year?.source_hash ?? report.controls?.sourceHash ?? report.snapshot?.sourceHash,
       snapshots: snapshots.map(s => ({ month: s.month, id: s.id, version: s.version })) } };
   options.captureInput?.(captureBusinessBlocksInput(input));
-  const blocks = buildBusinessBlocks(input);
-  options.captureProjection?.((await import('./meeting-report')).projectMeetingReport(report, blocks, input));
+  const financialCosts = await readDraxtonFinancialCosts(query, period.slice(0, 4));
+  const blocks = applyDraxtonFinancialCosts(buildBusinessBlocks(input), financialCosts, input.report);
+  options.captureProjection?.((await import('./meeting-report')).projectMeetingReport(enrichedReport === acceptedReport ? report : nativeHumanPresentation(report, enrichedReport), blocks, input));
   if (year) blocks.notes.push(`Matriz pública anual común ${year.month} v${year.version}: costes de Contratos y referencias del mismo ejercicio para todos los meses. Lectura derivada; no modifica las fotos antiguas. Bolsa 2026 estimada de 8.587,60 €/mes por orden de Víctor 05/12.`);
   return blocks;
 }

@@ -1,5 +1,5 @@
 /**
- * Parser de documentos de confirming (BBVA PDF + CaixaBank XLS)
+ * Parser documental nativo de confirming (BBVA PDF + CaixaBank PDF/XLS).
  * 
  * Extrae líneas de factura + gastos financieros de los documentos de confirming
  * para revisión documental. No vincula ni acredita cobros automáticamente.
@@ -7,9 +7,13 @@
  * Formatos soportados:
  * - BBVA: PDFs "Liquidació de bestretes" (DEA_Confirming BBVA_*.pdf, DPC_Confirming BBVA_*.pdf)
  * - CaixaBank: XLS con columnas de facturas (ConfirmingCaixa*.xls)
- * - CaixaBank: PDF con datos generales del anticipo (Confirming Caixa*.pdf)
+ * - CaixaBank: PDF con resumen y, sólo si existe, tabla física explícita de facturas.
+ * Los nombres se conservan como metadatos; no prueban banco ni formato.
+ * La compatibilidad con nuevos originales no se presume desde fixtures sintéticas.
  */
 
+import { parseAuthorizedCaixaSummary, type CaixaSummary } from './confirming-caixa-summary';
+import { isCaixaCatalanLiquidationContent, parseCaixaBankCatalanPDFText } from './confirming-caixa-catalan';
 import { createHash } from 'node:crypto';
 import pdfParse from 'pdf-parse';
 import * as XLSX from 'xlsx';
@@ -25,8 +29,8 @@ export type ConfirmingEstadoCuadre = 'CUADRA' | 'DESCUADRE' | 'NO_VERIFICABLE' |
  */
 export interface ConfirmingProcedencia {
   documento: ConfirmingOrigenDocumento;
-  resumen: 'ETIQUETAS_PDF' | 'TABLA_XLS' | 'NO_APLICA';
-  lineas: 'COORDENADAS_PDF' | 'TABLA_XLS' | 'NO_APLICA';
+  resumen: 'ETIQUETAS_PDF' | 'TABLA_XLS' | 'TABLA_PDF' | 'NO_APLICA';
+  lineas: 'COORDENADAS_PDF' | 'TABLA_XLS' | 'TABLA_PDF' | 'NO_APLICA';
   netoBancario: 'ETIQUETA_PDF' | 'NO_DISPONIBLE';
   ivaComision: 'ETIQUETA_PDF' | 'NO_DISPONIBLE';
   netoXlsSinIva?: 'TABLA_XLS_SIN_IVA_EXPLICITO';
@@ -46,7 +50,7 @@ export interface ConfirmingCuadre {
 
 export interface ConfirmingLineaParsed {
   numFactura: string;       // Ej: "DRAX26/1"
-  importe: number;          // Importe bruto de la factura
+  importe: number | null;   // Importe bruto de la factura
   importeNeto?: number;     // Importe neto (tras descuentos financieros)
   comision?: number;        // Comisión cobrada por el banco
   intereses?: number;       // Intereses cobrados por el banco
@@ -55,7 +59,7 @@ export interface ConfirmingLineaParsed {
   fechaFactura?: string;    // DD-MM-YYYY
   fechaPago?: string;       // DD-MM-YYYY (vencimiento/pagament)
   fechaVencimiento?: string; // Fecha vencimiento para CaixaBank
-  procedencia?: 'COORDENADAS_PDF' | 'TABLA_XLS';
+  procedencia?: 'COORDENADAS_PDF' | 'TABLA_XLS' | 'TABLA_PDF';
 }
 
 export interface ConfirmingParseResult {
@@ -65,6 +69,14 @@ export interface ConfirmingParseResult {
   procedencia?: ConfirmingProcedencia;
   /** SHA-256 del binario de entrada; no contiene datos de clientes ni importes. */
   sourceHash?: string;
+  /** Nombre recibido, sin renombrar para inducir el parser. */
+  nombreOriginal?: string;
+  /** Tabla PDF inequívoca; suma nominal exacta contra el resumen explícito. No es elegibilidad C11. */
+  detalleFacturasPdfCompleto?: true;
+  /** Resumen original autorizado: NO declara una lista de facturas. */
+  resumenCaixa?: CaixaSummary;
+  /** Referencia de operación/liquidación declarada, nunca contrato, fecha ni nombre. */
+  documentReference?: string;
   sociedad?: string;        // DPC (Draxton Powertrain & Chassis) o DEA (Draxton Europe & Asia)
   cliente?: string;         // Nombre del cliente
   contrato?: string;        // Número de contrato BBVA
@@ -73,7 +85,7 @@ export interface ConfirmingParseResult {
   fechaLiquidacion?: string;
   /** Cuenta de abono declarada en el soporte, si existe. */
   cuentaAbono?: string;
-  totalRemesa: number;      // Total nominal de la remesa
+  totalRemesa: number | null;      // Total nominal de la remesa
   totalNeto?: number;       // Total neto (tras intereses/comisiones)
   /** Neto que declara el PDF bancario; no se calcula a partir de otras columnas. */
   netoBancario?: number;
@@ -128,11 +140,11 @@ function normalizarEtiquetaPDF(value: string): string {
 }
 
 function normalizarFacturaBBVACesion(value: string): string | null {
-  const match = value.match(/DRAX\s*\d{0,2}\s*\/\s*\d{1,3}/i);
-  if (!match) return null;
-  let normalized = match[0].replace(/\s+/g, '').toUpperCase();
-  if (/^DRAX\/\d/.test(normalized)) normalized = normalized.replace('DRAX/', 'DRAX26/');
-  return normalized;
+  const cell = value.trim();
+  // Valida toda la celda, no una subcadena: conserva todos los dígitos y
+  // ceros iniciales. La serie ausente permanece ausente; nunca se infiere 26.
+  if (!/^DRAX(?:\s*\d{2})?\s*\/\s*\d+$/i.test(cell)) return null;
+  return cell.replace(/\s+/g, '').toUpperCase();
 }
 
 function importeDesdeTokenPDF(value: string): number | null {
@@ -206,45 +218,68 @@ export function extractBBVACesionNominalLines(pages: readonly (readonly BBVACesi
   return lineas;
 }
 
-async function extractBBVACesionPositionedPages(buffer: Buffer): Promise<BBVACesionPositionalText[][]> {
-  const positioned = await pdfParse(buffer, {
+/** Native extraction shared by classification and parsing; never OCR/LLM. */
+export type ConfirmingPdfExtraction = Readonly<{
+  text: string;
+  pages: readonly (readonly BBVACesionPositionalText[])[];
+  numpages: number;
+}>;
+
+export class ConfirmingContentLimitError extends Error {}
+
+export async function extractConfirmingPdf(buffer: Buffer): Promise<ConfirmingPdfExtraction> {
+  const pages: BBVACesionPositionalText[][] = [];
+  let textSize = 0;
+  let limit = false;
+  let failed = false;
+  // pdf-parse 1.1/PDF.js may otherwise parse a pooled Buffer's entire slab.
+  const bytes = new Uint8Array(buffer) as unknown as Buffer;
+  const pdf = await pdfParse(bytes, {
+    max: 81,
     pagerender: async (pageData: PdfPageData): Promise<string> => {
-      const textContent = await pageData.getTextContent({
-        normalizeWhitespace: false,
-        disableCombineTextItems: false,
-      });
-      const items = textContent.items.flatMap((item): BBVACesionPositionalText[] => {
-        const text = typeof item.str === 'string' ? item.str.trim() : '';
-        const transform = Array.isArray(item.transform) ? item.transform : [];
-        const x = transform[4];
-        const y = transform[5];
-        const width = item.width;
-        if (!text || typeof x !== 'number' || typeof y !== 'number' || typeof width !== 'number') return [];
-        return [{ text, x, y, width }];
-      });
-      return JSON.stringify(items);
+      try {
+        const content = await pageData.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false });
+        const items: BBVACesionPositionalText[] = [];
+        let text = '', lastY: number | undefined;
+        for (const item of content.items) {
+          const str = typeof item.str === 'string' ? item.str : '';
+          const transform = Array.isArray(item.transform) ? item.transform : [];
+          const x = transform[4], y = transform[5], width = item.width;
+          textSize += str.length;
+          if (textSize > 1024 * 1024 || content.items.length > 100_000) {
+            limit = true;
+            throw new ConfirmingContentLimitError('PDF fuera de límites.');
+          }
+          text += lastY === undefined || lastY === y ? str : `\n${str}`;
+          lastY = typeof y === 'number' ? y : undefined;
+          if (str.trim() && typeof x === 'number' && typeof y === 'number' && typeof width === 'number') {
+            items.push({ text: str.trim(), x, y, width });
+          }
+        }
+        pages.push(items);
+        return text;
+      } catch (error) {
+        failed = true;
+        throw error; // pdf-parse swallows pagerender errors; checked after extraction.
+      }
     },
   });
+  if (limit || pdf.numpages > 80 || pdf.text.length > 1024 * 1024) throw new ConfirmingContentLimitError('PDF fuera de límites.');
+  if (failed || pages.length !== pdf.numpages) throw new Error('PDF_TEXT_EXTRACTION_FAILED');
+  return { text: pdf.text, pages, numpages: pdf.numpages };
+}
 
-  return positioned.text
-    .split('\n')
-    .flatMap((line): BBVACesionPositionalText[][] => {
-      const candidate = line.trim();
-      if (!candidate.startsWith('[')) return [];
-      try {
-        const parsed: unknown = JSON.parse(candidate);
-        if (!Array.isArray(parsed)) return [];
-        const page = parsed.flatMap((item): BBVACesionPositionalText[] => {
-          if (!item || typeof item !== 'object') return [];
-          const value = item as Partial<BBVACesionPositionalText>;
-          if (typeof value.text !== 'string' || typeof value.x !== 'number' || typeof value.y !== 'number' || typeof value.width !== 'number') return [];
-          return [{ text: value.text, x: value.x, y: value.y, width: value.width }];
-        });
-        return [page];
-      } catch {
-        return [];
-      }
-    });
+export function readConfirmingWorkbook(buffer: Buffer): XLSX.WorkBook {
+  const book = XLSX.read(buffer, { type: 'buffer', sheetRows: 10_002 });
+  if (!book.SheetNames.length || book.SheetNames.length > 16) throw new ConfirmingContentLimitError('Número de hojas fuera de límites.');
+  for (const name of book.SheetNames) {
+    const sheet = book.Sheets[name];
+    const ref = sheet['!fullref'] ?? sheet['!ref'];
+    if (!ref) continue;
+    const range = XLSX.utils.decode_range(ref);
+    if (range.e.r > 10_000 || range.e.c > 127) throw new ConfirmingContentLimitError('Dimensiones de hoja fuera de límites.');
+  }
+  return book;
 }
 
 type BBVALiquidacionColumns = {
@@ -260,7 +295,7 @@ type BBVALiquidacionColumns = {
 type BBVALiquidacionResumen = {
   fechaLiquidacion?: string;
   cuentaAbono?: string;
-  totalRemesa: number;
+  totalRemesa: number | null;
   totalComisiones?: number;
   totalIvaComision?: number;
   totalIntereses?: number;
@@ -284,10 +319,15 @@ function sumaImportes(items: readonly ConfirmingLineaParsed[], key: 'importe' | 
 }
 
 function extraerImporteEtiquetado(text: string, etiqueta: RegExp): number | undefined {
-  const match = text.replace(/\s+/g, ' ').match(etiqueta);
-  if (!match) return undefined;
-  const importe = parseImporteEspanol(match[1]);
-  return Number.isFinite(importe) ? importe : undefined;
+  const flat = text.replace(/\s+/g, ' ');
+  const matches = [...flat.matchAll(new RegExp(etiqueta.source, `${etiqueta.flags.replace(/g/g, '')}g`))];
+  // Multiple global declarations are not silently resolved by taking the first.
+  if (matches.length !== 1) return undefined;
+  const match = matches[0];
+  const after = flat.slice(match.index! + match[0].indexOf(match[1]) + match[1].length);
+  // A percentage, partial token or malformed cell is not a declared amount.
+  if (/^(?:[\d.,]|\s*%)/.test(after)) return undefined;
+  return explicitAmount(match[1]);
 }
 
 function extraerColumnasLiquidacionBBVA(page: readonly BBVACesionPositionalText[]): BBVALiquidacionColumns | null {
@@ -392,7 +432,7 @@ function extraerResumenLiquidacionBBVA(text: string): BBVALiquidacionResumen {
   return {
     fechaLiquidacion,
     cuentaAbono,
-    totalRemesa: extraerImporteEtiquetado(text, /Import\s+nominal\s*([\d.,]+)\s*EUR/i) ?? 0,
+    totalRemesa: extraerImporteEtiquetado(text, /Import\s+nominal\s*([\d.,]+)\s*EUR/i) ?? null,
     totalComisiones: extraerImporteEtiquetado(text, /Import\s+comissi[oó]\s*([\d.,]+)\s*EUR/i),
     // Sólo acepta la línea fiscal explícita de comisión. No se calcula IVA por
     // porcentaje ni como residuo contra el neto.
@@ -408,18 +448,18 @@ function calcularCuadreLiquidacion(resumen: BBVALiquidacionResumen, lineas: read
   const allGlobal = [resumen.totalRemesa, resumen.totalComisiones, resumen.totalIvaComision, resumen.totalIntereses, resumen.netoBancario]
     .every((value) => typeof value === 'number' && Number.isFinite(value));
   const diferenciaCentimos = allGlobal
-    ? importeACentimos(resumen.totalRemesa) - importeACentimos(resumen.totalIntereses!) - importeACentimos(resumen.totalComisiones!) - importeACentimos(resumen.totalIvaComision!) - importeACentimos(resumen.netoBancario!)
+    ? importeACentimos(resumen.totalRemesa!) - importeACentimos(resumen.totalIntereses!) - importeACentimos(resumen.totalComisiones!) - importeACentimos(resumen.totalIvaComision!) - importeACentimos(resumen.netoBancario!)
     : undefined;
   const diferenciaDeducirCentimos = resumen.totalDeducir !== undefined && resumen.totalIntereses !== undefined && resumen.totalComisiones !== undefined && resumen.totalIvaComision !== undefined
     ? importeACentimos(resumen.totalDeducir) - importeACentimos(resumen.totalIntereses) - importeACentimos(resumen.totalComisiones) - importeACentimos(resumen.totalIvaComision)
     : undefined;
-  const diferenciaNominalLineasCentimos = lineas.length > 0 && resumen.totalRemesa > 0
-    ? importeACentimos(sumaImportes(lineas, 'importe')) - importeACentimos(resumen.totalRemesa)
+  const diferenciaNominalLineasCentimos = lineas.length > 0 && lineas.every(line => line.importe !== null) && resumen.totalRemesa !== null && resumen.totalRemesa > 0
+    ? importeACentimos(sumaImportes(lineas, 'importe')) - importeACentimos(resumen.totalRemesa!)
     : undefined;
-  const diferenciaInteresesLineasCentimos = lineas.length > 0 && resumen.totalIntereses !== undefined
+  const diferenciaInteresesLineasCentimos = lineas.length > 0 && lineas.every(line => line.intereses !== undefined) && resumen.totalIntereses !== undefined
     ? importeACentimos(sumaImportes(lineas, 'intereses')) - importeACentimos(resumen.totalIntereses)
     : undefined;
-  const diferenciaComisionesLineasCentimos = lineas.length > 0 && resumen.totalComisiones !== undefined
+  const diferenciaComisionesLineasCentimos = lineas.length > 0 && lineas.every(line => line.comision !== undefined) && resumen.totalComisiones !== undefined
     ? importeACentimos(sumaImportes(lineas, 'comision')) - importeACentimos(resumen.totalComisiones)
     : undefined;
   const diferencias = [diferenciaCentimos, diferenciaDeducirCentimos, diferenciaNominalLineasCentimos, diferenciaInteresesLineasCentimos, diferenciaComisionesLineasCentimos]
@@ -465,6 +505,7 @@ export function parseBBVALiquidacionTextAndPositions(input: {
       ivaComision: resumen.totalIvaComision === undefined ? 'NO_DISPONIBLE' : 'ETIQUETA_PDF',
     },
     sourceHash: input.sourceHash,
+    documentReference: explicitDocumentReference(input.text),
     sociedad: input.sociedad,
     cliente: input.cliente,
     contrato: input.contrato,
@@ -487,7 +528,8 @@ export function parseBBVALiquidacionTextAndPositions(input: {
 }
 
 /**
- * Detecta el tipo de archivo de confirming por su nombre
+ * Heurística histórica de inventario (NO acredita banco ni tipo documental).
+ * parseConfirmingFile y el lector manual no usan esta función para despachar.
  */
 export function detectarTipoConfirming(fileName: string): 'bbva_pdf' | 'caixa_xls' | 'caixa_pdf' | 'unknown' {
   const name = fileName.toLowerCase();
@@ -532,25 +574,15 @@ export function detectarTipoConfirming(fileName: string): 'bbva_pdf' | 'caixa_xl
  * - Columna "Comissió" = Comisión cobrada por el banco
  * - Columna "Tipus" = Tipo de interés (ej: 2.483)
  */
-export async function parseBBVACesionCreditos(buffer: Buffer, fileName?: string): Promise<ConfirmingParseResult> {
-  const pdf = await pdfParse(buffer);
+export async function parseBBVACesionCreditos(buffer: Buffer, fileName?: string, extracted?: ConfirmingPdfExtraction): Promise<ConfirmingParseResult> {
+  const pdf = extracted ?? await extractConfirmingPdf(buffer);
   const text = pdf.text;
   const sourceHash = createHash('sha256').update(buffer).digest('hex');
-  
-  // Detectar sociedad por nombre de archivo o contenido
-  let sociedad: string | undefined;
-  if (fileName) {
-    const fn = fileName.toUpperCase();
-    if (fn.startsWith('DPC') || fn.includes('DPC')) sociedad = 'DPC';
-    else if (fn.startsWith('DEA') || fn.includes('DEA')) sociedad = 'DEA';
-  }
-  
-  // Detectar sociedad por contenido si no se detectó por nombre
-  if (!sociedad) {
-    if (text.includes('POWERTRAIN') || text.includes('CHASSIS')) sociedad = 'DPC';
-    else if (text.includes('EUROPE') || text.includes('ASIA')) sociedad = 'DEA';
-  }
-  
+  // El nombre original se conserva como metadato, nunca como evidencia.
+  const normalized = normalizarEtiquetaPDF(text);
+  const dpc = /POWERTRAIN|CHASSIS/.test(normalized), dea = /EUROPE|ASIA/.test(normalized);
+  const sociedad = dpc === dea ? undefined : dpc ? 'DPC' : 'DEA';
+
   // Extraer cliente
   let cliente: string | undefined;
   const clienteMatch = text.match(/Client\s*(.+)/i);
@@ -559,7 +591,7 @@ export async function parseBBVACesionCreditos(buffer: Buffer, fileName?: string)
     cliente = cliente.replace(/[A-Z]\d{8}.*$/, '').trim();
   }
   if (!cliente) {
-    const clienteMatch2 = text.match(/A CARGO DE:\s*(.+?)(?:\n|QUE SE CEDEN)/s);
+    const clienteMatch2 = text.match(/A CARGO DE:\s*([\s\S]+?)(?:\n|QUE SE CEDEN)/);
     if (clienteMatch2) {
       cliente = clienteMatch2[1].replace(/\n/g, ' ').trim();
     }
@@ -572,24 +604,8 @@ export async function parseBBVACesionCreditos(buffer: Buffer, fileName?: string)
     contrato = contratoMatch[1].trim();
   }
   
-  // Extraer fecha del documento
-  let fechaDocumento: string | undefined;
-  if (fileName) {
-    const fechaMatch = fileName.match(/(\d{2})(\d{2})(\d{4})/);
-    if (fechaMatch) {
-      fechaDocumento = `${fechaMatch[1]}/${fechaMatch[2]}/${fechaMatch[3]}`;
-    }
-  }
-  if (!fechaDocumento) {
-    const fechaLiqMatch = text.match(/Data de liquidació\s*(\d{2}\/\d{2}\/\d{4})/);
-    if (fechaLiqMatch) fechaDocumento = fechaLiqMatch[1];
-  }
-
-  // El aviso de cesión contiene el nominal individual bajo una cabecera explícita
-  // pero no conceptos financieros por fila. Se procesa antes de la liquidación
-  // textual para no convertir ausencia de interés/comisión en cero ni reutilizar
-  // el nominal como otro concepto.
-  const positionedPages = await extractBBVACesionPositionedPages(buffer);
+  const fechaDocumento = text.match(/(?:Data de liquidaci[oó]|Fecha (?:del documento|de liquidaci[oó]n))\s*:?\s*(\d{2}\/\d{2}\/\d{4})/i)?.[1];
+  const positionedPages = pdf.pages;
   const cesionLineas = extractBBVACesionNominalLines(positionedPages);
   // Algunas fuentes fragmentan palabras en caracteres separados. El título
   // compacto sigue siendo documental, no una clasificación por nombre.
@@ -603,22 +619,24 @@ export async function parseBBVACesionCreditos(buffer: Buffer, fileName?: string)
       procedencia: {
         documento: 'BBVA_PDF',
         resumen: 'NO_APLICA',
-        lineas: 'COORDENADAS_PDF',
+        lineas: cesionLineas.length ? 'COORDENADAS_PDF' : 'NO_APLICA',
         netoBancario: 'NO_DISPONIBLE',
         ivaComision: 'NO_DISPONIBLE',
       },
       sourceHash,
+      nombreOriginal: fileName,
+      documentReference: explicitDocumentReference(text),
       sociedad,
       cliente,
       contrato,
       fechaDocumento,
-      totalRemesa: sumaImportes(cesionLineas, 'importe'),
+      totalRemesa: cesionLineas.length ? sumaImportes(cesionLineas, 'importe') : null,
       cuadre: { estado: 'NO_APLICA' },
       lineas: cesionLineas,
       rawText: text.substring(0, 500),
     };
   }
-  return parseBBVALiquidacionTextAndPositions({
+  return { ...parseBBVALiquidacionTextAndPositions({
     text,
     pages: positionedPages,
     sourceHash,
@@ -626,7 +644,7 @@ export async function parseBBVACesionCreditos(buffer: Buffer, fileName?: string)
     cliente,
     contrato,
     fechaDocumento,
-  });
+  }), nombreOriginal: fileName };
 }
 
 /**
@@ -637,120 +655,93 @@ export async function parseBBVACesionCreditos(buffer: Buffer, fileName?: string)
  * declara el IVA de comisión ni desglosa conceptos, no se transforman sus
  * diferencias en intereses, comisión, IVA o gastos financieros.
  */
-export function parseCaixaBankXLS(buffer: Buffer, fileName?: string): ConfirmingParseResult {
-  const workbook = XLSX.read(buffer, { type: 'buffer' });
-  const sheetName = workbook.SheetNames[0];
-  const sheet = workbook.Sheets[sheetName];
-  
-  const rawData = XLSX.utils.sheet_to_json<Record<string, any>>(sheet, { defval: '' });
-  
+type CaixaSheetTable = { sheetName: string; headerRow: number; columns: Map<string, number>; rows: unknown[][] };
+const XLS_HEADER_SCAN_ROWS = 64;
+
+function classifyCaixaColumn(value: unknown): string | null {
+  const label = normalizarEtiquetaPDF(String(value ?? '')).replace(/[º°]/g, '');
+  if (/^(?:N[UÚ]M\.?|NUMERO|N\.?)\s*(?:DE\s+)?FACTURA$/.test(label)) return 'factura';
+  if (/^(?:IMPORTE (?:DE (?:LA )?)?FACTURA|IMPORTE NOMINAL|NOMINAL)$/.test(label)) return 'importe';
+  if (/^IMPORTE NETO$/.test(label)) return 'neto';
+  if (/^(?:FECHA|DATA)(?: DE)? FACTURA$/.test(label)) return 'fechaFactura';
+  if (/^(?:FECHA|DATA)(?: DE)? VENCIMIENTO$/.test(label)) return 'fechaVencimiento';
+  return null;
+}
+
+function findCaixaTables(book: XLSX.WorkBook): CaixaSheetTable[] {
+  const candidates: CaixaSheetTable[] = [];
+  for (const sheetName of book.SheetNames) {
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(book.Sheets[sheetName], { header: 1, defval: '', blankrows: true, range: 0 });
+    for (let r = 0; r < Math.min(rows.length, XLS_HEADER_SCAN_ROWS); r++) {
+      const columns = new Map<string, number>();
+      let duplicate = false;
+      rows[r].forEach((value, c) => {
+        const key = classifyCaixaColumn(value);
+        if (key) { if (columns.has(key)) duplicate = true; columns.set(key, c); }
+      });
+      if (columns.has('factura') && columns.has('importe')) {
+        if (duplicate) throw new Error('CONFIRMING_TABLE_AMBIGUOUS');
+        candidates.push({ sheetName, headerRow: r, columns, rows });
+      }
+    }
+  }
+  return candidates;
+}
+
+/** Strict numeric cell parser: absence, malformed cells and percentages stay absent. */
+function explicitAmount(value: unknown): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 && Number.isSafeInteger(Math.round(value * 100)) && Math.abs(value * 100 - Math.round(value * 100)) < 0.000001 ? value : undefined;
+  const token = String(value ?? '').trim().replace(/\s*(?:EUR|€)$/, '').trim();
+  if (!/^(?:\d+|\d{1,3}(?:\.\d{3})+)(?:,\d{2})?$/.test(token)) return undefined;
+  const result = Number(token.replace(/\./g, '').replace(',', '.'));
+  return explicitAmount(result);
+}
+
+function exactInvoice(value: unknown): string | null {
+  const token = String(value ?? '').replace(/\s+/g, '').toUpperCase();
+  return /^DRAX\d{2}\/\d{1,12}$/.test(token) ? token : null;
+}
+
+export function parseCaixaBankXLS(buffer: Buffer, fileName?: string, workbook?: XLSX.WorkBook): ConfirmingParseResult {
+  const book = workbook ?? readConfirmingWorkbook(buffer);
+  const candidates = findCaixaTables(book);
+  if (candidates.length !== 1) throw new Error('CONFIRMING_TABLE_UNKNOWN_OR_AMBIGUOUS');
+  const { rows, headerRow, columns } = candidates[0];
   const lineas: ConfirmingLineaParsed[] = [];
-  let totalRemesa = 0;
-  let totalNeto = 0;
-  let tieneNetoXls = false;
-  
-  for (const row of rawData) {
-    const numFacturaKey = Object.keys(row).find(k => 
-      k.toLowerCase().includes('factura') && k.toLowerCase().includes('n')
-    ) || Object.keys(row).find(k => k.toLowerCase().includes('factura'));
-    
-    const importeKey = Object.keys(row).find(k => 
-      k.toLowerCase().includes('importe') && k.toLowerCase().includes('factura')
-    ) || Object.keys(row).find(k => 
-      k.toLowerCase().includes('importe') && !k.toLowerCase().includes('neto')
-    );
-    
-    const importeNetoKey = Object.keys(row).find(k => 
-      k.toLowerCase().includes('importe') && k.toLowerCase().includes('neto')
-    );
-    
-    const fechaFacturaKey = Object.keys(row).find(k => 
-      k.toLowerCase().includes('fecha') && k.toLowerCase().includes('factura')
-    );
-    
-    const fechaVencimientoKey = Object.keys(row).find(k => 
-      k.toLowerCase().includes('fecha') && k.toLowerCase().includes('vencimiento')
-    );
-    
-    if (!numFacturaKey) continue;
-    
-    const numFactura = String(row[numFacturaKey] || '').trim();
-    if (!numFactura || !numFactura.toUpperCase().includes('DRAX')) continue;
-    
-    const numFacturaNorm = numFactura.replace(/\s+/g, '').toUpperCase();
-    
-    let importe = 0;
-    if (importeKey && row[importeKey]) {
-      importe = parseImporteEspanol(row[importeKey]);
-    }
-    
-    let importeNeto: number | undefined;
-    if (importeNetoKey && row[importeNetoKey]) {
-      importeNeto = parseImporteEspanol(row[importeNetoKey]);
-    }
-    
-    let fechaFactura: string | undefined;
-    if (fechaFacturaKey && row[fechaFacturaKey]) {
-      fechaFactura = parseFechaExcel(row[fechaFacturaKey]);
-    }
-    
-    let fechaVencimiento: string | undefined;
-    if (fechaVencimientoKey && row[fechaVencimientoKey]) {
-      fechaVencimiento = parseFechaExcel(row[fechaVencimientoKey]);
-    }
-    
-    lineas.push({
-      numFactura: numFacturaNorm,
-      importe,
-      importeNeto,
-      fechaFactura,
-      fechaVencimiento,
-      procedencia: 'TABLA_XLS',
-    });
-    
-    totalRemesa = importeDesdeCentimos(importeACentimos(totalRemesa) + importeACentimos(importe));
-    if (importeNeto !== undefined) {
-      totalNeto = importeDesdeCentimos(importeACentimos(totalNeto) + importeACentimos(importeNeto));
-      tieneNetoXls = true;
-    }
+  const seen = new Set<string>();
+  for (const row of rows.slice(headerRow + 1)) {
+    const cell = (key: string) => columns.has(key) ? row[columns.get(key)!] : undefined;
+    const invoiceCell = String(cell('factura') ?? '').trim();
+    if (!invoiceCell || /^(?:TOTAL|TOTALES)(?:\s|$)/i.test(invoiceCell)) continue;
+    const numFactura = exactInvoice(invoiceCell);
+    if (!numFactura || seen.has(numFactura)) throw new Error('CONFIRMING_INVOICE_AMBIGUOUS');
+    seen.add(numFactura);
+    lineas.push({ numFactura, importe: explicitAmount(cell('importe')) ?? null,
+      importeNeto: explicitAmount(cell('neto')),
+      fechaFactura: cell('fechaFactura') ? parseFechaExcel(cell('fechaFactura')) : undefined,
+      fechaVencimiento: cell('fechaVencimiento') ? parseFechaExcel(cell('fechaVencimiento')) : undefined,
+      procedencia: 'TABLA_XLS' });
   }
-  
-  // Extraer fecha del nombre del archivo
-  let fechaDocumento: string | undefined;
-  if (fileName) {
-    const fechaMatch = fileName.match(/(\d{1,2})\.(\d{2})\.(\d{4})/);
-    if (fechaMatch) {
-      fechaDocumento = `${fechaMatch[1].padStart(2, '0')}/${fechaMatch[2]}/${fechaMatch[3]}`;
-    }
-  }
-  
+  if (!lineas.length) throw new Error('CONFIRMING_TABLE_EMPTY');
+  const complete = lineas.every(line => line.importe !== null);
+  const completeNet = lineas.every(line => line.importeNeto !== undefined);
+  const totalNeto = completeNet ? importeDesdeCentimos(lineas.reduce((sum, line) => sum + importeACentimos(line.importeNeto!), 0)) : undefined;
   return {
-    banco: 'CaixaBank',
-    tipoDocumento: 'DETALLE_FACTURAS',
-    procedencia: {
-      documento: 'CAIXABANK_XLS',
-      resumen: 'TABLA_XLS',
-      lineas: 'TABLA_XLS',
-      netoBancario: 'NO_DISPONIBLE',
-      ivaComision: 'NO_DISPONIBLE',
-      netoXlsSinIva: 'TABLA_XLS_SIN_IVA_EXPLICITO',
-    },
-    sourceHash: createHash('sha256').update(buffer).digest('hex'),
-    cliente: 'DRAXTON EUROPE&ASIA',
-    fechaDocumento,
-    totalRemesa,
-    // Compatibilidad con consumidores históricos: el valor también se expone
-    // en el campo inequívoco totalNetoXlsSinIva y nunca como netoBancario.
-    totalNeto: tieneNetoXls ? totalNeto : undefined,
-    totalNetoXlsSinIva: tieneNetoXls ? totalNeto : undefined,
-    cuadre: { estado: 'NO_VERIFICABLE' },
-    lineas,
+    banco: 'CaixaBank', tipoDocumento: 'DETALLE_FACTURAS',
+    procedencia: { documento: 'CAIXABANK_XLS', resumen: 'TABLA_XLS', lineas: 'TABLA_XLS',
+      netoBancario: 'NO_DISPONIBLE', ivaComision: 'NO_DISPONIBLE',
+      ...(completeNet ? { netoXlsSinIva: 'TABLA_XLS_SIN_IVA_EXPLICITO' as const } : {}) },
+    sourceHash: createHash('sha256').update(buffer).digest('hex'), nombreOriginal: fileName,
+    documentReference: explicitDocumentReference(rows.slice(0, headerRow).map(row => row.map(value => String(value ?? '')).join(' ')).join('\n')),
+    totalRemesa: complete ? sumaImportes(lineas, 'importe') : null,
+    totalNeto, totalNetoXlsSinIva: totalNeto, cuadre: { estado: 'NO_VERIFICABLE' }, lineas,
   };
 }
 
 /**
  * Parsea un PDF de CaixaBank (datos generales del anticipo)
- * NO contiene detalle de facturas individuales (eso está en el XLS)
+ * Puede contener resumen y/o detalle; sólo una tabla física explícita
+ * permite publicar líneas PDF. Sin originales no se presume ningún formato.
  */
 function fechaLiquidacionCaixa(text: string): string | undefined {
   const flat = text.replace(/\s+/g, ' ');
@@ -769,112 +760,226 @@ function fechaLiquidacionCaixa(text: string): string | undefined {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === iso ? `${String(day).padStart(2, '0')}/${String(month).padStart(2, '0')}/${year}` : undefined;
 }
 
-export function parseCaixaBankPDFText(text: string, input: { fileName?: string; sourceHash?: string } = {}): ConfirmingParseResult {
-  let totalRemesa = 0;
-  let cliente: string | undefined;
-  let fechaDocumento: string | undefined;
-  
-  const clienteMatch = text.match(/Cliente\s*\n?\s*(.+)/i);
-  if (clienteMatch) cliente = clienteMatch[1].trim();
-  const fechaLiquidacion = fechaLiquidacionCaixa(text);
-  const cuentaAbono = text.match(/Cuenta\s+(?:de\s+)?abono\s*:?\s*([^\r\n]+)/i)?.[1]?.trim();
+type CaixaPdfTable = { lineas: ConfirmingLineaParsed[]; present: boolean; valid: boolean };
 
-  totalRemesa = extraerImporteEtiquetado(text, /Importe\s+factura\s*([\d.,]+)\s*€?/i) ?? 0;
-  const netoBancario = extraerImporteEtiquetado(text, /Importe\s+neto\s*([\d.,]+)\s*€?/i);
-  const totalIntereses = extraerImporteEtiquetado(text, /Intereses\s*([\d.,]+)\s*€?/i);
-  const ivaPattern = /IVA(?:\s+(?:s\/|sobre))?(?:\s+comisi[oó]n(?:es)?)?(?:\s*\(\s*[\d.,]+\s*%\s*\))?\s*([\d.]+,\d{2})(?!\s*%)/gi;
-  // La etiqueta fiscal contiene la palabra comisión, pero no es la comisión.
-  // Retirar únicamente esa fila de la búsqueda evita rellenar un concepto ausente.
-  const commissionText = text.replace(/\s+/g, ' ').replace(ivaPattern, ' ');
-  const totalComisiones = extraerImporteEtiquetado(commissionText, /(?:^|\s)Comisi[oó]n(?:es)?\s*(\d+(?:\.\d{3})*(?:,\d{2})?)(?![\d.,]|\s*%)/i);
-  // Si el PDF no declara esta fila, el campo permanece ausente: no se deduce
-  // por aplicar porcentaje ni por comparar el neto con el nominal.
-  const totalIvaComision = extraerImporteEtiquetado(text, /IVA(?:\s+(?:s\/|sobre))?(?:\s+comisi[oó]n(?:es)?)?(?:\s*\(\s*[\d.,]+\s*%\s*\))?\s*([\d.]+,\d{2})(?!\s*%)/i);
-  const totalDeducir = extraerImporteEtiquetado(text, /(?:Total\s+)?(?:a\s+)?deducir\s*([\d.,]+)\s*€?/i);
-
-  if (!fechaDocumento && input.fileName) {
-    const fMatch = input.fileName.match(/(\d{1,2})\.(\d{2})\.(\d{4})/);
-    if (fMatch) {
-      fechaDocumento = `${fMatch[1].padStart(2, '0')}/${fMatch[2]}/${fMatch[3]}`;
+/** Accepts only a physical invoice table with explicit invoice and nominal columns.
+ * No paragraphs, totals, Outlook invoice mentions or order-of-text heuristics. */
+function extractCaixaPdfTable(pages: readonly (readonly BBVACesionPositionalText[])[]): CaixaPdfTable {
+  const lineas: ConfirmingLineaParsed[] = [];
+  const seen = new Set<string>();
+  let present = false, valid = true;
+  for (const page of pages) {
+    const bands: BBVACesionPositionalText[][] = [];
+    for (const item of [...page].sort((a, b) => b.y - a.y || a.x - b.x)) {
+      const last = bands[bands.length - 1];
+      const band = last && Math.abs(last[0].y - item.y) <= 2.5 ? last : undefined;
+      if (band) band.push(item); else bands.push([item]);
+    }
+    const headers: { y: number; columns: { key: string; x: number }[] }[] = [];
+    for (const row of bands) {
+      const sorted = [...row].sort((a, b) => a.x - b.x);
+      const cells: { text: string; x: number; end: number }[] = [];
+      for (const item of sorted) {
+        const previous = cells[cells.length - 1];
+        // Join only adjacent fragments within a single physical header cell.
+        if (previous && item.x - previous.end >= -1 && item.x - previous.end <= 9) {
+          previous.text += ` ${item.text}`; previous.end = item.x + item.width;
+        } else cells.push({ text: item.text, x: item.x, end: item.x + item.width });
+      }
+      const columns = cells.flatMap(cell => {
+        const label = normalizarEtiquetaPDF(cell.text);
+        const key = classifyCaixaColumn(cell.text) ?? (/^INTERESES$/.test(label) ? 'intereses' : /^COMISION(?:ES)?$/.test(label) ? 'comision' : null);
+        return key ? [{ key, x: cell.x }] : [];
+      });
+      if (columns.some(column => column.key === 'factura') && columns.some(column => column.key === 'importe')) {
+        present = true;
+        if (new Set(columns.map(column => column.key)).size !== columns.length) valid = false;
+        headers.push({ y: row[0].y, columns });
+      }
+    }
+    // Two different tables on one page are not silently combined.
+    if (headers.length > 1) { valid = false; continue; }
+    const header = headers[0];
+    if (!header) {
+      // An unrecognised continuation carrying invoice IDs is not silently lost.
+      if (page.some(item => /DRAX\s*\d{2}\s*\//i.test(item.text))) valid = false;
+      continue;
+    }
+    const columns = [...header.columns].sort((a, b) => a.x - b.x);
+    const cellFor = (row: BBVACesionPositionalText[], key: string) => {
+      const index = columns.findIndex(column => column.key === key);
+      if (index < 0) return undefined;
+      const left = columns[index].x - 3;
+      const right = columns[index + 1]?.x ?? Infinity;
+      return row.filter(item => item.x >= left && item.x < right - 3).sort((a, b) => a.x - b.x).map(item => item.text).join(' ').trim();
+    };
+    for (const row of bands.filter(row => row[0].y < header.y - 2.5)) {
+      const factura = cellFor(row, 'factura') ?? '';
+      const nominal = cellFor(row, 'importe');
+      if (/^(?:TOTAL|TOTALES)(?:\s|$)/.test(normalizarEtiquetaPDF(factura))) continue;
+      if (!factura && !nominal) continue;
+      const numFactura = exactInvoice(factura);
+      // Footer prose without invoice or amounts is not a table row.
+      if (!numFactura && !/DRAX/i.test(factura) && !/\d+[.,]\d{2}/.test(nominal ?? '')) continue;
+      const importe = explicitAmount(nominal);
+      if (!numFactura || importe === undefined || importe <= 0 || seen.has(numFactura)) { valid = false; continue; }
+      seen.add(numFactura);
+      const interestCell = cellFor(row, 'intereses');
+      const commissionCell = cellFor(row, 'comision');
+      const intereses = explicitAmount(interestCell), comision = explicitAmount(commissionCell);
+      if ((interestCell && intereses === undefined) || (commissionCell && comision === undefined)) valid = false;
+      const fechaFactura = cellFor(row, 'fechaFactura');
+      const fechaVencimiento = cellFor(row, 'fechaVencimiento');
+      if (lineas.length >= 10_000) throw new ConfirmingContentLimitError('Detalle PDF fuera de límites.');
+      lineas.push({ numFactura, importe, intereses, comision,
+        fechaFactura: fechaFactura ? parseFechaExcel(fechaFactura) : undefined,
+        fechaVencimiento: fechaVencimiento ? parseFechaExcel(fechaVencimiento) : undefined,
+        procedencia: 'TABLA_PDF' });
     }
   }
-  
-  const summaryPresent = totalRemesa > 0 && netoBancario !== undefined;
+  // On ambiguity, no partial invoice table is published as an authoritative detail.
+  return { lineas: valid ? lineas : [], present, valid };
+}
+
+export function parseCaixaBankPDFText(text: string, input: {
+  fileName?: string; sourceHash?: string; pages?: readonly (readonly BBVACesionPositionalText[])[];
+} = {}): ConfirmingParseResult {
+  if (isCaixaCatalanLiquidationContent(text, input.pages)) {
+    // Reserved Catalan content never falls through to the Spanish parser.
+    return parseCaixaBankCatalanPDFText(text, input) ?? {
+      banco: 'CaixaBank', tipoDocumento: 'NO_CLASIFICADO', sourceHash: input.sourceHash,
+      nombreOriginal: input.fileName, totalRemesa: null, lineas: [], cuadre: { estado: 'NO_VERIFICABLE' },
+    };
+  }
+  const cliente = text.match(/Cliente\s*\n?\s*(.+)/i)?.[1]?.trim();
+  const fechaLiquidacion = fechaLiquidacionCaixa(text);
+  const cuentaAbono = text.match(/Cuenta\s+(?:de\s+)?abono\s*:?\s*([^\r\n]+)/i)?.[1]?.trim();
+  const table = extractCaixaPdfTable(input.pages ?? []);
+  // Exclude table rows from summary lookups: a table header followed by a number
+  // must never be mistaken for a labelled global amount.
+  const summaryText = input.pages ? input.pages.map(page => {
+    const lines = new Map<number, BBVACesionPositionalText[]>();
+    for (const item of page) {
+      const key = Math.round(item.y / 2.5);
+      lines.set(key, [...(lines.get(key) ?? []), item]);
+    }
+    return [...lines.values()].sort((a, b) => b[0].y - a[0].y)
+      .map(row => [...row].sort((a, b) => a.x - b.x).map(item => item.text).join(' '))
+      .filter(row => !/DRAX\s*\d{2}\s*\//i.test(row))
+      .filter(row => !/(?:N[ÚU]M\.?|N[ÚU]MERO)\s*(?:DE\s+)?FACTURA/i.test(row)).join('\n');
+  }).join('\n') : text;
+  const declaredNominal = extraerImporteEtiquetado(summaryText, /(?:Importe\s+(?:total\s+)?(?:factura(?:s)?|nominal)|Total\s+nominal)\s*:?\s*([\d.,]+)\s*(?:EUR|€)?/i);
+  const totalRemesa = declaredNominal ?? (table.lineas.length ? sumaImportes(table.lineas, 'importe') : null);
+  const netoBancario = extraerImporteEtiquetado(summaryText, /Importe\s+neto\s*:?\s*([\d.,]+)\s*(?:EUR|€)?/i);
+  const totalIntereses = extraerImporteEtiquetado(summaryText, /Intereses\s*:?\s*([\d.,]+)\s*(?:EUR|€)?/i);
+  const ivaPattern = /IVA(?:\s+(?:s\/|sobre))?(?:\s+comisi[oó]n(?:es)?)?(?:\s*\(\s*[\d.,]+\s*%\s*\))?\s*:?\s*([\d.]+,\d{2})(?!\s*%)/gi;
+  const commissionText = summaryText.replace(/\s+/g, ' ').replace(ivaPattern, ' ');
+  const totalComisiones = extraerImporteEtiquetado(commissionText, /(?:^|\s)Comisi[oó]n(?:es)?\s*:?\s*(\d+(?:\.\d{3})*(?:,\d{2})?)(?![\d.,]|\s*%)/i);
+  const totalIvaComision = extraerImporteEtiquetado(summaryText, /IVA(?:\s+(?:s\/|sobre))?(?:\s+comisi[oó]n(?:es)?)?(?:\s*\(\s*[\d.,]+\s*%\s*\))?\s*:?\s*([\d.]+,\d{2})(?!\s*%)/i);
+  const totalDeducir = extraerImporteEtiquetado(summaryText, /(?:Total\s+)?(?:a\s+)?deducir\s*:?\s*([\d.,]+)\s*(?:EUR|€)?/i);
   const compact = normalizarEtiquetaPDF(text).replace(/\s/g, '');
-  const tipoDocumento: ConfirmingTipoDocumento = /CESIONDECREDITOS|CESSIODECREDITS|CESIODECREDITS/.test(compact) && !summaryPresent ? 'AVISO_CESION'
-    : summaryPresent ? 'LIQUIDACION'
-      : /(?:OUTLOOK|DESDE|ENVIADO)/.test(normalizarEtiquetaPDF(text)) && /(?:OS\s+PASO\s+DETALLE|DETALLE\s+DE\s+LAS\s+FACTURAS)/.test(normalizarEtiquetaPDF(text)) ? 'DETALLE_FACTURAS' : 'NO_CLASIFICADO';
+  const summaryPresent = (declaredNominal ?? 0) > 0 && netoBancario !== undefined;
+  const cesion = /CESIONDECREDITOS|CESSIODECREDITS|CESIODECREDITS/.test(compact);
+  const tipoDocumento: ConfirmingTipoDocumento = cesion && summaryPresent ? 'NO_CLASIFICADO'
+    : cesion ? 'AVISO_CESION'
+      : summaryPresent ? 'LIQUIDACION'
+        : table.lineas.length || /(?:OUTLOOK|DESDE|ENVIADO)/.test(normalizarEtiquetaPDF(text)) && /(?:OS\s+PASO\s+DETALLE|DETALLE\s+DE\s+LAS\s+FACTURAS)/.test(normalizarEtiquetaPDF(text)) ? 'DETALLE_FACTURAS' : 'NO_CLASIFICADO';
+  const detalleFacturasPdfCompleto = tipoDocumento === 'LIQUIDACION' && table.valid && table.lineas.length > 0 && declaredNominal !== undefined
+    && importeACentimos(sumaImportes(table.lineas, 'importe')) === importeACentimos(declaredNominal);
   const cuadre = tipoDocumento === 'LIQUIDACION'
-    ? calcularCuadreLiquidacion({ totalRemesa, totalComisiones, totalIvaComision, totalIntereses, totalDeducir, netoBancario }, [], false)
+    ? calcularCuadreLiquidacion({ totalRemesa, totalComisiones, totalIvaComision, totalIntereses, totalDeducir, netoBancario }, table.lineas, false)
     : { estado: 'NO_APLICA' as const };
+  if (table.present && !table.valid && cuadre.estado !== 'DESCUADRE') cuadre.estado = 'NO_VERIFICABLE';
   return {
-    banco: 'CaixaBank',
-    tipoDocumento,
-    procedencia: {
-      documento: 'CAIXABANK_PDF',
-      resumen: 'ETIQUETAS_PDF',
-      lineas: 'NO_APLICA',
+    banco: 'CaixaBank', tipoDocumento,
+    procedencia: { documento: 'CAIXABANK_PDF', resumen: declaredNominal === undefined && table.lineas.length ? 'TABLA_PDF' : 'ETIQUETAS_PDF',
+      lineas: table.lineas.length ? 'TABLA_PDF' : 'NO_APLICA',
       netoBancario: netoBancario === undefined ? 'NO_DISPONIBLE' : 'ETIQUETA_PDF',
-      ivaComision: totalIvaComision === undefined ? 'NO_DISPONIBLE' : 'ETIQUETA_PDF',
-    },
-    sourceHash: input.sourceHash,
-    cliente,
-    fechaDocumento,
-    fechaLiquidacion,
-    cuentaAbono,
-    totalRemesa,
-    totalNeto: netoBancario,
-    netoBancario,
-    totalComisiones,
-    totalIvaComision,
-    totalIntereses,
-    totalDeducir,
-    // Sólo se expone un total si aparece como concepto documental explícito.
-    totalGastosFinancieros: totalDeducir,
-    cuadre,
-    lineas: [],
-    rawText: text.substring(0, 500),
+      ivaComision: totalIvaComision === undefined ? 'NO_DISPONIBLE' : 'ETIQUETA_PDF' },
+    sourceHash: input.sourceHash, nombreOriginal: input.fileName,
+    documentReference: explicitDocumentReference(text),
+    ...(detalleFacturasPdfCompleto ? { detalleFacturasPdfCompleto: true as const } : {}),
+    cliente, fechaDocumento: fechaLiquidacion, fechaLiquidacion, cuentaAbono,
+    totalRemesa, totalNeto: netoBancario, netoBancario, totalComisiones, totalIvaComision,
+    totalIntereses, totalDeducir, totalGastosFinancieros: totalDeducir, cuadre,
+    lineas: table.lineas, rawText: text.substring(0, 500),
   };
 }
 
 export async function parseCaixaBankPDF(buffer: Buffer, fileName?: string): Promise<ConfirmingParseResult> {
-  const pdf = await pdfParse(buffer);
-  return parseCaixaBankPDFText(pdf.text, {
-    fileName,
-    sourceHash: createHash('sha256').update(buffer).digest('hex'),
-  });
+  const pdf = await extractConfirmingPdf(buffer);
+  return parseCaixaBankPDFText(pdf.text, { fileName, sourceHash: createHash('sha256').update(buffer).digest('hex'), pages: pdf.pages });
 }
 
 /**
  * Función principal: parsea cualquier archivo de confirming
  */
+/** Optional preflight values are internal native extraction results, never browser input. */
 export async function parseConfirmingFile(
-  buffer: Buffer,
-  fileName: string
+  buffer: Buffer, fileName: string,
+  extracted: { pdf?: ConfirmingPdfExtraction; workbook?: XLSX.WorkBook } = {},
 ): Promise<ConfirmingParseResult | null> {
-  const tipo = detectarTipoConfirming(fileName);
-  
-  switch (tipo) {
-    case 'bbva_pdf':
-      return parseBBVACesionCreditos(buffer, fileName);
-    case 'caixa_xls':
-      return parseCaixaBankXLS(buffer, fileName);
-    case 'caixa_pdf':
-      return parseCaixaBankPDF(buffer, fileName);
-    default:
-      return null;
+  const pdfMagic = Buffer.from(buffer.subarray(0, 5)).equals(Buffer.from('%PDF-'));
+  if (pdfMagic) {
+    const pdf = extracted.pdf ?? await extractConfirmingPdf(buffer);
+    const authorizedSummary = parseAuthorizedCaixaSummary(pdf.text, createHash('sha256').update(buffer).digest('hex'), fileName);
+    if (authorizedSummary) return authorizedSummary;
+    const banco = bankByContent(pdf.text);
+    if (!banco) return null;
+    if (banco === 'BBVA') {
+      const compact = normalizarEtiquetaPDF(pdf.text).replace(/\s/g, '');
+      const cesion = /CESIONDECREDITOS|CESSIODECREDITS|CESIODECREDITS/.test(compact);
+      const liquidacion = /LIQUIDACIO[N]?DEBESTRETES|LIQUIDACIONDEANTICIPOS/.test(compact);
+      if (cesion === liquidacion) return null;
+      return parseBBVACesionCreditos(buffer, fileName, pdf);
+    }
+    const result = parseCaixaBankPDFText(pdf.text, { fileName, sourceHash: createHash('sha256').update(buffer).digest('hex'), pages: pdf.pages });
+    return result.tipoDocumento === 'NO_CLASIFICADO' || result.tipoDocumento === 'DETALLE_FACTURAS' && !result.lineas.length ? null : result;
   }
+  const ole = Buffer.from(buffer.subarray(0, 8)).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]));
+  const zip = Buffer.from(buffer.subarray(0, 4)).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]));
+  if (!ole && !zip) return null;
+  const book = extracted.workbook ?? readConfirmingWorkbook(buffer);
+  const bookText = book.SheetNames.map(name => XLSX.utils.sheet_to_csv(book.Sheets[name])).join('\n');
+  if (bankByContent(bookText) !== 'CaixaBank') return null;
+  try { return parseCaixaBankXLS(buffer, fileName, book); }
+  catch (error) { if (error instanceof ConfirmingContentLimitError) throw error; return null; }
+}
+
+/** A generic invoice table or a filename never identifies a bank. Multiple bank
+ * names (including Santander) are deliberately fail-closed pending originals. */
+function bankByContent(text: string): 'BBVA' | 'CaixaBank' | null {
+  const normalized = normalizarEtiquetaPDF(text);
+  const issuerLines = normalized.match(/(?:BANCO\s+EMISOR|ENTIDAD\s+EMISORA|EMITIDO\s+POR)\s*:\s*(?:BBVA|BANCO BILBAO VIZCAYA ARGENTARIA|CAIXABANK|CAIXA BANK|LA CAIXA|SANTANDER|SABADELL|BANKINTER|ABANCA|UNICAJA)\b/g) ?? [];
+  const issuers = new Set(issuerLines.map(line => /BBVA|BANCO BILBAO VIZCAYA ARGENTARIA/.test(line) ? 'BBVA' : /CAIXABANK|CAIXA BANK|LA CAIXA/.test(line) ? 'CaixaBank' : 'other'));
+  if (issuers.size > 0) return issuers.size === 1 && !issuers.has('other') ? [...issuers][0] as 'BBVA' | 'CaixaBank' : null;
+  const bbva = /\bBBVA\b|BANCO BILBAO VIZCAYA ARGENTARIA/.test(normalized);
+  const caixa = /\bCAIXABANK\b|\bCAIXA BANK\b|\bLA CAIXA\b/.test(normalized);
+  const other = /\bSANTANDER\b|\bSABADELL\b|\bBANKINTER\b|\bABANCA\b|\bUNICAJA\b/.test(normalized);
+  if (other || bbva === caixa) return null;
+  return bbva ? 'BBVA' : 'CaixaBank';
+}
+
+/** Only explicitly labelled documentary operation references are pairable.
+ * Unknown/multiple values stay absent; a contract/IBAN/date is never a fallback. */
+function explicitDocumentReference(text: string): string | undefined {
+  const values = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const normalized = normalizarEtiquetaPDF(line);
+    const match = normalized.match(/^(?:(?:REFERENCIA|NUMERO|NUM\.?|N[O.])\s+(?:(?:DE\s+)?(?:LA\s+)?)?(?:OPERACION|OPERACIO|LIQUIDACION|LIQUIDACIO)\s*:?\s+|REFERENCIA\s*:\s*)([A-Z0-9][A-Z0-9._\/-]{3,63})$/);
+    if (!match) continue;
+    const value = match[1];
+    if (/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(value) || /^\d{1,4}[.\/-]\d{1,2}[.\/-]\d{1,4}$/.test(value)
+      || /^\d+[.,]\d{2}$/.test(value) || !/\d/.test(value)) continue;
+    values.add(value);
+  }
+  return values.size === 1 ? [...values][0] : undefined;
 }
 
 // --- Utilidades ---
 
-function parseImporteEspanol(valor: any): number {
-  if (typeof valor === 'number') return valor;
-  const str = String(valor).trim().replace('€', '').replace(/\s/g, '').trim();
-  if (str.includes(',')) {
-    return parseFloat(str.replace(/\./g, '').replace(',', '.'));
-  }
-  return parseFloat(str) || 0;
+function parseImporteEspanol(valor: unknown): number {
+  return explicitAmount(valor) ?? Number.NaN;
 }
 
 function parseFechaExcel(valor: any): string | undefined {

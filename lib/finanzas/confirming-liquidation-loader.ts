@@ -1,5 +1,8 @@
 import {
   assessConfirmingLiquidationEvidence,
+  copyConfirmingAccountProof,
+  isValidConfirmingAccountProof,
+  type ConfirmingAccountProof,
   hashConfirmingLiquidationEvidence,
   type ConfirmingLiquidationBank,
   type ConfirmingLiquidationEvidence,
@@ -26,7 +29,7 @@ export class ConfirmingLiquidationLoaderError extends Error {
 
 export type ArchivedConfirmingLine = Readonly<{
   numFactura: string
-  importe: number
+  importe: number | null
   intereses?: number
   comision?: number
   fechaFactura?: string
@@ -39,8 +42,9 @@ export type ArchivedConfirmingParse = Readonly<{
   banco: 'BBVA' | 'CaixaBank'
   tipoDocumento: 'LIQUIDACION' | 'DETALLE_FACTURAS' | 'AVISO_CESION' | 'NO_CLASIFICADO'
   sourceHash: string
+  detalleFacturasPdfCompleto?: true
   fechaLiquidacion?: string
-  totalRemesa: number
+  totalRemesa: number | null
   netoBancario?: number
   totalIntereses?: number
   totalComisiones?: number
@@ -93,6 +97,7 @@ export type ArchivedLiquidationManifest = Readonly<{
   confirmingId: string
   banco: ConfirmingLiquidationBank
   cuentaDepositariaId: string
+  pruebaCuenta?: ConfirmingAccountProof
   documentoPrincipal: ArchivedConfirmingDocumentBinding
   detalleFacturasXls: ArchivedConfirmingDocumentBinding | null
   bindings: readonly ExplicitLiquidationInvoiceBinding[]
@@ -243,7 +248,9 @@ export function loadArchivedConfirmingLiquidation(input: Readonly<{
   const principal = uniqueRecord(inventory, manifest.documentoPrincipal.inventarioKey)
   if (principal.extension !== 'pdf') fail('DOCUMENTO_PRINCIPAL_NO_PDF', 'El documento principal debe ser el PDF de liquidación archivado.')
   const summary = requireLiquidation(principal, manifest.banco)
-  if (manifest.banco === 'CAIXABANK' && !manifest.detalleFacturasXls) fail('PAREJA_CAIXA_XLS_AUSENTE', 'Caixa requiere la pareja PDF/XLS declarada explícitamente.')
+  const detailInPdf = manifest.banco === 'CAIXABANK' && principal.parsed.detalleFacturasPdfCompleto === true && principal.parsed.lineas.length > 0
+  if (manifest.banco === 'CAIXABANK' && !manifest.detalleFacturasXls && !detailInPdf) fail('PAREJA_CAIXA_XLS_AUSENTE', 'Caixa requiere detalle completo en su PDF o una pareja PDF/XLS declarada explícitamente.')
+  if (detailInPdf && manifest.detalleFacturasXls) fail('DETALLE_CAIXA_DUPLICADO', 'El detalle completo debe proceder del PDF o de su XLS asociado, no de ambos a la vez.')
   if (manifest.banco === 'BBVA' && manifest.detalleFacturasXls !== null) fail('PAREJA_BBVA_NO_ADMITIDA', 'BBVA se acredita desde su PDF de liquidación, sin sustituirlo por XLS.')
   const detail = manifest.detalleFacturasXls === null ? null : uniqueRecord(inventory, manifest.detalleFacturasXls.inventarioKey)
   if (detail && (detail.extension !== 'xls' && detail.extension !== 'xlsx' || detail.parsed.banco !== 'CaixaBank' || detail.parsed.tipoDocumento !== 'DETALLE_FACTURAS')) {
@@ -262,10 +269,15 @@ export function loadArchivedConfirmingLiquidation(input: Readonly<{
     fechaLiquidacion: summary.fechaLiquidacion,
     cuentaDepositariaId: manifest.cuentaDepositariaId,
     documentos: documents,
+    ...(detailInPdf ? { detalleFacturasEnPdf: true as const } : {}),
     ...summary,
     lineas,
   }
-  const evidence: ConfirmingLiquidationEvidence = { ...draft, sourceHash: hashConfirmingLiquidationEvidence(draft) }
+  if (manifest.pruebaCuenta !== undefined && !isValidConfirmingAccountProof(manifest.pruebaCuenta, draft)) {
+    fail('LIQUIDACION_PRUEBA_CUENTA_INVALIDA', 'La prueba de cuenta se limita a las tres liquidaciones BBVA explícitas y al ancla exacta de octubre.')
+  }
+  const withProof = { ...draft, ...(manifest.pruebaCuenta !== undefined ? { pruebaCuenta: copyConfirmingAccountProof(manifest.pruebaCuenta) } : {}) }
+  const evidence: ConfirmingLiquidationEvidence = { ...withProof, sourceHash: hashConfirmingLiquidationEvidence(withProof) }
   const assessment = assessConfirmingLiquidationEvidence(evidence)
   if (!assessment.cuadroExacto) fail('EVIDENCIA_LIQUIDACION_INVALIDA', `La evidencia archivada incumple el contrato: ${assessment.bloqueos.join(',')}.`)
   return { schema: CONFIRMING_ARCHIVED_LOADER_SCHEMA, evidence, assessment }
