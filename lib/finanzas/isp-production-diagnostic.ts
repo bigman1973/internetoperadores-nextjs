@@ -2,15 +2,18 @@ import 'server-only'
 
 type IspDiagnosticReason = 'TIMEOUT' | 'DNS' | 'TLS' | 'CLOUDFLARE_ACCESS' | 'ISP_401' | 'HTTP_401_NO_ATRIBUIDO' | 'HTTP_403_NO_ATRIBUIDO' | 'VARIABLE_AUSENTE' | 'VARIABLE_INVALIDA' | 'REDIRECCION' | 'ERROR_RED' | 'ENTORNO_NO_APROBADO' | 'BD' | 'RESPUESTA_INVALIDA' | 'HTTP' | 'OK'
 const ISP_HOST = 'isp.internetpanel.net' as const
-const ISP_URL = 'https://isp.internetpanel.net/api/clientes?mostrar=1&pagina=1&orden=id'
+const ISP_URL = 'https://isp.internetpanel.net/api/clientes?mostrar=1&pagina=1&orden=ASC'
 const KEYS = ['ISPGESTION_ADVANCED_USER', 'ISPGESTION_ADVANCED_PASSWORD', 'ISPGESTION_CF_ACCESS_CLIENT_ID', 'ISPGESTION_CF_ACCESS_CLIENT_SECRET'] as const
 type SafeResponse = Readonly<{
   contentType: string | null
-  tituloHtml: string | null
   urlFinalAccess: boolean
   redireccionAccess: boolean
   ruta: '/api/clientes'
-  inicioCuerpo: string | null
+  longitudCuerpo: number | null
+  contieneFormulario: boolean | null
+  contieneLogin: boolean | null
+  contienePassword: boolean | null
+  contieneNoEncontrado: boolean | null
 }>
 export type IspDiagnosticResult = Readonly<{
   estado: 'conecta' | 'no conecta'
@@ -22,8 +25,6 @@ export type IspDiagnosticResult = Readonly<{
   respuesta?: SafeResponse
 }>
 const SAFE_MIMES = new Set(['text/html', 'application/xhtml+xml', 'application/json', 'application/problem+json', 'text/plain', 'application/octet-stream'])
-const SAFE_TITLES = new Set(['Sign in · Cloudflare Access', 'Sign in | Cloudflare Access', 'Sign in ・ Cloudflare Access', 'Login', 'Inicio', 'Inicio de sesión', 'Iniciar sesión', 'ISPGestión', 'Internet Panel', 'Just a moment...', 'Attention Required | Cloudflare', 'Forbidden', 'Unauthorized'])
-const SAFE_ERRORS = new Set(['Forbidden', 'Unauthorized', 'Access denied', 'Bad Gateway', 'Service Unavailable', 'Internal Server Error'])
 const TIMEOUT_CODES = new Set(['UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ETIMEDOUT'])
 const DNS_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN'])
 const TLS_CODES = new Set(['CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'CERT_REVOKED', 'CERT_UNTRUSTED', 'CERT_REJECTED', 'CERT_SIGNATURE_FAILURE', 'CERT_CHAIN_TOO_LONG', 'CERT_INVALID', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'SELF_SIGNED_CERT_IN_CHAIN', 'UNABLE_TO_GET_ISSUER_CERT', 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'ERR_TLS_CERT_ALTNAME_INVALID', 'ERR_TLS_CERT_SIGNATURE_ALGORITHM_UNSUPPORTED', 'ERR_SSL_WRONG_VERSION_NUMBER', 'ERR_SSL_SSLV3_ALERT_HANDSHAKE_FAILURE'])
@@ -41,68 +42,20 @@ function responseMetadata(response: Response): SafeResponse {
     urlFinalAccess = /cloudflareaccess|cf-access/i.test(response.url || '')
     redireccionAccess = /cloudflareaccess|cf-access/i.test(response.headers.get('location') || '')
   } catch { /* Nonstandard metadata fails closed; never return raw headers or URLs. */ }
-  return { contentType, tituloHtml: null, urlFinalAccess, redireccionAccess, ruta: '/api/clientes', inicioCuerpo: null }
+  return { contentType, urlFinalAccess, redireccionAccess, ruta: '/api/clientes', longitudCuerpo: null, contieneFormulario: null, contieneLogin: null, contienePassword: null, contieneNoEncontrado: null }
 }
 
-function decodedForScreening(text: string): string | null {
-  const entities: Record<string, string> = { amp: '&', quot: '"', apos: "'", lt: '<', gt: '>', nbsp: ' ', middot: '·', colon: ':', sol: '/', commat: '@', Tab: '\t', NewLine: '\n' }
-  try {
-    // Bounded decoding of common reflection encodings, never used to open the output grammar.
-    for (let pass = 0; pass < 3; pass++) {
-      const previous = text
-      text = text.replace(/&(#x[0-9a-f]{1,6}|#\d{1,7}|[a-z]+);/gi, (raw, entity: string) => {
-        if (entity[0] !== '#') return entities[entity] ?? raw
-        const code = entity[1].toLowerCase() === 'x' ? parseInt(entity.slice(2), 16) : Number(entity.slice(1))
-        return code <= 0x10ffff ? String.fromCodePoint(code) : raw
-      })
-      text = text.replace(/(?:%[0-9a-f]{2})+/gi, encoded => decodeURIComponent(encoded))
-      text = text.replace(/\\u([0-9a-f]{4})|\\x([0-9a-f]{2})/gi, (_, unicode: string, hex: string) => String.fromCharCode(parseInt(unicode || hex, 16)))
-      if (text === previous) break
-    }
-    if (/&(?:#|[a-z]+;)|%[0-9a-f]{2}|\\|[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/i.test(text)) return null
-    return text
-  } catch { return null }
-}
-
-function safeCandidate(raw: string, env: NodeJS.ProcessEnv): string | null {
-  const decoded = decodedForScreening(raw)
-  if (decoded === null) return null
-  // Reflection screening is additional defence; acceptance still requires a CLOSED title/prefix.
-  const basic = env.ISPGESTION_ADVANCED_USER! + ':' + env.ISPGESTION_ADVANCED_PASSWORD!
-  const values = [...KEYS.map(key => env[key]!), basic, 'Basic ' + Buffer.from(basic, 'utf8').toString('base64')]
-  for (const value of values) {
-    const decodedValue = decodedForScreening(value)
-    const encoded = Buffer.from(value, 'utf8').toString('base64')
-    const latin = Buffer.from(value, 'latin1').toString('base64')
-    const forms = [value, value.trim(), decodedValue, encoded, encoded.replace(/=+$/, ''), encoded.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''), latin, latin.replace(/=+$/, '')]
-    if (forms.some(form => !!form && (raw.includes(form) || decoded.includes(form) || decoded.replace(/[ \t\r\n]+/g, ' ').trim().includes(form)))) return null
+function bodyIndicators(metadata: SafeResponse, raw: string, bytes: number): SafeResponse {
+  // Presence only, never proof of a cause; independent of MIME and environment values.
+  // Called solely after bounded COMPLETE reading and strict UTF-8 decoding.
+  return {
+    ...metadata,
+    longitudCuerpo: bytes,
+    contieneFormulario: /<form\b/i.test(raw),
+    contieneLogin: /login/i.test(raw),
+    contienePassword: /password|contrasena/i.test(raw.normalize('NFD').replace(/[\u0300-\u036f]/g, '')),
+    contieneNoEncontrado: /404|not\s+found/i.test(raw),
   }
-  return decoded
-}
-
-function safeBodyMetadata(metadata: SafeResponse, raw: string, env: NodeJS.ProcessEnv): SafeResponse {
-  if (metadata.contentType === 'text/plain') return SAFE_ERRORS.has(raw) && safeCandidate(raw, env) !== null ? { ...metadata, inicioCuerpo: raw } : metadata
-  if (metadata.contentType !== 'text/html' && metadata.contentType !== 'application/xhtml+xml') return metadata
-  if (!/^(?:<!doctype html>|<html(?:>|[ \t\r\n]))/i.test(raw)) return metadata
-  // Candidates are independent: form/input/script/PII after them is never emitted or used
-  // to discard an otherwise closed title or structural prefix. JSON gets neither field.
-  const titles = [...raw.matchAll(/<title>([^<>]{1,512})<\/title>/gi)]
-  const candidate = titles.length === 1 ? safeCandidate(titles[0][1], env) : null
-  const title = candidate?.replace(/[ \t\r\n]+/g, ' ').trim() ?? null
-  const tituloHtml = title !== null && SAFE_TITLES.has(title) ? title : null
-  // Validate COMPLETE structural tokens covering character 80, not a chopped attribute.
-  // Unknown attributes and non-allowlisted lang values cannot enter the preview.
-  const token = /(?:<!doctype html>|<html(?:[ \t\r\n]+lang=(?:"(?:en|es|ca|pt|fr|de|it|en-us|en-gb|es-es|pt-br)"|'(?:en|es|ca|pt|fr|de|it|en-us|en-gb|es-es|pt-br)'))?>|<head>|<meta[ \t\r\n]+charset=(?:"utf-8"|'utf-8')[ \t\r\n]*\/?>|[ \t\r\n]+)/iy
-  let end = 0
-  const length = Math.min(80, raw.length)
-  while (end < length) {
-    token.lastIndex = end
-    const match = token.exec(raw)
-    if (!match) break
-    end = token.lastIndex
-  }
-  const inicioCuerpo = end >= length && length > 0 && safeCandidate(raw.slice(0, end), env) !== null ? raw.slice(0, 80) : null
-  return { ...metadata, tituloHtml, inicioCuerpo }
 }
 
 function transportReason(error: unknown): IspDiagnosticReason {
@@ -190,10 +143,10 @@ async function probe(): Promise<IspDiagnosticResult> {
       let body: unknown
       try {
         const raw = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(buffers))
-        if (!jsonMime) {
-          respuesta = safeBodyMetadata(respuesta, raw, env)
-          return failed('RESPUESTA_INVALIDA', codigoHttp)
-        }
+        respuesta = bodyIndicators(respuesta, raw, bytes)
+        if (!jsonMime && respuesta.contentType !== 'text/html') return failed('RESPUESTA_INVALIDA', codigoHttp)
+        // The observed ISP text/html response is accepted only as strict JSON,
+        // with the same error checks and <=1-record limit as JSON MIME responses.
         body = JSON.parse(raw)
       } catch { return failed('RESPUESTA_INVALIDA', codigoHttp) }
       const object = body && typeof body === 'object' && !Array.isArray(body) ? body as Record<string, unknown> : null
