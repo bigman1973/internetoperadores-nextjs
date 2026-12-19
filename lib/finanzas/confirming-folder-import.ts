@@ -257,7 +257,7 @@ export async function resolveConfirmingFolderAccount(tx: ConfirmingFolderImportT
     JOIN movimientos_bancarios m ON m.cuenta_id=c.id
     WHERE a.iban_nuevo=${iban} AND a.iban_anterior<>a.iban_nuevo AND c.banco='BBVA'
       AND a.actor_id=3 AND a.usuario_efectivo_id=3
-      AND a.idempotency_key='victor-authorized-bbva-20261027-102359'
+      AND a.idempotency_key IN ('victor-authorized-bbva-20261027-102359', 'victor-authorized-bbva-production-20261028')
       AND m.fecha_operacion::date='2026-10-07'::date AND m.fecha_valor::date='2026-10-07'::date
       AND m.importe::text::numeric=18379.60 AND m.duplicado_de_id IS NULL
       AND m.concepto='ANTICIPS CONFIRMING - DRAXTON POWERTRAIN CHASSIS S.'
