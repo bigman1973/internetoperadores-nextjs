@@ -30,6 +30,9 @@ export async function handleIspProductionDiagnostic(req: NextRequest) {
     if (!session?.user || session.user.userType !== 'admin') return result(401)
     if (actingSession(session) || actingSession(session.user)) return result(403)
     for (const key of req.headers.keys()) {
+      // The proxy overwrites this presentation hint on every request. It is
+      // never identity or authority; all live-admin and no-acting gates remain.
+      if (key.toLowerCase() === 'x-io-admin-render-surface') continue
       if (/impersonat|acting|^x-io-(actor|target|admin|effective|user)(-|$)|^next-action$/i.test(key)) return result(403)
     }
     const id = Number(session.user.id)
