@@ -364,6 +364,7 @@ const REASONS: Readonly<Record<string, string>> = {
   IVA_COMISION_AUSENTE: 'Falta el IVA de comisión explícito. No se calcula por diferencia ni porcentaje.',
   LIQUIDACION_ARCHIVADA_NO_CUADRA: 'Faltan conceptos explícitos o el documento no cuadra al céntimo.',
   EVIDENCIA_LIQUIDACION_INVALIDA: 'El detalle y los importes no cumplen el cuadre documental completo.',
+  LIQUIDACION_PRUEBA_CUENTA_INVALIDA: 'La auditoría de cuenta BBVA y su abono exacto no han superado la comprobación final. No se ha incorporado esta liquidación.',
 }
 function simpleReason(code: string): string { return REASONS[code] ?? 'No se pudo completar la lectura o importación. Requiere revisión.' }
 function pendingReason(error: unknown): string {

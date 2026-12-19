@@ -8,9 +8,12 @@ const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const repo = '/home/ubuntu/rentabilidad-20261124/repo';
 const tree = 'a32fe967cab934b757443626f7e630e04c81c6b4';
+const canonicalTree = '9959f20f';
 const ts = require(path.join(repo, 'node_modules/typescript/lib/typescript.js'));
 const routeSource = fs.readFileSync(path.join(root, 'lib/finanzas/isp-production-diagnostic-http.ts'), 'utf8');
-const canonicalSource = fs.readFileSync(path.join(root, 'app/api/admin/finanzas/facturas-emitidas/route.ts'), 'utf8');
+// Staging has no canonical dispatch yet. Use the existing origin/main GET, never
+// edit staging's route/package or claim this fixture certifies staging integration.
+const canonicalSource = execFileSync('git', ['show', `${canonicalTree}:app/api/admin/finanzas/facturas-emitidas/route.ts`], { cwd: repo, encoding: 'utf8' });
 const coreSource = fs.readFileSync(path.join(root, 'lib/finanzas/isp-production-diagnostic.ts'), 'utf8');
 const native = p => execFileSync('git', ['show', `${tree}:${p}`], { cwd: repo, encoding: 'utf8' });
 const envSource = native('lib/finanzas/finance-environment.ts');
@@ -19,7 +22,23 @@ const proxySource = native('proxy.js');
 const cases = [];
 const test = (name, fn) => cases.push([name, fn]);
 const SECRET_KEYS = ['ISPGESTION_ADVANCED_USER', 'ISPGESTION_ADVANCED_PASSWORD', 'ISPGESTION_CF_ACCESS_CLIENT_ID', 'ISPGESTION_CF_ACCESS_CLIENT_SECRET'];
+const REASONS = ['TIMEOUT', 'DNS', 'TLS', 'CLOUDFLARE_ACCESS', 'ISP_401', 'HTTP_401_NO_ATRIBUIDO', 'HTTP_403_NO_ATRIBUIDO', 'VARIABLE_AUSENTE', 'VARIABLE_INVALIDA', 'REDIRECCION', 'ERROR_RED', 'ENTORNO_NO_APROBADO', 'BD', 'RESPUESTA_INVALIDA', 'HTTP', 'OK'];
+const CANARIES = ['PII_BODY_CANARY_7f92', 'SECRET_HEADER_CANARY_8b23', 'SECRET_MESSAGE_CANARY_9c34', 'SECRET_STACK_CANARY_ad45', 'SECRET_CAUSE_URL_CANARY_be56', 'SECRET_ENV_CANARY_cf67'];
+const poisonedError = (code) => Object.assign(new TypeError(CANARIES[2]), { stack: CANARIES[3], cause: { code, url: 'https://private.invalid/' + CANARIES[4], message: CANARIES[2] } });
 const fixtureEnv = () => ({ VERCEL_ENV: 'production', FINANCE_MODEL_PRODUCTION_ENABLED: '1', FINANCE_AUTOMATIC_LINKS_DISABLED: '1', FINANCE_EXTERNAL_ACTIONS_DISABLED: '1', FINANCE_DEPLOYMENT_READ_ONLY: '1', IO_PRODUCTION_READ_ONLY: '1', DATABASE_URL: 'postgresql://postgres:synthetic-only@yamanote.proxy.rlwy.net:34880/railway', ...Object.fromEntries(SECRET_KEYS.map(k => [k, 'synthetic-only'])) });
+function assertClosedDto(value, env, state, http, reason) {
+  const variables = Object.fromEntries(SECRET_KEYS.map(key => [key, typeof env[key] === 'string' && !!env[key].trim()]));
+  const expected = { estado: state, codigoHttp: http, motivo: reason, host: 'isp.internetpanel.net', variables };
+  if (reason === 'VARIABLE_INVALIDA') expected.sintaxisValida = false;
+  assert.deepEqual(JSON.parse(JSON.stringify(value)), expected);
+  assert.ok(REASONS.includes(value.motivo));
+  assert.equal(Object.keys(value.variables).length, 4);
+  assert.ok(Object.values(value.variables).every(x => typeof x === 'boolean'));
+  assertSafeSerialized(JSON.stringify(value));
+}
+function assertSafeSerialized(text) {
+  for (const canary of [...CANARIES, 'synthetic-only', 'synthetic-sensitive', 'synthetic-secret']) assert.ok(!text.includes(canary), 'Canary or secret escaped closed response');
+}
 class NextResponse extends Response {
   static json(value, init = {}) { return new NextResponse(JSON.stringify(value), { ...init, headers: { 'Content-Type': 'application/json', ...init.headers } }); }
 }
@@ -38,32 +57,36 @@ function harness(o = {}) {
   const env = { ...fixtureEnv(), ...o.env };
   const session = Object.hasOwn(o, 'session') ? o.session : { user: { id: '3', userType: 'admin', role: 'VISOR' } };
   const tx = {
-    $executeRawUnsafe: async sql => { assert.equal(sql, 'SET TRANSACTION READ ONLY'); assert.equal(events.at(-1), 'transaction'); events.push('read-only'); return 0; },
+    $executeRawUnsafe: async sql => { assert.equal(sql, 'SET TRANSACTION READ ONLY'); assert.equal(events.at(-1), 'transaction'); events.push('read-only'); if (o.readOnlyFailure) throw poisonedError(); return 0; },
     $queryRaw: async strings => {
       assert.ok(events.includes('read-only'));
       assert.match(strings.join(''), /SELECT current_database\(\) AS db, current_user AS usuario/);
       events.push('native-identity');
-      if (o.dbFailure) throw new Error('synthetic-secret-do-not-leak');
+      if (o.dbFailure) throw poisonedError();
       return [{ db: o.database || 'railway', usuario: o.databaseUser || 'postgres' }];
     },
     usuarioAdmin: { findUnique: async query => {
       assert.ok(events.includes('native-identity'));
       assert.equal(JSON.stringify(query), JSON.stringify({ where: { id: Number(session.user.id) }, select: { id: true, activo: true, rol: true } }));
       events.push('live-admin');
+      if (o.adminFailure) throw poisonedError();
       return o.noAdmin ? null : { id: o.liveId || Number(session.user.id), activo: o.active !== false, rol: o.role || 'SUPER_ADMIN' };
     } },
   };
   const prisma = { $transaction: async (callback, options) => {
     assert.equal(JSON.stringify(options), JSON.stringify({ isolationLevel: 'ReadCommitted', maxWait: 5000, timeout: 5000 }));
-    events.push('transaction'); const value = await callback(tx); events.push('read-only-commit'); return value;
+    events.push('transaction'); if (o.transactionFailure) throw poisonedError();
+    const value = await callback(tx); if (o.commitFailure) throw poisonedError(); events.push('read-only-commit'); return value;
   } };
-  const globals = { process: { env }, setTimeout: o.fastTimeout ? (fn) => setTimeout(fn, 2) : setTimeout, clearTimeout,
+  const signals = []; const delays = [];
+  const globals = { process: { env }, setTimeout: (fn, ms) => { assert.equal(ms, 15000); delays.push(ms); return setTimeout(fn, o.fastTimeout ? 2 : ms); }, clearTimeout,
     fetch: async (url, options) => {
-      assert.equal(events.at(-1), 'read-only-commit');
+      if (!o.coreOnly) assert.equal(events.at(-1), 'read-only-commit');
       assert.equal(url, 'https://isp.internetpanel.net/api/clientes?mostrar=1&pagina=1&orden=id');
-      assert.equal(options.method, 'GET'); assert.equal(options.redirect, 'error'); assert.equal(options.cache, 'no-store'); assert.equal(options.credentials, 'omit');
-      assert.equal(options.headers.Authorization, 'Basic ' + Buffer.from('synthetic-only:synthetic-only').toString('base64'));
-      assert.equal(options.headers['CF-Access-Client-Id'], 'synthetic-only'); assert.equal(options.headers['CF-Access-Client-Secret'], 'synthetic-only');
+      assert.equal(options.method, 'GET'); assert.equal(options.redirect, 'manual'); assert.equal(options.cache, 'no-store'); assert.equal(options.credentials, 'omit');
+      assert.equal(options.headers.Authorization, 'Basic ' + Buffer.from(env.ISPGESTION_ADVANCED_USER + ':' + env.ISPGESTION_ADVANCED_PASSWORD).toString('base64'));
+      assert.equal(options.headers['CF-Access-Client-Id'], env.ISPGESTION_CF_ACCESS_CLIENT_ID); assert.equal(options.headers['CF-Access-Client-Secret'], env.ISPGESTION_CF_ACCESS_CLIENT_SECRET);
+      assert.equal(options.headers.Accept, 'application/json'); assert.equal(options.headers['Cache-Control'], 'no-store'); signals.push(options.signal);
       calls.push({ method: options.method, url });
       if (o.http) return o.http(url, options);
       return new Response(o.body === undefined ? '[{}]' : o.body, { status: o.status || 200, headers: { 'Content-Type': o.contentType || 'application/json', ...o.responseHeaders } });
@@ -74,22 +97,32 @@ function harness(o = {}) {
   const core = load(coreSource, { 'server-only': {} }, globals);
   const route = load(routeSource, {
     'next/server': { NextResponse },
-    'next-auth': { getServerSession: async () => { events.push('session'); if (o.authThrows) throw new Error('synthetic-secret'); return session; } },
+    'next-auth': { getServerSession: async () => { events.push('session'); if (o.authThrows) throw poisonedError(); return session; } },
     '@/lib/auth': { authOptions: {} },
     '@/lib/prisma': { __esModule: true, default: prisma },
-    '@/lib/finanzas/finance-environment': environment,
-    '@/lib/finanzas/finance-runtime-safety': runtime,
+    '@/lib/finanzas/finance-environment': o.financeThrows ? { financeEnvironment() { throw poisonedError(); } } : environment,
+    '@/lib/finanzas/finance-runtime-safety': o.runtimeThrows ? { assertFinanceRuntimeReady() { throw poisonedError(); } } : runtime,
     '@/lib/finanzas/isp-production-diagnostic': core,
   }, globals);
   route.GET = route.handleIspProductionDiagnostic;
   const request = (suffix = '?diagnostico=isp', headers = {}, method = 'GET') => new Request('https://production.invalid/api/admin/finanzas/facturas-emitidas' + suffix, { method, headers });
-  return { route, request, calls, events };
+  return { route, core, request, calls, events, env, signals, delays };
 }
-async function check(h, expectedStatus, expectedState = 'no conecta', expectedHttp = null, req = h.request()) {
+async function check(h, expectedStatus, expectedState = 'no conecta', expectedHttp = null, req = h.request(), expectedReason) {
   const response = await h.route.GET(req);
   assert.equal(response.status, expectedStatus);
-  assert.equal(await response.text(), JSON.stringify({ estado: expectedState, codigoHttp: expectedHttp }));
+  const text = await response.text(); assertSafeSerialized(text);
+  if (expectedStatus !== 200) assert.equal(text, JSON.stringify({ estado: expectedState, codigoHttp: expectedHttp }));
+  else {
+    const reason = expectedReason || (expectedState === 'conecta' ? 'OK' : expectedHttp === 200 ? 'RESPUESTA_INVALIDA' : expectedHttp === 401 ? 'HTTP_401_NO_ATRIBUIDO' : expectedHttp === 403 ? 'HTTP_403_NO_ATRIBUIDO' : expectedHttp === 302 ? 'REDIRECCION' : expectedHttp !== null ? 'HTTP' : 'ERROR_RED');
+    assertClosedDto(JSON.parse(text), h.env, expectedState, expectedHttp, reason);
+    assert.ok(h.events.includes('live-admin')); assert.equal(h.events.at(-1), 'read-only-commit');
+  }
   assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(response.headers.get('content-security-policy'), "default-src 'none'; frame-ancestors 'none'");
+  assert.equal(response.headers.get('referrer-policy'), 'no-referrer'); assert.equal(response.headers.get('vary'), 'Cookie');
+  assertSafeSerialized(JSON.stringify([...response.headers]));
   return response;
 }
 test('GET autorizado, JWT VISOR obsoleto y SUPER_ADMIN vivo: una petición exacta; readonly y external-disabled no habilitan escrituras', async () => {
@@ -115,9 +148,9 @@ for (const query of ['?diagnostico=isp&x=1', '?diagnostico=', '?diagnostico=isp&
   const h = harness(); await check(h, 403, 'no conecta', null, h.request(query)); assert.equal(h.calls.length, 0);
 });
 for (const headers of [{ 'next-router-prefetch': '1' }, { purpose: 'prefetch' }, { 'sec-purpose': 'prefetch;prerender' }]) test('prefetch cero GET ' + JSON.stringify(headers), async () => { const h = harness(); await check(h, 403, 'no conecta', null, h.request('?diagnostico=isp', headers)); assert.equal(h.calls.length, 0); });
-for (const env of [{ VERCEL_ENV: 'preview' }, { FINANCE_STAGING_SANDBOX: '1' }, { FINANCE_MODEL_PRODUCTION_ENABLED: '0' }, { FINANCE_AUTOMATIC_LINKS_DISABLED: '0' }, { DATABASE_URL: 'postgresql://postgres:synthetic@other.invalid/railway' }]) test('entorno no aprobado ' + Object.keys(env), async () => { const h = harness({ env }); await check(h, 200); assert.equal(h.calls.length, 0); assert.equal(h.events.join(','), 'session'); });
-for (const key of SECRET_KEYS) for (const value of ['', 'invalid\nvalue']) test('secreto sintético ausente/inválido ' + key + ':' + value.length, async () => { const h = harness({ env: { [key]: value } }); await check(h, 200); assert.equal(h.calls.length, 0); });
-for (const options of [{ database: 'other' }, { databaseUser: 'other' }, { dbFailure: true }, { authThrows: true }]) test('fallo nativo no filtra datos ' + JSON.stringify(options), async () => { const h = harness(options); await check(h, 200); assert.equal(h.calls.length, 0); });
+for (const env of [{ VERCEL_ENV: 'preview' }, { FINANCE_STAGING_SANDBOX: '1' }, { FINANCE_MODEL_PRODUCTION_ENABLED: '0' }, { FINANCE_AUTOMATIC_LINKS_DISABLED: '0' }, { DATABASE_URL: 'postgresql://postgres:synthetic@other.invalid/railway' }]) test('entorno no aprobado ' + Object.keys(env), async () => { const h = harness({ env }); await check(h, 403); assert.equal(h.calls.length, 0); assert.equal(h.events.join(','), 'session'); });
+for (const key of SECRET_KEYS) for (const value of ['', 'invalid\nvalue']) test('secreto sintético ausente/inválido ' + key + ':' + value.length, async () => { const h = harness({ env: { [key]: value } }); await check(h, 200, 'no conecta', null, h.request(), value ? 'VARIABLE_INVALIDA' : 'VARIABLE_AUSENTE'); assert.equal(h.calls.length, 0); });
+for (const options of [{ database: 'other' }, { databaseUser: 'other' }, { dbFailure: true }, { authThrows: true }]) test('fallo nativo no filtra datos ' + JSON.stringify(options), async () => { const h = harness(options); await check(h, 403); assert.equal(h.calls.length, 0); });
 for (const status of [401, 403, 302, 500]) test('HTTP ' + status + ' no conecta sin cuerpo externo', async () => { const h = harness({ status, body: 'synthetic-sensitive' }); await check(h, 200, 'no conecta', status); assert.equal(h.calls.length, 1); });
 for (const [name, options] of [
   ['JSON malformado', { body: '{bad' }], ['tipo no JSON', { contentType: 'text/html' }], ['dos registros', { body: '[{},{}]' }],
@@ -127,14 +160,14 @@ for (const [name, options] of [
 ]) test(name + ': no conecta, una petición', async () => { const h = harness(options); await check(h, 200, 'no conecta', 200); assert.equal(h.calls.length, 1); });
 for (const body of ['[]', '{"data":[{}]}', '{"datos":[{}]}', '{"clientes":[{}]}', '{"resultados":[{}]}']) test('JSON <=1 registro ' + body, async () => { const h = harness({ body }); await check(h, 200, 'conecta', 200); assert.equal(h.calls.length, 1); });
 test('redirect error es fallo de transporte sin seguir destino', async () => { const h = harness({ http: async () => { throw new TypeError('redirect synthetic-secret'); } }); await check(h, 200); assert.equal(h.calls.length, 1); });
-test('timeout 15s configurado: fallo minimizado incluso fetch que no respeta abort', async () => { const h = harness({ fastTimeout: true, http: () => new Promise(() => {}) }); await check(h, 200); assert.equal(h.calls.length, 1); });
-test('timeout durante lectura del cuerpo conserva HTTP 200', async () => { const h = harness({ fastTimeout: true, http: async () => new Response(new ReadableStream({ start() {} }), { headers: { 'Content-Type': 'application/json' } }) }); await check(h, 200, 'no conecta', 200); assert.equal(h.calls.length, 1); });
+test('timeout 15s configurado: fallo minimizado incluso fetch que no respeta abort', async () => { const h = harness({ fastTimeout: true, http: () => new Promise(() => {}) }); await check(h, 200, 'no conecta', null, h.request(), 'TIMEOUT'); assert.equal(h.calls.length, 1); assert.deepEqual(h.delays, [15000]); assert.equal(h.signals[0].aborted, true); });
+test('timeout durante lectura del cuerpo conserva HTTP 200', async () => { const h = harness({ fastTimeout: true, http: async () => new Response(new ReadableStream({ start() {} }), { headers: { 'Content-Type': 'application/json' } }) }); await check(h, 200, 'no conecta', 200, h.request(), 'TIMEOUT'); assert.equal(h.calls.length, 1); assert.equal(h.signals[0].aborted, true); });
 test('single-flight sólo local, sin caché posterior; ambos usuarios se autorizan vivos', async () => {
   let release; const gate = new Promise(resolve => { release = resolve; });
   const h = harness({ http: async () => { await gate; return new Response('[{}]', { headers: { 'Content-Type': 'application/json' } }); } });
   const one = h.route.GET(h.request()); const two = h.route.GET(h.request());
   await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(h.calls.length, 1); release();
-  for (const response of await Promise.all([one, two])) assert.equal(await response.text(), '{"estado":"conecta","codigoHttp":200}');
+  for (const response of await Promise.all([one, two])) assertClosedDto(await response.json(), h.env, 'conecta', 200, 'OK');
   assert.equal(h.events.filter(x => x === 'live-admin').length, 2);
   await check(h, 200, 'conecta', 200); assert.equal(h.calls.length, 2);
 });
@@ -145,9 +178,12 @@ test('canonical query mantiene el GET original, informe y writers sin bypass', (
   assert.match(routeSource, /searchParams\.keys\(\)/);
 });
 test('sin build GET ni cambios adicionales package', () => {
-  const original = native('package.json'); const prepared = fs.readFileSync(path.join(root, 'package.json'), 'utf8');
+  const original = native('package.json');
+  const prepared = execFileSync('git', ['show', `${canonicalTree}:package.json`], { cwd: repo, encoding: 'utf8' });
   assert.equal(prepared, original.replace('node scripts/check-isp-production-connection.cjs --if-production && ', ''));
   assert.equal(JSON.parse(prepared).scripts.build, 'prisma generate && pnpm test:area4:inventory && next build');
+  // Other staging scripts legitimately differ; no package edit is in this scope.
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.build, JSON.parse(prepared).scripts.build);
 });
 test('fuentes cerradas: sin logging, importador, DB writer, URL variable ni retry', () => {
   assert.doesNotMatch(coreSource, /console\.|writeFile|prisma|dotenv|readFile|fetch\([^I]|retries?\s*[:=]/);
@@ -252,7 +288,7 @@ test('dispatch REAL VM proxy -> canonical GET -> helper real; sin lector B7/docs
   const response = await canonical.GET(h.request);
   assert.equal(h.helperCalls(), 1);
   assert.equal(response.status, 200);
-  assert.equal(await response.text(), '{"estado":"conecta","codigoHttp":200}');
+  assertClosedDto(await response.json(), h.helperHarness.env, 'conecta', 200, 'OK');
   assert.equal(h.helperHarness.calls.length, 1);
   assert.equal(h.helperHarness.events.join(','), 'session,transaction,read-only,native-identity,live-admin,read-only-commit');
 });
@@ -261,13 +297,162 @@ for (const url of ['https://production.invalid/api/admin/finanzas/facturas-emiti
   const h = harness(); await check(h, 403, 'no conecta', null, new Request(url)); assert.equal(h.calls.length, 0);
 });
 
+const originalCaseCount = cases.length;
+assert.ok(originalCaseCount >= 40, 'Original regression battery must remain intact');
+async function checkCore(options, state, http, reason) {
+  const h = harness({ ...options, coreOnly: true });
+  const value = await h.core.diagnoseProductionIsp();
+  assertClosedDto(value, h.env, state, http, reason);
+  assert.deepEqual(h.events, []); // Actual core, without a real or mocked DB call.
+  assert.ok(h.calls.length <= 1);
+  return h;
+}
+const poisonedEnv = () => Object.fromEntries(SECRET_KEYS.map(key => [key, CANARIES[5]]));
+const poisonedHeaders = { 'X-Private-PII': CANARIES[0], 'X-Private-Secret': CANARIES[1], 'Set-Cookie': 'secret=' + CANARIES[1] };
+
+test('core directo OK: DTO allowlist, valores de variables/cuerpo/cabeceras nunca salen', async () => {
+  const h = await checkCore({ env: poisonedEnv(), body: JSON.stringify([{ nombre: CANARIES[0], password: CANARIES[1] }]), responseHeaders: poisonedHeaders }, 'conecta', 200, 'OK');
+  assert.equal(h.calls.length, 1); assert.deepEqual(h.delays, [15000]); assert.equal(h.signals[0].aborted, true);
+});
+test('wrapper autorizado: mismo DTO cerrado con canarios de cuerpo/cabeceras/credenciales', async () => {
+  const h = harness({ env: poisonedEnv(), body: JSON.stringify({ clientes: [{ email: CANARIES[0], token: CANARIES[1] }] }), responseHeaders: poisonedHeaders });
+  await check(h, 200, 'conecta', 200); assert.equal(h.calls.length, 1);
+});
+for (const [name, options] of [
+  ['preview', { env: { VERCEL_ENV: 'preview' } }], ['sandbox', { env: { FINANCE_STAGING_SANDBOX: '1' } }],
+]) test('core directo entorno cerrado ' + name, async () => { const h = await checkCore(options, 'no conecta', null, 'ENTORNO_NO_APROBADO'); assert.equal(h.calls.length, 0); assert.deepEqual(h.delays, []); });
+for (const key of SECRET_KEYS) {
+  for (const value of [undefined, '', '   ']) test('core presence individual false ' + key + ':' + String(value), async () => {
+    const h = await checkCore({ env: { ...poisonedEnv(), [key]: value } }, 'no conecta', null, 'VARIABLE_AUSENTE'); assert.equal(h.calls.length, 0); assert.deepEqual(h.delays, []);
+  });
+  for (const value of [CANARIES[5] + '\n', CANARIES[5] + '\r', CANARIES[5] + '\0', CANARIES[5] + '\t', CANARIES[5] + '\u007f']) test('core syntax invalid sin fragmento ' + key + ':' + value.charCodeAt(value.length - 1), async () => {
+    const h = await checkCore({ env: { ...poisonedEnv(), [key]: value } }, 'no conecta', null, 'VARIABLE_INVALIDA'); assert.equal(h.calls.length, 0); assert.deepEqual(h.delays, []);
+  });
+}
+test('core Basic username con colon inválido no ejecuta fetch', async () => { const h = await checkCore({ env: { ISPGESTION_ADVANCED_USER: CANARIES[5] + ':suffix' } }, 'no conecta', null, 'VARIABLE_INVALIDA'); assert.equal(h.calls.length, 0); });
+for (const key of SECRET_KEYS.slice(2)) test('core cabecera Access no ByteString inválida ' + key, async () => { const h = await checkCore({ env: { [key]: CANARIES[5] + '\u0100' } }, 'no conecta', null, 'VARIABLE_INVALIDA'); assert.equal(h.calls.length, 0); });
+
+for (const [name, status, headers, reason] of [
+  ['302 Access dominio exacto', 302, { Location: 'https://tenant.cloudflareaccess.com/cdn-cgi/access/login?token=' + CANARIES[1] }, 'CLOUDFLARE_ACCESS'],
+  ['302 Access raíz', 302, { Location: 'https://cloudflareaccess.com/authchallenge?token=' + CANARIES[1] }, 'CLOUDFLARE_ACCESS'],
+  ['302 authchallenge origen fijo', 302, { Location: '/cdn-cgi/access/authchallenge?email=' + CANARIES[0] }, 'CLOUDFLARE_ACCESS'],
+  ['403 cabecera Access denial', 403, { 'CF-Access-Denied-Reason': CANARIES[1] }, 'CLOUDFLARE_ACCESS'],
+  ['401 cabecera Access error', 401, { 'CF-Access-Error': CANARIES[1], 'WWW-Authenticate': 'Basic realm="' + CANARIES[1] + '"' }, 'CLOUDFLARE_ACCESS'],
+  ['302 cabecera Access login', 302, { 'CF-Access-Login-Required': 'true' }, 'CLOUDFLARE_ACCESS'],
+  ['302 Location externo', 302, { Location: 'https://evil.invalid/' + CANARIES[1] }, 'REDIRECCION'],
+  ['302 subdominio impostor', 302, { Location: 'https://tenant.cloudflareaccess.com.evil.invalid/login?secret=' + CANARIES[1] }, 'REDIRECCION'],
+  ['302 Access solo en query', 302, { Location: 'https://evil.invalid/?next=https://tenant.cloudflareaccess.com/authchallenge' }, 'REDIRECCION'],
+  ['302 authchallenge origen externo', 302, { Location: 'https://evil.invalid/cdn-cgi/access/authchallenge' }, 'REDIRECCION'],
+  ['302 server cloudflare solo', 302, { Server: 'cloudflare' }, 'REDIRECCION'],
+  ['403 server cloudflare solo', 403, { Server: 'cloudflare', 'CF-Ray': 'synthetic-ray' }, 'HTTP_403_NO_ATRIBUIDO'],
+  ['403 Access JWT positivo no prueba rechazo', 403, { 'CF-Access-Jwt-Assertion': CANARIES[1] }, 'HTTP_403_NO_ATRIBUIDO'],
+  ['401 Basic JSON origen', 401, { 'WWW-Authenticate': 'Basic realm="' + CANARIES[1] + '"', Server: 'cloudflare' }, 'ISP_401'],
+  ['401 Basic MIME JSON vendor', 401, { 'WWW-Authenticate': 'bAsIc realm="isp"', 'Content-Type': 'application/problem+json; charset=utf-8' }, 'ISP_401'],
+  ['401 Bearer JSON', 401, { 'WWW-Authenticate': 'Bearer realm="' + CANARIES[1] + '"' }, 'HTTP_401_NO_ATRIBUIDO'],
+  ['401 Basic HTML', 401, { 'WWW-Authenticate': 'Basic realm="isp"', 'Content-Type': 'text/html' }, 'HTTP_401_NO_ATRIBUIDO'],
+  ['401 sin auth JSON', 401, {}, 'HTTP_401_NO_ATRIBUIDO'],
+  ['401 Basic en realm Bearer no evidencia', 401, { 'WWW-Authenticate': 'Bearer realm="Basic"' }, 'HTTP_401_NO_ATRIBUIDO'],
+  ['500 genérico', 500, {}, 'HTTP'],
+  ['307 redirección sin evidencia', 307, { Location: 'https://evil.invalid/' + CANARIES[1] }, 'REDIRECCION'],
+]) test('core y wrapper clasificación conservadora ' + name, async () => {
+  const options = { env: poisonedEnv(), status, body: CANARIES[0], responseHeaders: { ...poisonedHeaders, ...headers } };
+  const core = await checkCore(options, 'no conecta', status, reason); assert.equal(core.calls.length, 1);
+  const h = harness(options); await check(h, 200, 'no conecta', status, h.request(), reason); assert.equal(h.calls.length, 1);
+});
+test('302 manual cancela sin leer cuerpo ni seguir Location ni fallback', async () => {
+  let reads = 0; let cancels = 0;
+  const h = harness({ http: async () => ({ status: 302, redirected: false, headers: new Headers({ Location: 'https://tenant.cloudflareaccess.com/login?secret=' + CANARIES[1] }), body: { locked: false, getReader() { reads++; throw poisonedError(); }, cancel: async () => { cancels++; } } }) });
+  await check(h, 200, 'no conecta', 302, h.request(), 'CLOUDFLARE_ACCESS'); assert.equal(h.calls.length, 1); assert.equal(reads, 0); assert.equal(cancels, 1);
+});
+test('response.redirected defensivo jamás acepta 200 seguido', async () => {
+  const h = harness({ http: async () => { const response = new Response('[{}]', { headers: { 'Content-Type': 'application/json' } }); Object.defineProperty(response, 'redirected', { value: true }); return response; } });
+  await check(h, 200, 'no conecta', 200, h.request(), 'REDIRECCION'); assert.equal(h.calls.length, 1);
+});
+for (const [code, reason] of [
+  ['ENOTFOUND', 'DNS'], ['EAI_AGAIN', 'DNS'], ['CERT_HAS_EXPIRED', 'TLS'], ['CERT_NOT_YET_VALID', 'TLS'], ['CERT_REVOKED', 'TLS'],
+  ['DEPTH_ZERO_SELF_SIGNED_CERT', 'TLS'], ['SELF_SIGNED_CERT_IN_CHAIN', 'TLS'], ['UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'TLS'],
+  ['UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'TLS'], ['ERR_TLS_CERT_ALTNAME_INVALID', 'TLS'], ['ECONNRESET', 'ERROR_RED'],
+  ['ETIMEDOUT', 'TIMEOUT'], ['UND_ERR_CONNECT_TIMEOUT', 'TIMEOUT'], ['UND_ERR_HEADERS_TIMEOUT', 'TIMEOUT'], ['UND_ERR_BODY_TIMEOUT', 'TIMEOUT'],
+  ['CERT_' + CANARIES[1], 'ERROR_RED'], [CANARIES[1], 'ERROR_RED'], [undefined, 'ERROR_RED'],
+]) test('core y wrapper error cause.code allowlist ' + String(code), async () => {
+  const options = { env: poisonedEnv(), http: async () => { throw poisonedError(code); } };
+  const core = await checkCore(options, 'no conecta', null, reason); assert.equal(core.calls.length, 1);
+  const h = harness(options); await check(h, 200, 'no conecta', null, h.request(), reason); assert.equal(h.calls.length, 1);
+});
+for (const code of ['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']) test('timeout code directo seguro ' + code, async () => {
+  const h = harness({ http: async () => { throw Object.assign(poisonedError(), { code }); } });
+  await check(h, 200, 'no conecta', null, h.request(), 'TIMEOUT'); assert.equal(h.calls.length, 1);
+});
+test('message/stack con DNS TLS Access timeout jamás atribuyen motivo', async () => {
+  const h = harness({ http: async () => { const error = poisonedError(); error.message += ' ENOTFOUND CERT_HAS_EXPIRED cloudflareaccess.com timeout'; throw error; } });
+  await check(h, 200, 'no conecta', null, h.request(), 'ERROR_RED'); assert.equal(h.calls.length, 1);
+});
+test('cause getter que arroja secreto conserva DTO ERROR_RED', async () => {
+  const error = new TypeError(CANARIES[2]); Object.defineProperty(error, 'cause', { get() { throw poisonedError(); } });
+  const core = await checkCore({ http: async () => { throw error; } }, 'no conecta', null, 'ERROR_RED'); assert.equal(core.calls.length, 1);
+});
+test('timeout con rechazo AbortError sanitizado conserva TIMEOUT', async () => {
+  const h = harness({ fastTimeout: true, http: (_, options) => new Promise((_, reject) => options.signal.addEventListener('abort', () => reject(poisonedError('ENOTFOUND')), { once: true })) });
+  await check(h, 200, 'no conecta', null, h.request(), 'TIMEOUT'); assert.deepEqual(h.delays, [15000]); assert.equal(h.signals[0].aborted, true);
+});
+for (const [name, options] of [
+  ['cuerpo PII dos registros', { body: JSON.stringify([{ email: CANARIES[0] }, { password: CANARIES[1] }]) }],
+  ['error remoto PII', { body: JSON.stringify({ error: CANARIES[0], data: [{ token: CANARIES[1] }] }) }],
+  ['JSON malformado con secreto', { body: '{"email":' + CANARIES[0] }],
+  ['Content-Length no numérico', { responseHeaders: { 'Content-Length': CANARIES[1] } }],
+  ['Content-Length negativo', { responseHeaders: { 'Content-Length': '-1' } }],
+  ['UTF8 inválido', { http: async () => new Response(new Uint8Array([0xc3, 0x28]), { headers: { 'Content-Type': 'application/json' } }) }],
+  ['cuerpo ausente', { http: async () => new Response(null, { headers: { 'Content-Type': 'application/json' } }) }],
+]) test('core respuesta inválida sanitizada ' + name, async () => { const h = await checkCore({ env: poisonedEnv(), ...options }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(h.calls.length, 1); });
+test('límite exacto 100000 bytes válido, no cambia <=1 registros', async () => {
+  const body = '["' + 'x'.repeat(99996) + '"]'; assert.equal(Buffer.byteLength(body), 100000);
+  const h = await checkCore({ body, responseHeaders: { 'Content-Length': '100000' } }, 'conecta', 200, 'OK'); assert.equal(h.calls.length, 1);
+});
+test('fallo stream con cause DNS no filtra mensaje/stack ni pierde HTTP', async () => {
+  const h = harness({ http: async () => new Response(new ReadableStream({ start(controller) { controller.error(poisonedError('ENOTFOUND')); } }), { headers: { 'Content-Type': 'application/json' } }) });
+  await check(h, 200, 'no conecta', 200, h.request(), 'DNS'); assert.equal(h.calls.length, 1);
+});
+
+for (const [name, options, status] of [
+  ['sin sesión', { session: null }, 401], ['cliente JWT superadmin', { session: { user: { id: '3', userType: 'cliente', role: 'SUPER_ADMIN' } } }, 401],
+  ['no superadmin vivo', { role: 'CONTABILIDAD', session: { user: { id: '3', userType: 'admin', role: 'SUPER_ADMIN' } } }, 403],
+  ['acting sesión', { session: { user: { id: '3', userType: 'admin' }, acting: CANARIES[1] } }, 403],
+  ['acting usuario', { session: { user: { id: '3', userType: 'admin', impersonation: CANARIES[1] } } }, 403],
+  ['finance environment throw', { financeThrows: true }, 403], ['finance runtime throw', { runtimeThrows: true }, 403],
+  ['DB identity throw', { dbFailure: true }, 403], ['DB admin throw', { adminFailure: true }, 403],
+  ['transaction throw', { transactionFailure: true }, 403], ['read-only throw', { readOnlyFailure: true }, 403],
+  ['commit fallido tras superadmin', { commitFailure: true }, 403], ['auth throw', { authThrows: true }, 403],
+  ['finance config inválida', { env: { VERCEL_ENV: CANARIES[5] } }, 403],
+  ['finance DB URL decoding throw', { env: { DATABASE_URL: 'postgresql://%zz:' + CANARIES[5] + '@yamanote.proxy.rlwy.net:34880/railway' } }, 403],
+  ['finance identidad BD ajena', { database: CANARIES[0] }, 403], ['finance identidad user ajeno', { databaseUser: CANARIES[0] }, 403],
+]) test('wrapper preautoridad sin host/motivo/variables ni canarios ' + name, async () => {
+  const h = harness({ ...options, env: { ...poisonedEnv(), ...options.env }, body: CANARIES[0], responseHeaders: poisonedHeaders, http: async () => { throw poisonedError('ENOTFOUND'); } });
+  await check(h, status); assert.equal(h.calls.length, 0); assert.deepEqual(h.delays, []);
+});
+test('acting headers y método/body rechazados aun con canarios técnicos disponibles', async () => {
+  const h = harness({ env: poisonedEnv(), body: CANARIES[0], responseHeaders: poisonedHeaders });
+  await check(h, 403, 'no conecta', null, h.request('?diagnostico=isp', { 'x-io-acting-session': CANARIES[1] }));
+  await check(h, 405, 'no conecta', null, h.request('?diagnostico=isp', {}, 'POST'));
+  await check(h, 403, 'no conecta', null, { method: 'GET', url: h.request().url, headers: new Headers(), body: CANARIES[0] });
+  assert.equal(h.calls.length, 0);
+});
+test('fuentes cerradas ampliadas: manual, sin header/body/error raw DTO ni artefactos', () => {
+  assert.match(coreSource, /redirect: 'manual'/); assert.doesNotMatch(coreSource, /redirect: 'follow'|server\s*\)\s*===\s*'cloudflare'/);
+  assert.doesNotMatch(coreSource, /error\.(message|stack)|cause\.(message|stack|url)|response\.text\(|headers\.entries\(/);
+  assert.equal((coreSource.match(/export function/g) || []).length, 1); // Existing API only.
+  assert.equal((routeSource.match(/await diagnoseProductionIsp\(/g) || []).length, 1);
+  assert.ok(routeSource.indexOf('if (!allowed)') < routeSource.indexOf('await diagnoseProductionIsp('));
+  assert.ok(routeSource.indexOf('SET TRANSACTION READ ONLY') < routeSource.indexOf('await assertFinanceRuntimeReady(tx)'));
+  assert.ok(routeSource.indexOf('await assertFinanceRuntimeReady(tx)') < routeSource.indexOf('tx.usuarioAdmin.findUnique'));
+});
+
 (async () => {
   let failures = 0;
   for (const [name, fn] of cases) {
     try { await fn(); process.stdout.write('OK ' + name + '\n'); }
     catch (error) { failures++; process.stdout.write('FAIL ' + name + ': ' + error.message + '\n'); }
   }
-  const result = { tests: cases.length, passed: cases.length - failures, failed: failures, realNetworkCalls: 0, liveAuthCertified: false, liveDatabaseCertified: false, productionChanged: false, proxyBlocksEndpoint: false, ownerCanonicalGetDispatchCertified: failures === 0, endpoint: '/api/admin/finanzas/facturas-emitidas?diagnostico=isp', blocker: null };
-  fs.writeFileSync(path.join(root, 'qa-result.json'), JSON.stringify(result, null, 2) + '\n');
+  const result = { tests: cases.length, originalTests: originalCaseCount, addedTests: cases.length - originalCaseCount, passed: cases.length - failures, failed: failures, realNetworkCalls: 0, liveAuthCertified: false, liveDatabaseCertified: false, productionChanged: false, proxyBlocksEndpoint: false, ownerCanonicalGetDispatchCertified: failures === 0, canonicalFixture: canonicalTree, stagingIntegrationCertified: false, endpoint: '/api/admin/finanzas/facturas-emitidas?diagnostico=isp', blocker: null };
+  // Stdout only: this scoped suite must not create qa-result.json or any artifact.
   process.stdout.write(JSON.stringify(result) + '\n'); process.exitCode = failures ? 1 : 0;
 })();

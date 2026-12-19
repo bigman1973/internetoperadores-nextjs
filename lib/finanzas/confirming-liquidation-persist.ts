@@ -157,7 +157,7 @@ async function assertCurrentAccountProof(tx: ConfirmingLiquidationPersistTx, evi
     WHERE a.id=CAST(${proof.auditoriaId} AS uuid) AND a.cuenta_id=${proof.cuentaId}
       AND c.id=${evidence.cuentaDepositariaId} AND c.activa=true AND c.banco='BBVA'
       AND a.iban_nuevo=${proof.ibanDocumental} AND a.iban_anterior<>a.iban_nuevo
-      AND a.idempotency_key=${'victor-authorized-bbva-20261027-102359'}
+      AND a.idempotency_key IN (${'victor-authorized-bbva-20261027-102359'}, ${'victor-authorized-bbva-production-20261028'})
       AND a.actor_id=3 AND a.usuario_efectivo_id=3
       AND m.fecha_operacion::date=CAST(${proof.fechaAbono} AS date)
       AND m.fecha_valor::date=CAST(${proof.fechaAbono} AS date)
