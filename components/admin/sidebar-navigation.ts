@@ -3,6 +3,8 @@ import {
   area4EasyMenu, area4RegisteredSurface, area4SectionByKey, type Area4MenuItem,
 } from '@/lib/area4/section-registry'
 
+export { resolveSidebarActiveLink, resolveSidebarActiveNavigation, sidebarItemContainsActivePath } from './sidebar-active'
+
 export type FinanceEnvironment = 'staging' | 'production' | null
 export type SidebarPresentation = 'historico' | 'agrupado'
 /** Puertas de producción calculadas en servidor (el cliente no ve process.env). */
@@ -38,12 +40,6 @@ export interface SidebarNavigationGroup {
 export type SidebarNavigationEntry = SidebarNavigationItem | SidebarNavigationGroup
 export function isSidebarNavigationGroup(entry: SidebarNavigationEntry): entry is SidebarNavigationGroup {
   return 'children' in entry
-}
-
-/** Descendants can live outside the canonical parent's URL prefix. */
-export function sidebarItemContainsActivePath(item: SidebarNavigationItem, pathname: string): boolean {
-  return pathname === item.href || (!item.exact && item.href !== '/admin' && pathname.startsWith(item.href + '/'))
-    || (item.subitems || []).some(child => sidebarItemContainsActivePath(child, pathname))
 }
 
 function registryItem(item: Area4MenuItem): SidebarNavigationItem {

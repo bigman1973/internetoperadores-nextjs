@@ -82,8 +82,7 @@ export function localRows(snapshot: UsersSnapshot, drafts: UsersDraft[]): UsersP
       const gained = ACTIONS.filter(action => after.includes(action) && !before.includes(action)).join('')
       return lost || gained ? [{ section: section.key, label: section.label, lost, gained }] : []
     })
-    const assignmentChanged = person.currentRoleLabel !== roleName(snapshot, draft.role)
-      || draft.role !== person.role
+    const assignmentChanged = draft.role !== person.role
       || JSON.stringify(cleanExtras(person.extras, snapshot.sections)) !== JSON.stringify(cleanExtras(draft.extras, snapshot.sections))
     const serverBaseline = snapshot.proposal.rows.find(row => row.userId === person.id)
     const originalDraft = snapshot.proposal.drafts.find(item => item.userId === person.id)
@@ -91,10 +90,14 @@ export function localRows(snapshot: UsersSnapshot, drafts: UsersDraft[]): UsersP
     // La revisión original contiene todas las diferencias granulares por código,
     // no solo la unión visual de V/E/C/X del menú.
     const differences = isOriginal && serverBaseline ? serverBaseline.differences : localDifferences
+    // Para el borrador original, el servidor decide si hay cambios efectivos:
+    // el detalle puede conservar intención y las etiquetas no identifican el rol.
+    const changes = isOriginal && serverBaseline ? serverBaseline.changes
+      : Boolean(localDifferences.length || assignmentChanged || person.active !== draft.active)
     return {
       ...draft, name: person.name, currentRoleLabel: person.currentRoleLabel,
       differences,
-      changes: !person.protected && Boolean(explicitDraft && (differences.length || assignmentChanged || person.active !== draft.active || (isOriginal && serverBaseline?.changes))),
+      changes: !person.protected && Boolean(explicitDraft && changes),
       blockedReason: person.protected ? person.protectionReason ?? 'Cuenta protegida; no se modifica.' : serverBaseline?.blockedReason,
     }
   })

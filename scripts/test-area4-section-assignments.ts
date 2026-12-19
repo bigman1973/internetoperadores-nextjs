@@ -87,10 +87,10 @@ test('baseline-only no añade ni una consulta auditada y GET/snapshot no escribe
   const snapshot = snapshotFromUsersState(historical, OWNER_ID, TEST_ENV)
   assert.equal(snapshot.registry!.pending.length, 0)
 })
-test('catálogo real: altas aditivas incluyen Draxton facturables y Rentabilidad, cinco apartados pendientes y cero escrituras', async () => {
+test('catálogo real: 26 altas NEW, siete apartados pendientes y cero concesiones o escrituras sin ledger', async () => {
   const current = area4RegistrySurfaceMatches()
   const added = current.filter(m => !m.baseline)
-  assert.equal(added.length, 14) // 9 altas previas + 5 superficies nuevas (3 Draxton + 2 Rentabilidad)
+  assert.equal(added.length, 26) // Las 14 rutas originales y 12 altas adicionales ya presentes en main73b.
   assert.deepEqual(added.map(m => m.surface.path).sort(), [
     '/admin/clientes/ggcc/draxton/actuaciones-facturables',
     '/admin/crm/isp/vinculos-bloque',
@@ -99,16 +99,29 @@ test('catálogo real: altas aditivas incluyen Draxton facturables y Rentabilidad
     '/api/admin/crm/contactos/[id]/actividades/[actividadId]/m365', '/api/admin/crm/contactos/[id]/m365/borrador', '/api/admin/crm/empresas/[id]/correos-recibidos', '/api/admin/crm/empresas/[id]/resumen-ia',
     '/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar', '/api/admin/crm/isp/regla-isp-manda', '/api/admin/crm/isp/vinculos/bloque',
     '/api/admin/rentabilidad/draxton-comision', '/api/admin/rentabilidad/imputaciones',
-  ])
+    '/admin/finanzas/analitica-costes/red-propia',
+    '/admin/rentabilidad/conciliacion', '/admin/rentabilidad/facturas-faltantes',
+    '/api/admin/rentabilidad/derived-publication', '/api/admin/rentabilidad/imputaciones/instalaciones',
+    '/api/admin/rentabilidad/instalaciones-base', '/api/admin/rentabilidad/invoices-native',
+    '/api/admin/rentabilidad/invoices-native/[receiptId]/annul', '/api/admin/rentabilidad/invoices-native/destination',
+    '/api/admin/rentabilidad/invoices-native/permissions', '/api/admin/rentabilidad/reconciliation',
+    '/api/admin/rentabilidad/red-componentes',
+  ].sort())
   const stub = createProposalStub(fixtureState())
   const state = await loadArea4SectionAssignmentState(stub.db, OWNER_ID, current)
   const snapshot = buildArea4RegistrySnapshot(state, TEST_ENV, current)
-  assert.equal(snapshot.pending.length, 6) // las 5 superficies nuevas se agrupan por sección; Draxton añade una unidad propia
+  assert.equal(snapshot.pending.length, 7)
+  assert.deepEqual(snapshot.pending.map(p => p.sectionKey).sort(), [
+    'crm', 'crm-isp', 'crm.contactos', 'crm.empresas', 'draxton-actuaciones-facturables', 'finanzas.analitica_costes', 'rentabilidad',
+  ])
   assert.deepEqual(snapshot.pending.flatMap(p => p.surfaces.map(s => s.id)).sort(), added.map(m => m.id).sort())
-  assert.equal(stub.stats.auditReads, 6, 'una lectura de asignaciones por apartado pendiente, no por superficie')
+  assert.equal(stub.stats.auditReads, 7, 'una lectura de asignaciones por apartado pendiente, no por superficie')
   assert.equal(stub.stats.writes, 0); assert.equal(stub.stats.auditWrites, 0)
   for (const m of added) for (const role of ['gerente', 'contabilidad', 'comercial', 'draxton', 'empleado'] as const) {
     assert.equal(area4SectionSurfaceAssigned(m, state, role), false)
+    for (const capability of ['lectura', 'escritura', 'confirmar', 'exportar'] as const) {
+      assert.equal(area4SectionSurfaceAssigned(m, state, role, capability), false, `${m.id}: ${role}/${capability} sin ledger`)
+    }
   }
 })
 test('apartado pendiente no hereda padre, Gerente ni plantilla, nueva ruta usa código CRM existente', async () => {

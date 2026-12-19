@@ -2,10 +2,11 @@
 
 import { type MouseEvent, type ReactNode, useEffect, useRef } from 'react'
 import dynamic from 'next/dynamic'
-import { usePathname, useRouter } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useRole } from './RoleContext'
 import { useSidebar } from './AdminSidebarContext'
 import { permissionSignature } from './sidebar-access-evaluator'
+import { resolveSidebarActiveLink } from './sidebar-active'
 import { area4SurfacePermissionSignature } from '@/lib/area4/surface-access-contract'
 import type { FinanceEnvironment, SidebarPresentation } from './sidebar-navigation'
 import type { AdminSidebarUser } from './server/AdminSidebarMenu'
@@ -61,9 +62,13 @@ export default function AdminSidebar({
 }: AdminSidebarProps) {
   const { isOpen, setIsOpen } = useSidebar()
   const pathname = usePathname()
+  const search = useSearchParams()?.toString() || ''
   const router = useRouter()
   const menuRef = useRef<HTMLDivElement>(null)
   const previousPath = useRef(pathname)
+  const previousActiveMenu = useRef<{
+    menu: Element; pathname: string; search: string; anchor: HTMLAnchorElement | null
+  } | null>(null)
   const {
     isViewingAs,
     isViewingAsUser,
@@ -150,25 +155,38 @@ export default function AdminSidebar({
   }
 
   useEffect(() => {
-    const menu = menuRef.current?.querySelector('[data-admin-sidebar-ssr]')
+    const menu = menuRef.current?.querySelector('[data-admin-sidebar-ssr] nav')
     if (!menu) return
-    for (const anchor of menu.querySelectorAll<HTMLAnchorElement>('a[href]')) {
-      const path = new URL(anchor.href).pathname
-      const active = pathname === path || (path !== '/admin' && pathname.startsWith(path + '/'))
+    // Sólo enlaces del nav autorizado: el logo no compite con Inicio/Modo fácil.
+    const links = Array.from(menu.querySelectorAll<HTMLAnchorElement>('a[href]'), anchor => ({
+      anchor,
+      href: anchor.getAttribute('href') || '',
+      exact: anchor.getAttribute('data-admin-sidebar-exact') === 'true',
+      depth: Number(anchor.getAttribute('data-admin-sidebar-depth') || 0),
+    }))
+    const selected = resolveSidebarActiveLink(links, pathname, search)
+    for (const { anchor } of links) {
+      const active = anchor === selected?.anchor
       if (active) anchor.setAttribute('aria-current', 'page')
       else anchor.removeAttribute('aria-current')
       anchor.classList.toggle('bg-orange-50', active)
       anchor.classList.toggle('text-orange-600', active)
       anchor.classList.toggle('text-gray-700', !active)
-      if (active) {
-        let group = anchor.closest('details')
-        while (group) {
-          group.open = true
-          group = group.parentElement?.closest('details') || null
-        }
+    }
+    const previous = previousActiveMenu.current
+    // Una nueva ruta/selección abandona la rama anterior; reevaluar la misma
+    // ruta y DOM no deshace un cierre ni una expansión manual de details.
+    if (!previous || previous.menu !== menu || previous.pathname !== pathname ||
+      previous.search !== search || previous.anchor !== (selected?.anchor ?? null)) {
+      for (const group of menu.querySelectorAll<HTMLDetailsElement>('details')) group.open = false
+      let group = selected?.anchor.closest('details') || null
+      while (group && menu.contains(group)) {
+        group.open = true
+        group = group.parentElement?.closest('details') || null
       }
     }
-  }, [pathname, initialMenu, needsLiveMenu])
+    previousActiveMenu.current = { menu, pathname, search, anchor: selected?.anchor ?? null }
+  }, [pathname, search, initialMenu, needsLiveMenu])
 
   // No cerrar en el primer montaje: la cabecera puede haber procesado un clic
   // mientras este módulo terminaba de hidratar. Sólo una navegación lo cierra.
