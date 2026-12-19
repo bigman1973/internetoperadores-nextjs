@@ -1,3 +1,4 @@
+import { validateNativeHumanMaterial } from './invoice-native-financial-hook';
 import { exactCents, isoDate, moneyToCents, monthSchema, RentabilidadError, sourceHash } from './types';
 import { canonicalProduct, classifyContract } from './engine';
 import { RECONCILIATION_SCHEMA, reconciliationMutationSchema, reconciliationQuerySchema } from './reconciliation-types';
@@ -79,12 +80,15 @@ export function reconciliationInvoiceLines(invoice: Record<string, any>, provide
   const detail = native.length ? native : fallback;
   const origin = native.length ? 'native' : fallback.length ? 'ocr' : 'header';
   const date = isoDate(String(invoice.date).slice(0,10));
+  const human = provider !== 'ZOOM' && ocr?.source === 'HUMAN_PANEL_METADATA_NOT_OCR';
+  const material = human ? validateNativeHumanMaterial([invoice]).find(d => d.provider === provider) : undefined;
+  const serviceMonth = material?.serviceMonth ?? date.slice(0,7);
   const pieces = detail.length ? detail : [{descripcion:invoice.concept,importeNeto:invoice.base}];
   const amounts = pieces.map(l=>centsOrNull(l.importeNeto ?? l.netAmount ?? l.importe ?? l.amount ?? l.base));
   const base = centsOrNull(invoice.base), sum = amounts.every(a=>a!==null)?amounts.reduce((s,a)=>s+BigInt(a!),BigInt(0)).toString():null;
   const documentSafe = !invoice.copyOfId && !invoice.identityConflict && !invoice.externalDuplicate && !invoice.confirmingSupport && invoice.quality!=='COPIA' && invoice.nature==='FACTURA_RECIBIDA' && !['RECHAZADA','ANULADA','BORRADOR'].includes(invoice.state);
   const budget = base!==null && sum===base;
-  const real = documentSafe && invoice.quality==='VALIDA' && ['VALIDADA','CONTABILIZADA'].includes(invoice.state);
+  const real = (!human || !!material) && documentSafe && invoice.quality==='VALIDA' && ['VALIDADA','CONTABILIZADA'].includes(invoice.state);
   const invoiceHash = sourceHash(invoice);
   return pieces.map((l,index)=>{
     const reasons:string[]=[];
@@ -101,7 +105,8 @@ export function reconciliationInvoiceLines(invoice: Record<string, any>, provide
     const signature=reference||domain?canonicalReconciliationSignature({provider,reference,domain}):null;
     const key=`factura:${invoice.id}:${detail.length?`linea:${index}`:'cabecera'}`;
     const sourceVersion=String(invoice.sourceVersion??`${invoice.qualityVersion??1}:${invoice.natureVersion??1}`);
-    return {key,provider,amountCents:amounts[index],invoiceDate:date,month:date.slice(0,7),invoice:{table:'facturas_recibidas',id:String(invoice.id),number:invoice.number??null,detailOrigin:origin,index:detail.length?index:null},description,reference,domain,state:real&&budget?'REAL':'PENDIENTE',nativeState:String(invoice.state),reasons,sourceHash:sourceHash({invoiceHash,key,amountCents:amounts[index],sourceVersion}),sourceVersion,assignable:documentSafe&&budget&&amounts[index]!==null,signature,assignment:null};
+    const nonAdditive = human && !material;
+    return {key,provider,amountCents:amounts[index],invoiceDate:date,month:serviceMonth,...(nonAdditive?{nonAdditive:true}:{}),invoice:{table:'facturas_recibidas',id:String(invoice.id),number:invoice.number??null,detailOrigin:origin,index:detail.length?index:null},description,reference,domain,state:real&&budget?'REAL':'PENDIENTE',nativeState:String(invoice.state),reasons,sourceHash:sourceHash({invoiceHash,key,amountCents:amounts[index],sourceVersion}),sourceVersion,assignable:!nonAdditive&&documentSafe&&budget&&amounts[index]!==null,signature,assignment:null};
   });
 }
 export function manualGoogleLines(entry: ReconciliationHistory): ReconciliationLine[] {

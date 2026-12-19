@@ -149,8 +149,9 @@ async function readSources(query:ReconciliationReadQuery,q:ReconciliationQuery,h
     estado::text AS state,calidad::text AS quality,copia_de_id AS "copyOfId",conflicto_identidad AS "identityConflict",duplicado_externo AS "externalDuplicate",
     naturaleza_documento::text AS nature,version_calidad AS "qualityVersion",version_naturaleza_documento AS "natureVersion",updated_at::text AS "sourceVersion",
     (coalesce(carpeta_origen,'') ILIKE '%3. Confirming Draxton 2026%' OR coalesce(archivo_onedrive,'') ILIKE '%3. Confirming Draxton 2026%' OR coalesce(onedrive_ruta_actual,'') ILIKE '%3. Confirming Draxton 2026%' OR EXISTS(SELECT 1 FROM historial_ubicaciones_facturas_recibidas h WHERE h.factura_id=facturas_recibidas.id AND (h.anterior::text ILIKE '%3. Confirming Draxton 2026%' OR h.actual::text ILIKE '%3. Confirming Draxton 2026%'))) AS "confirmingSupport",
+    (nullif(archivo_url,'') IS NOT NULL AND nullif(onedrive_item_id,'') IS NOT NULL AND nullif(onedrive_drive_id,'') IS NOT NULL) AS "hasPdf",
     lineas_detalle AS "lineasDetalle",datos_ocr_raw AS "datosOcrRaw"
-    FROM facturas_recibidas WHERE fecha>=$1::date AND fecha<$2::date
+    FROM facturas_recibidas WHERE ((fecha>=$1::date AND fecha<$2::date) OR (datos_ocr_raw LIKE '%HUMAN_PANEL_METADATA_NOT_OCR%' AND lower(proveedor) ~ '(google|cloud[[:space:]]*101|datos[[:space:]]*101|acens)'))
       AND lower(proveedor) ~ '(west[[:space:]]*telco|westelco|datos[[:space:]]*101|cloud[[:space:]]*101|acens|telef[oó]nica[[:space:]]+soluciones|google)'
     ORDER BY id`,[`${year}-01-01`,`${Number(year)+1}-01-01`]);
   const rows=invoices.filter(i=>reconciliationProvider(i.provider)===q.provider);

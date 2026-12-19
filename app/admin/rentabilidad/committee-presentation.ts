@@ -8,6 +8,7 @@ export type CommitteeMetric = {
   gaps?: string[]; state?: 'REAL' | 'ESTIMADO' | 'PENDIENTE'; sourceBasis?: string | string[];
   billingPending?: boolean; billingMessage?: string | null;
   commercialCommission?: { amount: number | null; includedOnce: boolean; state: 'ESTIMADO' | 'PENDIENTE'; additionalCost: 0 };
+  draxtonFinancialCost?: import('@/lib/rentabilidad/draxton-financial-cost-reader').DraxtonFinancialCost;
 };
 export type DraxtonBillingSource = {
   month: string; documents: number; source: 'Libro ISP · cabeceras verificadas'; generalBookEnabled: false;

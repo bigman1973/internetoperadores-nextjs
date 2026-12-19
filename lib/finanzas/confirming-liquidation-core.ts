@@ -48,6 +48,28 @@ export type ConfirmingLiquidationInvoiceLine = Readonly<{
   comisionExplicitaCentimos: number | null
 }>
 
+/** Prueba de cuenta de tres liquidaciones explícitas, anclada al abono BBVA de octubre; no prueba gastos, líneas ni otros abonos. */
+export type ConfirmingAccountProof = Readonly<{
+  schema: 'CONFIRMING_BBVA_ACCOUNT_PROOF_V1'
+  metodo: 'AUDITORIA_IBAN_Y_ABONO_EXACTO'
+  cuentaId: string
+  auditoriaId: string
+  movimientoId: string
+  ibanDocumental: string
+  fechaAbono: string
+  netoAbonoCentimos: number
+}>
+
+/** Copia allowlist: nunca persiste campos ajenos a la prueba revisada. */
+export function copyConfirmingAccountProof(proof: ConfirmingAccountProof): ConfirmingAccountProof {
+  return Object.freeze({
+    schema: proof.schema, metodo: proof.metodo, cuentaId: proof.cuentaId,
+    auditoriaId: proof.auditoriaId, movimientoId: proof.movimientoId,
+    ibanDocumental: proof.ibanDocumental, fechaAbono: proof.fechaAbono,
+    netoAbonoCentimos: proof.netoAbonoCentimos,
+  })
+}
+
 export type ConfirmingLiquidationEvidence = Readonly<{
   id: string
   confirmingId: string
@@ -57,7 +79,10 @@ export type ConfirmingLiquidationEvidence = Readonly<{
   fechaLiquidacion: string | null
   /** Cuenta interna previamente identificada por revisión humana, no inferida del emisor. */
   cuentaDepositariaId: string | null
+  pruebaCuenta?: ConfirmingAccountProof
   documentos: readonly ConfirmingLiquidationSourceDocument[]
+  /** Sólo cuando el PDF Caixa contiene y acredita su detalle completo. Ausente en evidencias antiguas. */
+  detalleFacturasEnPdf?: true
   nominalCentimos: number | null
   interesesCentimos: number | null
   comisionCentimos: number | null
@@ -78,6 +103,7 @@ export type ConfirmingLiquidationBlockCode =
   | 'LIQUIDACION_FUENTE_DUPLICADA'
   | 'LIQUIDACION_FECHA_AUSENTE_O_INVALIDA'
   | 'LIQUIDACION_CUENTA_DEPOSITARIA_AUSENTE'
+  | 'LIQUIDACION_PRUEBA_CUENTA_INVALIDA'
   | 'LIQUIDACION_NOMINAL_AUSENTE'
   | 'LIQUIDACION_INTERESES_AUSENTES'
   | 'LIQUIDACION_COMISION_AUSENTE'
@@ -138,6 +164,48 @@ export function isCivilDay(value: unknown): value is string {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value
 }
 
+const PROOF_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+/** IBAN español completo BBVA, sin sufijos ni normalización permisiva. */
+function validFullBbvaIban(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^ES\d{2}0182\d{16}$/.test(value)) return false
+  const rearranged = `${value.slice(4)}1428${value.slice(2, 4)}`
+  let remainder = 0
+  for (const digit of rearranged) remainder = (remainder * 10 + Number(digit)) % 97
+  return remainder === 1
+}
+
+export function isValidConfirmingAccountProof(proof: unknown, evidence: Pick<ConfirmingLiquidationEvidence,
+  'banco' | 'cuentaDepositariaId' | 'fechaLiquidacion' | 'nominalCentimos' | 'netoBancarioCentimos'>): proof is ConfirmingAccountProof {
+  if (!proof || typeof proof !== 'object' || Array.isArray(proof)) return false
+  const p = proof as Record<string, unknown>
+  return evidence.banco === 'BBVA'
+    && p.schema === 'CONFIRMING_BBVA_ACCOUNT_PROOF_V1'
+    && p.metodo === 'AUDITORIA_IBAN_Y_ABONO_EXACTO'
+    && [p.cuentaId, p.auditoriaId, p.movimientoId].every(value => typeof value === 'string' && PROOF_UUID.test(value))
+    && p.cuentaId === evidence.cuentaDepositariaId
+    && validFullBbvaIban(p.ibanDocumental)
+    && p.fechaAbono === '2026-10-07' && p.netoAbonoCentimos === 1_837_960
+    && [
+      ['2026-09-04', 4_356_744, 4_304_468],
+      ['2026-10-07', 1_860_869, 1_837_960],
+      ['2026-12-14', 2_227_144, 2_200_120],
+    ].some(([date, nominal, net]) => evidence.fechaLiquidacion === date
+      && evidence.nominalCentimos === nominal && evidence.netoBancarioCentimos === net)
+}
+
+/** Invalid raw snapshot proofs remain hash-visible and are rejected by assessment. */
+function stableAccountProof(proof: unknown): unknown {
+  if (!proof || typeof proof !== 'object' || Array.isArray(proof)) return proof
+  const p = proof as Record<string, unknown>
+  return {
+    schema: p.schema ?? null, metodo: p.metodo ?? null, cuentaId: p.cuentaId ?? null,
+    auditoriaId: p.auditoriaId ?? null, movimientoId: p.movimientoId ?? null,
+    ibanDocumental: p.ibanDocumental ?? null, fechaAbono: p.fechaAbono ?? null,
+    netoAbonoCentimos: p.netoAbonoCentimos ?? null,
+  }
+}
+
 function stableDocument(document: ConfirmingLiquidationSourceDocument) {
   return {
     id: document.id,
@@ -179,6 +247,8 @@ export function hashConfirmingLiquidationEvidence(evidence: Omit<ConfirmingLiqui
     estadoDocumental: evidence.estadoDocumental,
     fechaLiquidacion: evidence.fechaLiquidacion,
     cuentaDepositariaId: evidence.cuentaDepositariaId,
+    ...(evidence.pruebaCuenta !== undefined ? { pruebaCuenta: stableAccountProof(evidence.pruebaCuenta) } : {}),
+    ...(evidence.detalleFacturasEnPdf === true ? { detalleFacturasEnPdf: true } : {}),
     documentos: [...evidence.documentos].sort((left, right) => left.id.localeCompare(right.id)).map(stableDocument),
     resumen: {
       nominalCentimos: evidence.nominalCentimos,
@@ -213,8 +283,11 @@ export function assessConfirmingLiquidationEvidence(evidence: ConfirmingLiquidat
   if (evidence.estadoDocumental !== 'CUADRA') blockers.push('LIQUIDACION_ESTADO_NO_CUADRA')
   if (!isCivilDay(evidence.fechaLiquidacion)) blockers.push('LIQUIDACION_FECHA_AUSENTE_O_INVALIDA')
   if (!evidence.cuentaDepositariaId) blockers.push('LIQUIDACION_CUENTA_DEPOSITARIA_AUSENTE')
+  if (evidence.pruebaCuenta !== undefined && !isValidConfirmingAccountProof(evidence.pruebaCuenta, evidence)) blockers.push('LIQUIDACION_PRUEBA_CUENTA_INVALIDA')
   if ((roles.get('LIQUIDACION_PDF')?.length ?? 0) !== 1) blockers.push('LIQUIDACION_FUENTE_PDF_AUSENTE')
-  if (evidence.banco === 'CAIXABANK' && (roles.get('DETALLE_FACTURAS_XLS')?.length ?? 0) !== 1) blockers.push('LIQUIDACION_DETALLE_XLS_AUSENTE')
+  const detailInPdf = evidence.banco === 'CAIXABANK' && evidence.detalleFacturasEnPdf === true
+  if (evidence.banco === 'CAIXABANK' && !detailInPdf && (roles.get('DETALLE_FACTURAS_XLS')?.length ?? 0) !== 1) blockers.push('LIQUIDACION_DETALLE_XLS_AUSENTE')
+  if (evidence.detalleFacturasEnPdf === true && (!detailInPdf || (roles.get('DETALLE_FACTURAS_XLS')?.length ?? 0) !== 0)) blockers.push('LIQUIDACION_FUENTE_DUPLICADA')
   if ([...roles.values()].some((items) => items.length > 1) || (roles.get('AVISO_CESION_PDF')?.length ?? 0) > 0) blockers.push('LIQUIDACION_FUENTE_DUPLICADA')
 
   const nominal = safeCents(evidence.nominalCentimos)

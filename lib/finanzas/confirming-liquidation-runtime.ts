@@ -401,6 +401,8 @@ function materializeEvidence(row: RawLiquidation, documents: readonly RawDocumen
     fechaLiquidacion: isoDay(row.fechaLiquidacion),
     cuentaDepositariaId: text(row.cuentaDepositariaId),
     documentos: snapshotDocuments.filter((item): item is ConfirmingLiquidationSourceDocument => item !== null),
+    ...(snapshot?.detalleFacturasEnPdf === true ? { detalleFacturasEnPdf: true as const } : {}),
+    ...(snapshot?.pruebaCuenta !== undefined ? { pruebaCuenta: snapshot.pruebaCuenta as ConfirmingLiquidationEvidence['pruebaCuenta'] } : {}),
     nominalCentimos: integer(row.nominalCentimos),
     interesesCentimos: integer(row.interesesCentimos),
     comisionCentimos: integer(row.comisionCentimos),

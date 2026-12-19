@@ -1,427 +1,102 @@
-'use client';
+'use client'
 
-import { useState, useEffect } from 'react';
-import {
-  BanknotesIcon,
-  DocumentTextIcon,
-  CheckCircleIcon,
-  ClockIcon,
-  ArrowTrendingUpIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-} from '@heroicons/react/24/outline';
+import { useEffect, useRef, useState } from 'react'
+import { ConfirmingFolderImportButton } from './ConfirmingFolderImportButton'
+import type { DraxtonFinanceResult } from '@/lib/finanzas/draxton-finance-report'
+import { ConfirmingAttachmentButton } from '@/app/admin/finanzas/clientes/ggcc-draxton/ConfirmingAttachmentButton'
+import { loadDraxtonFinance, DRAXTON_READ_ERROR } from '@/lib/finanzas/draxton-finance-client'
 
-interface Resumen {
-  totalFacturas: number;
-  totalBase: number;
-  totalTotal: number;
-  totalCobrado: number;
-  totalPendiente: number;
-}
+const MESES = ['Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio', 'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre']
+const eur = (value: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
+const date = (value: string | null) => value ? value.slice(0, 10).split('-').reverse().join('/') : 'No consta'
+const th = 'px-4 py-3 text-left text-xs font-semibold'
+const td = 'px-4 py-3 align-top'
 
-interface MesData {
-  mes: string;
-  facturas: number;
-  base: number;
-  total: number;
-  cobrado: number;
-  pendiente: number;
-  porSociedad: Record<string, { facturas: number; base: number; total: number }>;
-}
-
-interface SociedadData {
-  codigo: string;
-  nombre: string;
-  facturas: number;
-  base: number;
-  total: number;
-  cobrado: number;
-  pendiente: number;
-}
-
-interface FacturaDetalle {
-  id: number;
-  numero: string;
-  fecha: string;
-  sociedad: string;
-  base: number;
-  iva: number;
-  total: number;
-  situacion: string;
-  pendiente: number;
-}
-
-function formatEur(value: number) {
-  return new Intl.NumberFormat('es-ES', {
-    style: 'currency',
-    currency: 'EUR',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(value);
-}
-
-function formatEurShort(value: number) {
-  if (value >= 1000) {
-    return new Intl.NumberFormat('es-ES', {
-      style: 'currency',
-      currency: 'EUR',
-      minimumFractionDigits: 0,
-      maximumFractionDigits: 0,
-    }).format(value);
-  }
-  return formatEur(value);
-}
-
-const MESES_NOMBRE: Record<string, string> = {
-  '01': 'Enero', '02': 'Febrero', '03': 'Marzo', '04': 'Abril',
-  '05': 'Mayo', '06': 'Junio', '07': 'Julio', '08': 'Agosto',
-  '09': 'Septiembre', '10': 'Octubre', '11': 'Noviembre', '12': 'Diciembre',
-};
-
-export default function DaxtonFinanzasPage() {
-  const [year, setYear] = useState(new Date().getFullYear());
-  const [loading, setLoading] = useState(true);
-  const [resumen, setResumen] = useState<Resumen | null>(null);
-  const [porMes, setPorMes] = useState<MesData[]>([]);
-  const [porSociedad, setPorSociedad] = useState<SociedadData[]>([]);
-  const [detalle, setDetalle] = useState<FacturaDetalle[]>([]);
-  const [showDetalle, setShowDetalle] = useState(false);
-  const [filtroSociedad, setFiltroSociedad] = useState('');
-  const [ordenDetalle, setOrdenDetalle] = useState<'fecha' | 'total'>('fecha');
-  const [ordenDir, setOrdenDir] = useState<'asc' | 'desc'>('desc');
-
+export default function DraxtonFinanzasPage() {
+  const currentYear = new Date().getFullYear()
+  const [year, setYear] = useState(currentYear)
+  const [version, setVersion] = useState(0)
+  const [data, setData] = useState<DraxtonFinanceResult | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [sociedad, setSociedad] = useState('')
+  const generation = useRef(0)
+  const controller = useRef<AbortController | null>(null)
+  const invalidate = () => { generation.current++; controller.current?.abort(); setData(null); setError(null); setLoading(true) }
+  const changeYear = (next: number) => { invalidate(); setSociedad(''); setYear(next) }
+  const reload = () => { invalidate(); setVersion(v => v + 1) }
   useEffect(() => {
-    fetchData();
-  }, [year]);
+    const abort = new AbortController()
+    controller.current = abort
+    const requestGeneration = ++generation.current
+    setData(null); setError(null); setLoading(true)
+    loadDraxtonFinance(year, abort.signal).then(result => {
+      if (!abort.signal.aborted && generation.current === requestGeneration) setData(result)
+    }).catch(() => {
+      if (!abort.signal.aborted && generation.current === requestGeneration) setError(DRAXTON_READ_ERROR)
+    }).finally(() => {
+      if (!abort.signal.aborted && generation.current === requestGeneration) setLoading(false)
+    })
+    return () => { abort.abort(); if (generation.current === requestGeneration) generation.current++ }
+  }, [year, version])
 
-  async function fetchData() {
-    setLoading(true);
-    try {
-      const res = await fetch(`/api/admin/clientes/ggcc/draxton/finanzas?year=${year}`);
-      const data = await res.json();
-      setResumen(data.resumen);
-      setPorMes(data.porMes || []);
-      setPorSociedad(data.porSociedad || []);
-      setDetalle(data.detalle || []);
-    } catch (error) {
-      console.error('Error cargando datos:', error);
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  // Calcular max para barras
-  const maxMes = Math.max(...porMes.map(m => m.base), 1);
-
-  // Filtrar y ordenar detalle
-  const detalleFiltrado = detalle
-    .filter(f => !filtroSociedad || f.sociedad.includes(filtroSociedad))
-    .sort((a, b) => {
-      const mult = ordenDir === 'asc' ? 1 : -1;
-      if (ordenDetalle === 'fecha') return mult * a.fecha.localeCompare(b.fecha);
-      return mult * (a.total - b.total);
-    });
-
-  if (loading) {
-    return (
-      <div className="flex items-center justify-center h-64">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
+  const filtered = data?.detalle.filter(row => !sociedad || row.sociedad === sociedad) ?? []
+  return <div className="min-w-0 space-y-6 text-[#2D2A26]">
+    <header className="flex flex-wrap items-start justify-between gap-4">
+      <div className="min-w-0">
+        <h1 className="text-xl font-bold">Finanzas Draxton</h1>
+        <p className="mt-1 max-w-3xl text-sm text-gray-600">Facturación por fecha de emisión. Cobrado nominal incluye los cobros confirmados, tanto por confirming como por otros medios, sin contarlos dos veces. Sin confirmar no significa deuda confirmada.</p>
       </div>
-    );
-  }
-
-  return (
-    <div className="space-y-6">
-      {/* Header con selector de año */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-xl font-bold text-gray-900">Finanzas Draxton</h1>
-          <p className="text-sm text-gray-500">Facturación, cobros y control financiero</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => window.open(`/api/admin/clientes/ggcc/draxton/finanzas/informe?anio=${year}&tipo=interno`, '_blank')}
-            className="px-3 py-1.5 text-xs font-medium bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 flex items-center gap-1"
-            title="Informe financiero interno con KPIs, facturacion mensual, desglose por sociedad y control de cobros"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
-            Informe Interno
-          </button>
-          <button
-            onClick={() => window.open(`/api/admin/clientes/ggcc/draxton/finanzas/informe?anio=${year}&tipo=cliente`, '_blank')}
-            className="px-3 py-1.5 text-xs font-medium bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 flex items-center gap-1"
-            title="Informe financiero para el cliente con facturacion mensual y desglose por sociedad"
-          >
-            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
-            Informe Cliente
-          </button>
-          <button
-            onClick={() => setYear(y => y - 1)}
-            className="px-3 py-1.5 text-sm border rounded-lg hover:bg-gray-50"
-          >
-            &#8592;
-          </button>
-          <span className="px-4 py-1.5 text-sm font-semibold bg-white border rounded-lg">
-            {year}
-          </span>
-          <button
-            onClick={() => setYear(y => y + 1)}
-            className="px-3 py-1.5 text-sm border rounded-lg hover:bg-gray-50"
-            disabled={year >= new Date().getFullYear()}
-          >
-            &#8594;
-          </button>
-        </div>
-      </div>
-
-      {/* KPIs principales */}
-      {resumen && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
-          <div className="bg-white rounded-xl border p-4">
-            <div className="flex items-center gap-2 mb-1">
-              <DocumentTextIcon className="h-5 w-5 text-blue-500" />
-              <span className="text-xs font-medium text-gray-500">Facturas</span>
-            </div>
-            <p className="text-2xl font-bold text-gray-900">{resumen.totalFacturas}</p>
-          </div>
-          <div className="bg-white rounded-xl border p-4">
-            <div className="flex items-center gap-2 mb-1">
-              <BanknotesIcon className="h-5 w-5 text-indigo-500" />
-              <span className="text-xs font-medium text-gray-500">Facturado (Base)</span>
-            </div>
-            <p className="text-2xl font-bold text-indigo-700">{formatEurShort(resumen.totalBase)}</p>
-            <p className="text-xs text-gray-400 mt-0.5">Total IVA inc.: {formatEurShort(resumen.totalTotal)}</p>
-          </div>
-          <div className="bg-white rounded-xl border p-4">
-            <div className="flex items-center gap-2 mb-1">
-              <CheckCircleIcon className="h-5 w-5 text-green-500" />
-              <span className="text-xs font-medium text-gray-500">Cobrado</span>
-            </div>
-            <p className="text-2xl font-bold text-green-700">{formatEurShort(resumen.totalCobrado)}</p>
-            <p className="text-xs text-gray-400 mt-0.5">
-              {resumen.totalTotal > 0 ? ((resumen.totalCobrado / resumen.totalTotal) * 100).toFixed(0) : 0}% del total
-            </p>
-          </div>
-          <div className="bg-white rounded-xl border p-4">
-            <div className="flex items-center gap-2 mb-1">
-              <ClockIcon className="h-5 w-5 text-orange-500" />
-              <span className="text-xs font-medium text-gray-500">Pendiente Cobro</span>
-            </div>
-            <p className="text-2xl font-bold text-orange-700">{formatEurShort(resumen.totalPendiente)}</p>
-            <p className="text-xs text-gray-400 mt-0.5">
-              {resumen.totalTotal > 0 ? ((resumen.totalPendiente / resumen.totalTotal) * 100).toFixed(0) : 0}% del total
-            </p>
-          </div>
-          <div className="bg-white rounded-xl border p-4">
-            <div className="flex items-center gap-2 mb-1">
-              <ArrowTrendingUpIcon className="h-5 w-5 text-purple-500" />
-              <span className="text-xs font-medium text-gray-500">Media Mensual</span>
-            </div>
-            <p className="text-2xl font-bold text-purple-700">
-              {porMes.length > 0 ? formatEurShort(resumen.totalBase / porMes.length) : '—'}
-            </p>
-            <p className="text-xs text-gray-400 mt-0.5">{porMes.length} meses con facturación</p>
-          </div>
-        </div>
-      )}
-
-      {/* Tabla de facturación mensual con barras */}
-      <div className="bg-white rounded-xl border overflow-hidden">
-        <div className="px-4 py-3 border-b">
-          <h2 className="text-sm font-semibold text-gray-900">Facturación Mensual (Base Imponible)</h2>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="min-w-full text-sm">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-4 py-2 text-left text-xs font-medium text-gray-500">Mes</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Facturas</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Base Imponible</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Total IVA inc.</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Cobrado</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Pendiente</th>
-                <th className="px-4 py-2 text-left text-xs font-medium text-gray-500 w-48"></th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {porMes.map((m) => {
-                const mesNum = m.mes.split('-')[1];
-                const pctBar = (m.base / maxMes) * 100;
-                return (
-                  <tr key={m.mes} className="hover:bg-gray-50">
-                    <td className="px-4 py-2.5 font-medium text-gray-900">
-                      {MESES_NOMBRE[mesNum] || mesNum}
-                    </td>
-                    <td className="px-4 py-2.5 text-right text-gray-600">{m.facturas}</td>
-                    <td className="px-4 py-2.5 text-right font-semibold text-indigo-700">
-                      {formatEur(m.base)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right text-gray-600">{formatEur(m.total)}</td>
-                    <td className="px-4 py-2.5 text-right text-green-600">{formatEur(m.cobrado)}</td>
-                    <td className="px-4 py-2.5 text-right text-orange-600">
-                      {m.pendiente > 0 ? formatEur(m.pendiente) : '—'}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="w-full bg-gray-100 rounded-full h-4 relative overflow-hidden">
-                        <div
-                          className="bg-indigo-500 h-4 rounded-full transition-all"
-                          style={{ width: `${pctBar}%` }}
-                        />
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-            {resumen && (
-              <tfoot className="bg-gray-50 font-semibold">
-                <tr>
-                  <td className="px-4 py-2.5 text-gray-900">TOTAL</td>
-                  <td className="px-4 py-2.5 text-right text-gray-900">{resumen.totalFacturas}</td>
-                  <td className="px-4 py-2.5 text-right text-indigo-700">{formatEur(resumen.totalBase)}</td>
-                  <td className="px-4 py-2.5 text-right text-gray-900">{formatEur(resumen.totalTotal)}</td>
-                  <td className="px-4 py-2.5 text-right text-green-700">{formatEur(resumen.totalCobrado)}</td>
-                  <td className="px-4 py-2.5 text-right text-orange-700">{formatEur(resumen.totalPendiente)}</td>
-                  <td></td>
-                </tr>
-              </tfoot>
-            )}
-          </table>
-        </div>
-      </div>
-
-      {/* Desglose por sociedad */}
-      <div className="bg-white rounded-xl border overflow-hidden">
-        <div className="px-4 py-3 border-b">
-          <h2 className="text-sm font-semibold text-gray-900">Desglose por Sociedad</h2>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="min-w-full text-sm">
-            <thead className="bg-gray-50">
-              <tr>
-                <th className="px-4 py-2 text-left text-xs font-medium text-gray-500">Sociedad</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Facturas</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Base Imponible</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Total IVA inc.</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Cobrado</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">Pendiente</th>
-                <th className="px-4 py-2 text-right text-xs font-medium text-gray-500">% del Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {porSociedad.map((s) => (
-                <tr key={s.codigo} className="hover:bg-gray-50">
-                  <td className="px-4 py-2.5 font-medium text-gray-900">{s.nombre}</td>
-                  <td className="px-4 py-2.5 text-right text-gray-600">{s.facturas}</td>
-                  <td className="px-4 py-2.5 text-right font-semibold text-indigo-700">{formatEur(s.base)}</td>
-                  <td className="px-4 py-2.5 text-right text-gray-600">{formatEur(s.total)}</td>
-                  <td className="px-4 py-2.5 text-right text-green-600">{formatEur(s.cobrado)}</td>
-                  <td className="px-4 py-2.5 text-right text-orange-600">
-                    {s.pendiente > 0 ? formatEur(s.pendiente) : '—'}
-                  </td>
-                  <td className="px-4 py-2.5 text-right text-gray-500">
-                    {resumen && resumen.totalBase > 0
-                      ? ((s.base / resumen.totalBase) * 100).toFixed(1) + '%'
-                      : '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Detalle de facturas (expandible) */}
-      <div className="bg-white rounded-xl border overflow-hidden">
-        <button
-          onClick={() => setShowDetalle(!showDetalle)}
-          className="w-full px-4 py-3 border-b flex items-center justify-between hover:bg-gray-50"
-        >
-          <h2 className="text-sm font-semibold text-gray-900">
-            Detalle de Facturas ({detalle.length})
-          </h2>
-          {showDetalle ? (
-            <ChevronUpIcon className="h-4 w-4 text-gray-400" />
-          ) : (
-            <ChevronDownIcon className="h-4 w-4 text-gray-400" />
-          )}
-        </button>
-
-        {showDetalle && (
-          <div>
-            {/* Filtros */}
-            <div className="px-4 py-2 border-b bg-gray-50 flex items-center gap-3">
-              <select
-                value={filtroSociedad}
-                onChange={(e) => setFiltroSociedad(e.target.value)}
-                className="text-xs border rounded-lg px-2 py-1.5"
-              >
-                <option value="">Todas las sociedades</option>
-                {porSociedad.map(s => (
-                  <option key={s.codigo} value={s.nombre}>{s.nombre}</option>
-                ))}
-              </select>
-              <button
-                onClick={() => {
-                  setOrdenDetalle(ordenDetalle === 'fecha' ? 'total' : 'fecha');
-                  setOrdenDir('desc');
-                }}
-                className="text-xs border rounded-lg px-2 py-1.5 hover:bg-white"
-              >
-                Ordenar por: {ordenDetalle === 'fecha' ? 'Fecha' : 'Importe'}
-              </button>
-              <button
-                onClick={() => setOrdenDir(d => d === 'asc' ? 'desc' : 'asc')}
-                className="text-xs border rounded-lg px-2 py-1.5 hover:bg-white"
-              >
-                {ordenDir === 'desc' ? '↓ Desc' : '↑ Asc'}
-              </button>
-              <span className="text-xs text-gray-500 ml-auto">
-                Mostrando {detalleFiltrado.length} de {detalle.length}
-              </span>
-            </div>
-
-            <div className="overflow-x-auto max-h-96 overflow-y-auto">
-              <table className="min-w-full text-xs">
-                <thead className="bg-gray-50 sticky top-0">
-                  <tr>
-                    <th className="px-3 py-2 text-left font-medium text-gray-500">Factura</th>
-                    <th className="px-3 py-2 text-left font-medium text-gray-500">Fecha</th>
-                    <th className="px-3 py-2 text-left font-medium text-gray-500">Sociedad</th>
-                    <th className="px-3 py-2 text-right font-medium text-gray-500">Base</th>
-                    <th className="px-3 py-2 text-right font-medium text-gray-500">IVA</th>
-                    <th className="px-3 py-2 text-right font-medium text-gray-500">Total</th>
-                    <th className="px-3 py-2 text-center font-medium text-gray-500">Estado</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-50">
-                  {detalleFiltrado.map((f) => (
-                    <tr key={f.id} className="hover:bg-gray-50">
-                      <td className="px-3 py-2 font-mono text-gray-900">{f.numero}</td>
-                      <td className="px-3 py-2 text-gray-600">
-                        {new Date(f.fecha).toLocaleDateString('es-ES')}
-                      </td>
-                      <td className="px-3 py-2 text-gray-600">{f.sociedad}</td>
-                      <td className="px-3 py-2 text-right text-gray-900">{formatEur(f.base)}</td>
-                      <td className="px-3 py-2 text-right text-gray-500">{formatEur(f.iva)}</td>
-                      <td className="px-3 py-2 text-right font-semibold text-gray-900">{formatEur(f.total)}</td>
-                      <td className="px-3 py-2 text-center">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium ${
-                          f.situacion === 'COBRADA'
-                            ? 'bg-green-100 text-green-700'
-                            : 'bg-orange-100 text-orange-700'
-                        }`}>
-                          {f.situacion}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-      </div>
-    </div>
-  );
+      <nav className="flex flex-wrap items-center gap-2" aria-label="Año e informes">
+        <button type="button" aria-label="Año anterior" disabled={year <= 2000} onClick={() => changeYear(year - 1)} className="rounded-lg border px-3 py-2 disabled:opacity-50">←</button>
+        <span className="rounded-lg border bg-white px-4 py-2 font-semibold">{year}</span>
+        <button type="button" aria-label="Año siguiente" disabled={year >= currentYear} onClick={() => changeYear(year + 1)} className="rounded-lg border px-3 py-2 disabled:opacity-50">→</button>
+        <a target="_blank" rel="noopener noreferrer" className="rounded-lg bg-[#FF5300] px-3 py-2 text-sm font-medium text-white" href={`/api/admin/clientes/ggcc/draxton/finanzas/informe?anio=${year}&tipo=interno`}>Informe Interno</a>
+        <a target="_blank" rel="noopener noreferrer" className="rounded-lg border px-3 py-2 text-sm font-medium" href={`/api/admin/clientes/ggcc/draxton/finanzas/informe?anio=${year}&tipo=cliente`}>Informe Cliente</a>
+      </nav>
+    </header>
+    {year === 2026 && <section aria-label="Leer liquidaciones" className="rounded-xl border bg-white p-4"><ConfirmingFolderImportButton onSuccess={reload} /></section>}
+    {loading && <p role="status" className="rounded-xl border bg-white p-6">Comprobando datos financieros…</p>}
+    {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 p-4"><p>{error}</p><button type="button" onClick={reload} className="mt-3 rounded-lg border px-3 py-2">Reintentar</button></div>}
+    {!loading && !error && data && <>
+      <section aria-label="Resumen financiero" className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <Kpi label="Facturado neto" value={eur(data.resumen.totalBase)} note={`Base imponible · Total IVA incluido: ${eur(data.resumen.totalTotal)}`} />
+        <Kpi label="Cobrado nominal" value={eur(data.resumen.totalCobrado)} note={`${data.resumen.cobradas} facturas completamente cobradas · IVA incluido`} />
+        <Kpi label="Sin confirmar" value={eur(data.resumen.totalPendiente)} note={`${data.resumen.pendientes} sin confirmar · ${data.resumen.revision} por revisar · ${data.resumen.devueltas} devueltas · IVA incluido`} />
+        <Kpi label="Facturas" value={String(data.resumen.totalFacturas)} note="Facturas del grupo · año de emisión" />
+      </section>
+      {data.confirming.faltan > 0 && <section aria-label="Liquidaciones pendientes" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-orange-200 bg-orange-50 p-4">
+        <div><h2 className="font-semibold">Falta liquidación</h2><p className="text-sm">{data.confirming.faltan} facturas con fecha de pago alcanzada y sin liquidación. Revisa el soporte; no se presentan como deuda confirmada.</p></div>
+        <ConfirmingAttachmentButton onSuccess={() => reload()} />
+      </section>}
+      {(data.confirming.aunNoVence ?? 0) > 0 && <p role="status" className="rounded-lg border bg-white p-3 text-sm">Aún no vence: {data.confirming.aunNoVence} facturas con fecha de pago futura y sin liquidación. Todavía no falta un cobro.</p>}
+      {(data.confirming.fechaPagoSinConfirmar ?? 0) > 0 && <p role="status" className="rounded-lg border bg-white p-3 text-sm">{data.confirming.fechaPagoSinConfirmar} facturas sin fecha de pago confirmada. No se clasifican como vencidas ni como deuda.</p>}
+      {data.confirming.composicionRepetida > 0 && <p role="status" className="rounded-lg border bg-white p-3 text-sm">Facturas que aparecen en varios documentos: {data.confirming.composicionRepetida}. El importe de cada factura se cuenta una sola vez.</p>}
+      <section className="min-w-0 rounded-xl border bg-white">
+        <h2 className="border-b px-4 py-3 font-semibold">Resumen mensual por emisión</h2>
+        <p className="px-4 py-3 text-sm text-gray-600">Doce meses del año; los cobros se atribuyen al mes de emisión de la factura, no al de liquidación. Diciembre no se presenta como cierre definitivo.</p>
+        <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-sm">
+          <thead className="bg-gray-50"><BucketHead label="Mes de emisión" /></thead>
+          <tbody className="divide-y">{data.porMes.map(row => <tr key={row.mes}><td className={td}>{MESES[Number(row.mes.slice(5)) - 1]}{row.mes === `${currentYear}-12` ? ' · abierto' : ''}</td><BucketCells row={row} /></tr>)}</tbody>
+          <tfoot className="border-t bg-gray-50 font-semibold"><tr><td className={td}>TOTAL</td><BucketCells row={{ facturas: data.resumen.totalFacturas, base: data.resumen.totalBase, total: data.resumen.totalTotal, cobrado: data.resumen.totalCobrado, pendiente: data.resumen.totalPendiente }} /></tr></tfoot>
+        </table></div>
+      </section>
+      <details className="min-w-0 rounded-xl border bg-white"><summary className="cursor-pointer px-4 py-3 font-semibold">Sociedades ({data.porSociedad.length})</summary>
+        <div className="overflow-x-auto"><table className="w-full min-w-[760px] text-sm"><thead className="bg-gray-50"><BucketHead label="Sociedad" /></thead><tbody className="divide-y">{data.porSociedad.map(row => <tr key={row.codigo}><td className={td}>{row.nombre}</td><BucketCells row={row} /></tr>)}</tbody></table></div>
+      </details>
+      <details className="min-w-0 rounded-xl border bg-white"><summary className="cursor-pointer px-4 py-3 font-semibold">Detalle de facturas ({data.detalle.length})</summary>
+        <div className="flex flex-wrap items-center gap-3 border-t px-4 py-3"><label className="text-sm">Sociedad <select className="ml-2 max-w-full rounded-lg border px-2 py-2" value={sociedad} onChange={event => setSociedad(event.target.value)}><option value="">Todas</option>{data.porSociedad.map(row => <option key={row.codigo} value={row.nombre}>{row.nombre}</option>)}</select></label><span className="text-sm">{filtered.length} de {data.detalle.length} facturas</span></div>
+        <div className="overflow-x-auto"><table className="w-full min-w-[1300px] text-xs"><thead className="bg-gray-50"><tr>{['Factura', 'Fecha emisión', 'Sociedad', 'Base', 'IVA', 'Total', 'Cobrado nominal', 'Sin confirmar', 'Situación', 'Fecha cobro', 'Origen', 'Liquidaciones', 'Contratos'].map(label => <th className={th} key={label}>{label}</th>)}</tr></thead>
+          <tbody className="divide-y">{filtered.map(row => <tr key={row.id}><td className={td}>{row.numero}</td><td className={td}>{date(row.fecha)}</td><td className={td}>{row.sociedad}</td><td className={td}>{eur(row.base)}</td><td className={td}>{eur(row.iva)}</td><td className={td}>{eur(row.total)}</td><td className={td}>{eur(row.cobrado)}</td><td className={td}>{eur(row.pendiente)}</td><td className={td}>{row.situacion}{row.estadoLiquidacion && <p className={`mt-1 ${row.faltaLiquidacion ? 'text-orange-700' : 'text-gray-600'}`}>{row.estadoLiquidacion}{row.fechaPagoPrevista ? ` · pago previsto ${date(row.fechaPagoPrevista)}` : ''}</p>}</td><td className={td}>{date(row.fechaCobro)}</td><td className={td}>{row.origenes.join(', ') || 'No confirmado'}</td><td className={`${td} max-w-xs break-words`}>{row.liquidacionReferencias.map(ref => <p key={`${ref.id}-${ref.version}`}>Liquidación {ref.id} · Confirming {ref.confirmingId} · versión {ref.version}</p>)}{!row.liquidacionReferencias.length && 'No consta'}</td><td className={`${td} max-w-xs break-words`}>{row.contractReferences.join(', ') || 'No consta'}</td></tr>)}</tbody>
+        </table></div>
+      </details>
+      <details className="min-w-0 rounded-xl border bg-white"><summary className="cursor-pointer px-4 py-3 font-semibold">Confirming por fecha de liquidación · desglose separado</summary><p className="px-4 py-3 text-sm">{data.confirming.facturas} facturas · nominal {eur(data.confirming.nominal)}. Ya incluido en Cobrado nominal; no se añade otra vez. No representa neto bancario ni gastos.</p><div className="overflow-x-auto"><table className="w-full min-w-[480px] text-sm"><thead className="bg-gray-50"><tr><th className={th}>Fecha liquidación</th><th className={th}>Facturas</th><th className={th}>Nominal</th></tr></thead><tbody className="divide-y">{data.confirming.porFechaLiquidacion.map(row => <tr key={row.fechaLiquidacionISO}><td className={td}>{date(row.fechaLiquidacionISO)}</td><td className={td}>{row.facturas}</td><td className={td}>{eur(row.nominal)}</td></tr>)}</tbody></table></div></details>
+    </>}
+  </div>
 }
+function Kpi({ label, value, note }: { label: string; value: string; note: string }) {
+  return <div className="min-w-0 rounded-xl border bg-white p-4"><h2 className="text-sm text-gray-600">{label}</h2><p className="mt-2 break-words text-2xl font-bold text-[#FF5300]">{value}</p><p className="mt-2 break-words text-xs text-gray-500">{note}</p></div>
+}
+type Bucket = DraxtonFinanceResult['porMes'][number]
+function BucketHead({ label }: { label: string }) { return <tr>{[label, 'Facturas', 'Facturado neto', 'Total IVA incluido', 'Cobrado nominal', 'Sin confirmar'].map(value => <th key={value} className={th}>{value}</th>)}</tr> }
+function BucketCells({ row }: { row: Pick<Bucket, 'facturas' | 'base' | 'total' | 'cobrado' | 'pendiente'> }) { return <><td className={`${td} text-right`}>{row.facturas}</td>{[row.base, row.total, row.cobrado, row.pendiente].map((value, index) => <td key={index} className={`${td} whitespace-nowrap text-right`}>{eur(value)}</td>)}</> }

@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { Prisma } from '@prisma/client'
 import {
   assessConfirmingLiquidationEvidence,
+  copyConfirmingAccountProof,
   type ConfirmingLiquidationEvidence,
 } from './confirming-liquidation-core'
 
@@ -89,6 +90,8 @@ function snapshot(evidence: ConfirmingLiquidationEvidence): Record<string, unkno
     fechaLiquidacion: evidence.fechaLiquidacion,
     cuentaDepositariaId: evidence.cuentaDepositariaId,
     sourceHash: evidence.sourceHash,
+    ...(evidence.pruebaCuenta !== undefined ? { pruebaCuenta: copyConfirmingAccountProof(evidence.pruebaCuenta) } : {}),
+    ...(evidence.detalleFacturasEnPdf === true ? { detalleFacturasEnPdf: true } : {}),
     documentos: evidence.documentos.map((document) => ({
       id: document.id,
       rol: document.rol,
@@ -138,6 +141,35 @@ function parseReplay(value: unknown): PersistConfirmingLiquidationEvidenceResult
   const version = typeof row.version === 'number' && Number.isSafeInteger(row.version) && row.version >= 1 ? row.version : null
   if (!liquidacionId || !liquidacionKey || !confirmingId || !sourceHash || version === null || typeof row.idempotente !== 'boolean' || typeof row.existente !== 'boolean') return null
   return { liquidacionId, liquidacionKey, confirmingId, version, sourceHash, idempotente: row.idempotente, existente: row.existente }
+}
+
+/** Revalida incluso en replay: ninguna prueba antigua permite eludir su ancla vigente.
+ * No se filtra primero por movimientoId: deben existir exactamente UN candidato
+ * al abono, y después su identidad debe ser la revisada, nunca elegir el primero. */
+async function assertCurrentAccountProof(tx: ConfirmingLiquidationPersistTx, evidence: ConfirmingLiquidationEvidence): Promise<void> {
+  const proof = evidence.pruebaCuenta
+  if (proof === undefined) return
+  const anchors = await tx.$queryRaw<Array<{ auditoriaId: string; movimientoId: string; cuentaId: string }>>(Prisma.sql`
+    SELECT a.id::text AS "auditoriaId",m.id AS "movimientoId",c.id AS "cuentaId"
+    FROM auditorias_correccion_cuenta_bancaria a
+    JOIN cuentas_bancarias c ON c.id=a.cuenta_id
+    JOIN movimientos_bancarios m ON m.cuenta_id=c.id
+    WHERE a.id=CAST(${proof.auditoriaId} AS uuid) AND a.cuenta_id=${proof.cuentaId}
+      AND c.id=${evidence.cuentaDepositariaId} AND c.activa=true AND c.banco='BBVA'
+      AND a.iban_nuevo=${proof.ibanDocumental} AND a.iban_anterior<>a.iban_nuevo
+      AND a.idempotency_key=${'victor-authorized-bbva-20261027-102359'}
+      AND a.actor_id=3 AND a.usuario_efectivo_id=3
+      AND m.fecha_operacion::date=CAST(${proof.fechaAbono} AS date)
+      AND m.fecha_valor::date=CAST(${proof.fechaAbono} AS date)
+      AND (m.importe::text::numeric*100)=${proof.netoAbonoCentimos}
+      AND m.concepto=${'ANTICIPS CONFIRMING - DRAXTON POWERTRAIN CHASSIS S.'}
+      AND m.duplicado_de_id IS NULL
+    ORDER BY m.id LIMIT 3 FOR KEY SHARE OF a,c,m
+  `)
+  if (anchors.length !== 1 || !anchors.every(row => row.auditoriaId === proof.auditoriaId
+    && row.movimientoId === proof.movimientoId && row.cuentaId === proof.cuentaId)) {
+    fail(409, 'LIQUIDACION_PRUEBA_CUENTA_INVALIDA', 'La cuenta, auditoría y abono exacto BBVA no constituyen un único ancla vigente.')
+  }
 }
 
 async function assertControlledSources(tx: ConfirmingLiquidationPersistTx, evidence: ConfirmingLiquidationEvidence): Promise<void> {
@@ -196,7 +228,9 @@ export async function persistConfirmingLiquidationEvidenceTx(
   identifier(evidence.id, 'liquidacionKey')
   identifier(evidence.confirmingId, 'confirmingId')
   const assessment = assessConfirmingLiquidationEvidence(evidence)
+  if (assessment.bloqueos.includes('LIQUIDACION_PRUEBA_CUENTA_INVALIDA')) fail(409, 'LIQUIDACION_PRUEBA_CUENTA_INVALIDA', 'La prueba de cuenta BBVA no cumple el contrato acotado.')
   if (!assessment.cuadroExacto) fail(409, 'EVIDENCIA_LIQUIDACION_INVALIDA', `La evidencia confirming no cumple el contrato: ${assessment.bloqueos.join(',')}.`)
+  await assertCurrentAccountProof(tx, evidence)
   const payloadHash = sha256({ schema: CONFIRMING_LIQUIDATION_PERSIST_SCHEMA, actorRealId, actorEfectivoId, idempotencyKey, evidence })
 
   await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${`confirming-liquidation:${evidence.confirmingId}:${evidence.id}`}, 0))::text AS locked`)

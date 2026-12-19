@@ -2169,6 +2169,13 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersCodeOrder: 0,
     usersRow: {"key":"rentabilidad","label":"Rentabilidad","order":14},
     surfaces: [
+      // Native documentary intake only. New surfaces, no baseline promotion,
+      // grants, role changes, engine bypass or additional namespace.
+      { path: "/admin/rentabilidad/facturas-faltantes", kind: "page", actions: ["V"] },
+      { path: "/api/admin/rentabilidad/invoices-native", kind: "api", actions: ["V","E"], request: { requiredActions: { GET: ["V"], POST: ["V","E"] } } },
+      { path: "/api/admin/rentabilidad/invoices-native/destination", kind: "api", actions: ["V"], request: { requiredActions: { GET: ["V"] } } },
+      { path: "/api/admin/rentabilidad/invoices-native/permissions", kind: "api", actions: ["V","E"], request: { requiredActions: { GET: ["V"], POST: ["V","E"] } } },
+      { path: "/api/admin/rentabilidad/invoices-native/[receiptId]/annul", kind: "api", actions: ["V","E","C"], request: { requiredActions: { POST: ["V","E","C"] } } },
       {
         path: "/admin/rentabilidad/conciliacion",
         kind: "page", actions: ["V"],
