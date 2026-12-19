@@ -5,6 +5,8 @@ import { createElement } from 'react'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
+import './adminSidebarMount.synthetic.test'
+import * as sidebarActive from '../components/admin/sidebar-active'
 import { AREA4_DRAXTON_TECHNICAL_MENU, area4SectionByKey } from '../lib/area4/section-registry'
 import * as sidebarNavigation from '../components/admin/sidebar-navigation'
 import * as sidebarIcons from '../components/admin/presentation/AdminSidebarIcon'
@@ -255,21 +257,38 @@ const ssrHtml = (navigation: SidebarNavigationEntry[]) => renderToStaticMarkup(c
 const clientSource = ts.transpileModule(readFileSync('components/admin/lazy/InteractiveAdminSidebarMenu.tsx', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
 }).outputText
-function clientRender(presentation: 'historico' | 'agrupado', canRead: (section: string) => boolean, opened = true, pathname = financeDraxton) {
-  const navigation = filterAuthorizedSidebarNavigation('staging', canRead, true, presentation)
+type ClientOptions = {
+  isViewingAs?: boolean
+  search?: string
+  financeEnvironment?: sidebarNavigation.FinanceEnvironment
+  conciliarEnabled?: boolean
+  easyOnly?: boolean
+  hasSurfaceAccess?: (href: string) => boolean
+  rentabilidadReadonlyEnabled?: boolean
+  crmImportacionesCerradas?: boolean
+}
+function clientRender(presentation: 'historico' | 'agrupado', canRead: (section: string) => boolean, opened = true, pathname = financeDraxton, options: ClientOptions = {}) {
+  const financeEnvironment = options.financeEnvironment === undefined ? 'staging' : options.financeEnvironment
+  const conciliarEnabled = options.conciliarEnabled ?? true
+  const navigation = options.easyOnly ? getEasyOnlySidebarNavigation(financeEnvironment, conciliarEnabled)
+    : filterAuthorizedSidebarNavigation(financeEnvironment, canRead, conciliarEnabled, presentation,
+      options.hasSurfaceAccess ?? (() => true), options.rentabilidadReadonlyEnabled ?? false,
+      { crmImportacionesCerradas: options.crmImportacionesCerradas })
   const initialOpen = opened ? [...navigation.map(entry => entry.name), ...allNodes(navigation).map(item => `item:${item.href}`)] : []
   let autoOpened: string[] = []
   const exports: Record<string, any> = {}
   runInNewContext(clientSource, { exports, React, require: (id: string) => {
     if (id === 'react') return { ...React, useState: () => [initialOpen, (update: (prev: string[]) => string[]) => { autoOpened = update(initialOpen) }], useMemo: (fn: () => unknown) => fn(), useEffect: (fn: () => void) => fn() }
-    if (id === 'next/link') return { default: ({ href, children, className, ...props }: any) => createElement('a', { href, className, 'aria-label': props['aria-label'] }, children) }
-    if (id === 'next/navigation') return { usePathname: () => pathname }
-    if (id === '../RoleContext') return { useRole: () => ({ hasAccess: canRead, hasSurfaceAccess: () => true, effectiveRole: 'VISOR', isViewingAs: false }) }
+    if (id === 'next/link') return { default: ({ href, children, className, ...props }: any) => createElement('a', { href, className, 'aria-label': props['aria-label'], 'aria-current': props['aria-current'] }, children) }
+    if (id === 'next/navigation') return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(options.search) }
+    if (id === '../RoleContext') return { useRole: () => ({ hasAccess: canRead, hasSurfaceAccess: options.hasSurfaceAccess ?? (() => true), effectiveRole: 'VISOR', isViewingAs: Boolean(options.isViewingAs) }) }
     if (id === '../sidebar-navigation') return sidebarNavigation
+    if (id === '../sidebar-active') return sidebarActive
     if (id === '../presentation/AdminSidebarIcon') return sidebarIcons
     throw new Error(`Dependencia cliente inesperada: ${id}`)
   } })
-  const html = renderToStaticMarkup(createElement(exports.default, { user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment: 'staging', conciliarEnabled: true, menuPresentation: presentation }))
+  const html = renderToStaticMarkup(createElement(exports.default, { user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment, conciliarEnabled, menuPresentation: presentation,
+    rentabilidadReadonlyEnabled: options.rentabilidadReadonlyEnabled, crmImportacionesCerradas: options.crmImportacionesCerradas, easyOnly: options.easyOnly }))
   return { html, autoOpened }
 }
 for (const presentation of ['historico', 'agrupado'] as const) {
@@ -326,3 +345,243 @@ for (const presentation of ['historico', 'agrupado'] as const) {
   assert.ok(clientRender(presentation, ownerAccess, false).autoOpened.includes(`item:${draxtonRoot}`), 'cliente autoabre Draxton para Finanzas, aunque la URL no comparte prefix')
 }
 console.log('Draxton registry tree, SSR/client links, recursive autoopen, exact eight technical ACL and CRM promotion: ok')
+
+// Synthetic HTML/hooks only: no browser, session, database or route-access assertion.
+const currentLinks = (html: string) => [...html.matchAll(/<a\b[^>]*>/g)]
+  .map(match => match[0]).filter(tag => /aria-current="page"/.test(tag))
+const currentHref = (html: string) => currentLinks(html)[0]?.match(/href="([^"]+)"/)?.[1].replaceAll('&amp;', '&')
+const activeGroupLabels = (html: string) => [...html.matchAll(/<button\b([^>]*)>([\s\S]*?)<\/button>/g)]
+  .filter(match => /class="[^"]* text-orange-600(?: |")/.test(match[1]) && !/bg-orange-50/.test(match[1]))
+  .map(match => match[2].replace(/<svg\b[\s\S]*?<\/svg>/g, ''))
+let checkedVisibleHrefs = 0
+let expectedVisibleHrefs = 0
+for (const presentation of ['historico', 'agrupado'] as const) {
+  for (const [financeEnvironment, conciliarEnabled] of [['staging', true], ['staging', false], ['production', false], [null, false]] as const) {
+    const navigation = filterAuthorizedSidebarNavigation(financeEnvironment, () => true, conciliarEnabled, presentation, () => true)
+    const hrefs = [...new Set(links(navigation))]
+    assert.ok(hrefs.length > 0, `${presentation}/${financeEnvironment}/${conciliarEnabled}: matriz main no vacía`)
+    expectedVisibleHrefs += hrefs.length
+    for (const href of hrefs) {
+      const [pathname, search = ''] = href.split('?')
+      const options = { financeEnvironment, conciliarEnabled, search }
+      const rendered = clientRender(presentation, () => true, true, pathname, options)
+      assert.equal(currentLinks(rendered.html).length, 1, `${presentation}/${financeEnvironment}: un único enlace marcado para ${href}`)
+      assert.equal(currentHref(rendered.html), href)
+      assert.match(currentLinks(rendered.html)[0], /bg-orange-50 text-orange-600/, 'el marcador accesible coincide con la presentación visual')
+      const withExtraQuery = clientRender(presentation, () => true, true, pathname, { ...options, search: [search, 'pagina=2&orden=nombre'].filter(Boolean).join('&') })
+      assert.equal(currentHref(withExtraQuery.html), href, 'las queries ajenas no cambian la selección')
+      const negative = clientRender(presentation, () => true, true, `${pathname}-no-es-esta-pagina`, options)
+      assert.notEqual(currentHref(negative.html), href, 'un prefijo sin límite de segmento no marca el enlace')
+      assert.notEqual(currentHref(negative.html), '/admin', 'el root no se marca para páginas descendientes')
+      checkedVisibleHrefs++
+    }
+  }
+  const clientGroup = presentation === 'agrupado' ? 'Clientes y contratos' : 'Clientes'
+  const commercialGroup = presentation === 'agrupado' ? 'Comercial' : 'CRM'
+  const rootNavigation = getSidebarNavigation('staging', true, presentation)
+  const root = allNodes(rootNavigation).find(item => item.href === draxtonRoot)!
+  for (const item of [root, ...root.subitems!]) {
+    for (const pathname of [item.href, `${item.href}/detalle/42`]) {
+      const html = clientRender(presentation, () => true, true, pathname, { search: 'segmento=PARTICULAR' }).html
+      assert.equal(currentHref(html), item.href, `${presentation}: ${pathname}`)
+      assert.equal(currentLinks(html).length, 1)
+      assert.deepEqual(activeGroupLabels(html), [clientGroup], 'solo su grupo real se marca, jamás CRM ni Finanzas')
+      const closed = clientRender(presentation, () => true, false, pathname, { search: 'segmento=PARTICULAR' })
+      assert.deepEqual(Array.from(closed.autoOpened), [clientGroup, `item:${draxtonRoot}`], 'se abre únicamente su ascendencia real')
+    }
+  }
+  for (const search of ['', 'pagina=2', 'segmento=EMPRESA', 'segmento=particular', 'segmento=']) {
+    const html = clientRender(presentation, () => true, true, '/admin/clientes', { search }).html
+    assert.equal(currentHref(html), '/admin/clientes')
+    assert.equal(currentLinks(html).length, 1)
+    assert.match(currentLinks(html)[0], /aria-label="Abrir Todos los clientes"/, 'el duplicado padre no se marca')
+    assert.deepEqual(activeGroupLabels(html), [clientGroup])
+  }
+  for (const search of ['segmento=PARTICULAR', 'pagina=2&segmento=%50ARTICULAR']) {
+    const html = clientRender(presentation, () => true, true, '/admin/clientes', { search }).html
+    assert.equal(currentHref(html), '/admin/clientes?segmento=PARTICULAR')
+    assert.equal(currentLinks(html).length, 1)
+    assert.deepEqual(activeGroupLabels(html), [commercialGroup])
+    assert.deepEqual(Array.from(clientRender(presentation, () => true, false, '/admin/clientes', { search }).autoOpened), [commercialGroup])
+  }
+  const rootHtml = clientRender(presentation, () => true, true, '/admin').html
+  assert.equal(currentHref(rootHtml), '/admin')
+  assert.equal(currentLinks(rootHtml).length, 1)
+  assert.deepEqual(activeGroupLabels(rootHtml), presentation === 'agrupado' ? ['Inicio'] : [])
+  const missing = clientRender(presentation, () => true, false, '/admin/no-menu-sintetico')
+  assert.deepEqual(currentLinks(missing.html), [])
+  assert.deepEqual(Array.from(missing.autoOpened), [])
+  const technicalChild = `${draxtonRoot}/informes`
+  const technical = clientRender(presentation, technicalAccess(), true, technicalChild)
+  assert.equal(currentHref(technical.html), technicalChild)
+  assert.deepEqual(activeGroupLabels(technical.html), [clientGroup])
+  assert.doesNotMatch(technical.html, /href="\/admin\/clientes\/ggcc\/draxton"/, 'el contenedor no enlaza ni se marca como página')
+  assert.deepEqual(Array.from(clientRender(presentation, technicalAccess(), false, technicalChild).autoOpened), [clientGroup, `item:${draxtonRoot}`])
+  const syntheticSurfaceFilter = clientRender(presentation, () => true, true, technicalChild, { hasSurfaceAccess: href => href === technicalChild })
+  assert.equal(currentHref(syntheticSurfaceFilter.html), technicalChild)
+  assert.doesNotMatch(syntheticSurfaceFilter.html, /href="\/admin\/clientes\/ggcc\/draxton"/)
+  for (const conciliarEnabled of [true, false]) {
+    const href = conciliarEnabled ? '/admin/finanzas/conciliar' : '/admin/finanzas/modo-facil'
+    const easy = clientRender(presentation, () => false, true, href, { easyOnly: true, conciliarEnabled })
+    assert.equal(currentHref(easy.html), href, 'Modo fácil reutiliza la resolución central sin alterar sus enlaces')
+    assert.equal(currentLinks(easy.html).length, 1)
+  }
+}
+assert.equal(checkedVisibleHrefs, expectedVisibleHrefs, 'se comprueban todos los href de la matriz main preservada')
+console.log(`sidebar active link/query, negative segment boundaries and ancestry HTML synthetic tests: ok (${checkedVisibleHrefs} visible href/environment/presentation cases)`)
+
+// Stateful hooks execute the real interactive component across rerenders. The
+// matcher and expansion effect are not reimplemented by this synthetic harness.
+type InteractiveHookSlot = {
+  value?: any
+  deps?: unknown[]
+  effect?: () => void
+}
+function interactiveMount(presentation: 'historico' | 'agrupado', canRead: (section: string) => boolean, initialPath: string, initialSearch = '') {
+  let pathname = initialPath
+  let search = initialSearch
+  let hookIndex = 0
+  let dirty = false
+  let pending: (() => void)[] = []
+  const slots: InteractiveHookSlot[] = []
+  const surfaceAccess = () => true
+  const changed = (previous: unknown[] | undefined, next: unknown[]) => !previous || previous.length !== next.length
+    || next.some((value, index) => !Object.is(value, previous[index]))
+  const exports: Record<string, any> = {}
+  runInNewContext(clientSource, { exports, React, require: (id: string) => {
+    if (id === 'react') return {
+      ...React,
+      useState: (initial: unknown) => {
+        const index = hookIndex++
+        const slot = slots[index] ?? (slots[index] = { value: initial })
+        return [slot.value, (update: any) => {
+          const next = typeof update === 'function' ? update(slot.value) : update
+          if (!Object.is(next, slot.value)) { slot.value = next; dirty = true }
+        }]
+      },
+      useMemo: (fn: () => unknown, deps: unknown[]) => {
+        const index = hookIndex++
+        const slot = slots[index] ?? (slots[index] = {})
+        if (changed(slot.deps, deps)) { slot.value = fn(); slot.deps = deps }
+        return slot.value
+      },
+      useEffect: (fn: () => void, deps: unknown[]) => {
+        const index = hookIndex++
+        const slot = slots[index] ?? (slots[index] = {})
+        if (changed(slot.deps, deps)) pending.push(fn)
+        slot.deps = deps
+        slot.effect = fn
+      },
+    }
+    if (id === 'next/link') return { default: ({ href, children, className, ...props }: any) => createElement('a', {
+      href, className, 'aria-label': props['aria-label'], 'aria-current': props['aria-current'],
+    }, children) }
+    if (id === 'next/navigation') return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(search) }
+    if (id === '../RoleContext') return { useRole: () => ({ hasAccess: canRead, hasSurfaceAccess: surfaceAccess, effectiveRole: 'VISOR', isViewingAs: false }) }
+    if (id === '../sidebar-navigation') return sidebarNavigation
+    if (id === '../sidebar-active') return sidebarActive
+    if (id === '../presentation/AdminSidebarIcon') return sidebarIcons
+    throw new Error(`Dependencia interactiva inesperada: ${id}`)
+  } })
+  let tree: any
+  let html = ''
+  function render(nextPath = pathname, nextSearch = search) {
+    pathname = nextPath
+    search = nextSearch
+    let renders = 0
+    do {
+      assert.ok(renders++ < 10, 'los hooks sintéticos alcanzan una actualización estable')
+      hookIndex = 0
+      dirty = false
+      pending = []
+      tree = exports.default({ user: { name: 'Sintético', email: 'sintetico@example.test' },
+        financeEnvironment: 'staging', conciliarEnabled: true, rentabilidadReadonlyEnabled: false,
+        crmImportacionesCerradas: false, menuPresentation: presentation })
+      for (const effect of pending) effect()
+    } while (dirty)
+    html = renderToStaticMarkup(tree)
+    return html
+  }
+  const buttons = () => {
+    const result: any[] = []
+    const visit = (node: any) => {
+      if (!node || typeof node !== 'object') return
+      if (node.type === 'button') result.push(node)
+      React.Children.forEach(node.props?.children, visit)
+    }
+    visit(tree)
+    return result
+  }
+  const draxtonToggle = () => buttons().find(button => button.props['aria-label'] === 'Desplegar GGCC Draxton')
+  render()
+  return {
+    render,
+    get html() { return html },
+    get draxtonExpanded() { return draxtonToggle()?.props['aria-expanded'] },
+    groupExpanded: (name: string) => buttons().find(button => React.Children.toArray(button.props.children).includes(name))?.props['aria-expanded'],
+    toggleDraxton: () => {
+      const button = draxtonToggle()
+      assert.ok(button, 'el contenedor Draxton tiene control, no permiso de root implícito')
+      button.props.onClick()
+      render()
+    },
+    toggleGroup: (name: string) => {
+      const button = buttons().find(candidate => React.Children.toArray(candidate.props.children).includes(name))
+      assert.ok(button, `existe el control del grupo ${name}`)
+      button.props.onClick()
+      render()
+    },
+  }
+}
+for (const presentation of ['historico', 'agrupado'] as const) {
+  const clientGroup = presentation === 'agrupado' ? 'Clientes y contratos' : 'Clientes'
+  const commercialGroup = presentation === 'agrupado' ? 'Comercial' : 'CRM'
+  const firstChild = `${draxtonRoot}/informes`
+  const secondChild = `${draxtonRoot}/kpis`
+  const mounted = interactiveMount(presentation, technicalAccess(), firstChild, 'segmento=PARTICULAR')
+  assert.equal(mounted.draxtonExpanded, true, 'la ruta técnica abre la ascendencia real')
+  assert.equal(currentHref(mounted.html), firstChild)
+  assert.equal(currentLinks(mounted.html).length, 1)
+  assert.deepEqual(activeGroupLabels(mounted.html), [clientGroup])
+  mounted.toggleDraxton()
+  assert.equal(mounted.draxtonExpanded, false, 'el cierre manual se mantiene tras el rerender del estado')
+  mounted.render(firstChild, 'segmento=PARTICULAR')
+  mounted.render(firstChild, 'segmento=PARTICULAR')
+  assert.equal(mounted.draxtonExpanded, false, 'misma ruta y query no reabren el contenedor interactivo')
+  assert.deepEqual(currentLinks(mounted.html), [], 'una rama cerrada no inventa un enlace current al contenedor')
+  mounted.render(secondChild, 'segmento=PARTICULAR')
+  assert.equal(mounted.draxtonExpanded, true, 'una navegación real vuelve a abrir la rama del hijo autorizado')
+  assert.equal(currentHref(mounted.html), secondChild)
+  assert.equal(currentLinks(mounted.html).length, 1)
+  assert.doesNotMatch(mounted.html, /href="\/admin\/clientes\/ggcc\/draxton"|href="\/admin\/finanzas\/clientes\/ggcc-draxton"/)
+
+  // Manual expansion of an unrelated group is retained by the actual interactive
+  // effect; unlike the desktop SSR effect it does not close unrelated branches.
+  const ownerAccess = (section: string) => hasAccess({ ...noPreview, section, isArea4Owner: true,
+    isSuperAdmin: true, effectiveRole: 'SUPER_ADMIN', userRoles: ['SUPER_ADMIN'], permisosGranulares: [], tienePermisosGranulares: false })
+  const ownerMounted = interactiveMount(presentation, ownerAccess, financeDraxton)
+  assert.equal(currentHref(ownerMounted.html), financeDraxton)
+  assert.deepEqual(activeGroupLabels(ownerMounted.html), [clientGroup], 'Finanzas externa al prefix sólo marca su grupo del árbol')
+  ownerMounted.toggleGroup(commercialGroup)
+  ownerMounted.toggleDraxton()
+  ownerMounted.render(financeDraxton)
+  assert.equal(ownerMounted.draxtonExpanded, false, 'se conserva cierre manual con otra expansión manual abierta')
+  assert.equal(ownerMounted.groupExpanded(commercialGroup), true, 'el rerender no elimina la expansión manual ajena')
+  assert.deepEqual(activeGroupLabels(ownerMounted.html), [clientGroup], 'abrir Comercial no lo convierte en grupo activo')
+
+  for (const item of AREA4_DRAXTON_TECHNICAL_MENU) {
+    for (const pathname of [item.href, `${item.href}/detalle/42`]) {
+      const rendered = clientRender(presentation, technicalAccess(), true, pathname, { search: 'segmento=PARTICULAR' })
+      assert.equal(currentLinks(rendered.html).length, 1, `${presentation}: técnico marca sólo ${item.href}`)
+      assert.equal(currentHref(rendered.html), item.href)
+      assert.deepEqual(activeGroupLabels(rendered.html), [clientGroup])
+      assert.doesNotMatch(rendered.html, /href="\/admin\/clientes\/ggcc\/draxton"|href="\/admin\/finanzas\/clientes\/ggcc-draxton"/)
+    }
+  }
+  for (const pathname of [draxtonRoot, financeDraxton]) {
+    const rendered = clientRender(presentation, technicalAccess(), true, pathname)
+    assert.deepEqual(currentLinks(rendered.html), [], 'metadatos de contenedor y Finanzas no conceden enlace current al técnico')
+    assert.deepEqual(Array.from(clientRender(presentation, technicalAccess(), false, pathname).autoOpened), [])
+  }
+}
+console.log('interactive manual collapse/rerender, external Finanzas ancestry and eight technical current-link negatives: synthetic only')

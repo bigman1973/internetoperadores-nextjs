@@ -48,15 +48,15 @@ export default function MenuControl({ onSaved }: { onSaved: () => void }) {
   }
 
   return <>
-    <div className="toggle"><b>Menú en 7 grupos</b><span>Prueba el menú nuevo antes de enseñarlo a todos.</span>
+    <div className="toggle"><b>Menú en 7 grupos</b><span>Elige quién verá el menú agrupado.</span>
       <div className="seg" role="group" aria-label="Menú nuevo">{MODES.map(item => <button key={item.key} type="button" aria-pressed={mode === item.key} disabled={loading || saving || mode === null} onClick={() => { if (mode !== item.key) { setError(''); setPending(item.key) } }}>{item.label}</button>)}</div>
-      <span className="muted small">Se puede volver al menú anterior en cualquier momento.</span>
+      <details><summary className="muted small">Qué cambia</summary><p className="small">Solo cambia el orden del menú, no los permisos ni las direcciones. Puedes volver al menú anterior cuando quieras.</p></details>
       {loading && <span className="small muted" role="status">Comprobando configuración…</span>}
       {error && !pending && <span className="area4-error" role="alert">{error}</span>}
     </div>
     {pending && <Dialog title="Confirmar presentación del menú" onClose={() => setPending(null)} busy={saving}>
       <p>El menú pasará de <b>{MODES.find(item => item.key === mode)?.label}</b> a <b>{MODES.find(item => item.key === pending)?.label}</b>.</p>
-      <p className="small muted">Solo cambia la presentación. No cambia ninguna URL ni concede permisos. La actuación conserva las restricciones del servidor. Puedes revertirlo con este mismo control.</p>
+      <p className="small muted">No cambian los permisos ni las direcciones. «Ver como» conserva sus límites. Puedes volver atrás con este mismo control.</p>
       {error && <p className="area4-error" role="alert">{error}</p>}
       <div className="row area4-buttons"><button className="btn" type="button" disabled={saving} onClick={() => setPending(null)}>Cancelar</button><button className="btn primary" type="button" disabled={saving} onClick={() => void confirm()}>{saving ? 'Guardando…' : 'Confirmar cambio de menú'}</button></div>
     </Dialog>}

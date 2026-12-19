@@ -202,16 +202,32 @@ test('ocho técnicos exactos sin Clientes/Draxton padre; Lorena Clientes V y sal
   for (const code of codes.filter(code => /nomina|salari/i.test(code))) assert.equal(lorena[code], '', code)
 })
 
-test('las dos proyecciones y todas sus variantes se apoyan en superficies reales baseline', () => {
+test('las dos proyecciones conservan baseline y dos enlaces NEW registrados, cerrados sin consentimiento', () => {
   assert.deepEqual(Object.keys(AREA4_GROUPED_MENU), AREA4_MENU_GROUPS)
   assert.equal(AREA4_HISTORICAL_MENU.length, 26)
+  const newMenu = [
+    { href: '/admin/clientes/ggcc/draxton/actuaciones-facturables', section: 'draxton-actuaciones-facturables', code: 'admin.clientes.ggcc.draxton.actuaciones_facturables' },
+    { href: '/admin/finanzas/analitica-costes/red-propia', section: 'finanzas.analitica_costes', code: 'admin.finanzas.analitica_costes' },
+  ]
   for (const presentation of ['historico', 'agrupado'] as const) {
     const items = leaves(getSidebarNavigation('staging', true, presentation))
     for (const item of items) {
       const match = area4RegisteredSurface(item.href, 'page')
-      if (item.href === '/admin/clientes/ggcc/draxton/actuaciones-facturables') assert.equal(match?.baseline, false, item.href)
-      else assert.equal(match?.baseline, true, item.href)
+      assert.ok(match, item.href)
+      const expectedNew = newMenu.find(entry => entry.href === item.href)
+      if (expectedNew) {
+        assert.equal(match.id, `page:${expectedNew.href}`, item.href)
+        assert.equal(match.baseline, false, item.href)
+        assert.equal(match.surface.baselineDescriptor, undefined, item.href)
+        assert.equal(match.surface.path, expectedNew.href)
+        assert.equal(match.section.key, expectedNew.section)
+        assert.equal(match.section.areaCode, expectedNew.code)
+        assert.deepEqual(match.surface.actions, ['V'])
+      } else assert.equal(match.baseline, true, item.href)
     }
+    assert.deepEqual(items.filter(item => newMenu.some(entry => entry.href === item.href)).map(item => item.href).sort(), newMenu.map(entry => entry.href).sort())
+    const withoutConsent = leaves(filterAuthorizedSidebarNavigation('staging', () => true, true, presentation))
+    for (const entry of newMenu) assert.ok(!withoutConsent.some(item => item.href === entry.href), `${presentation}: NEW sin consentimiento ${entry.href}`)
     assert.equal(items.find(item => item.href === '/admin/clientes?segmento=PARTICULAR')?.section, 'admin.crm.particulares')
     assert.equal(items.find(item => item.href === '/admin/certificaciones/iso-27001')?.section, 'admin.certificaciones.iso_27001')
     assert.equal(items.find(item => item.href === '/admin/certificaciones/tisax')?.section, 'admin.certificaciones.tisax')

@@ -2,14 +2,14 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import Link from 'next/link'
-import { usePathname } from 'next/navigation'
+import { usePathname, useSearchParams } from 'next/navigation'
 import { useRole } from '../RoleContext'
 import { AdminSidebarChevron, AdminSidebarIcon } from '../presentation/AdminSidebarIcon'
 import {
   filterAuthorizedSidebarNavigation,
   getEasyOnlySidebarNavigation,
   isSidebarNavigationGroup,
-  sidebarItemContainsActivePath,
+  resolveSidebarActiveNavigation,
   type FinanceEnvironment,
   type SidebarPresentation,
   type SidebarNavigationGroup,
@@ -40,6 +40,7 @@ export default function InteractiveAdminSidebarMenu({
   onNavigate,
 }: InteractiveAdminSidebarMenuProps) {
   const pathname = usePathname()
+  const search = useSearchParams()?.toString() || ''
   const [openGroups, setOpenGroups] = useState<string[]>([])
   const { hasAccess, hasSurfaceAccess, effectiveRole, isViewingAs } = useRole()
   const easyHome = conciliarEnabled ? '/admin/finanzas/conciliar' : '/admin/finanzas/modo-facil'
@@ -49,25 +50,19 @@ export default function InteractiveAdminSidebarMenu({
       : filterAuthorizedSidebarNavigation(financeEnvironment, hasAccess, conciliarEnabled, menuPresentation, hasSurfaceAccess, rentabilidadReadonlyEnabled, { crmImportacionesCerradas })
   ), [easyOnly, financeEnvironment, conciliarEnabled, crmImportacionesCerradas, menuPresentation, hasAccess, hasSurfaceAccess, rentabilidadReadonlyEnabled])
 
-  // Auto-abrir el grupo si la ruta actual está dentro.
+  const easyNavigation = useMemo(() => getEasyOnlySidebarNavigation(financeEnvironment, conciliarEnabled),
+    [financeEnvironment, conciliarEnabled])
+  const navigation = easyOnly ? easyNavigation : visibleNavigation
+  const activeNavigation = useMemo(() => resolveSidebarActiveNavigation(navigation, pathname, search),
+    [navigation, pathname, search])
+
+  // Auto-abrir solo los contenedores del enlace más específico del árbol visible.
   useEffect(() => {
-    const activeGroups: string[] = []
-    const visit = (item: SidebarNavigationItem) => {
-      if (item.collapsible && sidebarItemContainsActivePath(item, pathname)) activeGroups.push(`item:${item.href}`)
-      item.subitems?.forEach(visit)
-    }
-    visibleNavigation.forEach(entry => {
-      if (isSidebarNavigationGroup(entry)) {
-        if (entry.children.some(child => sidebarItemContainsActivePath(child, pathname))) activeGroups.push(entry.name)
-        entry.children.forEach(visit)
-      } else {
-        visit(entry)
-      }
-    })
+    const activeGroups = activeNavigation.openGroups
     setOpenGroups(prev => activeGroups.some(name => !prev.includes(name))
       ? [...new Set([...prev, ...activeGroups])] : prev)
     // A manual collapse stays closed until the route or authorized tree changes.
-  }, [pathname, visibleNavigation])
+  }, [activeNavigation])
 
   const toggleGroup = (name: string) => {
     setOpenGroups(prev => (
@@ -76,12 +71,10 @@ export default function InteractiveAdminSidebarMenu({
   }
 
   const renderNavItem = (item: SidebarNavigationItem, isChild = false, depth = 0): React.ReactNode => {
-    const isActive = !item.containerOnly && (pathname === item.href ||
-      (!item.exact && item.href !== '/admin' && pathname.startsWith(item.href + '/')) ||
-      (item.href === '/admin' && pathname === '/admin'))
+    const isActive = activeNavigation.item === item
     const className = `group flex min-h-11 items-center gap-x-3 rounded-lg px-3 py-2 text-sm font-semibold leading-6 ${depth > 0 ? 'pl-8 text-xs' : isChild ? 'pl-10' : ''} ${isActive ? 'bg-orange-50 text-orange-600' : 'text-gray-700 hover:bg-gray-50 hover:text-orange-600'}`
     const label = <><AdminSidebarIcon name={item.icon} className={`${depth > 0 ? 'h-5 w-5' : 'h-6 w-6'} shrink-0 ${isActive ? 'text-orange-600' : 'text-gray-400 group-hover:text-orange-600'}`} />{item.name}</>
-    const link = !item.containerOnly ? <Link href={item.href} prefetch={false} onClick={onNavigate} className={className} aria-label={`Abrir ${item.name}`}>{label}</Link> : null
+    const link = !item.containerOnly ? <Link href={item.href} prefetch={false} onClick={onNavigate} className={className} aria-current={isActive ? 'page' : undefined} aria-label={`Abrir ${item.name}`}>{label}</Link> : null
     const expandable = item.collapsible && !!item.subitems?.length
     const isOpen = openGroups.includes(`item:${item.href}`)
 
@@ -104,7 +97,7 @@ export default function InteractiveAdminSidebarMenu({
 
   const renderNavGroup = (group: SidebarNavigationGroup) => {
     const isOpen = openGroups.includes(group.name)
-    const isChildActive = group.children.some(child => sidebarItemContainsActivePath(child, pathname))
+    const isChildActive = activeNavigation.openGroups.includes(group.name)
 
     return (
       <li key={group.name}>
@@ -127,8 +120,6 @@ export default function InteractiveAdminSidebarMenu({
     )
   }
 
-  const easyNavigation = getEasyOnlySidebarNavigation(financeEnvironment, conciliarEnabled)
-
   return (
     <div className="flex grow flex-col gap-y-5 overflow-y-auto bg-white px-6 pb-4">
       <div className="flex h-16 shrink-0 items-center">
@@ -150,7 +141,7 @@ export default function InteractiveAdminSidebarMenu({
         <ul role="list" className="flex flex-1 flex-col gap-y-7">
           <li>
             <ul role="list" className="-mx-2 space-y-1">
-              {(easyOnly ? easyNavigation : visibleNavigation).map(entry => (
+              {navigation.map(entry => (
                 isSidebarNavigationGroup(entry)
                   ? renderNavGroup(entry)
                   : renderNavItem(entry)

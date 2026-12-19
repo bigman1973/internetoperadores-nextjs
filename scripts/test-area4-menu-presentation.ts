@@ -5,7 +5,7 @@ import { evaluateArea4Capability } from '../lib/area4/policy'
 import { AREA4_TEMPLATES } from '../lib/area4/templates'
 import { AREA4_DRAXTON_TECHNICAL_MENU, AREA4_MENU_GROUPS } from '../lib/area4/section-registry'
 import { hasAccess, checkGranularAccess, type AdminSidebarAccessInput, type AdminSidebarPermission } from '../components/admin/sidebar-access-evaluator'
-import { filterAuthorizedSidebarNavigation, getSidebarNavigation, isSidebarNavigationGroup, type SidebarNavigationEntry, type SidebarNavigationItem, type SidebarPresentation } from '../components/admin/sidebar-navigation'
+import { filterAuthorizedSidebarNavigation, getSidebarNavigation, isSidebarNavigationGroup, resolveSidebarActiveNavigation, sidebarItemContainsActivePath, type SidebarNavigationEntry, type SidebarNavigationItem, type SidebarPresentation } from '../components/admin/sidebar-navigation'
 
 const owner = { id: 3, activo: true, rol: 'SUPER_ADMIN' }
 const manager = { id: 8, activo: true, rol: 'GERENTE' }
@@ -230,4 +230,128 @@ test('las banderas de entorno de staging se conservan en histórico y agrupado',
     assert.ok(!production.some(item => ['/admin/rentabilidad', '/admin/finanzas/conciliar', '/admin/finanzas/analitica-cliente'].includes(item.href)))
     assert.ok(!unavailable.some(item => ['/admin/rentabilidad', '/admin/finanzas/modo-facil', '/admin/finanzas/para-pedir', '/admin/finanzas/reparto-clientes'].includes(item.href)))
   }
+})
+
+// Pure presentation fixtures: these projections do not prove access to any real route.
+function presentationRows(tree: readonly SidebarNavigationEntry[]) {
+  const rows: { item: SidebarNavigationItem; groups: string[]; depth: number }[] = []
+  const visit = (item: SidebarNavigationItem, parents: string[], depth: number) => {
+    const groups = item.collapsible ? [...parents, `item:${item.href}`] : parents
+    rows.push({ item, groups, depth })
+    item.subitems?.forEach(child => visit(child, groups, depth + 1))
+  }
+  tree.forEach(entry => isSidebarNavigationGroup(entry)
+    ? entry.children.forEach(child => visit(child, [entry.name], 0)) : visit(entry, [], 0))
+  return rows
+}
+
+for (const presentation of ['historico', 'agrupado'] as const) {
+  test(`${presentation}: todos los href visibles tienen un único marcado y apertura por ascendencia`, () => {
+    for (const [environment, conciliar] of [['staging', true], ['staging', false], ['production', false], [null, false]] as const) {
+      const tree = getSidebarNavigation(environment, conciliar, presentation)
+      const before = JSON.stringify(tree)
+      const rows = presentationRows(tree)
+      assert.ok(rows.length > 0)
+      for (const row of rows) {
+        const { item } = row
+        const [path, search = ''] = item.href.split('?')
+        // Identical URLs in parent/list links have one canonical (deeper) marking.
+        const expected = rows.filter(other => other.item.href === item.href)
+          .sort((a, b) => b.depth - a.depth)[0]
+        const context = `${presentation}/${environment}/${conciliar}: ${item.name} ${item.href}`
+        for (const query of [search, [search, 'pagina=2&orden=nombre'].filter(Boolean).join('&')]) {
+          const active = resolveSidebarActiveNavigation(tree, path, query)
+          assert.equal(active.item, expected.item, context)
+          assert.deepEqual(active.openGroups, expected.groups, context)
+        }
+        // Isolate the entry to ensure a broad authorized ancestor cannot mask a false positive.
+        const isolated = { ...item, subitems: undefined }
+        for (const negative of [`${path}-no-es-esta-pagina`, `/no-menu${path}`]) {
+          assert.equal(resolveSidebarActiveNavigation([isolated], negative, search).item, null, context)
+          assert.equal(sidebarItemContainsActivePath(isolated, negative, search), false, context)
+        }
+        const detail = `${path}/detalle-sintetico/42`
+        const matchesDetail = !item.exact && path !== '/admin' && !search
+        assert.equal(resolveSidebarActiveNavigation([isolated], detail, search).item, matchesDetail ? isolated : null, context)
+        assert.equal(sidebarItemContainsActivePath(isolated, detail, search), matchesDetail, context)
+        if (matchesDetail) {
+          const active = resolveSidebarActiveNavigation(tree, detail, search)
+          assert.equal(active.item, expected.item, context)
+          assert.deepEqual(active.openGroups, expected.groups, context)
+        }
+        if (search) {
+          for (const wrong of ['', 'segmento=EMPRESA', 'segmento=particular', 'otro=PARTICULAR', 'segmento=']) {
+            assert.equal(resolveSidebarActiveNavigation([isolated], path, wrong).item, null, context)
+            assert.equal(sidebarItemContainsActivePath(isolated, path, wrong), false, context)
+          }
+        }
+      }
+      assert.deepEqual(resolveSidebarActiveNavigation(tree, '/admin/no-menu-sintetico'), { item: null, openGroups: [] })
+      assert.equal(JSON.stringify(tree), before, 'el marcado no muta presentación, URLs ni filtrado')
+    }
+  })
+
+  test(`${presentation}: clientes sin query, Particulares con query y Draxton no activan grupos hermanos`, () => {
+    const tree = getSidebarNavigation('staging', true, presentation)
+    const clientGroup = presentation === 'agrupado' ? 'Clientes y contratos' : 'Clientes'
+    const commercialGroup = presentation === 'agrupado' ? 'Comercial' : 'CRM'
+    for (const query of ['', 'pagina=2', 'segmento=EMPRESA', 'segmento=particular']) {
+      const active = resolveSidebarActiveNavigation(tree, '/admin/clientes', query)
+      assert.equal(active.item?.name, 'Todos los clientes')
+      assert.deepEqual(active.openGroups, [clientGroup])
+    }
+    for (const query of ['segmento=PARTICULAR', 'pagina=2&segmento=PARTICULAR', 'segmento=%50ARTICULAR&orden=nombre']) {
+      const active = resolveSidebarActiveNavigation(tree, '/admin/clientes', query)
+      assert.equal(active.item?.name, 'Particulares')
+      assert.deepEqual(active.openGroups, [commercialGroup])
+    }
+    const root = '/admin/clientes/ggcc/draxton'
+    const draxton = presentationRows(tree).find(row => row.item.href === root)!.item
+    for (const item of [draxton, ...draxton.subitems!]) {
+      for (const path of [item.href, `${item.href}/detalle/42`]) {
+        const active = resolveSidebarActiveNavigation(tree, path, 'segmento=PARTICULAR')
+        assert.equal(active.item, item, path)
+        assert.deepEqual(active.openGroups, [clientGroup, `item:${root}`], path)
+        assert.ok(!active.openGroups.includes(commercialGroup))
+        assert.ok(!active.openGroups.includes('Finanzas'), 'Finanzas Draxton conserva la ascendencia del árbol, no del prefijo')
+      }
+    }
+    assert.equal(resolveSidebarActiveNavigation(tree, '/admin').item?.href, '/admin')
+    assert.deepEqual(resolveSidebarActiveNavigation(tree, '/admin').openGroups, presentation === 'agrupado' ? ['Inicio'] : [])
+    assert.notEqual(resolveSidebarActiveNavigation(tree, '/admin/clientes').item?.href, '/admin')
+    assert.equal(resolveSidebarActiveNavigation(tree, '/admin/asistente/ruta-no-listada').item?.href,
+      presentation === 'historico' ? undefined : '/admin/asistente', 'se respeta exact del resumen histórico')
+  })
+
+  test(`${presentation}: el contenedor Draxton sin link abre por sus hijos y nunca se marca como enlace`, () => {
+    const root = '/admin/clientes/ggcc/draxton'
+    const child = `${root}/informes`
+    const tree = filterAuthorizedSidebarNavigation('staging', () => true, true, presentation, href => href === child)
+    assert.deepEqual(leafItems(tree).map(item => item.href), [child], 'fixture de filtrado, no acceso real')
+    const container = presentationRows(tree).find(row => row.item.href === root)!.item
+    assert.equal(container.containerOnly, true)
+    const active = resolveSidebarActiveNavigation(tree, child)
+    assert.equal(active.item?.href, child)
+    assert.deepEqual(active.openGroups, [presentation === 'agrupado' ? 'Clientes y contratos' : 'Clientes', `item:${root}`])
+    assert.equal(sidebarItemContainsActivePath(container, child), true)
+    assert.deepEqual(resolveSidebarActiveNavigation(tree, root), { item: null, openGroups: [] })
+    assert.equal(sidebarItemContainsActivePath(container, root), false)
+  })
+}
+
+test('resolución central: camino antes de query, requisitos de query y desempate estable', () => {
+  const make = (name: string, href: string, extra: Partial<SidebarNavigationItem> = {}): SidebarNavigationItem => ({ name, href, icon: 'users', ...extra })
+  const plain = make('Todos', '/admin/clientes')
+  const particular = make('Particulares', '/admin/clientes?segmento=PARTICULAR')
+  const filtered = make('Activos', '/admin/clientes?segmento=PARTICULAR&estado=ACTIVO')
+  const root = make('Draxton', '/admin/clientes/ggcc/draxton')
+  const tree = [plain, particular, filtered, root]
+  assert.equal(resolveSidebarActiveNavigation(tree, '/admin/clientes', 'estado=ACTIVO&segmento=PARTICULAR&pagina=2').item, filtered)
+  assert.equal(resolveSidebarActiveNavigation(tree, '/admin/clientes', 'estado=INACTIVO&segmento=PARTICULAR').item, particular)
+  assert.equal(resolveSidebarActiveNavigation(tree, root.href, 'estado=ACTIVO&segmento=PARTICULAR').item, root)
+  assert.equal(resolveSidebarActiveNavigation(tree, '/admin/clientes', 'segmento=EMPRESA&segmento=PARTICULAR').item, plain, 'se respeta el primer valor de searchParams.get')
+  const duplicate = make('Duplicado', plain.href)
+  assert.equal(resolveSidebarActiveNavigation([plain, duplicate], plain.href).item, plain, 'empate entre hermanos mantiene orden de presentación')
+  const deep = make('Lista', plain.href)
+  assert.equal(resolveSidebarActiveNavigation([{ ...plain, subitems: [deep] }], plain.href).item, deep, 'duplicado padre/hijo marca solo la lista')
 })
