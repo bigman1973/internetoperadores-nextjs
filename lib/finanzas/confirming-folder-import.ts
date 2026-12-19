@@ -473,11 +473,6 @@ export async function importConfirmingFolders(input: { actorId: number }, ports:
   let bytesRead = 0
   const originalHashes = new Map<string, string>()
   const replays: Array<{ item: GraphItemWithPath; current: CurrentDocument }> = []
-  let registeredPaidRead: ReturnType<ConfirmingFolderImportPorts['readPaidReport']> | undefined
-  const readRegisteredPaid: ConfirmingFolderImportPorts['readPaidReport'] = async (tx, _from, _through) => {
-    registeredPaidRead ??= ports.readPaidReport(tx, '2026-01-01', new Date().toISOString().slice(0, 10))
-    return registeredPaidRead
-  }
   const pending = (item: GraphItemWithPath, reason: string) => result.pendientes.push({ nombre: item.name, ruta: item.fullPath, motivo: /^[A-Z][A-Z0-9_]+$/.test(reason) ? simpleReason(reason) : reason })
   const nonLiquidation = (item: GraphItemWithPath, code: string) => result.noLiquidaciones.push({ nombre: item.name, ruta: item.fullPath, motivo: simpleReason(code) })
   // Result classification only: no new binary/financial deduplication or audit writes.
@@ -505,7 +500,7 @@ export async function importConfirmingFolders(input: { actorId: number }, ports:
         await ports.authorize(tx, actorId)
         await lockOriginals(tx, drive, [item])
         const current = await currentDocument(tx, drive, item.id)
-        return { current, paid: current ? false : await readRegisteredConfirmingSupportPaid(tx, item, hash, readRegisteredPaid) }
+        return { current, paid: current ? false : await readRegisteredConfirmingSupportPaid(tx, item, hash, ports.readPaidReport) }
       })
       const current = existing.current
       if (current) {

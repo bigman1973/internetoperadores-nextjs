@@ -49,6 +49,7 @@ function fixture(files = [item('a')], parses?: Record<string, FolderConfirmingPa
   let revokeOnAuth = Infinity
   let failAtAudit = false
   let inside = false
+  let activeTx: ConfirmingFolderImportTx | undefined
   async function query<T>(statement: Prisma.Sql): Promise<T> {
     assert(inside, 'every read/write must belong to the caller transaction')
     const sql = statement.sql
@@ -92,7 +93,7 @@ function fixture(files = [item('a')], parses?: Record<string, FolderConfirmingPa
     async download(drive, id) { assert.equal(drive, 'drive-test'); assert.equal(inside, false); calls.downloads.push(id); return bytes[id] },
     async parse(buffer, name) { assert.equal(inside, false); const f = files.find(i => i.name === name)!; assert.equal(hash(Buffer.from(buffer)), hash(bytes[f.id])); calls.parse.push(name); return parseMap[f.id] },
     async readPaidReport(_tx, from, through) {
-      assert(inside); assert.equal(_tx, tx); calls.paidReads++
+      assert(inside); assert.equal(_tx, activeTx); calls.paidReads++
       const native = calculated ?? calculateBankInvoicing({ invoices: population.map(i => ({ id: i.id, numFactura: i.numero,
         cliente: 'Synthetic', fechaISO: i.fecha, fechaVencimientoISO: null, facturaISPId: null, sourceTotalText: i.totalText, b2Economic: true })) })
       const evidence = collection ?? population.map(i => ({ invoiceId: i.id, draxton: i.draxton, ispPaid: false, returned: false,
@@ -101,10 +102,11 @@ function fixture(files = [item('a')], parses?: Record<string, FolderConfirmingPa
     },
     async transaction(work) {
       assert.equal(inside, false); inside = true; calls.transactions++
+      activeTx = { ...tx }
       const before = structuredClone(state)
-      try { return await work(tx) } catch (error) { state = before; throw error } finally { inside = false }
+      try { return await work(activeTx) } catch (error) { state = before; throw error } finally { inside = false; activeTx = undefined }
     },
-    async authorize(_tx, actor) { assert(inside); assert.equal(actor, ACTOR); calls.auth++; if (revoked || calls.auth === revokeOnAuth) throw new ConfirmingFolderImportError(403, 'PERMISO_REVOCADO', 'actor revoked') },
+    async authorize(_tx, actor) { assert(inside); assert.equal(_tx, activeTx); assert.equal(actor, ACTOR); calls.auth++; if (revoked || calls.auth === revokeOnAuth) throw new ConfirmingFolderImportError(403, 'PERMISO_REVOCADO', 'actor revoked') },
   }
   return { ports, calls, bytes, parseMap, get state() { return state }, setPopulation(p: ConfirmingInvoiceIdentity[]) { population = p },
     setAccounts(a: typeof accounts) { accounts = a }, setCollection(e: PaidInvoiceCollectionEvidence[]) { collection = e },
@@ -499,6 +501,85 @@ function registeredSupportFixture(files = [item('a')]) {
   return f
 }
 
+for (const status of ['RETURNED', 'REVIEW'] as const) {
+  const excludedEvidence = () => collectionEvidence(identity(), status === 'RETURNED'
+    ? { returned: true } : { invalidReason: 'CONFIRMING_DOCUMENTAL_REVIEW' })
+
+  test(`registered support reads each file transaction: PAID then ${status}, never reuses the first proof`, async () => {
+    const files = [item('p'), item('q')], f = registeredSupportFixture(files)
+    for (const original of files) {
+      f.parseMap[original.id] = null as unknown as FolderConfirmingParse
+      f.state.sources.push({ id: `source-${original.id}`, oneDriveDriveId: 'drive-test', oneDriveItemId: original.id,
+        archivoOneDrive: original.fullPath, oneDriveRutaActual: original.fullPath, naturalezaDocumento: 'SOPORTE_CONFIRMING_CLIENTE', datosOcrRaw: '{}' })
+    }
+    const read = f.ports.readPaidReport, snapshots: ConfirmingFolderImportTx[] = []
+    const ports: ConfirmingFolderImportPorts = { ...f.ports,
+      async readPaidReport(tx, from, through) {
+        const proof = await read(tx, from, through)
+        snapshots.push(tx)
+        if (snapshots.length === 1) {
+          assert.equal(proof.report.items.length, 1)
+          assert.equal(proof.confirming.invoices[0].coverage, 'PAID')
+          f.setCollection([excludedEvidence()])
+        } else {
+          assert.equal(proof.report.items.length, 0)
+          assert.equal((status === 'RETURNED' ? proof.report.returnedItems : proof.report.reviewItems).length, 1)
+        }
+        return proof
+      },
+    }
+    const before = structuredClone(f.state), result = await importConfirmingFolders({ actorId: ACTOR }, ports)
+    assert.deepEqual([result.leidos, result.importados, result.yaRegistrados, result.pendientes.length], [2, 0, 1, 1])
+    assert.equal(result.pendientes[0].nombre, files[1].name)
+    assert.deepEqual(f.calls.parse, [files[1].name])
+    assert.equal(f.calls.paidReads, 2); assert.equal(snapshots.length, 2); assert.notEqual(snapshots[0], snapshots[1])
+    assert.equal(f.calls.auth, 3); assert.equal(f.calls.transactions, 3)
+    assert.deepEqual(f.state, before); assert.equal(f.calls.creates, 0); assert.equal(f.calls.persist, 0)
+    assert(f.calls.statements.every(s => !/\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b/.test(s.sql)))
+  })
+
+  test(`registered support rereads after Serializable P2034 retry: PAID then ${status}`, async () => {
+    const f = registeredSupportFixture()
+    f.parseMap.a = null as unknown as FolderConfirmingParse
+    f.state.sources.push({ id: 'source-a', oneDriveDriveId: 'drive-test', oneDriveItemId: 'a', archivoOneDrive: item('a').fullPath,
+      oneDriveRutaActual: item('a').fullPath, naturalezaDocumento: 'SOPORTE_CONFIRMING_CLIENTE', datosOcrRaw: '{}' })
+    const read = f.ports.readPaidReport, transaction = f.ports.transaction, snapshots: ConfirmingFolderImportTx[] = []
+    let conflicts = 0
+    const ports: ConfirmingFolderImportPorts = { ...f.ports,
+      async readPaidReport(tx, from, through) {
+        const proof = await read(tx, from, through)
+        snapshots.push(tx)
+        assert.equal(proof.report.items.length, snapshots.length === 1 ? 1 : 0)
+        if (snapshots.length > 1) assert.equal((status === 'RETURNED' ? proof.report.returnedItems : proof.report.reviewItems).length, 1)
+        return proof
+      },
+      async transaction(work) {
+        // Same retry contract as the native port; inject a commit conflict AFTER
+        // the first PAID read and replay the actual service callback in a new TX.
+        for (let attempt = 0; ; attempt++) {
+          try {
+            return await transaction(async tx => {
+              const result = await work(tx)
+              if (snapshots.length === 1 && snapshots[0] === tx) throw Object.assign(new Error('synthetic Serializable commit conflict'), { code: 'P2034' })
+              return result
+            })
+          } catch (error) {
+            if (attempt >= 2 || !error || typeof error !== 'object' || !('code' in error) || error.code !== 'P2034') throw error
+            conflicts++; f.setCollection([excludedEvidence()])
+          }
+        }
+      },
+    }
+    const before = structuredClone(f.state), result = await importConfirmingFolders({ actorId: ACTOR }, ports)
+    assert.deepEqual([result.leidos, result.importados, result.yaRegistrados, result.pendientes.length], [1, 0, 0, 1])
+    assert.deepEqual(f.calls.parse, [item('a').name])
+    assert.equal(conflicts, 1); assert.equal(f.calls.paidReads, 2); assert.equal(snapshots.length, 2); assert.notEqual(snapshots[0], snapshots[1])
+    assert.equal(f.calls.auth, 3); assert.equal(f.calls.transactions, 3)
+    assert.deepEqual(f.state, before); assert.equal(f.calls.creates, 0); assert.equal(f.calls.persist, 0)
+    assert(f.calls.statements.every(s => !/\b(?:INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b/.test(s.sql)))
+  })
+}
+
 test('registered C11 support precedes unknown parser, BBVA account, other nature and other library without rewriting sources', async () => {
   for (const [name, nature, drive] of [
     ['Confirming Caixa 03.03.2026.pdf', 'SOPORTE_CONFIRMING_CLIENTE', 'drive-test'],
@@ -558,6 +639,8 @@ test('31 synthetic originals leave only the September and October Caixa summarie
   assert.deepEqual([result.leidos, result.importados, result.yaRegistrados, result.pendientes.length], [31, 0, 29, 2])
   assert.deepEqual(result.pendientes.map(row => row.nombre).sort(), ['Confirming Caixa 02.09.2026.pdf', 'Confirming Caixa 05.10.2026.pdf'])
   assert(result.pendientes.every(row => row.motivo.includes('Lorena debe bajar el detalle de CaixaBank')))
+  // 29 registered-support snapshots + two summaries (formerly 1 + 2 via global cache).
+  assert.equal(f.calls.paidReads, 31)
   assert.deepEqual(f.state, before); assert.equal(f.calls.creates, 0); assert.equal(f.calls.persist, 0)
 })
 
