@@ -8,12 +8,15 @@ const { execFileSync } = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const repo = '/home/ubuntu/rentabilidad-20261124/repo';
 const tree = 'a32fe967cab934b757443626f7e630e04c81c6b4';
-const canonicalTree = '9959f20f';
+const originalCanonicalTree = '9959f20f';
+const originalProxyTree = 'd55a92ab7c0cb23d63e844b33b74786e472f6e41';
+const canonicalTree = '3ab3db19cf9da44cfcd08000f27f83e8e20d3a09';
 const ts = require(path.join(repo, 'node_modules/typescript/lib/typescript.js'));
 const routeSource = fs.readFileSync(path.join(root, 'lib/finanzas/isp-production-diagnostic-http.ts'), 'utf8');
-// Staging has no canonical dispatch yet. Use the existing origin/main GET, never
-// edit staging's route/package or claim this fixture certifies staging integration.
+// Use the actual main GET/proxy, retaining comparisons to the original trees.
+// This synthetic fixture does not certify staging integration or live services.
 const canonicalSource = execFileSync('git', ['show', `${canonicalTree}:app/api/admin/finanzas/facturas-emitidas/route.ts`], { cwd: repo, encoding: 'utf8' });
+const beforeFixSource = execFileSync('git', ['show', `${canonicalTree}:lib/finanzas/isp-production-diagnostic-http.ts`], { cwd: repo, encoding: 'utf8' });
 const coreSource = fs.readFileSync(path.join(root, 'lib/finanzas/isp-production-diagnostic.ts'), 'utf8');
 const native = p => execFileSync('git', ['show', `${tree}:${p}`], { cwd: repo, encoding: 'utf8' });
 const envSource = native('lib/finanzas/finance-environment.ts');
@@ -95,7 +98,7 @@ function harness(o = {}) {
   const environment = load(envSource, {}, globals);
   const runtime = load(runtimeSource, { '@/lib/prisma': { prisma }, '@/lib/finanzas/finance-environment': environment, '@/lib/finanzas/staging-safety': { assertFinanceStagingIsolated() { throw new Error('STAGING_FORBIDDEN'); } } }, globals);
   const core = load(coreSource, { 'server-only': {} }, globals);
-  const route = load(routeSource, {
+  const route = load(o.wrapperSource || routeSource, {
     'next/server': { NextResponse },
     'next-auth': { getServerSession: async () => { events.push('session'); if (o.authThrows) throw poisonedError(); return session; } },
     '@/lib/auth': { authOptions: {} },
@@ -174,6 +177,7 @@ test('single-flight sólo local, sin caché posterior; ambos usuarios se autoriz
 test('canonical query mantiene el GET original, informe y writers sin bypass', () => {
   const original = native('app/api/admin/finanzas/facturas-emitidas/route.ts');
   assert.equal(canonicalSource, "import { handleIspProductionDiagnostic } from '@/lib/finanzas/isp-production-diagnostic-http';\n" + original.replace('export async function GET(req: NextRequest) {\n', "export async function GET(req: NextRequest) {\n  if (new URL(req.url).searchParams.has('diagnostico')) return handleIspProductionDiagnostic(req);\n"));
+  assert.equal(canonicalSource, execFileSync('git', ['show', `${originalCanonicalTree}:app/api/admin/finanzas/facturas-emitidas/route.ts`], { cwd: repo, encoding: 'utf8' }));
   assert.match(routeSource, /url\.pathname !== '\/api\/admin\/finanzas\/facturas-emitidas'/);
   assert.match(routeSource, /searchParams\.keys\(\)/);
 });
@@ -181,6 +185,7 @@ test('sin build GET ni cambios adicionales package', () => {
   const original = native('package.json');
   const prepared = execFileSync('git', ['show', `${canonicalTree}:package.json`], { cwd: repo, encoding: 'utf8' });
   assert.equal(prepared, original.replace('node scripts/check-isp-production-connection.cjs --if-production && ', ''));
+  assert.equal(prepared, execFileSync('git', ['show', `${originalCanonicalTree}:package.json`], { cwd: repo, encoding: 'utf8' }));
   assert.equal(JSON.parse(prepared).scripts.build, 'prisma generate && pnpm test:area4:inventory && next build');
   // Other staging scripts legitimately differ; no package edit is in this scope.
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).scripts.build, JSON.parse(prepared).scripts.build);
@@ -193,15 +198,22 @@ test('fuentes cerradas: sin logging, importador, DB writer, URL variable ni retr
   assert.doesNotMatch(routeSource, /session\.user\.role|usuarioAdmin\.(create|update|delete)/);
 });
 function proxyHarness(o = {}) {
-  const canonical = 'd55a92ab7c0cb23d63e844b33b74786e472f6e41';
+  const canonical = canonicalTree;
   const original = p => execFileSync('git', ['show', `${canonical}:${p}`], { cwd: repo, encoding: 'utf8', stdio: ['ignore','pipe','pipe'] });
   const env = { ...fixtureEnv(), AREA4_OWNER_USER_ID: '3', ...o.env };
   const token = Object.hasOwn(o, 'token') ? o.token : { id: '3', userType: 'admin', role: 'VISOR' };
   const events = [];
-  const principal = { id: Number(token?.id || 3), activo: true, rol: o.role || 'SUPER_ADMIN', roles: [], permisos: [], permisosArea4Vivos: false };
+  let dispatchedHeaders = null;
+  const principal = { id: Number(token?.id || 3), activo: o.proxyActive !== false, rol: o.proxyRole || o.role || 'SUPER_ADMIN', roles: [], permisos: [], permisosArea4Vivos: false };
   const prisma = { usuarioAdmin: { findUnique: async q => { events.push('live-admin'); return principal; } }, permisoArea: { findMany: async () => { events.push('finance-areas'); return []; } } };
   class ProxyResponse extends NextResponse {
-    static next() { events.push('dispatch'); return new ProxyResponse(null, { headers: { 'x-middleware-next': '1' } }); }
+    static next(init) {
+      assert.ok(init?.request?.headers instanceof Headers, 'Real proxy must supply request headers');
+      assert.equal(dispatchedHeaders, null, 'Only one dispatch per request');
+      dispatchedHeaders = new Headers(init.request.headers);
+      events.push('dispatch');
+      return new ProxyResponse(null, { headers: { 'x-middleware-next': '1' } });
+    }
   }
   const mocks = {
     'next/server': { NextResponse: ProxyResponse },
@@ -246,12 +258,17 @@ function proxyHarness(o = {}) {
   const registry = moduleAt('lib/area4/section-registry.ts');
   const policy = moduleAt('lib/area4/policy.ts');
   const requestPolicy = moduleAt('lib/area4/request-policy.ts');
-  const request = new Request('https://production.invalid/api/admin/finanzas/facturas-emitidas?diagnostico=isp');
+  const request = new Request('https://production.invalid/api/admin/finanzas/facturas-emitidas?diagnostico=isp', { headers: o.requestHeaders });
   request.nextUrl = new URL(request.url);
   // Empty synthetic cookie collection exercises the original no-acting-header path.
   // getToken remains a synthetic existing-session fixture, not a live cookie claim.
   request.cookies = { getAll: () => [] };
-  return { proxy, registry, policy, requestPolicy, request, events, principal, env, canonical, moduleAt, helperHarness, helperCalls: () => canonicalHelperCalls };
+  const forwardedHeaders = () => dispatchedHeaders && new Headers(dispatchedHeaders);
+  const forwardedRequest = () => {
+    assert.ok(dispatchedHeaders, 'Cannot invoke canonical GET without real proxy dispatch');
+    return new Request(request, { headers: forwardedHeaders() });
+  };
+  return { proxy, registry, policy, requestPolicy, request, events, principal, env, canonical, moduleAt, helperHarness, forwardedHeaders, forwardedRequest, helperCalls: () => canonicalHelperCalls };
 }
 test('proxy REAL VM: canonical GET propietario vivo 3 despacha obligatorio', async () => {
   const h = proxyHarness();
@@ -266,10 +283,9 @@ test('proxy REAL VM: canonical GET sin autenticación 401 y sin dispatch', async
   assert.equal(response.status, 401); assert.equal(h.events.includes('dispatch'), false);
 });
 test('proxy REAL VM: canonical GET admin no SUPER_ADMIN: handler deniega tras proxy', async () => {
-  const h = proxyHarness({ token: { id: '4', userType: 'admin', role: 'SUPER_ADMIN' }, role: 'CONTABILIDAD' });
+  const h = proxyHarness({ token: { id: '4', userType: 'admin', role: 'SUPER_ADMIN' }, role: 'CONTABILIDAD', session: { user: { id: '4', userType: 'admin', role: 'SUPER_ADMIN' } } });
   const response = await h.proxy.proxy(h.request); assert.equal(response.headers.get('x-middleware-next'), '1');
-  const handler = harness({ role: 'CONTABILIDAD', session: { user: { id: '4', userType: 'admin', role: 'SUPER_ADMIN' } } });
-  await check(handler, 403); assert.equal(handler.calls.length, 0);
+  await check(h.helperHarness, 403, 'no conecta', null, h.forwardedRequest()); assert.equal(h.helperHarness.calls.length, 0);
 });
 test('proxy REAL VM: registry exacta registra canonical y queryAction original conserva lectura', async () => {
   const h = proxyHarness(); const pathname = new URL(h.request.url).pathname;
@@ -285,7 +301,9 @@ test('dispatch REAL VM proxy -> canonical GET -> helper real; sin lector B7/docs
   const dispatch = await h.proxy.proxy(h.request);
   assert.equal(dispatch.headers.get('x-middleware-next'), '1');
   const canonical = h.moduleAt('app/api/admin/finanzas/facturas-emitidas/route.ts');
-  const response = await canonical.GET(h.request);
+  assert.equal(h.request.headers.has('x-io-admin-render-surface'), false);
+  assert.equal(h.forwardedHeaders().get('x-io-admin-render-surface'), 'default');
+  const response = await canonical.GET(h.forwardedRequest());
   assert.equal(h.helperCalls(), 1);
   assert.equal(response.status, 200);
   assertClosedDto(await response.json(), h.helperHarness.env, 'conecta', 200, 'OK');
@@ -298,7 +316,7 @@ for (const url of ['https://production.invalid/api/admin/finanzas/facturas-emiti
 });
 
 const originalCaseCount = cases.length;
-assert.ok(originalCaseCount >= 40, 'Original regression battery must remain intact');
+assert.equal(originalCaseCount, 86, 'All 86 original regression cases must remain intact');
 async function checkCore(options, state, http, reason) {
   const h = harness({ ...options, coreOnly: true });
   const value = await h.core.diagnoseProductionIsp();
@@ -446,13 +464,106 @@ test('fuentes cerradas ampliadas: manual, sin header/body/error raw DTO ni artef
   assert.ok(routeSource.indexOf('await assertFinanceRuntimeReady(tx)') < routeSource.indexOf('tx.usuarioAdmin.findUnique'));
 });
 
+test('proxy main3ab3 idéntico al original d55: hint nativo sin nueva autoridad', () => {
+  const current = execFileSync('git', ['show', `${canonicalTree}:proxy.js`], { cwd: repo, encoding: 'utf8' });
+  const original = execFileSync('git', ['show', `${originalProxyTree}:proxy.js`], { cwd: repo, encoding: 'utf8' });
+  assert.equal(current, original);
+  assert.match(current, /trustedHeaders\.set\(ADMIN_RENDER_SURFACE_HEADER, adminRenderSurface\(/);
+  assert.match(current, /NextResponse\.next\(\{ request: \{ headers \} \}\)/);
+  const hint = execFileSync('git', ['show', `${canonicalTree}:lib/admin-render-surface.ts`], { cwd: repo, encoding: 'utf8' });
+  assert.match(hint, /ADMIN_RENDER_SURFACE_HEADER = 'x-io-admin-render-surface'/);
+});
+test('causa reproducida: proxy real añade hint y wrapper main anterior devuelve 403 generic antes de ISP', async () => {
+  const h = proxyHarness({ wrapperSource: beforeFixSource });
+  const dispatch = await h.proxy.proxy(h.request);
+  assert.equal(dispatch.headers.get('x-middleware-next'), '1');
+  assert.equal(h.request.headers.has('x-io-admin-render-surface'), false);
+  assert.equal(h.forwardedHeaders().get('x-io-admin-render-surface'), 'default');
+  const canonical = h.moduleAt('app/api/admin/finanzas/facturas-emitidas/route.ts');
+  await check({ ...h.helperHarness, route: canonical }, 403, 'no conecta', null, h.forwardedRequest());
+  assert.equal(h.helperCalls(), 1); assert.equal(h.helperHarness.calls.length, 0);
+  assert.equal(h.helperHarness.events.join(','), 'session');
+});
+for (const [header, value] of [
+  ['x-io-admin-render-surface', 'api'],
+  ['X-IO-ADMIN-RENDER-SURFACE', CANARIES[1]],
+  ['x-io-admin-render-surface', ''],
+]) test('hint exacto no autoritativo permite SA vivo: ' + header + ':' + (value === 'api' ? 'api' : value ? 'canario' : 'vacío'), async () => {
+  const h = harness();
+  await check(h, 200, 'conecta', 200, h.request('?diagnostico=isp', { [header]: value }));
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.events.join(','), 'session,transaction,read-only,native-identity,live-admin,read-only-commit');
+});
+test('proxy real reemplaza api de navegador por hint nativo y accessor no permite fabricar cabeceras', async () => {
+  const h = proxyHarness({ requestHeaders: { 'X-IO-ADMIN-RENDER-SURFACE': 'api' } });
+  const dispatch = await h.proxy.proxy(h.request); assert.equal(dispatch.headers.get('x-middleware-next'), '1');
+  assert.equal(h.request.headers.get('x-io-admin-render-surface'), 'api');
+  const copy = h.forwardedHeaders(); assert.equal(copy.get('x-io-admin-render-surface'), 'default');
+  copy.set('x-io-admin-render-surface', CANARIES[1]);
+  assert.equal(h.forwardedHeaders().get('x-io-admin-render-surface'), 'default');
+  const canonical = h.moduleAt('app/api/admin/finanzas/facturas-emitidas/route.ts');
+  await check({ ...h.helperHarness, route: canonical }, 200, 'conecta', 200, h.forwardedRequest());
+  assert.equal(h.helperCalls(), 1); assert.equal(h.helperHarness.calls.length, 1);
+});
+for (const [name, options, headers, status, early] of [
+  ['JWT SA falso, rol vivo VISOR', { role: 'VISOR', session: { user: { id: '3', userType: 'admin', role: 'SUPER_ADMIN' } } }, {}, 403, false],
+  ['SA inactivo en lectura viva del handler', { active: false }, {}, 403, false],
+  ['sin sesión del handler', { session: null }, {}, 401, true],
+  ['acting en sesión', { session: { user: { id: '3', userType: 'admin' }, acting: CANARIES[1] } }, {}, 403, true],
+  ['acting en usuario', { session: { user: { id: '3', userType: 'admin', impersonation: CANARIES[1] } } }, {}, 403, true],
+  ['acting header', {}, { 'x-acting-as': CANARIES[1] }, 403, true],
+  ['prefetch next-router', {}, { 'next-router-prefetch': '1' }, 403, false],
+  ['prefetch purpose', {}, { purpose: 'prefetch' }, 403, false],
+  ['prefetch sec-purpose', {}, { 'sec-purpose': 'prefetch;prerender' }, 403, false],
+  ['vecina identidad admin', {}, { 'x-io-admin-id': CANARIES[1] }, 403, true],
+  ['vecina render-surface-other', {}, { 'x-io-admin-render-surface-other': CANARIES[1] }, 403, true],
+]) test('proxy -> GET real: hint no salva ' + name, async () => {
+  // The handler independently re-reads session/admin; a proxy snapshot is not authority.
+  const h = proxyHarness({ ...options, proxyRole: 'SUPER_ADMIN', requestHeaders: { 'x-io-admin-render-surface': 'api', ...headers } });
+  const dispatch = await h.proxy.proxy(h.request); assert.equal(dispatch.headers.get('x-middleware-next'), '1');
+  assert.equal(h.forwardedHeaders().get('x-io-admin-render-surface'), 'default');
+  for (const [key, value] of Object.entries(headers)) assert.equal(h.forwardedHeaders().get(key), value);
+  const canonical = h.moduleAt('app/api/admin/finanzas/facturas-emitidas/route.ts');
+  await check({ ...h.helperHarness, route: canonical }, status, 'no conecta', null, h.forwardedRequest());
+  assert.equal(h.helperCalls(), 1); assert.equal(h.helperHarness.calls.length, 0); assert.deepEqual(h.helperHarness.delays, []);
+  assert.equal(h.helperHarness.events.join(','), early ? 'session' : 'session,transaction,read-only,native-identity,live-admin,read-only-commit');
+});
+test('hint api tampoco autentica en proxy: sin token, sin dispatch ni GET', async () => {
+  const h = proxyHarness({ token: null, requestHeaders: { 'x-io-admin-render-surface': 'api' } });
+  const response = await h.proxy.proxy(h.request); assert.equal(response.status, 401);
+  assertSafeSerialized(await response.text()); assert.equal(h.forwardedHeaders(), null);
+  assert.equal(h.helperCalls(), 0); assert.equal(h.helperHarness.calls.length, 0);
+});
+test('hint api no salva SA inactivo en proxy: sin dispatch ni GET', async () => {
+  const h = proxyHarness({ proxyActive: false, requestHeaders: { 'x-io-admin-render-surface': 'api' } });
+  const response = await h.proxy.proxy(h.request); assert.equal(response.status, 401);
+  assertSafeSerialized(await response.text()); assert.equal(h.forwardedHeaders(), null);
+  assert.equal(h.helperCalls(), 0); assert.equal(h.helperHarness.calls.length, 0);
+});
+test('proxy -> GET real -> error ISP con secretos: DTO cerrado sin canarios', async () => {
+  const h = proxyHarness({ env: poisonedEnv(), requestHeaders: { 'x-io-admin-render-surface': CANARIES[1] }, http: async () => { throw poisonedError('ENOTFOUND'); } });
+  const dispatch = await h.proxy.proxy(h.request); assert.equal(dispatch.headers.get('x-middleware-next'), '1');
+  assert.equal(h.forwardedHeaders().get('x-io-admin-render-surface'), 'default');
+  const canonical = h.moduleAt('app/api/admin/finanzas/facturas-emitidas/route.ts');
+  await check({ ...h.helperHarness, route: canonical }, 200, 'no conecta', null, h.forwardedRequest(), 'DNS');
+  assert.equal(h.helperCalls(), 1); assert.equal(h.helperHarness.calls.length, 1);
+});
+test('exclusión exacta de nombre: no lectura del valor, no relajación del filtro ni SA/read-only/no-acting', () => {
+  assert.match(routeSource, /if \(key\.toLowerCase\(\) === 'x-io-admin-render-surface'\) continue/);
+  assert.doesNotMatch(routeSource, /headers\.(get|has)\(['"]x-io-admin-render-surface/);
+  assert.match(routeSource, /\^x-io-\(actor\|target\|admin\|effective\|user\)\(-\|\$\)/);
+  assert.match(routeSource, /admin\?\.id === id && admin\.activo === true && admin\.rol === 'SUPER_ADMIN'/);
+  assert.match(routeSource, /actingSession\(session\) \|\| actingSession\(session\.user\)/);
+  assert.match(routeSource, /SET TRANSACTION READ ONLY/);
+});
+
 (async () => {
   let failures = 0;
   for (const [name, fn] of cases) {
     try { await fn(); process.stdout.write('OK ' + name + '\n'); }
     catch (error) { failures++; process.stdout.write('FAIL ' + name + ': ' + error.message + '\n'); }
   }
-  const result = { tests: cases.length, originalTests: originalCaseCount, addedTests: cases.length - originalCaseCount, passed: cases.length - failures, failed: failures, realNetworkCalls: 0, liveAuthCertified: false, liveDatabaseCertified: false, productionChanged: false, proxyBlocksEndpoint: false, ownerCanonicalGetDispatchCertified: failures === 0, canonicalFixture: canonicalTree, stagingIntegrationCertified: false, endpoint: '/api/admin/finanzas/facturas-emitidas?diagnostico=isp', blocker: null };
-  // Stdout only: this scoped suite must not create qa-result.json or any artifact.
-  process.stdout.write(JSON.stringify(result) + '\n'); process.exitCode = failures ? 1 : 0;
+  // Stdout only, no public JSON, result files or other artifacts.
+  process.stdout.write(`TOTAL ${cases.length} | PASS ${cases.length - failures} | FAIL ${failures} | originales ${originalCaseCount} | red real 0 | auth/DB vivos no certificados\n`);
+  process.exitCode = failures ? 1 : 0;
 })();
