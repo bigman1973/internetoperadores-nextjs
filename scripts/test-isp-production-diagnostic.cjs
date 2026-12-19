@@ -36,32 +36,17 @@ function assertClosedDto(value, env, state, http, reason) {
   if (http !== null) {
     const metadata = value.respuesta;
     assert.ok(metadata && typeof metadata === 'object' && !Array.isArray(metadata));
-    assert.deepEqual(Object.keys(metadata).sort(), ['contentType', 'inicioCuerpo', 'redireccionAccess', 'ruta', 'tituloHtml', 'urlFinalAccess'].sort());
+    assert.deepEqual(Object.keys(metadata).sort(), ['contentType', 'urlFinalAccess', 'redireccionAccess', 'ruta', 'longitudCuerpo', 'contieneFormulario', 'contieneLogin', 'contienePassword', 'contieneNoEncontrado'].sort());
     assert.ok([null, 'text/html', 'application/xhtml+xml', 'application/json', 'application/problem+json', 'text/plain', 'application/octet-stream'].includes(metadata.contentType));
-    assert.ok([null, 'Sign in · Cloudflare Access', 'Sign in | Cloudflare Access', 'Sign in ・ Cloudflare Access', 'Login', 'Inicio', 'Inicio de sesión', 'Iniciar sesión', 'ISPGestión', 'Internet Panel', 'Just a moment...', 'Attention Required | Cloudflare', 'Forbidden', 'Unauthorized'].includes(metadata.tituloHtml));
     assert.equal(typeof metadata.urlFinalAccess, 'boolean'); assert.equal(typeof metadata.redireccionAccess, 'boolean');
     assert.equal(metadata.ruta, '/api/clientes');
-    assert.ok(metadata.inicioCuerpo === null || (typeof metadata.inicioCuerpo === 'string' && metadata.inicioCuerpo.length <= 80 && metadata.inicioCuerpo.length > 0));
-    if (metadata.inicioCuerpo !== null) {
-      assert.ok(['text/html', 'application/xhtml+xml', 'text/plain'].includes(metadata.contentType));
-      if (metadata.contentType === 'text/plain') assert.ok(['Forbidden', 'Unauthorized', 'Access denied', 'Bad Gateway', 'Service Unavailable', 'Internal Server Error'].includes(metadata.inicioCuerpo));
-      else {
-        assert.match(metadata.inicioCuerpo, /^(?:<!doctype html>|<html(?:>|[ \t\r\n]))/i);
-        const languages = ['en', 'es', 'ca', 'pt', 'fr', 'de', 'it', 'en-us', 'en-gb', 'es-es', 'pt-br'];
-        const tokens = ['<!doctype html>', '<html>', '<head>', '<meta charset="utf-8">', "<meta charset='utf-8'>", '<meta charset="utf-8"/>', "<meta charset='utf-8'/>", ...languages.flatMap(lang => ['<html lang="' + lang + '">', "<html lang='" + lang + "'>"])];
-        let remainder = metadata.inicioCuerpo.toLowerCase();
-        while (remainder.length) {
-          if (/^[ \t\r\n]/.test(remainder)) { remainder = remainder.slice(1); continue; }
-          const structural = /^(?:<html[ \t\r\n]+lang=(?:"(?:en|es|ca|pt|fr|de|it|en-us|en-gb|es-es|pt-br)"|'(?:en|es|ca|pt|fr|de|it|en-us|en-gb|es-es|pt-br)')>|<meta[ \t\r\n]+charset=(?:"utf-8"|'utf-8')[ \t\r\n]*\/?>)/.exec(remainder);
-          const token = structural?.[0] || tokens.find(candidate => remainder.startsWith(candidate));
-          if (token) { remainder = remainder.slice(token.length); continue; }
-          assert.ok(tokens.some(candidate => candidate.startsWith(remainder)) || /^<meta[ \t\r\n]+charset=(?:"utf-8"|'utf-8')[ \t\r\n]*\/?$/.test(remainder), 'Preview outside closed structural grammar');
-          break;
-        }
-      }
-      assert.doesNotMatch(metadata.inicioCuerpo, /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]|script|form|input|nonce|src|href|token|session|password|authorization|cookie|https?:|@/i);
-    }
-    if (metadata.tituloHtml !== null) assert.ok(['text/html', 'application/xhtml+xml'].includes(metadata.contentType));
+    const flags = ['contieneFormulario', 'contieneLogin', 'contienePassword', 'contieneNoEncontrado'];
+    assert.ok(metadata.longitudCuerpo === null || (Number.isInteger(metadata.longitudCuerpo) && metadata.longitudCuerpo >= 0 && metadata.longitudCuerpo <= 100000));
+    for (const key of flags) assert.ok(metadata[key] === null || typeof metadata[key] === 'boolean');
+    if (metadata.longitudCuerpo === null) for (const key of flags) assert.equal(metadata[key], null);
+    else for (const key of flags) assert.equal(typeof metadata[key], 'boolean');
+    assert.equal(Object.hasOwn(metadata, 'tituloHtml'), false); assert.equal(Object.hasOwn(metadata, 'inicioCuerpo'), false);
+    assert.deepEqual(Object.entries(metadata).filter(([, value]) => typeof value === 'string').map(([key]) => key).sort(), metadata.contentType === null ? ['ruta'] : ['contentType', 'ruta']);
     expected.respuesta = { ...metadata };
   }
   assert.deepEqual(JSON.parse(JSON.stringify(value)), expected);
@@ -83,7 +68,18 @@ function secretForms(env) {
 }
 function assertSafeSerialized(text, env) {
   for (const canary of [...CANARIES, 'synthetic-only', 'synthetic-sensitive', 'synthetic-secret']) assert.ok(!text.includes(canary), 'Canary or secret escaped closed response');
-  if (env) for (const form of secretForms(env)) assert.ok(!text.includes(form) && !text.includes(JSON.stringify(form).slice(1, -1)), 'Current secret or encoded secret escaped closed response');
+  if (env) {
+    // Closed keys are checked separately: the synthetic password "Login" now
+    // coincides with the fixed contieneLogin key, not a reflected string value.
+    const strings = [];
+    const collect = value => {
+      if (typeof value === 'string') strings.push(value);
+      else if (value && typeof value === 'object') for (const entry of Object.values(value)) collect(entry);
+    };
+    collect(JSON.parse(text));
+    const values = JSON.stringify(strings);
+    for (const form of secretForms(env)) assert.ok(!values.includes(form) && !values.includes(JSON.stringify(form).slice(1, -1)), 'Current secret or encoded secret escaped closed response');
+  }
 }
 class NextResponse extends Response {
   static json(value, init = {}) { return new NextResponse(JSON.stringify(value), { ...init, headers: { 'Content-Type': 'application/json', ...init.headers } }); }
@@ -128,7 +124,7 @@ function harness(o = {}) {
   const globals = { process: { env }, setTimeout: (fn, ms) => { assert.equal(ms, 15000); delays.push(ms); return setTimeout(fn, o.fastTimeout ? 2 : ms); }, clearTimeout,
     fetch: async (url, options) => {
       if (!o.coreOnly) assert.equal(events.at(-1), 'read-only-commit');
-      assert.equal(url, 'https://isp.internetpanel.net/api/clientes?mostrar=1&pagina=1&orden=id');
+      assert.equal(url, 'https://isp.internetpanel.net/api/clientes?mostrar=1&pagina=1&orden=ASC');
       assert.equal(options.method, 'GET'); assert.equal(options.redirect, 'manual'); assert.equal(options.cache, 'no-store'); assert.equal(options.credentials, 'omit');
       assert.equal(options.headers.Authorization, 'Basic ' + Buffer.from(env.ISPGESTION_ADVANCED_USER + ':' + env.ISPGESTION_ADVANCED_PASSWORD).toString('base64'));
       assert.equal(options.headers['CF-Access-Client-Id'], env.ISPGESTION_CF_ACCESS_CLIENT_ID); assert.equal(options.headers['CF-Access-Client-Secret'], env.ISPGESTION_CF_ACCESS_CLIENT_SECRET);
@@ -204,7 +200,7 @@ for (const [name, options] of [
   ['objeto inesperado', { body: '{}' }], ['error remoto', { body: '{"error":"synthetic-sensitive","data":[{}]}' }],
   ['success false', { body: '{"success":false,"data":[{}]}' }], ['ok false', { body: '{"ok":false,"data":[{}]}' }],
   ['100KB excedidos stream', { body: '["' + 'x'.repeat(100001) + '"]' }], ['100KB content-length', { responseHeaders: { 'Content-Length': '100001' } }],
-]) test(name + ': no conecta, una petición', async () => { const h = harness(options); await check(h, 200, 'no conecta', 200); assert.equal(h.calls.length, 1); });
+]) test(name + ': no conecta, una petición', async () => { const h = harness(options); await check(h, 200, name === 'tipo no JSON' ? 'conecta' : 'no conecta', 200); assert.equal(h.calls.length, 1); });
 for (const body of ['[]', '{"data":[{}]}', '{"datos":[{}]}', '{"clientes":[{}]}', '{"resultados":[{}]}']) test('JSON <=1 registro ' + body, async () => { const h = harness({ body }); await check(h, 200, 'conecta', 200); assert.equal(h.calls.length, 1); });
 test('redirect error es fallo de transporte sin seguir destino', async () => { const h = harness({ http: async () => { throw new TypeError('redirect synthetic-secret'); } }); await check(h, 200); assert.equal(h.calls.length, 1); });
 test('timeout 15s configurado: fallo minimizado incluso fetch que no respeta abort', async () => { const h = harness({ fastTimeout: true, http: () => new Promise(() => {}) }); await check(h, 200, 'no conecta', null, h.request(), 'TIMEOUT'); assert.equal(h.calls.length, 1); assert.deepEqual(h.delays, [15000]); assert.equal(h.signals[0].aborted, true); });
@@ -607,7 +603,23 @@ assert.equal(priorCaseCount, 222, 'All 222 previous cases, including the 21 PR33
 const safePrefix = '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">' + ' '.repeat(24);
 assert.ok(safePrefix.length >= 80);
 const loginHtml = (title, extra = '') => safePrefix + '<title>' + title + '</title></head><body>' + extra + '</body></html>';
-const blankTexts = value => { assert.equal(value.respuesta.tituloHtml, null); assert.equal(value.respuesta.inicioCuerpo, null); };
+// No textual payload is permitted, including the former title and first80 fields.
+const blankTexts = value => {
+  assert.equal(Object.hasOwn(value.respuesta, 'tituloHtml'), false);
+  assert.equal(Object.hasOwn(value.respuesta, 'inicioCuerpo'), false);
+  assert.ok(Object.entries(value.respuesta).every(([key, entry]) => entry === null || typeof entry !== 'string' || key === 'contentType' || key === 'ruta'));
+};
+const indicators = body => ({
+  longitudCuerpo: Buffer.byteLength(body, 'utf8'),
+  contieneFormulario: /<form\b/i.test(body),
+  contieneLogin: /login/i.test(body),
+  contienePassword: /password|contrasena/i.test(body.normalize('NFD').replace(/[\u0300-\u036f]/g, '')),
+  contieneNoEncontrado: /404|not\s+found/i.test(body),
+});
+function assertIndicators(value, body, bytes = Buffer.byteLength(body, 'utf8')) {
+  blankTexts(value);
+  for (const [key, expected] of Object.entries({ ...indicators(body), longitudCuerpo: bytes })) assert.equal(value.respuesta[key], expected, key);
+}
 async function checkMetadata(options, expected, reason = 'RESPUESTA_INVALIDA', status = 200) {
   const h = await checkCore(options, 'no conecta', status, reason);
   assert.deepEqual(JSON.parse(JSON.stringify(h.result.respuesta)), expected);
@@ -617,25 +629,25 @@ async function checkMetadata(options, expected, reason = 'RESPUESTA_INVALIDA', s
   assert.equal(h.calls.length, 1); assert.equal(wrapper.calls.length, 1);
   return h;
 }
-const metadata = (overrides = {}) => ({ contentType: 'text/html', tituloHtml: null, urlFinalAccess: false, redireccionAccess: false, ruta: '/api/clientes', inicioCuerpo: null, ...overrides });
+const metadata = (overrides = {}) => ({ contentType: 'text/html', urlFinalAccess: false, redireccionAccess: false, ruta: '/api/clientes', longitudCuerpo: null, contieneFormulario: null, contieneLogin: null, contienePassword: null, contieneNoEncontrado: null, ...overrides });
 for (const title of ['Sign in · Cloudflare Access', 'Sign in | Cloudflare Access', 'Sign in ・ Cloudflare Access', 'Login', 'Inicio', 'Inicio de sesión', 'Iniciar sesión', 'ISPGestión', 'Internet Panel', 'Just a moment...', 'Attention Required | Cloudflare', 'Forbidden', 'Unauthorized']) test('metadata HTML 200 título cerrado ' + title, async () => {
-  await checkMetadata({ contentType: 'text/html', body: loginHtml(title) }, metadata({ tituloHtml: title, inicioCuerpo: safePrefix.slice(0, 80) }));
+  await checkMetadata({ contentType: 'text/html', body: loginHtml(title) }, metadata(indicators(loginHtml(title))));
 });
 test('metadata Cloudflare login 200 con URL final y Location secretos: sólo indicios, no atribuye', async () => {
   await checkMetadata({ http: async () => {
     const response = new Response(loginHtml('Sign in · Cloudflare Access'), { headers: { 'Content-Type': 'text/html', Location: '/cf-access/login?token=' + CANARIES[1] } });
     Object.defineProperty(response, 'url', { value: 'https://tenant.cloudflareaccess.com/login?email=' + CANARIES[0] + '&secret=' + CANARIES[5] });
     return response;
-  } }, metadata({ tituloHtml: 'Sign in · Cloudflare Access', inicioCuerpo: safePrefix.slice(0, 80), urlFinalAccess: true, redireccionAccess: true }));
+  } }, metadata({ ...indicators(loginHtml('Sign in · Cloudflare Access')), urlFinalAccess: true, redireccionAccess: true }));
 });
 for (const [mime, normalized] of [['TEXT/HTML; token=' + CANARIES[1], 'text/html'], ['Application/XHTML+XML; password=' + CANARIES[1], 'application/xhtml+xml'], ['application/x-private-' + CANARIES[1], null], ['text/' + CANARIES[1], null]]) test('MIME normalizado cerrado sin parámetro ni raw ' + normalized, async () => {
   const h = await checkCore({ contentType: mime, body: loginHtml('Login'), responseHeaders: poisonedHeaders }, 'no conecta', 200, 'RESPUESTA_INVALIDA');
   assert.equal(h.result.respuesta.contentType, normalized);
-  if (normalized === null) blankTexts(h.result);
+  assertIndicators(h.result, loginHtml('Login'));
 });
 for (const [mime, reason] of [['application/json; token=' + CANARIES[1], 'OK'], ['application/problem+json; secret=' + CANARIES[1], 'OK'], ['application/vendor+json; secret=' + CANARIES[1], 'OK'], ['application/octet-stream', 'RESPUESTA_INVALIDA']]) test('MIME habitual/vendor conserva JSON <=1 sin preview ' + mime.split(';')[0], async () => {
   const h = await checkCore({ contentType: mime, body: '[{}]' }, reason === 'OK' ? 'conecta' : 'no conecta', 200, reason);
-  blankTexts(h.result); assert.equal(h.result.respuesta.contentType, mime.startsWith('application/vendor') ? null : mime.split(';')[0]);
+  assertIndicators(h.result, '[{}]'); assert.equal(h.result.respuesta.contentType, mime.startsWith('application/vendor') ? null : mime.split(';')[0]);
 });
 for (const [url, location, finalFlag, redirectFlag] of [
   ['https://origin.invalid/?next=cloudflareaccess&secret=' + CANARIES[1], '/login?cf-access=' + CANARIES[1], true, true],
@@ -643,7 +655,7 @@ for (const [url, location, finalFlag, redirectFlag] of [
   ['https://origin.invalid/?secret=' + CANARIES[1], '/CLOUDFLAREACCESS?secret=' + CANARIES[1], false, true],
   ['https://user:' + CANARIES[1] + '@origin.invalid/private?email=' + CANARIES[0], '/private?secret=' + CANARIES[1], false, false],
 ]) test('flags literales no devuelven URL/Location/query/credentials ' + finalFlag + ':' + redirectFlag, async () => {
-  await checkMetadata({ http: async () => { const response = new Response('{bad', { headers: { 'Content-Type': 'application/json', Location: location } }); Object.defineProperty(response, 'url', { value: url }); return response; } }, metadata({ contentType: 'application/json', urlFinalAccess: finalFlag, redireccionAccess: redirectFlag }));
+  await checkMetadata({ http: async () => { const response = new Response('{bad', { headers: { 'Content-Type': 'application/json', Location: location } }); Object.defineProperty(response, 'url', { value: url }); return response; } }, metadata({ ...indicators('{bad'), contentType: 'application/json', urlFinalAccess: finalFlag, redireccionAccess: redirectFlag }));
 });
 test('redirected true conserva flags finales pero cero lectura y ningún follow', async () => {
   let reads = 0; let cancels = 0;
@@ -657,75 +669,75 @@ test('302 metadata segura: reads0 cancel1 un GET y motivo original Access', asyn
   assert.deepEqual(h.lastResult.respuesta, metadata({ redireccionAccess: true })); assert.equal(reads, 0); assert.equal(cancels, 1); assert.equal(h.calls.length, 1);
 });
 for (const body of ['{"email":"' + CANARIES[0] + '"', JSON.stringify({ error: CANARIES[0], data: [] }), '<!DOCTYPE html><title>Login</title>', '[{"email":"' + CANARIES[0] + '"},{"token":"' + CANARIES[1] + '"}]']) test('JSON nunca recibe títulos ni preview aunque parezca HTML ' + body.length, async () => {
-  const h = await checkCore({ body }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); blankTexts(h.result);
+  const h = await checkCore({ body }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, body);
 });
 for (const title of ['Unknown private title', CANARIES[0], CANARIES[1], 'Login ' + CANARIES[5], 'person@example.invalid', 'https://private.invalid/token', 'Login<script>secret</script>', 'Login\u202e']) test('título desconocido/PII/control no sale ' + title.length, async () => {
-  const h = await checkCore({ contentType: 'text/html', body: loginHtml(title) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(h.result.respuesta.tituloHtml, null);
+  const h = await checkCore({ contentType: 'text/html', body: loginHtml(title) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, loginHtml(title));
 });
 test('title entity habitual se decodifica antes de allowlist y cribado', async () => {
-  await checkMetadata({ contentType: 'text/html', body: loginHtml('Sign in &middot; Cloudflare Access') }, metadata({ tituloHtml: 'Sign in · Cloudflare Access', inicioCuerpo: safePrefix.slice(0, 80) }));
+  await checkMetadata({ contentType: 'text/html', body: loginHtml('Sign in &middot; Cloudflare Access') }, metadata(indicators(loginHtml('Sign in &middot; Cloudflare Access'))));
 });
 test('HTML login real multilineal: first80 exactos, título conocido, form/input/JS y token posteriores no salen', async () => {
   const prefix = '<!DOCTYPE html>\r\n<html lang="en">\n<head>\n\t<meta charset="utf-8">\r\n' + ' '.repeat(20);
   assert.ok(prefix.length > 80);
   const body = prefix + '<title>\n Sign in &middot;\tCloudflare Access \r\n</title>\n</head>\n<body>\n<form><input type="hidden" name="token" value="' + CANARIES[1] + '"></form>\n<script nonce="' + CANARIES[1] + '">const privateValue="' + CANARIES[0] + '";</script>\n</body></html>';
-  await checkMetadata({ env: poisonedEnv(), contentType: 'text/html', body }, metadata({ tituloHtml: 'Sign in · Cloudflare Access', inicioCuerpo: prefix.slice(0, 80) }));
+  await checkMetadata({ env: poisonedEnv(), contentType: 'text/html', body }, metadata(indicators(body)));
 });
 test('token al carácter100 no anula primeros80 estructurales seguros', async () => {
   const prefix = safePrefix + ' '.repeat(100 - safePrefix.length);
   const h = await checkCore({ contentType: 'text/html', body: prefix + '<form><input name="token" value="' + CANARIES[1] + '"></form><title>Login</title>' }, 'no conecta', 200, 'RESPUESTA_INVALIDA');
-  assert.equal(h.result.respuesta.inicioCuerpo, prefix.slice(0, 80)); assert.equal(h.result.respuesta.tituloHtml, 'Login');
+  assertIndicators(h.result, prefix + '<form><input name="token" value="' + CANARIES[1] + '"></form><title>Login</title>');
 });
 for (const candidate of [CANARIES[0], 'Login token=' + CANARIES[1], 'person@example.invalid', 'Login\u202e', 'Login\u0001', '&amp;#x01;Login']) test('title candidato PII/token/control null sin anular prefix seguro ' + candidate.length, async () => {
   const h = await checkCore({ contentType: 'text/html', body: loginHtml(candidate) }, 'no conecta', 200, 'RESPUESTA_INVALIDA');
-  assert.equal(h.result.respuesta.tituloHtml, null); assert.equal(h.result.respuesta.inicioCuerpo, safePrefix.slice(0, 80));
+  assertIndicators(h.result, loginHtml(candidate));
 });
 for (const character of ['\u0001', '\u000b', '\u007f', '\u200b', '\u202e', '\u2066']) test('prefix control Unicode no HTML null sin anular title seguro ' + character.charCodeAt(0), async () => {
   const body = '<!DOCTYPE html>' + character + '<html lang="en"><head><meta charset="utf-8">' + ' '.repeat(50) + '<title>Login</title>';
   const h = await checkCore({ contentType: 'text/html', body }, 'no conecta', 200, 'RESPUESTA_INVALIDA');
-  assert.equal(h.result.respuesta.inicioCuerpo, null); assert.equal(h.result.respuesta.tituloHtml, 'Login');
+  assertIndicators(h.result, body);
 });
 test('variable actual coincide con prefix estructural: omite todo inicio no máscara parcial', async () => {
   const h = await checkCore({ env: { ISPGESTION_ADVANCED_PASSWORD: 'utf-8' }, contentType: 'text/html', body: loginHtml('Login') }, 'no conecta', 200, 'RESPUESTA_INVALIDA');
-  assert.equal(h.result.respuesta.inicioCuerpo, null); assert.equal(h.result.respuesta.tituloHtml, 'Login');
+  assertIndicators(h.result, loginHtml('Login'));
 });
 test('variable actual coincide con title normalizado multilineal: omite todo título', async () => {
   const h = await checkCore({ env: { ISPGESTION_ADVANCED_PASSWORD: 'Sign in · Cloudflare Access' }, contentType: 'text/html', body: loginHtml('Sign in \n·\tCloudflare Access') }, 'no conecta', 200, 'RESPUESTA_INVALIDA');
-  assert.equal(h.result.respuesta.tituloHtml, null); assert.equal(h.result.respuesta.inicioCuerpo, safePrefix.slice(0, 80));
+  assertIndicators(h.result, loginHtml('Sign in \n·\tCloudflare Access'));
 });
 for (const title of ['Login', 'Sign in · Cloudflare Access', 'ISPGestión', 'Internet Panel']) test('título conocido igual variable actual se omite completo ' + title, async () => {
-  const h = await checkCore({ env: { ISPGESTION_ADVANCED_PASSWORD: title }, contentType: 'text/html', body: loginHtml(title) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(h.result.respuesta.tituloHtml, null); assert.equal(h.result.respuesta.inicioCuerpo, safePrefix.slice(0, 80));
+  const h = await checkCore({ env: { ISPGESTION_ADVANCED_PASSWORD: title }, contentType: 'text/html', body: loginHtml(title) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, loginHtml(title));
 });
 const reflectionEnv = { ISPGESTION_ADVANCED_USER: 'alpha.private+@invalid.test', ISPGESTION_ADVANCED_PASSWORD: 's3cr3t/with+chars=', ISPGESTION_CF_ACCESS_CLIENT_ID: 'client.private+id/23', ISPGESTION_CF_ACCESS_CLIENT_SECRET: 'private.access+secret/47' };
 const reflectedForms = secretForms(reflectionEnv);
 for (const [index, form] of reflectedForms.entries()) test('reflejo actual raw/URL/b64/entity fuera de campos nunca emitido ' + index, async () => {
-  const h = await checkCore({ env: reflectionEnv, contentType: 'text/html', body: loginHtml('Login', form) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(h.result.respuesta.tituloHtml, 'Login'); assert.equal(h.result.respuesta.inicioCuerpo, safePrefix.slice(0, 80));
-  const title = await checkCore({ env: reflectionEnv, contentType: 'text/html', body: loginHtml(form) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(title.result.respuesta.tituloHtml, null);
-  const prefix = await checkCore({ env: reflectionEnv, contentType: 'text/html', body: '<!DOCTYPE html><html lang="' + form + '"><head><title>Login</title></head></html>' }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(prefix.result.respuesta.inicioCuerpo, null);
+  const h = await checkCore({ env: reflectionEnv, contentType: 'text/html', body: loginHtml('Login', form) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, loginHtml('Login', form));
+  const title = await checkCore({ env: reflectionEnv, contentType: 'text/html', body: loginHtml(form) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(title.result, loginHtml(form));
+  const prefix = await checkCore({ env: reflectionEnv, contentType: 'text/html', body: '<!DOCTYPE html><html lang="' + form + '"><head><title>Login</title></head></html>' }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(prefix.result, '<!DOCTYPE html><html lang="' + form + '"><head><title>Login</title></head></html>');
 });
 for (const form of [CANARIES[5], Buffer.from(CANARIES[5]).toString('base64'), [...CANARIES[5]].map(char => '&#' + char.charCodeAt(0) + ';').join(''), [...CANARIES[5]].map(char => '&#x' + char.charCodeAt(0).toString(16) + ';').join(''), encodeURIComponent(CANARIES[5]), [...CANARIES[5]].map(char => '%' + char.charCodeAt(0).toString(16)).join(''), [...CANARIES[5]].map(char => '\\u' + char.charCodeAt(0).toString(16).padStart(4, '0')).join('')]) test('secreto reflejado dentro title/prefix nunca parcialmente mascarado ' + form.length, async () => {
-  const title = await checkCore({ env: poisonedEnv(), contentType: 'text/html', body: loginHtml(form) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(title.result.respuesta.tituloHtml, null);
-  const prefix = await checkCore({ env: poisonedEnv(), contentType: 'text/html', body: '<!DOCTYPE html><html lang="' + form + '"><head><title>Login</title></head></html>' }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(prefix.result.respuesta.inicioCuerpo, null);
+  const title = await checkCore({ env: poisonedEnv(), contentType: 'text/html', body: loginHtml(form) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(title.result, loginHtml(form));
+  const prefix = await checkCore({ env: poisonedEnv(), contentType: 'text/html', body: '<!DOCTYPE html><html lang="' + form + '"><head><title>Login</title></head></html>' }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(prefix.result, '<!DOCTYPE html><html lang="' + form + '"><head><title>Login</title></head></html>');
 });
 for (const extra of ['<script>const privateValue="' + CANARIES[1] + '";</script>', '<form><input value="' + CANARIES[1] + '"></form>', '<meta nonce="' + CANARIES[1] + '">', '<a href="https://private.invalid/?token=' + CANARIES[1] + '">x</a>', '<img src="' + CANARIES[1] + '">', 'token=' + CANARIES[1], 'session=' + CANARIES[1], 'authorization=Basic private', 'person@example.invalid', 'A'.repeat(100), '\u0001', '&amp;#x01;']) test('scripts/form/nonce/atributos/blobs/control posteriores nunca salen ' + extra.length, async () => {
-  const h = await checkCore({ contentType: 'text/html', body: loginHtml('Login', extra) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(h.result.respuesta.tituloHtml, 'Login'); assert.equal(h.result.respuesta.inicioCuerpo, safePrefix.slice(0, 80));
+  const h = await checkCore({ contentType: 'text/html', body: loginHtml('Login', extra) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, loginHtml('Login', extra));
 });
 for (const suffix of ['lang="' + CANARIES[5] + '"', 'nonce="' + CANARIES[1] + '"', 'token="' + CANARIES[1] + '"', 'lang="abcdefgh-secret"', 'data-value="' + CANARIES[0] + '"']) test('borde80 no devuelve valor/atributo partido ' + suffix.split('=')[0], async () => {
   const body = '<!DOCTYPE html>' + ' '.repeat(55) + '<html ' + suffix + '><head><title>Login</title></head></html>';
-  const h = await checkCore({ env: poisonedEnv(), contentType: 'text/html', body }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(h.result.respuesta.inicioCuerpo, null);
+  const h = await checkCore({ env: poisonedEnv(), contentType: 'text/html', body }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, body);
 });
 for (const lang of ['xy', 'abc-secret', 'en-abcdef12']) test('lang no habitual cerrado, no se publica valor arbitrario ' + lang.length, async () => {
   const body = '<!DOCTYPE html><html lang="' + lang + '"><head><meta charset="utf-8">' + ' '.repeat(50) + '<title>Login</title></head></html>';
-  const h = await checkCore({ contentType: 'text/html', body }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assert.equal(h.result.respuesta.inicioCuerpo, null);
+  const h = await checkCore({ contentType: 'text/html', body }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, body);
 });
 for (const body of ['Forbidden', 'Unauthorized', 'Access denied', 'Bad Gateway', 'Service Unavailable', 'Internal Server Error']) test('texto error exacto cerrado ' + body, async () => {
-  await checkMetadata({ contentType: 'text/plain', body }, metadata({ contentType: 'text/plain', inicioCuerpo: body }));
+  await checkMetadata({ contentType: 'text/plain', body }, metadata({ contentType: 'text/plain', ...indicators(body) }));
 });
 for (const body of ['Forbidden: ' + CANARIES[0], 'Unauthorized token=' + CANARIES[1], 'Unknown error', 'Login', '[]', '<title>Login</title>']) test('texto arbitrario desconocido null ' + body.length, async () => {
-  const h = await checkCore({ contentType: 'text/plain', body }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); blankTexts(h.result);
+  const h = await checkCore({ contentType: 'text/plain', body }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, body);
 });
 test('no JSON 100KB excedido omite texto incluso con prefijo seguro', async () => {
-  const h = await checkCore({ contentType: 'text/html', body: loginHtml('Login') + ' '.repeat(100001) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); blankTexts(h.result);
+  const h = await checkCore({ contentType: 'text/html', body: loginHtml('Login') + ' '.repeat(100001) }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); blankTexts(h.result); assert.deepEqual(JSON.parse(JSON.stringify(h.result.respuesta)), metadata());
 });
 test('timeout tras headers conserva sólo metadata segura sin texto', async () => {
   const h = await checkCore({ fastTimeout: true, http: async () => new Response(new ReadableStream({ start() {} }), { headers: { 'Content-Type': 'text/html; token=' + CANARIES[1], Location: '/cf-access?secret=' + CANARIES[1] } }) }, 'no conecta', 200, 'TIMEOUT');
@@ -739,8 +751,112 @@ test('metadata ausente antes de recibir HTTP con variables ausentes/transporte/t
 test('HTTP201 no lee body ni cambia motivo ni acepta login/title', async () => {
   let reads = 0; let cancels = 0;
   const h = await checkCore({ http: async () => ({ status: 201, redirected: false, headers: new Headers({ 'Content-Type': 'text/html' }), body: { locked: false, getReader() { reads++; throw poisonedError(); }, cancel: async () => { cancels++; } } }) }, 'no conecta', 201, 'HTTP');
-  blankTexts(h.result); assert.equal(reads, 0); assert.equal(cancels, 1);
+  blankTexts(h.result); assert.deepEqual(JSON.parse(JSON.stringify(h.result.respuesta)), metadata()); assert.equal(reads, 0); assert.equal(cancels, 1);
 });
+
+// Legacy labels are retained for traceability; title/prefix cases now require
+// their ABSENCE and exact indicators, not the former textual allowlists.
+const pr34CaseCount = cases.length - priorCaseCount;
+assert.equal(pr34CaseCount, 152, 'All 152 PR34 cases must remain');
+const preservedCaseNames = cases.map(([name]) => name);
+assert.equal(preservedCaseNames.length, 374);
+test('round5 conserva exactamente los 374 nombres previos y los 222 anteriores', () => {
+  const original = execFileSync('git', ['show', 'HEAD:scripts/test-isp-production-diagnostic.cjs'], { cwd: repo, encoding: 'utf8' });
+  const registration = original.slice(0, original.lastIndexOf('\n(async () => {'));
+  assert.ok(registration.length > 0);
+  const baseline = { exports: {} };
+  vm.runInNewContext(registration + '\nmodule.exports = cases.map(([name]) => name);', { require, __dirname, module: baseline, Buffer, Response });
+  assert.deepEqual(preservedCaseNames, Array.from(baseline.exports));
+  assert.equal(priorCaseCount, 222); assert.equal(pr34CaseCount, 152);
+});
+test('round5 JSON array text/html observado conecta estricto sin textos y con indicadores', async () => {
+  const body = JSON.stringify([{ nombre: CANARIES[0], detalle: '<FORM> LOGIN contraseña 404' }]);
+  for (const contentType of ['text/html', 'TEXT/HTML; charset=utf-8']) {
+    const h = await checkCore({ body, contentType }, 'conecta', 200, 'OK');
+    assertIndicators(h.result, body);
+    assert.equal(h.result.respuesta.contieneFormulario, true); assert.equal(h.result.respuesta.contieneLogin, true);
+    assert.equal(h.result.respuesta.contienePassword, true); assert.equal(h.result.respuesta.contieneNoEncontrado, true);
+    const wrapper = harness({ body, contentType }); await check(wrapper, 200, 'conecta', 200); assertIndicators(wrapper.lastResult, body);
+  }
+});
+test('round5 HTML login real inválido indica form login password sin atribuir Access', async () => {
+  for (const password of ['PASSWORD', 'CONTRASEÑA', 'contrasena', 'contrasen\u0303a']) {
+    const body = loginHtml('LoGiN', '<FoRm action="/private"><input type="' + password + '" value="' + CANARIES[1] + '"></form>');
+    const h = await checkMetadata({ contentType: 'text/html', body }, metadata({ ...indicators(body), contieneFormulario: true, contieneLogin: true, contienePassword: true, contieneNoEncontrado: false }));
+    assert.equal(h.result.motivo, 'RESPUESTA_INVALIDA');
+  }
+});
+test('round5 HTML404 y not found con whitespace indican presencia sin cambiar motivo', async () => {
+  for (const marker of ['404', 'NOT \t\r\n FOUND']) {
+    const body = '<html><body>' + marker + '</body></html>';
+    await checkMetadata({ contentType: 'text/html', body }, metadata({ ...indicators(body), contieneNoEncontrado: true }));
+  }
+});
+test('round5 HTML real sin indicadores y boundary form no conecta con flags false', async () => {
+  for (const body of ['<!DOCTYPE html><html><body>Welcome</body></html>', '<html><formal>Welcome</formal><format>data</format></html>']) {
+    await checkMetadata({ contentType: 'text/html', body }, metadata({ ...indicators(body), contieneFormulario: false, contieneLogin: false, contienePassword: false, contieneNoEncontrado: false }));
+  }
+});
+test('round5 vacío completo bytes0 frente a cuerpo no leído null', async () => {
+  await checkMetadata({ contentType: 'text/html', body: '' }, metadata({ longitudCuerpo: 0, contieneFormulario: false, contieneLogin: false, contienePassword: false, contieneNoEncontrado: false }));
+  const h = await checkCore({ http: async () => new Response(null, { headers: { 'Content-Type': 'text/html' } }) }, 'no conecta', 200, 'RESPUESTA_INVALIDA');
+  assert.deepEqual(JSON.parse(JSON.stringify(h.result.respuesta)), metadata());
+});
+test('round5 longitud exacta UTF8 y chunks cortados dentro de un carácter multibyte', async () => {
+  const body = JSON.stringify([{ detalle: 'ñé😀' }]); const bytes = Buffer.from(body, 'utf8');
+  assert.ok(bytes.length > body.length);
+  for (const prefix of [Buffer.alloc(0), Buffer.from([0xef, 0xbb, 0xbf])]) {
+    const data = Buffer.concat([prefix, bytes]);
+    const h = await checkCore({ http: async () => new Response(new ReadableStream({ start(controller) { for (const byte of data) controller.enqueue(Uint8Array.of(byte)); controller.close(); } }), { headers: { 'Content-Type': 'text/html' } }) }, 'conecta', 200, 'OK');
+    assertIndicators(h.result, body, data.length);
+    assert.equal(h.result.respuesta.longitudCuerpo, data.length);
+  }
+});
+test('round5 chunks límite100KB exacto y exceso o lectura incompleta dejan null', async () => {
+  const body = '["' + 'x'.repeat(99996) + '"]'; const bytes = Buffer.from(body);
+  for (const extra of [false, true]) {
+    let reads = 0; let cancels = 0;
+    const h = await checkCore({ http: async () => ({ status: 200, redirected: false, headers: new Headers({ 'Content-Type': 'text/html' }), body: { getReader: () => ({ read: async () => {
+      reads++; if (reads === 1) return { value: bytes.subarray(0, 50000), done: false };
+      if (reads === 2) return { value: bytes.subarray(50000), done: false };
+      if (reads === 3 && extra) return { value: Uint8Array.of(32), done: false };
+      return { done: true };
+    }, cancel: async () => { cancels++; } }) } }) }, extra ? 'no conecta' : 'conecta', 200, extra ? 'RESPUESTA_INVALIDA' : 'OK');
+    if (extra) assert.deepEqual(JSON.parse(JSON.stringify(h.result.respuesta)), metadata()); else assertIndicators(h.result, body);
+    assert.equal(reads, 3); assert.equal(cancels, 1);
+  }
+  const incomplete = await checkCore({ http: async () => ({ status: 200, headers: new Headers({ 'Content-Type': 'text/html' }), body: { getReader: () => ({ read: (() => { let reads = 0; return async () => { if (!reads++) return { value: Buffer.from('<form>login'), done: false }; throw poisonedError('ENOTFOUND'); }; })(), cancel: async () => {} }) } }) }, 'no conecta', 200, 'DNS');
+  assert.deepEqual(JSON.parse(JSON.stringify(incomplete.result.respuesta)), metadata());
+});
+test('round5 invalidUTF8 y content-length excesivo o inválido dejan todos indicadores null', async () => {
+  for (const options of [
+    { http: async () => new Response(new Uint8Array([0xc3, 0x28]), { headers: { 'Content-Type': 'text/html' } }) },
+    { contentType: 'text/html', responseHeaders: { 'Content-Length': '100001' } },
+    { contentType: 'text/html', responseHeaders: { 'Content-Length': '-1' } },
+  ]) {
+    const h = await checkCore(options, 'no conecta', 200, 'RESPUESTA_INVALIDA');
+    assert.deepEqual(JSON.parse(JSON.stringify(h.result.respuesta)), metadata());
+  }
+});
+test('round5 MIME desconocido XHTML y plain no aceptan JSON estricto', async () => {
+  for (const contentType of ['application/x-unknown', 'application/xhtml+xml', 'text/plain', 'application/octet-stream']) {
+    const h = await checkCore({ contentType, body: '[{}]' }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, '[{}]');
+  }
+});
+test('round5 JSON text/html error malformado HTML y más de1 registro siempre invalid', async () => {
+  for (const body of ['{bad', '{"error":"private","data":[{}]}', '{"errores":["private"],"data":[{}]}', '{"success":false,"data":[{}]}', '{"ok":false,"data":[{}]}', '[{},{}]', '{}', '<html><body>login</body></html>']) {
+    const h = await checkCore({ contentType: 'text/html', body }, 'no conecta', 200, 'RESPUESTA_INVALIDA'); assertIndicators(h.result, body);
+  }
+});
+test('round5 URLASC igual targetStage y AcceptJSON existentes sin nuevos endpoints', async () => {
+  const h = await checkCore({}, 'conecta', 200, 'OK');
+  assert.equal(h.calls[0].url, 'https://isp.internetpanel.net/api/clientes?mostrar=1&pagina=1&orden=ASC');
+  assert.match(coreSource, /Accept: 'application\/json'/);
+  assert.doesNotMatch(coreSource, /orden=id|tituloHtml|inicioCuerpo|SAFE_TITLES|SAFE_ERRORS|safeCandidate|decodedForScreening/);
+  assert.equal((coreSource.match(/https:\/\/isp\.internetpanel\.net\/api\//g) || []).length, 1);
+});
+const addedCaseCount = cases.length - preservedCaseNames.length;
+assert.equal(addedCaseCount, 12, 'Only 12 directed round5 cases are added');
 
 (async () => {
   let failures = 0;
@@ -749,6 +865,6 @@ test('HTTP201 no lee body ni cambia motivo ni acepta login/title', async () => {
     catch (error) { failures++; process.stdout.write('FAIL ' + name + ': ' + error.message + '\n'); }
   }
   // Stdout only, no public JSON, result files or other artifacts.
-  process.stdout.write(`TOTAL ${cases.length} | PASS ${cases.length - failures} | FAIL ${failures} | originales ${originalCaseCount} | red real 0 | auth/DB vivos no certificados\n`);
+  process.stdout.write(`TOTAL ${cases.length} | PASS ${cases.length - failures} | FAIL ${failures} | originales ${originalCaseCount} | anteriores ${priorCaseCount} | PR34 ${pr34CaseCount} | nombres preservados ${preservedCaseNames.length} | añadidos ${addedCaseCount} | red real 0 | auth/DB vivos no certificados\n`);
   process.exitCode = failures ? 1 : 0;
 })();
