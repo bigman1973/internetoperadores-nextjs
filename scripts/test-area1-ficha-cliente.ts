@@ -60,7 +60,7 @@ const falso = { chat: { completions: { create: async (a: Record<string, unknown>
   try { await generarPuntosIa({ ...limpio, margen: 5 } as unknown as ContextoResumenIa, falso) } catch { lanzo = true }
   t('generarPuntosIa: se niega si el contexto lleva márgenes', lanzo)
 
-  // 4. Código: visibilidad, reutilización y literalidad de la maqueta
+  // 4. Código: visibilidad, reutilización y norma UI del 17/12
   const lib = readFileSync('lib/area1-ficha-cliente.ts', 'utf8')
   const comp = readFileSync('components/admin/FichaCliente.tsx', 'utf8')
   const page = readFileSync('app/admin/crm/empresas/[id]/page.tsx', 'utf8')
@@ -71,18 +71,18 @@ const falso = { chat: { completions: { create: async (a: Record<string, unknown>
   t('no crea negocios: el lector no escribe en la BD', !/prisma\.\w+\.(create|update|upsert|delete|createMany|updateMany|deleteMany)\(/.test(lib) && !/\$executeRaw/.test(lib))
   t('ruta IA: contexto con nivel COMERCIAL, caché diaria por empresa y día', /cargarFichaCliente\(id, 'COMERCIAL', hoy\)/.test(ruta) && /empresaId_dia/.test(ruta) && /area1CrmFichaIa\.findUnique/.test(ruta))
   t('ruta IA: bloquea «Actuar como» y exige permiso de Empresas', /bloqueoActuacion\(session\)/.test(ruta) && /authorizeCrmEmpresas\(\)/.test(ruta))
-  t('cajón: reutiliza POST /actividades y GET /m365/borrador, «Mi Outlook» por defecto', /\/actividades`/.test(comp) && /\/m365\/borrador\?/.test(comp) && /useState\(m365\.conexion\.enabled\)/.test(comp) && />Otra versión</.test(comp))
+  t('cajón: reutiliza POST /actividades y GET /m365/borrador; «Mi Outlook» y preparación manual', /\/actividades`/.test(comp) && /\/m365\/borrador\?/.test(comp) && /useState\(m365\.conexion\.enabled\)/.test(comp) && comp.includes("borradorIa ? 'Otra versión' : 'Preparar borrador'") && /onClick=\{proponer\}/.test(comp))
   t('cajón: avisos de pruebas literales de la maqueta', comp.includes('Pruebas: los correos se desvían a la dirección de prueba; ningún cliente los recibe.') && comp.includes('Pruebas: los invitados se cambian por la dirección de prueba.'))
   t('la IA nunca envía: Enviar solo en el botón', !/useEffect\(\(\) => \{[^}]*enviar\(\)/.test(comp))
   const maqueta = '/home/ubuntu/upload/maqueta_crm_ficha_cliente_aprobada.html'
   if (existsSync(maqueta)) {
     const m = readFileSync(maqueta, 'utf8')
-    const textos = ['Lo que hay que saber', 'Proponer correo de seguimiento', 'Preparar la próxima reunión', 'La IA propone; tú revisas y envías.', 'Próximos pasos', 'Negocios abiertos', 'Datos de la empresa', 'Comunicaciones', 'Toda la actividad', 'Contratos y servicios', 'Buscar contrato, sede o producto', 'Facturado, últimos 12 meses', 'Cobros', 'Personas de contacto', 'Ingreso y coste por mes', 'Subida de precios 2027', 'Abrir en el simulador', 'Preparar aviso con IA', 'Escribir correo', 'Nueva reunión', 'Redactar con IA', 'Crear en mi calendario de Outlook', 'Añadir reunión de Microsoft Teams', 'Queda en tus Enviados de Outlook y en esta ficha. Las respuestas del cliente aparecen en la actividad.', 'Base legal registrada con fecha y origen. Pendiente de validar con el asesor de protección de datos.']
-    t('textos de la maqueta presentes en la ficha', textos.every((x) => m.includes(x) && comp.includes(x)))
+    const textos = ['Lo que hay que saber', 'Proponer correo de seguimiento', 'Preparar la próxima reunión', 'Próximos pasos', 'Negocios abiertos', 'Datos de la empresa', 'Comunicaciones', 'Toda la actividad', 'Contratos y servicios', 'Buscar contrato, sede o producto', 'Facturado, últimos 12 meses', 'Personas de contacto', 'Ingreso y coste por mes', 'Subida de precios 2027', 'Abrir en el simulador', 'Preparar aviso con IA', 'Escribir correo', 'Nueva reunión', 'Redactar con IA', 'Crear en mi calendario de Outlook', 'Añadir reunión de Microsoft Teams']
+    t('textos conservados y ayuda corta del 17/12 sustituyen los párrafos de la maqueta', textos.every((x) => m.includes(x) && comp.includes(x)) && comp.includes('Correo y reuniones en Outlook: pendiente de activar.') && comp.includes('Prepara el borrador y revísalo antes de enviar.') && comp.includes('Revisa el permiso de contacto.'))
     const clases = [...new Set([...m.slice(m.indexOf('<header'), m.indexOf('<script>')).matchAll(/class="([^"]+)"/g)].flatMap((x) => x[1].split(/\s+/)))].filter((c) => !['ex', 'E', 'ok'].includes(c))
     const faltan = clases.filter((c) => !new RegExp(`["\` ]${c.replace('.', '\\.')}["\` ]|className="[^"]*\\b${c}\\b`).test(comp))
     t('estado «Cliente activo» con pill ok dinámica', /className=\{`pill \$\{e\.estado\.tono\}`\}/.test(comp) && /txt: 'Cliente activo', tono: 'ok'/.test(lib))
-    t(`clases del marcado de la maqueta usadas en la ficha${faltan.length ? ` (faltan: ${faltan.join(', ')})` : ''}`, faltan.length === 0)
+    t('estructura del 17/12: cuatro KPI principales y origen/detalles plegados, sin grid3 obligatorio', faltan.every(c => c === 'grid3') && comp.includes("['Cuota mensual', 'Facturado 12 meses', 'Pendiente de cobro', 'Último contacto'].map") && /<details[^>]+id="origenFiscal"/.test(comp) && /<details[^>]+id="ficha-libro-detail"/.test(comp))
   } else console.log('  · maqueta no disponible: se omite la comparación literal')
   const css = readFileSync('app/admin/crm/empresas/[id]/area1-ficha.css', 'utf8')
   t('CSS generado: todo bajo .io-ui.area1-ficha y con cabecera de generador', css.includes('scripts/area1-ficha-css.py') && css.replace(/\/\*[\s\S]*?\*\//g, '').split('}').map((r) => r.trim()).filter((r) => r && !r.startsWith('@media')).every((r) => /^(\.io-ui\.area1-ficha|@media)/.test(r.replace(/^[^{]*\{/, (h) => h).trim()) || r.startsWith('.io-ui.area1-ficha') || /^\s*\.io-ui\.area1-ficha/.test(r) || r.includes('{') === false))

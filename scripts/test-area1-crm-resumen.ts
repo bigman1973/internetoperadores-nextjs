@@ -1,6 +1,7 @@
 /* Área 1 · Batería: visibilidad por rol del Resumen del CRM (sin BD). Ejecutar: npx tsx scripts/test-area1-crm-resumen.ts */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { parse } from 'postcss'
 import { nivelDe, resolverVista, vencimiento, etiquetaOrigen, nombreDeAviso } from '../lib/area1-crm-resumen-vista'
 import { inicioDiaMadrid } from '../lib/area1-crm-resumen'
 
@@ -83,12 +84,23 @@ t('el CSS está todo acotado a .io-ui.area1-resumen', () => {
 t('sin reglas repetidas de components/io-ui y con la raíz del kit', () => {
   const norm = (x: string) => x.replace(/\s+/g, '').replace(/"/g, "'")
   const io = readFileSync('components/io-ui/io-ui.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-  const base = new Set([...io.matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((m) => norm(m[1]) + '{' + norm(m[2])))
-  const css = readFileSync('app/admin/crm/area1-resumen.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
-  for (const m of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    if (m[1].trim().startsWith('@')) continue
-    assert.ok(!base.has(norm(m[1].replace(/\.io-ui\.area1-resumen/g, '.io-ui')) + '{' + norm(m[2])), m[1])
+  const rules = (text: string, propio: boolean) => {
+    const keys: string[] = []
+    parse(text).walkRules(rule => {
+      const context: string[] = []
+      for (let parent: any = rule.parent; parent; parent = parent.parent) {
+        if (parent.type === 'atrule') context.unshift(`@${parent.name} ${parent.params}`)
+      }
+      const selector = propio ? rule.selector.replace(/\.io-ui\.area1-resumen/g, '.io-ui') : rule.selector
+      keys.push(norm(context.join('|')) + '|' + norm(selector) + '{' + norm(rule.nodes.map(n => n.toString()).join(';')))
+    })
+    return keys
   }
+  const base = new Set(rules(io, false))
+  const css = readFileSync('app/admin/crm/area1-resumen.css', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '')
+  for (const key of rules(css, true)) assert.ok(!base.has(key), key)
+  assert.notDeepEqual(rules('@media(max-width:700px){.a{position:static}}', false), rules('@media(max-width:1000px){.a{position:static}}', false))
+  assert.deepEqual(rules('.a { color: red }', false), rules('.a{color:red}', false))
   const page = readFileSync('app/admin/crm/page.tsx', 'utf8')
   assert.ok(page.includes("import '@/components/io-ui/io-ui.css'") && page.includes('io-ui area1-resumen ${ioFontClasses}') && !page.includes('fonts.googleapis.com'))
 })

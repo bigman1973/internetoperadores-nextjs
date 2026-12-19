@@ -28,6 +28,7 @@ runInNewContext(transformSync(readFileSync(policyPath, 'utf8'), { loader: 'ts', 
 const policy = policyModule.exports
 const MESSAGE: string = policy.M365_LEGACY_PENDING_MESSAGE
 assert.equal(MESSAGE, 'Envio pendiente de activar (se hara desde Mi Outlook)')
+const DRAWER_MESSAGE = 'Correo y reuniones en Outlook: pendiente de activar.'
 
 type Conexion = { enabled: boolean; connected: boolean; email: string | null; mail?: boolean; m365?: boolean; envios?: boolean }
 const closed: Conexion = { enabled: true, connected: false, email: null, mail: false, m365: false, envios: false }
@@ -74,7 +75,7 @@ const real = load(requireLocal('react'), requireLocal('react/jsx-runtime'))
 function ssr(name: 'default' | 'Drawer' | 'Bars', props: unknown): string {
   return renderToStaticMarkup(createElement(real[name] as ComponentType<any>, props as any))
 }
-const links = (html: string) => [...html.matchAll(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g)]
+const links = (html: string) => [...html.matchAll(/<a\b[^>]*\bhref="([^"]+)"[^>]*>([^<]+)<\/a>/g)]
   .filter(match => match[1] === connectUrl).map(match => match[2])
 
 type Node = { type: any; props: Record<string, any> }
@@ -172,16 +173,17 @@ async function main() {
     assert.ok(!html.includes('data-open="mail"') && !html.includes('data-open="ai"'))
     for (const label of ['Escribir correo', 'Redactar con IA', 'Proponer correo de seguimiento', 'Responder', 'Preparar aviso con IA']) assert.ok(!html.includes(label), label)
     assert.ok(!/<button[^>]*>Correo<\/button>/.test(html))
-    assert.ok(html.includes('sin dato: no hay resumen local disponible en esta ficha.') && html.includes('role="status"'))
+    assert.ok(html.includes('No hay resumen disponible.') && html.includes('role="status"'))
+    assert.ok(html.includes(DRAWER_MESSAGE))
     assert.ok(!html.includes(MESSAGE), 'El cierre de envío no bloquea ni etiqueta el resumen local')
     assert.ok(html.includes('Conversación histórica') && html.includes('Actividad conservada'))
-    for (const label of ['Nueva reunión', 'Nota', 'Llamada', 'Tarea', 'Preparar la próxima reunión']) assert.ok(html.includes(label), label)
+    for (const label of ['Reunión local', 'Nota', 'Llamada', 'Tarea', 'Preparar la próxima reunión']) assert.ok(html.includes(label), label)
     assert.deepEqual(links(html), [])
   })
   await test('SSR cierre envios:false oculta todas las entradas aunque M365 global siga abierto y conectado', () => {
     const html = ssr('default', fichaProps({ ...open, envios: false, connected: true, mail: true }))
     assert.ok(!html.includes('data-open="mail"') && !html.includes('data-open="ai"') && !html.includes('Responder'))
-    assert.ok(html.includes('Ver correos recibidos en mi Outlook'), 'La lectura ya autorizada no depende de envios')
+    assert.ok(!html.includes('Ver correos recibidos en mi Outlook') && html.includes(DRAWER_MESSAGE))
   })
   await test('SSR fichas/drawers: enabled de agenda no basta para Connect con m365:false', () => {
     for (const envios of [false, true]) {
@@ -194,7 +196,7 @@ async function main() {
     for (const kind of ['mail', 'ai'] as const) {
       const html = ssr('Drawer', drawerProps(kind, { ...open, envios: false }))
       assert.ok(html.includes('<fieldset disabled=""'))
-      assert.ok(html.includes(MESSAGE) && html.includes('>Cerrar</button>'))
+      assert.ok(html.includes(DRAWER_MESSAGE) && !html.includes(MESSAGE) && html.includes('>Cerrar</button>'))
       assert.ok(!html.includes('data-open="ai"') && !html.includes('Otra versión'))
       assert.deepEqual(links(html), [])
     }
@@ -216,7 +218,7 @@ async function main() {
       for (const [name, props] of [['default', fichaProps(conexion)], ['Drawer', drawerProps('ai', conexion)]] as const) {
         const h = harness(name, props); h.hooks.flush(); await settle(); h.render()
         assert.equal(h.calls.length, 0)
-        assert.ok(h.all.some(n => text(n) === (name === 'Drawer' ? MESSAGE : 'sin dato: no hay resumen local disponible en esta ficha.')))
+        assert.ok(h.all.some(n => text(n) === (name === 'Drawer' ? DRAWER_MESSAGE : 'No hay resumen disponible.')))
         h.hooks.unmount()
       }
     })
@@ -231,26 +233,26 @@ async function main() {
     const retained = h.all.filter(n => n.type === 'button' && ['mail', 'ai'].includes(n.props['data-open'])).map(n => n.props.onClick)
     const timeline = h.find(n => typeof n.type === 'function' && n.type.name === 'Timeline').props.onOpen
     h.button('Correo').props.onClick(); h.render()
-    const save = h.button('Guardar').props.onClick
+    const save = h.button('Preparar correo').props.onClick
     h.update({ envios: false })
     for (const callback of retained) callback()
     timeline({ kind: 'mail', para: 'persona-fixture' }); timeline({ kind: 'ai', para: 'persona-fixture' }); await save()
     h.hooks.flush(); await settle(); h.render()
     assert.equal(h.calls.length, 0)
     assert.ok(!h.all.some(n => typeof n.type === 'function' && n.type.name === 'Drawer'))
-    assert.equal(text(h.find(n => n.props.id === 'toast')), MESSAGE)
+    assert.equal(text(h.find(n => n.props.id === 'toast')), DRAWER_MESSAGE)
   })
   for (const gate of [{ envios: false }, { m365: false }]) {
     await test(`callbacks IA retenidos tras ${JSON.stringify(gate)}: ni GET borrador ni apertura desde mail`, async () => {
       const ai = harness('Drawer', drawerProps('ai', open))
-      const proponer = ai.button('Otra versión').props.onClick
+      const proponer = ai.button('Preparar borrador').props.onClick
       ai.update(gate); ai.hooks.flush(); await proponer(); await settle(); ai.render()
       assert.equal(ai.calls.length, 0)
       const mail = harness('Drawer', drawerProps('mail', open))
       const abrir = mail.button('Redactar con IA').props.onClick
       mail.update(gate); abrir(); mail.hooks.flush(); await settle(); mail.render()
       assert.equal(mail.calls.length, 0); assert.equal(mail.counters.opens, 0)
-      assert.ok(mail.all.some(n => n.props.role === 'status' && text(n) === MESSAGE))
+      assert.ok(mail.all.some(n => n.props.role === 'status' && text(n) === DRAWER_MESSAGE))
     })
   }
   await test('correo retenido: cierre envios bloquea callback Enviar incluso con contenido válido; sin POST ni éxito', async () => {
@@ -263,26 +265,40 @@ async function main() {
     assert.equal(h.find(n => n.type === 'textarea').props.value, 'Mensaje conservado')
     assert.equal(h.find(n => n.type === 'fieldset').props.disabled, true)
   })
-  await test('resumen en vuelo: aborta y descarta respuesta tardía al cerrar envios; reapertura recupera GET normal', async () => {
+  await test('resumen sin datos: apertura, cierre y reapertura nunca inician IA automáticamente', async () => {
     const h = harness('default', fichaProps(open), { defer: true })
-    h.hooks.flush(); assert.equal(h.calls.length, 1)
+    h.hooks.flush(); assert.equal(h.calls.length, 0)
     h.update({ envios: false }); h.hooks.flush()
-    assert.equal(h.calls[0].init.signal.aborted, true)
-    h.deferred[0].resolve({ ok: true, json: async () => ({ puntos: ['NO MOSTRAR RESPUESTA ANTIGUA'] }) })
-    await settle(); h.render()
-    assert.ok(!h.all.some(n => text(n).includes('NO MOSTRAR RESPUESTA ANTIGUA')))
-    h.update({ envios: true }); h.hooks.flush(); assert.equal(h.calls.length, 2)
-    h.deferred[1].resolve({ ok: true, json: async () => ({ puntos: ['Resumen reabierto'] }) }); await settle(); h.render()
-    assert.ok(h.all.some(n => text(n) === 'Resumen reabierto'))
+    await settle(); h.render(); assert.equal(h.calls.length, 0)
+    h.update({ envios: true }); h.hooks.flush(); await settle(); h.render()
+    assert.equal(h.calls.length, 0); assert.equal(h.deferred.length, 0)
+    assert.ok(h.all.some(n => text(n) === 'No hay resumen disponible.'))
+    h.hooks.unmount()
+  })
+  await test('IA abierta: cero consultas al montar; Preparar borrador y Otra versión sólo por botón manual', async () => {
+    const h = harness('Drawer', drawerProps('ai', open))
+    h.hooks.flush(); await settle(); h.render(); assert.equal(h.calls.length, 0)
+    await h.button('Preparar borrador').props.onClick(); await settle(); h.render()
+    assert.equal(h.calls.length, 1); assert.ok(h.calls[0].url.includes('/m365/borrador?'))
+    assert.equal(h.calls[0].init.body, undefined)
+    assert.equal(h.find(n => n.type === 'textarea').props.value, 'Mensaje ficticio')
+    h.hooks.flush(); await settle(); assert.equal(h.calls.length, 1)
+    await h.button('Otra versión').props.onClick(); await settle(); h.render()
+    assert.equal(h.calls.length, 2); assert.ok(h.calls.every(c => c.url.includes('/m365/borrador?') && c.init.body === undefined))
+    assert.equal(h.counters.closes, 0); assert.equal(h.counters.reloads, 0)
+    assert.deepEqual(h.counters.toasts, [])
+    h.hooks.unmount()
   })
   await test('propuesta IA en vuelo: aborta y conserva borrador al cerrar M365 o envios', async () => {
     for (const gate of [{ envios: false }, { m365: false }]) {
       const h = harness('Drawer', drawerProps('ai', open), { defer: true })
       h.find(n => n.type === 'textarea').props.onChange({ target: { value: 'Mi texto conservado' } })
-      h.hooks.flush(); assert.equal(h.calls.length, 1)
+      h.render(); h.hooks.flush(); assert.equal(h.calls.length, 0)
+      const proposing = h.button('Preparar borrador').props.onClick()
+      assert.equal(h.calls.length, 1)
       h.update(gate); h.hooks.flush(); assert.equal(h.calls[0].init.signal.aborted, true)
       h.deferred[0].resolve({ ok: true, json: async () => ({ asunto: 'IA ANTIGUA', cuerpo: 'NO SOBRESCRIBIR' }) })
-      await settle(); h.render()
+      await proposing; await settle(); h.render()
       assert.equal(h.find(n => n.type === 'textarea').props.value, 'Mi texto conservado')
     }
   })
@@ -301,13 +317,13 @@ async function main() {
     for (const conexion of [closed, { ...open, envios: false }]) {
       const h = harness('Drawer', drawerProps('meet', conexion))
       const boxes = h.all.filter(n => n.type === 'input' && n.props.type === 'checkbox')
-      assert.equal(boxes[0].props.checked, false); assert.equal(boxes[1].props.checked, false)
+      assert.equal(boxes.length, 0)
       h.hooks.flush(); await h.button('Crear reunión').props.onClick(); await settle(); h.render()
       assert.equal(h.calls.length, 1)
       const body = h.calls[0].body
       assert.equal(body.type, 'REUNION'); assert.equal(body.syncOutlook, false); assert.equal(body.onlineMeeting, false); assert.equal(body.inviteAttendees, false)
       assert.equal(h.counters.closes, 1); assert.deepEqual(h.counters.toasts, ['Reunión guardada en la ficha.'])
-      assert.ok(!h.all.some(n => n.props.role === 'status'))
+      assert.ok(h.all.some(n => n.props.role === 'status' && text(n) === DRAWER_MESSAGE))
     }
   })
   for (const [label, type] of [['Nota', 'NOTA'], ['Llamada', 'LLAMADA'], ['Tarea', 'TAREA']] as const) {
@@ -339,14 +355,16 @@ async function main() {
     assert.deepEqual(h.calls[0].body.contactIds, []); assert.equal(h.calls[0].body.syncOutlook, false); assert.equal(h.counters.closes, 1)
   })
   await test('elección explícita de Outlook cerrada nunca se convierte en éxito local', async () => {
-    const h = harness('Drawer', drawerProps('meet', closed))
+    const h = harness('Drawer', drawerProps('meet', { ...open, connected: true, mail: true }))
     const checkbox = h.find(n => n.type === 'input' && n.props.type === 'checkbox')
     checkbox.props.onChange({ target: { checked: true } }); h.render()
+    h.update({ envios: false }); h.hooks.flush()
+    assert.equal(h.all.filter(n => n.type === 'input' && n.props.type === 'checkbox').length, 0)
     await h.button('Crear reunión').props.onClick(); await settle(); h.render()
     assert.equal(h.calls.length, 0); assert.equal(h.counters.closes, 0); assert.ok(h.all.some(n => n.props.role === 'status'))
   })
   await test('lectura Outlook sigue separada del envío y callback viejo no lee tras cierre M365', async () => {
-    const h = harness('default', fichaProps({ ...open, envios: false, connected: true, mail: true }))
+    const h = harness('default', fichaProps({ ...open, connected: true, mail: true }))
     const read = h.button('Ver correos recibidos en mi Outlook').props.onClick
     h.hooks.flush(); await read(); await settle(); h.render()
     assert.equal(h.calls.length, 1); assert.ok(h.calls[0].url.endsWith('/correos-recibidos'))
@@ -360,49 +378,75 @@ async function main() {
       fotos: [null, foto(meses[1]), foto(meses[2]), foto(meses[3]), foto(meses[4])],
       estados: ['SIN_FOTO', 'SIN_CLIENTE', 'SIN_COSTE', 'DATOS_INCOMPLETOS', 'DISPONIBLE'] })
     assert.equal((html.match(/<rect /g) || []).length, 2, 'Sólo el mes completo dibuja ingreso y coste')
-    assert.ok(html.includes('2026-06: sin dato (sin foto preparada)'))
-    assert.ok(html.includes('2026-07: sin dato (cliente ausente en la foto)'))
-    assert.ok(html.includes('2026-08: sin dato (sin coste conocido)'))
-    assert.ok(html.includes('2026-09: sin dato (datos incompletos)'))
-    assert.ok(html.includes('Ingreso 2026-10: 100 €') && html.includes('Coste 2026-10: 80 €'))
-    assert.ok(html.includes('foto PROYECCION v2 (foto-2026-10)'))
+    assert.ok(html.includes('4 meses sin datos completos.'))
+    assert.ok(html.includes('octubre 2026 · Ingreso: 100 €') && html.includes('octubre 2026 · Coste: 80 €'))
+    assert.ok(!html.includes('julio 2026 · Ingreso:') && !html.includes('agosto 2026 · Coste:') && !html.includes('septiembre 2026 · Coste:'))
+    assert.ok(!html.includes('foto PROYECCION'), 'El detalle técnico ya no se añade a cada tooltip')
     assert.ok(!html.includes('NaN') && !html.includes('undefined') && !html.includes('Coste 2026-08: 0'))
   })
   await test('serie sin datos completa: sin SVG ni rects; cero acreditado no se convierte en sin dato', () => {
     const missing = ssr('Bars', { meses: ['2026-09', '2026-10'], a: [null, null], b: [null, null], fotos: [null, null], estados: ['SIN_VINCULO', 'SIN_FOTO'] })
     assert.ok(!missing.includes('<svg') && !missing.includes('<rect'))
-    assert.ok(missing.includes('sin vínculo ISP') && missing.includes('sin foto preparada'))
+    assert.ok(missing.includes('Sin datos completos para el gráfico.'))
     const zero = ssr('Bars', { meses: ['2026-10'], a: [0], b: [0], fotos: [{ id: 'cero-acreditado', month: '2026-10', kind: 'CIERRE', version: 1, createdAt: null }], estados: ['DISPONIBLE'] })
     assert.equal((zero.match(/<rect /g) || []).length, 2)
-    assert.ok(zero.includes('Ingreso 2026-10: 0 €') && zero.includes('Coste 2026-10: 0 €'))
+    assert.ok(zero.includes('octubre 2026 · Ingreso: 0 €') && zero.includes('octubre 2026 · Coste: 0 €'))
     assert.ok(!zero.includes('sin dato') && !zero.includes('NaN'))
     const negative = ssr('Bars', { meses: ['2026-10'], a: [-10], b: [5] })
     assert.ok(!/height="-/.test(negative) && negative.includes('-10 €'))
   })
-  await test('SSR ficha rentabilidad: mes/foto identificados, huecos explícitos y nota honesta de estimados', () => {
+  await test('SSR ficha rentabilidad: ayuda corta, mes identificado y huecos sin falso cierre certificado', () => {
     const snapshot = { id: 'oct-foto2', month: '2026-10', kind: 'PROYECCION', version: 2, createdAt: '2026-11-24T09:00:00Z' }
     const html = ssr('default', { ...fichaProps(closed), ficha: { ...fixture, verMargen: true, rentabilidad: {
       mes: '2026-10', meses: ['2026-09', '2026-10'], ingreso: [null, 100], coste: [null, 80], hay: true,
       snapshot, fotos: [null, snapshot], estados: ['SIN_FOTO', 'DISPONIBLE'],
     } } })
-    // El mes terminado se etiqueta por calendario, sin convertir PROYECCION en CIERRE.
-    assert.ok(html.includes('octubre 2026 · mes cerrado por calendario'))
-    assert.ok(html.includes('foto PROYECCION v2') && html.includes('(oct-foto2)') && html.includes(snapshot.createdAt))
-    assert.ok(html.includes('no acredita cierre certificado') && html.includes('incluye importes estimados cuando constan en la foto'))
-    assert.ok(html.includes('El mes actual está abierto: no se muestra su coste provisional'))
-    assert.ok(html.includes('2026-09: sin dato (sin foto preparada)'))
+    assert.ok(html.includes('Margen disponible de octubre 2026.'))
+    assert.ok(!html.includes('foto CIERRE') && !html.includes('cierre certificado'))
+    assert.ok(html.includes('1 mes sin datos completos.'))
+    assert.ok(html.includes('octubre 2026 · Ingreso: 100 €') && html.includes('octubre 2026 · Coste: 80 €'))
+    assert.ok(!html.includes('septiembre 2026 · Ingreso:') && !html.includes('septiembre 2026 · Coste:'))
     assert.equal((html.match(/<rect /g) || []).length, 2)
   })
   await test('summary local/guardado permanece visible con M365/envios cerrado y abierto, cero GET IA', async () => {
     for (const origen of ['local', 'guardado']) for (const conexion of [closed, open, { ...open, envios: false }, { ...open, m365: false }]) {
-      const props = { ...fichaProps(conexion), ficha: { ...fixture, resumen: { puntos: ['Dato nativo conservado'], origen, generado: null } } }
+    const props = { ...fichaProps(conexion), ficha: { ...fixture, resumen: { puntos: ['Dato nativo conservado'], origen, generado: null } } }
       const html = ssr('default', props)
-      assert.ok(html.includes('Dato nativo conservado') && html.includes(`resumen ${origen}`)); assert.ok(!html.includes(MESSAGE))
+      assert.ok(html.includes('Dato nativo conservado')); assert.ok(!html.includes(MESSAGE))
       const h = harness('default', props); h.hooks.flush(); await settle(); h.render(); assert.equal(h.calls.length, 0)
       h.update({ envios: false, m365: false }); h.hooks.flush(); await settle(); h.render(); assert.equal(h.calls.length, 0)
       assert.ok(h.all.some(n => n.props.id === 'aiSum' && text(n).includes('Dato nativo conservado')))
       h.hooks.unmount()
     }
+  })
+  await test('UI 17/12: cuatro KPI visibles, origen y detalle plegados; fixture sin libro no acredita facturado12', () => {
+    const meses = Array.from({ length: 12 }, (_, i) => i === 0 ? '2025-12' : `2026-${String(i).padStart(2, '0')}`)
+    const ficha = { ...fixture, hoyIso: '2026-11-25', kpis: [
+      { etiqueta: 'Facturado 12 meses', valor: '999999 €', sub: 'fixture antiguo', go: 'facturacion' },
+      { etiqueta: 'Margen octubre 2026', valor: '20 %', sub: 'privado', go: 'rentabilidad' },
+    ], identidadIsp: { variasIdentidades: false, protegida: true, discrepancias: [], cuentas: [] },
+      facturacion: { ...fixture.facturacion, meses, serie: meses.map(() => 100) } }
+    const html = ssr('default', { ...fichaProps(closed), ficha })
+    const header = html.slice(0, html.indexOf('</header>'))
+    assert.equal((header.match(/class="kpi click"/g) || []).length, 4)
+    for (const etiqueta of ['Cuota mensual', 'Facturado 12 meses', 'Pendiente de cobro', 'Último contacto']) assert.ok(header.includes(etiqueta))
+    assert.ok(!header.includes('999999') && !header.includes('Margen octubre'))
+    assert.ok(header.includes('Sin libro verificado'))
+    for (const id of ['origenFiscal', 'ficha-libro-detail']) {
+      const details = html.match(new RegExp(`<details[^>]*id="${id}"[^>]*>`))
+      assert.ok(details); assert.ok(!/\bopen(?:=|\s|>)/.test(details[0]))
+    }
+    assert.ok(html.includes('Sin datos del libro para el gráfico.'))
+  })
+  await test('facturado12 UI exige libro COMPLETO con doce estados de cobertura COMPLETA, nunca meses usados como cobertura', () => {
+    const meses = Array.from({ length: 12 }, (_, i) => i === 0 ? '2025-12' : `2026-${String(i).padStart(2, '0')}`)
+    const ficha = { ...fixture, hoyIso: '2026-11-25', facturacion: { ...fixture.facturacion,
+      fuente: 'LIBRO_COMPLETO_ISP', estadoLibro: 'COMPLETO', meses, serie: meses.map(() => 100), cobertura: meses.map(() => 'COMPLETA'), fechaCorte: '2026-11-25' } }
+    const header = ssr('default', { ...fichaProps(closed), ficha }).split('</header>')[0]
+    assert.ok(header.includes('1.200 €') && header.includes('Cobertura completa'), 'El libro nativo completo debe acreditar los doce meses')
+    const parcial = { ...ficha, facturacion: { ...ficha.facturacion, cobertura: ficha.facturacion.cobertura.map((c, i) => i === 5 ? 'PARCIAL' : c) } }
+    const incompleteHeader = ssr('default', { ...fichaProps(closed), ficha: parcial }).split('</header>')[0]
+    assert.ok(!incompleteHeader.includes('1.200 €') && incompleteHeader.includes('Cobertura incompleta'))
   })
   await test('SSR y VM: cero llamadas reales; únicamente fetch mock local con fuentes de ficha y policy', () => assert.equal(forbiddenCalls, 0))
   console.log(`\n${passed}/${passed} OK · SSR real + callbacks/efectos en memoria; sin HTTP, BD, .env ni proveedor`)

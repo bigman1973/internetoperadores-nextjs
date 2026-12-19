@@ -179,7 +179,7 @@ export async function getOutlookConnectionStatus(userId: number): Promise<Outloo
     lastError: connection?.ultimoError || null,
     mail: m365Habilitado() && Boolean(connection && !connection.revocadoAt && tienePermiso(connection.scopes, 'correo')),
     m365: m365Habilitado(),
-    envios: m365LegacyEnabled('crm'),
+    envios: m365LegacyEnabled('crm') && process.env.VERCEL_ENV !== 'production',
   }
 }
 
