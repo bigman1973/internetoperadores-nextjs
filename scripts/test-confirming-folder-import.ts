@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { Prisma } from '@prisma/client'
 import {
-  importConfirmingFolders, normalizeConfirmingIban, resolveConfirmingInvoiceBindings, confirmingFolderImportPorts, ConfirmingFolderImportError,
+  importConfirmingFolders, normalizeConfirmingIban, resolveConfirmingInvoiceBindings, resolveConfirmingFolderAccount, confirmingFolderImportPorts, ConfirmingFolderImportError,
   type ConfirmingFolderImportPorts, type ConfirmingFolderImportTx,
   type ConfirmingInvoiceIdentity, type FolderConfirmingParse,
 } from '../lib/finanzas/confirming-folder-import'
@@ -662,4 +662,156 @@ test('unreadable September/October or an unknown historical name never uses the 
     const result = await run(f)
     assert.equal(result.yaRegistrados, 0); assert.equal(result.pendientes.length, 1); assertNoWrites(f)
   }
+})
+
+// Entirely synthetic account/audit/movement records. Literal authorization keys
+// exercise SQL policy only: these tests are NOT live Stage or Production evidence.
+const SYNTHETIC_BBVA_IBAN = 'ES3101829999000000000001'
+const SYNTHETIC_OTHER_BBVA_IBAN = 'ES0401829999000000000002'
+const SYNTHETIC_PREVIOUS_BBVA_IBAN = 'ES7401829999000000000003'
+const STAGE_ACCOUNT_KEY = 'victor-authorized-bbva-20261027-102359'
+const PRODUCTION_ACCOUNT_KEY = 'victor-authorized-bbva-production-20261028'
+const SYNTHETIC_DEPOSIT_CONCEPT = 'ANTICIPS CONFIRMING - DRAXTON POWERTRAIN CHASSIS S.'
+type SyntheticAccountAudit = {
+  cuentaId: string; auditoriaId: string; movimientoId: string; ibanNuevo: string; ibanAnterior: string
+  activa: boolean; banco: string; actorId: number; usuarioEfectivoId: number; key: string
+  fechaOperacion: string; fechaValor: string; importe: string; duplicadoDeId: string | null; concepto: string
+}
+function syntheticAccountAudit(overrides: Partial<SyntheticAccountAudit> = {}): SyntheticAccountAudit {
+  return { cuentaId: 'synthetic-bbva-account', auditoriaId: 'synthetic-bbva-audit', movimientoId: 'synthetic-bbva-movement',
+    ibanNuevo: SYNTHETIC_BBVA_IBAN, ibanAnterior: SYNTHETIC_PREVIOUS_BBVA_IBAN, activa: true, banco: 'BBVA',
+    actorId: 3, usuarioEfectivoId: 3, key: STAGE_ACCOUNT_KEY, fechaOperacion: '2026-10-07', fechaValor: '2026-10-07',
+    importe: '18379.60', duplicadoDeId: null, concepto: SYNTHETIC_DEPOSIT_CONCEPT, ...overrides }
+}
+function assertSyntheticAccountAuditSql(statement: Prisma.Sql, expectedIban: string): string[] {
+  const sql = statement.sql.replace(/\s+/g, ' ').trim()
+  const keyList = /a\.idempotency_key IN \(([^)]+)\)/.exec(sql)
+  assert(keyList, 'the real resolver must authorize keys through an explicit SQL IN list')
+  assert.match(keyList[1], /^'[^']+'(?:, '[^']+')*$/, 'authorization keys must be SQL literals')
+  const authorizedKeys = [...keyList[1].matchAll(/'([^']+)'/g)].map(match => match[1])
+  // Check the entire real statement, not merely a mock branch name. This enforces
+  // the parameterized full IBAN, joins, every exact guard, limit and row locks.
+  assert.equal(sql.replace(keyList[0], 'a.idempotency_key IN (<authorized-keys>)'),
+    'SELECT c.id AS "cuentaId",a.id::text AS "auditoriaId",m.id AS "movimientoId" ' +
+    'FROM auditorias_correccion_cuenta_bancaria a JOIN cuentas_bancarias c ON c.id=a.cuenta_id AND c.activa=true ' +
+    'JOIN movimientos_bancarios m ON m.cuenta_id=c.id ' +
+    "WHERE a.iban_nuevo=? AND a.iban_anterior<>a.iban_nuevo AND c.banco='BBVA' " +
+    'AND a.actor_id=3 AND a.usuario_efectivo_id=3 AND a.idempotency_key IN (<authorized-keys>) ' +
+    "AND m.fecha_operacion::date='2026-10-07'::date AND m.fecha_valor::date='2026-10-07'::date " +
+    'AND m.importe::text::numeric=18379.60 AND m.duplicado_de_id IS NULL ' +
+    `AND m.concepto='${SYNTHETIC_DEPOSIT_CONCEPT}' ORDER BY a.id,m.id LIMIT 3 FOR KEY SHARE OF a,c,m`)
+  assert.deepEqual(statement.values, [expectedIban], 'only the complete documentary IBAN is parameterized')
+  assert.equal(normalizeConfirmingIban(expectedIban), expectedIban)
+  return authorizedKeys
+}
+function syntheticAccountFixture(rows = [syntheticAccountAudit()], cuentaAbono = SYNTHETIC_BBVA_IBAN) {
+  const statements: Prisma.Sql[] = []
+  const document = parsed(pdf('synthetic-account-proof'), { cuentaAbono, fechaLiquidacion: '07/10/2026',
+    totalRemesa: 20000, netoBancario: 18379.60 })
+  const tx = { async $queryRaw<T>(statement: Prisma.Sql): Promise<T> {
+    statements.push(statement)
+    if (statements.length === 1) {
+      assert.equal(statement.sql.replace(/\s+/g, ' ').trim(),
+        'SELECT id,iban FROM cuentas_bancarias WHERE activa=true ORDER BY id LIMIT 1001 FOR KEY SHARE')
+      assert.deepEqual(statement.values, [])
+      return [] as T // No direct active full-IBAN match: exercise the real audited fallback.
+    }
+    assert.equal(statements.length, 2, 'the resolver must not perform additional reads or writes')
+    const authorizedKeys = assertSyntheticAccountAuditSql(statement, normalizeConfirmingIban(cuentaAbono)!)
+    const matches = rows.filter(row => row.activa && row.banco === 'BBVA'
+      && row.ibanNuevo === statement.values[0] && row.ibanAnterior !== row.ibanNuevo
+      && row.actorId === 3 && row.usuarioEfectivoId === 3 && authorizedKeys.includes(row.key)
+      && row.fechaOperacion === '2026-10-07' && row.fechaValor === '2026-10-07'
+      && new Prisma.Decimal(row.importe).equals('18379.60') && row.duplicadoDeId === null
+      && row.concepto === SYNTHETIC_DEPOSIT_CONCEPT)
+      .sort((a, b) => a.auditoriaId.localeCompare(b.auditoriaId) || a.movimientoId.localeCompare(b.movimientoId))
+      .slice(0, 3).map(({ cuentaId, auditoriaId, movimientoId }) => ({ cuentaId, auditoriaId, movimientoId }))
+    return matches as T
+  } } as unknown as ConfirmingFolderImportTx
+  return { statements, resolve: () => resolveConfirmingFolderAccount(tx, document) }
+}
+function assertSyntheticAccountRejected(f: ReturnType<typeof syntheticAccountFixture>, code = 'CUENTA_ABONO_NO_RESUELTA') {
+  return assert.rejects(f.resolve(), error => {
+    assert(error instanceof ConfirmingFolderImportError)
+    assert.equal(error.code, code)
+    return true
+  })
+}
+
+test('synthetic audited BBVA SQL preserves both literal keys, parameterized full IBAN and every exact guard', async () => {
+  const f = syntheticAccountFixture()
+  await f.resolve()
+  assert.equal(f.statements.length, 2)
+  assert.deepEqual(assertSyntheticAccountAuditSql(f.statements[1], SYNTHETIC_BBVA_IBAN), [STAGE_ACCOUNT_KEY, PRODUCTION_ACCOUNT_KEY])
+  for (const iban of [SYNTHETIC_BBVA_IBAN, SYNTHETIC_OTHER_BBVA_IBAN, SYNTHETIC_PREVIOUS_BBVA_IBAN]) {
+    assert.equal(normalizeConfirmingIban(iban), iban, 'generated BBVA IBAN must have a valid checksum')
+  }
+})
+
+for (const [label, key] of [['Stage', STAGE_ACCOUNT_KEY], ['Production', PRODUCTION_ACCOUNT_KEY]] as const) {
+  test(`synthetic audited BBVA accepts ${label} key via REAL resolver; not live ${label} evidence`, async () => {
+    const row = syntheticAccountAudit({ key }), f = syntheticAccountFixture([row])
+    assert.deepEqual(await f.resolve(), { id: row.cuentaId, pruebaCuenta: {
+      schema: 'CONFIRMING_BBVA_ACCOUNT_PROOF_V1', metodo: 'AUDITORIA_IBAN_Y_ABONO_EXACTO',
+      cuentaId: row.cuentaId, auditoriaId: row.auditoriaId, movimientoId: row.movimientoId,
+      ibanDocumental: SYNTHETIC_BBVA_IBAN, fechaAbono: '2026-10-07', netoAbonoCentimos: 1837960,
+    } })
+    assert.equal(f.statements.length, 2)
+  })
+}
+
+test('synthetic audited BBVA rejects an unknown authorization key', async () => {
+  await assertSyntheticAccountRejected(syntheticAccountFixture([syntheticAccountAudit({ key: 'synthetic-unknown-key' })]))
+})
+
+test('synthetic audited BBVA rejects a different valid full documentary IBAN', async () => {
+  const f = syntheticAccountFixture([syntheticAccountAudit()], SYNTHETIC_OTHER_BBVA_IBAN)
+  await assertSyntheticAccountRejected(f)
+  assert.deepEqual(f.statements[1].values, [SYNTHETIC_OTHER_BBVA_IBAN])
+})
+
+test('synthetic audited BBVA rejects suffix, masked IBAN and invalid checksum before querying', async () => {
+  for (const iban of ['0001', 'ES31 **** 0001', SYNTHETIC_BBVA_IBAN.replace('ES31', 'ES30')]) {
+    const f = syntheticAccountFixture([syntheticAccountAudit()], iban)
+    await assertSyntheticAccountRejected(f, 'CUENTA_ABONO_NO_EXPLICITA')
+    assert.equal(f.statements.length, 0)
+  }
+})
+
+test('synthetic audited BBVA rejects non-exact or negative deposits without rounding', async () => {
+  for (const importe of ['18379.59', '18379.61', '18379.601', '-18379.60']) {
+    await assertSyntheticAccountRejected(syntheticAccountFixture([syntheticAccountAudit({ importe })]))
+  }
+})
+
+test('synthetic audited BBVA requires exact operation AND value dates', async () => {
+  for (const dates of [
+    { fechaOperacion: '2026-10-06' }, { fechaOperacion: '2026-10-08' },
+    { fechaValor: '2026-10-06' }, { fechaValor: '2026-10-08' },
+  ]) await assertSyntheticAccountRejected(syntheticAccountFixture([syntheticAccountAudit(dates)]))
+})
+
+test('synthetic audited BBVA rejects a different actor or effective user independently', async () => {
+  for (const actors of [{ actorId: 4 }, { usuarioEfectivoId: 4 }, { actorId: 4, usuarioEfectivoId: 4 }]) {
+    await assertSyntheticAccountRejected(syntheticAccountFixture([syntheticAccountAudit(actors)]))
+  }
+})
+
+test('synthetic audited BBVA requires active BBVA, changed IBAN, nonduplicate and exact concept', async () => {
+  for (const change of [
+    { activa: false }, { banco: 'SyntheticOtherBank' }, { ibanAnterior: SYNTHETIC_BBVA_IBAN },
+    { duplicadoDeId: 'synthetic-original-movement' }, { concepto: `${SYNTHETIC_DEPOSIT_CONCEPT} EXTRA` },
+  ]) await assertSyntheticAccountRejected(syntheticAccountFixture([syntheticAccountAudit(change)]))
+})
+
+test('synthetic audited BBVA rejects two matching audits even for one account and movement', async () => {
+  await assertSyntheticAccountRejected(syntheticAccountFixture([
+    syntheticAccountAudit(), syntheticAccountAudit({ auditoriaId: 'synthetic-second-audit', key: PRODUCTION_ACCOUNT_KEY }),
+  ]))
+})
+
+test('synthetic audited BBVA rejects two exact movements for one audit instead of selecting first', async () => {
+  await assertSyntheticAccountRejected(syntheticAccountFixture([
+    syntheticAccountAudit(), syntheticAccountAudit({ movimientoId: 'synthetic-second-movement' }),
+  ]))
 })
