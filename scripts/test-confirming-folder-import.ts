@@ -293,6 +293,24 @@ test('audit failure rolls back support and every native C11 insertion atomically
   assert.deepEqual(f.state, { roots: [], docs: [], sources: [], lines: [], audits: [] })
 })
 
+test('native writer account-proof rejection has a normal reason, rolls back and does not expose raw errors', async () => {
+  const f = fixture(), transaction = f.ports.transaction
+  const secretCanary = 'synthetic-private-error-query-and-secret'
+  const ports: ConfirmingFolderImportPorts = { ...f.ports, transaction(work) {
+    return transaction(tx => { const nativeQuery = tx.$queryRaw.bind(tx); return work(Object.assign(tx, { async $queryRaw(query: Prisma.Sql) {
+      if (query.sql.includes('INSERT INTO auditorias_liquidacion_confirming')) {
+        throw Object.assign(new Error(secretCanary), { code: 'LIQUIDACION_PRUEBA_CUENTA_INVALIDA' })
+      }
+      return nativeQuery(query)
+    } })) })
+  } }
+  const result = await importConfirmingFolders({ actorId: ACTOR }, ports)
+  assert.equal(result.importados, 0); assert.equal(result.pendientes.length, 1)
+  assert.match(result.pendientes[0].motivo, /auditoría de cuenta BBVA.*comprobación final/)
+  assert.doesNotMatch(JSON.stringify(result), /synthetic-private-error-query-and-secret|No se pudo completar la lectura/)
+  assert.deepEqual(f.state, { roots: [], docs: [], sources: [], lines: [], audits: [] })
+})
+
 test('unauthorised actor is rejected before listing or downloading', async () => {
   const f = fixture(); f.revoke()
   await assert.rejects(run(f),/revoked/)
