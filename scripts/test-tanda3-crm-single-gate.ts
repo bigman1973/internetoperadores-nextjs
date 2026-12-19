@@ -12,6 +12,7 @@ const localRequire = createRequire(import.meta.url)
 const { transformSync } = createRequire(localRequire.resolve('tsx/package.json'))('esbuild')
 const FLAG = 'M365_LEGACY_CRM_EXTERNAL_ENABLED'
 const MESSAGE = 'Envio pendiente de activar (se hara desde Mi Outlook)'
+const DRAWER_MESSAGE = 'Correo y reuniones en Outlook: pendiente de activar.'
 const CODE = 'M365_LEGACY_PENDING'
 const COMPOSER = 'components/admin/CrmActivityComposer.tsx'
 const FICHA = 'components/admin/FichaCliente.tsx'
@@ -71,6 +72,7 @@ function nodes(node: any): any[] {
   if (typeof node !== 'object') return []
   return [node, ...nodes(node.props?.children)]
 }
+const text = (node: any): string => Array.isArray(node) ? node.map(text).join('') : node && typeof node === 'object' ? text(node.props?.children) : node == null || typeof node === 'boolean' ? '' : String(node)
 function ui(kind: 'composer-mail' | 'composer-meet' | 'drawer-mail' | 'drawer-meet', options: any = {}) {
   const drawer = kind.startsWith('drawer'), meeting = kind.endsWith('meet')
   let index = 0, closed = 0, created = 0, pending = 0, reloads = 0
@@ -140,7 +142,12 @@ function ui(kind: 'composer-mail' | 'composer-meet' | 'drawer-mail' | 'drawer-me
       else await input(n => n.type === 'form').props.onSubmit({ preventDefault() {} })
       render()
     },
-    localMeeting() { input(n => n.type === 'input' && n.props.type === 'checkbox').props.onChange({ target: { checked: false } }); render() },
+    localMeeting() {
+      const checkbox = nodes(tree).find(n => n.type === 'input' && n.props.type === 'checkbox')
+      if (checkbox) checkbox.props.onChange({ target: { checked: false } })
+      else { assert.ok(drawer && meeting && outlook.envios === false); assert.equal(nodes(tree).filter(n => n.type === 'input' && n.props.type === 'checkbox').length, 0) }
+      render()
+    },
     chooseCorporate() {
       if (drawer) input(n => n.type === 'button' && n.props.children === 'Buzón corporativo').props.onClick()
       else input(n => n.type === 'Area1M365Correo').props.onCanal(false)
@@ -153,7 +160,7 @@ function ui(kind: 'composer-mail' | 'composer-meet' | 'drawer-mail' | 'drawer-me
 function assertPending(f: ReturnType<typeof ui>, draft = true) {
   assert.equal(f.counters.closed, 0); assert.equal(f.counters.created, 0); assert.equal(f.counters.reloads, 0); assert.equal(f.counters.toasts.length, 0)
   const notice = f.all.find(n => n.props?.role === 'status')
-  assert.ok(notice); assert.equal(notice.props.children, MESSAGE)
+  assert.ok(notice); assert.equal(text(notice), f.all.some(n => n.props?.id === 'drawer') ? DRAWER_MESSAGE : MESSAGE)
   assert.ok(!notice.props.className?.includes('red-')); assert.equal(notice.props.style?.color === 'red', false)
   assert.ok(!f.all.some(n => n.props?.role === 'alert'))
   assert.equal(f.action.props.disabled, false)
@@ -174,9 +181,9 @@ async function main() {
         assert.equal(s.envios, false); assert.equal(s.connected, true); assert.equal(s.mail, true)
       })
     }
-    await test(`status literal1 abre sólo envios entorno=${String(VERCEL_ENV)} sin forzar integración ni permisos`, async () => {
+    await test(`status literal1 conserva Production cerrado entorno=${String(VERCEL_ENV)} sin forzar integración ni permisos`, async () => {
       const s = await status({ VERCEL_ENV, [FLAG]: '1' })
-      assert.equal(s.envios, true); assert.equal(s.enabled, false); assert.equal(s.connected, false); assert.equal(s.mail, false)
+      assert.equal(s.envios, VERCEL_ENV !== 'production'); assert.equal(s.enabled, false); assert.equal(s.connected, false); assert.equal(s.mail, false)
       assert.equal(s.m365, VERCEL_ENV !== 'production')
     })
   }
@@ -184,9 +191,9 @@ async function main() {
     const s = await status({ VERCEL_ENV: 'production', AREA1_M365_PRODUCCION: '1', OUTLOOK_USER_CALENDAR_ENABLED: 'true' }, connection)
     assert.equal(s.envios, false); assert.equal(s.enabled, true); assert.equal(s.m365, true); assert.equal(s.mail, true)
   })
-  await test('status producción mantiene M365 actual cerrado aunque la puerta CRM se reabra', async () => {
+  await test('status producción mantiene comunicaciones y M365 cerrados aunque el antiguo permiso sea1', async () => {
     const s = await status({ VERCEL_ENV: 'production', [FLAG]: '1' }, connection)
-    assert.equal(s.envios, true); assert.equal(s.m365, false); assert.equal(s.mail, false)
+    assert.equal(s.envios, false); assert.equal(s.m365, false); assert.equal(s.mail, false)
   })
   for (const kind of ['composer-mail', 'composer-meet', 'drawer-mail', 'drawer-meet'] as const) {
     for (const response of pendingBodies) {
@@ -225,20 +232,21 @@ async function main() {
     await test(`${kind}: elección local explícita guarda con puerta cerrada; nunca fallback tácito`, async () => {
       const f = ui(kind, { responses: [{ success: true }] }); f.localMeeting(); await f.submit()
       assert.equal(f.counters.payloads[0].syncOutlook, false); assert.equal(f.counters.closed, 1)
-      assert.ok(!f.all.some(n => n.props?.role === 'status'))
+      if (kind === 'drawer-meet') assert.ok(f.all.some(n => n.props?.role === 'status' && text(n) === DRAWER_MESSAGE))
+      else assert.ok(!f.all.some(n => n.props?.role === 'status'))
     })
   }
   await test('ficha reunión inicial local con salida CRM cerrada: sin Graph, Teams ni invitados externos', async () => {
     const f = ui('drawer-meet', { responses: [{ success: true }] })
     const boxes = f.all.filter(n => n.type === 'input' && n.props.type === 'checkbox')
-    assert.equal(boxes[0].props.checked, false); assert.equal(boxes[1].props.checked, false)
+    assert.equal(boxes.length, 0)
     await f.submit()
     assert.equal(f.counters.payloads[0].syncOutlook, false)
     assert.equal(f.counters.payloads[0].onlineMeeting, false)
     assert.equal(f.counters.payloads[0].inviteAttendees, false)
     assert.equal(f.counters.closed, 1)
     assert.deepEqual(f.counters.toasts, ['Reunión guardada en la ficha.'])
-    assert.ok(!f.all.some(n => n.props?.role === 'status'))
+    assert.ok(f.all.some(n => n.props?.role === 'status' && text(n) === DRAWER_MESSAGE))
   })
   await test('compositor NOTA permanece operativo y sin aviso envío al cerrar CRM', async () => {
     const f = ui('composer-mail', { type: 'NOTA', responses: [{ success: true }] }); await f.submit()

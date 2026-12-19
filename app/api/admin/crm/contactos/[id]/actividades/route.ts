@@ -180,7 +180,8 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   // Víctor 26/11: cierre reversible de los envíos CRM, sin reservar ni consultar Outlook.
   // Una reunión con syncOutlook=false sigue siendo local. Pedir Outlook nunca
   // se convierte silenciosamente en éxito local mientras esta puerta está cerrada.
-  if ((type === 'CORREO' || requestedOutlook) && !m365LegacyEnabled('crm')) {
+  // Víctor 17/12: Production permanece cerrado; el permiso de pruebas no lo reabre.
+  if ((type === 'CORREO' || requestedOutlook) && (!m365LegacyEnabled('crm') || process.env.VERCEL_ENV === 'production')) {
     if (requestedOutlook) {
       const invalidMeeting = validateOutlookMeeting()
       if (invalidMeeting) return invalidMeeting
