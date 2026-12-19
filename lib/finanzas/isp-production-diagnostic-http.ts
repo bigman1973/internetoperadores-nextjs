@@ -13,7 +13,8 @@ const HEADERS = {
   'Referrer-Policy': 'no-referrer',
   Vary: 'Cookie',
 }
-const result = (status = 200, value: IspDiagnosticResult = { estado: 'no conecta', codigoHttp: null }) => NextResponse.json(value, { status, headers: HEADERS })
+const generic = { estado: 'no conecta', codigoHttp: null } as const
+const result = (status: number, value: IspDiagnosticResult | typeof generic = generic) => NextResponse.json(value, { status, headers: HEADERS })
 function actingSession(value: unknown): boolean {
   if (!value || typeof value !== 'object') return false
   return Object.keys(value).some(key => /impersonat|acting|^(original|actorId|targetId)$/i.test(key))
@@ -40,7 +41,7 @@ export async function handleIspProductionDiagnostic(req: NextRequest) {
       productionEnabled: process.env.FINANCE_MODEL_PRODUCTION_ENABLED,
       automaticLinksDisabled: process.env.FINANCE_AUTOMATIC_LINKS_DISABLED,
       databaseUrl: process.env.DATABASE_URL,
-    }) !== 'production') return result()
+    }) !== 'production') return result(403)
     const allowed = await prisma.$transaction(async tx => {
       await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY')
       await assertFinanceRuntimeReady(tx)
@@ -53,7 +54,11 @@ export async function handleIspProductionDiagnostic(req: NextRequest) {
     if (url.pathname !== '/api/admin/finanzas/facturas-emitidas' || [...url.searchParams.keys()].length !== 1 || url.searchParams.get('diagnostico') !== 'isp' || url.hash || req.body !== null) return result(403)
     if (req.headers.get('sec-purpose')?.toLowerCase().includes('prefetch') || req.headers.has('next-router-prefetch') || req.headers.get('purpose')?.toLowerCase() === 'prefetch') return result(403)
     return result(200, await diagnoseProductionIsp())
-  } catch { return result() }
+  } catch {
+    // Includes finance guard, runtime identity and DB failures. No live SUPER_ADMIN
+    // proof survives a failed transaction; never disclose technical details here.
+    return result(403)
+  }
 }
 
 export async function HEAD() { return new NextResponse(null, { status: 405, headers: { ...HEADERS, Allow: 'GET' } }) }

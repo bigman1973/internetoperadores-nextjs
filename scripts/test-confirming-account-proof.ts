@@ -163,7 +163,7 @@ function relationalTx(overrides:any={}) {
  const base=mockTx(), before=structuredClone(record),queries:any[]=[]
  const tx={async $queryRaw(q:any){q={...q,text:q.sql??q.text};queries.push(q);if(!q.text.includes('FROM auditorias_correccion_cuenta_bancaria a'))return base.tx.$queryRaw(q)
   if(/c\.iban/.test(q.text))throw Error('INCORRECT_CURRENT_IBAN_FILTER')
-  const matches=record.accountId===proof.cuentaId&&record.active===true&&record.bank==='BBVA'&&record.auditId===proof.auditoriaId&&record.auditAccount===record.accountId&&record.auditIban===proof.ibanDocumental&&record.oldIban!==record.auditIban&&record.actor===3&&record.effective===3&&record.auditKey===authorizedAuditKey&&record.movementAccount===record.accountId&&record.operationDate===proof.fechaAbono&&record.valueDate===proof.fechaAbono&&record.cents===proof.netoAbonoCentimos&&record.concept==='ANTICIPS CONFIRMING - DRAXTON POWERTRAIN CHASSIS S.'&&record.duplicate===null
+  const matches=record.accountId===proof.cuentaId&&record.active===true&&record.bank==='BBVA'&&record.auditId===proof.auditoriaId&&record.auditAccount===record.accountId&&record.auditIban===proof.ibanDocumental&&record.oldIban!==record.auditIban&&record.actor===3&&record.effective===3&&q.values.includes(record.auditKey)&&record.movementAccount===record.accountId&&record.operationDate===proof.fechaAbono&&record.valueDate===proof.fechaAbono&&record.cents===proof.netoAbonoCentimos&&record.concept==='ANTICIPS CONFIRMING - DRAXTON POWERTRAIN CHASSIS S.'&&record.duplicate===null
   return matches?[{auditoriaId:record.auditId,movimientoId:record.movementId,cuentaId:record.accountId}]:[]
  }};return {tx,record,before,queries}
 }
@@ -172,4 +172,11 @@ test('persist admite ficha actual distinta6112 / IBAN auditado completo sin UPDA
 })
 for(const [field,value]of Object.entries({active:false,bank:'CAIXABANK',auditAccount:'other',auditIban:'synthetic-false-4225',actor:4,effective:4,auditKey:'other',movementAccount:'other',operationDate:'2026-10-08',valueDate:'2026-10-08',cents:1837961,concept:'ANTICIPS CONFIRMING',duplicate:'other'}))test('persist ancla relacional rechaza '+field,async()=>{
  const {tx,record,before,queries}=relationalTx({[field]:value});await assert.rejects(()=>persist(tx as any,raw()),(e:any)=>e.code==='LIQUIDACION_PRUEBA_CUENTA_INVALIDA');assert.deepEqual(record,before);assert.equal(queries.length,1)
+})
+
+for(const key of [authorizedAuditKey,'victor-authorized-bbva-production-20261028'])test('persist acepta auditoría explícita '+key+' con escritor real; prueba sintética',async()=>{
+ const {tx,queries,record,before}=relationalTx({auditKey:key});await persist(tx as any,raw());assert.deepEqual(record,before)
+ const anchor=queries[0];assert.match(anchor.text,/a\.idempotency_key IN \(\?, \?\)/)
+ assert.deepEqual(anchor.values.filter((v:any)=>typeof v==='string'&&v.startsWith('victor-authorized-bbva-')),[authorizedAuditKey,'victor-authorized-bbva-production-20261028'])
+ assert.match(anchor.text,/a.actor_id=3 AND a.usuario_efectivo_id=3/);assert.match(anchor.text,/a.iban_nuevo=\?/);assert.match(anchor.text,/m.duplicado_de_id IS NULL/);assert.match(anchor.text,/LIMIT 3 FOR KEY SHARE/)
 })
