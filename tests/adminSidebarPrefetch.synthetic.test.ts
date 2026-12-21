@@ -10,7 +10,7 @@ assert.match(sidebarGate, /\(\) => import\('\.\/lazy\/InteractiveAdminSidebarMen
 assert.match(sidebarGate, /\{isOpen && \(/, 'el panel móvil sólo monta el menú al abrirse')
 assert.match(interactiveMenu, /<Link\s+href=\{item\.href\}([\s\S]*?)<\/Link>/, 'el menú dinámico conserva un enlace Next por entrada autorizada')
 assert.match(interactiveMenu, /prefetch=\{false\}/, 'el menú interactivo no precarga rutas ni código no solicitado')
-assert.match(interactiveMenu, /href=\{easyOnly \? easyHome : '\/admin'\}\s+prefetch=\{false\}/, 'el logotipo del menú interactivo tampoco inicia precargas')
+assert.match(interactiveMenu, /href=\{draxtonRestricted \? '\/admin\/clientes\/ggcc\/draxton\/actualizaciones' : easyOnly \? easyHome : '\/admin'\}\s+prefetch=\{false\}/, 'el logotipo del menú interactivo tampoco inicia precargas')
 assert.match(serverMenu, /<a\s+href=\{item\.href\}/, 'el primer HTML usa anclas nativas navegables sin JavaScript')
 assert.doesNotMatch(serverMenu, /from 'next\/link'/, 'el renderer SSR no incorpora el cliente de Next Link')
 assert.match(serverMenu, /<details/, 'los grupos de escritorio conservan expansión nativa sin JS')

@@ -2,6 +2,11 @@ import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { requireArea4Capability } from '@/lib/area4/live-admin'
 import { area4RegisteredSurface } from '@/lib/area4/section-registry'
+import { authorizeDraxtonOperationalRequest } from '@/lib/area4/draxton-page-server'
+import {
+  readDraxtonOperational, mutateDraxtonOperational, DraxtonOperationalError,
+  draxtonOperationalErrorResponse, draxtonOperationalHeaders,
+} from '@/lib/area4/draxton-operational'
 import {
   actualizacionesPrivateDataAllowed, actualizacionesPrivateHeaders,
   projectActualizacionEjecucion, projectActualizacionPlanificacion, projectActualizacionTarifa,
@@ -25,6 +30,16 @@ async function requireMutationAccess(req: NextRequest) {
 
 // GET: Obtener planificaciones, ejecuciones, imputaciones, tarifas y balance
 export async function GET(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'lectura')
+    if (operational) {
+      if (operational.ok === false) return operational.response
+      if (new URL(req.url).searchParams.size !== 0) throw new DraxtonOperationalError(400)
+      return NextResponse.json(await readDraxtonOperational(prisma, 'actualizaciones'), { headers: draxtonOperationalHeaders })
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error)
+  }
   try {
     const headers = actualizacionesPrivateHeaders
     if (req.headers.has('x-io-acting-session') || req.headers.has('next-action')) {
@@ -251,6 +266,18 @@ export async function GET(req: NextRequest) {
 
 // POST: CRUD de planificaciones, ejecuciones, imputaciones y tarifas
 export async function POST(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'escritura')
+    if (operational) {
+      if (operational.ok === false) return operational.response
+      if (new URL(req.url).searchParams.size !== 0) throw new DraxtonOperationalError(400)
+      let body: unknown
+      try { body = await req.json() } catch { throw new DraxtonOperationalError(400) }
+      return NextResponse.json(await mutateDraxtonOperational(prisma, 'actualizaciones', body), { headers: draxtonOperationalHeaders })
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error)
+  }
   try {
     const access = await requireMutationAccess(req)
     if ('response' in access) return access.response
@@ -536,6 +563,15 @@ export async function POST(req: NextRequest) {
 
 // DELETE
 export async function DELETE(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'escritura')
+    if (operational) {
+      if (operational.ok === false) return operational.response
+      return draxtonOperationalErrorResponse(new DraxtonOperationalError(403))
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error)
+  }
   try {
     const access = await requireMutationAccess(req)
     if ('response' in access) return access.response

@@ -8,6 +8,8 @@ import AvisosGastos from '@/components/area5/AvisosGastos';
 import { useImpersonation } from '@/components/empleado/ImpersonationContext';
 import EmployeeTimesheetSummary from '@/components/imputaciones/EmployeeTimesheetSummary';
 import type { ResumenPersonalImputaciones } from '@/lib/imputaciones-diarias';
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope';
+import { DRAXTON_OWN_PAGES, DRAXTON_PAGE_SURFACES } from '@/lib/area4/draxton-page-contract';
 
 interface Alerta {
   tipo: string;
@@ -20,6 +22,43 @@ interface Alerta {
 }
 
 export default function EmpleadoPage() {
+  const restricted = useDraxtonPageScope();
+  return restricted ? <LimitedPortal /> : <LegacyPage />;
+}
+
+function LimitedPortal() {
+  const { data: session } = useSession();
+  return (
+    <div className="max-w-4xl mx-auto">
+      <div className="mb-8">
+        <h1 className="text-2xl font-bold text-gray-900">Hola, {session?.user?.name || 'Empleado'}</h1>
+        <p className="text-gray-500 mt-1">Tu espacio personal y las páginas de Draxton disponibles</p>
+      </div>
+      <section aria-labelledby="mi-espacio-title" className="mb-8">
+        <h2 id="mi-espacio-title" className="mb-3 text-lg font-semibold text-gray-900">Mi espacio</h2>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+          {DRAXTON_OWN_PAGES.map(page => (
+            <Link key={page.path} href={page.path} className="rounded-xl border bg-white p-6 font-semibold text-gray-900 transition-all hover:border-orange-200 hover:shadow-sm">
+              {page.name}
+            </Link>
+          ))}
+        </div>
+      </section>
+      <section aria-labelledby="draxton-title">
+        <h2 id="draxton-title" className="mb-3 text-lg font-semibold text-gray-900">Draxton</h2>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {DRAXTON_PAGE_SURFACES.map(page => (
+            <Link key={page.path} href={page.path} className="rounded-xl border bg-white p-6 font-medium text-gray-900 transition-all hover:border-orange-200 hover:shadow-sm">
+              {page.name}
+            </Link>
+          ))}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function LegacyPage() {
   const { data: session } = useSession();
   const { impersonatedEmail, impersonatedEmpleado, getQueryParam, isReady } = useImpersonation();
   const [alertas, setAlertas] = useState<Alerta[]>([]);

@@ -34,6 +34,9 @@ import { readArea4MenuConfiguration, resolveArea4MenuPresentation } from '@/lib/
 import { readArea4SurfacePermissionSeedWithFallback } from '@/lib/area4/surface-access'
 import { area4SurfacePermissionSignature, area4SurfaceSeedAllows, type Area4SurfacePermissionSeed } from '@/lib/area4/surface-access-contract'
 import { area4CanManagePayroll, area4PayrollSurface } from '@/lib/area4/payroll-access'
+import { readDraxtonPageScope } from '@/lib/area4/draxton-page-server'
+import { draxtonPageAllows, DRAXTON_PAGE_DENIED } from '@/lib/area4/draxton-page-contract'
+import { DraxtonPageScopeProvider } from '@/components/admin/DraxtonPageScope'
 
 type SidebarInitialModel = Readonly<{
   mode: 'easy' | 'privileged' | 'seed'
@@ -59,6 +62,7 @@ function getSidebarInitialModel({
   permissionsAdopted,
   surfacePermissions,
   payrollAllowed,
+  draxtonRestricted = false,
 }: {
   userRole: string
   userRoles: string[]
@@ -74,6 +78,7 @@ function getSidebarInitialModel({
   permissionsAdopted: boolean
   surfacePermissions: readonly Area4SurfacePermissionSeed[]
   payrollAllowed: boolean
+  draxtonRestricted?: boolean
 }): SidebarInitialModel | null {
   if (easyOnly) {
     return {
@@ -108,8 +113,8 @@ function getSidebarInitialModel({
     tienePermisosGranulares,
     permissionsAdopted,
     surfacePermissions,
-  }), conciliarEnabled, menuPresentation, href => (!area4PayrollSurface(href) || payrollAllowed) && (isOwner || area4SurfaceSeedAllows(surfacePermissions, href)),
-    { crmImportacionesCerradas: importacionesCrmCerradas(), isActing: isViewingAsUser })
+  }), conciliarEnabled, menuPresentation, href => (!area4PayrollSurface(href) || payrollAllowed) && (isOwner || area4SurfaceSeedAllows(surfacePermissions, href)) && (!draxtonRestricted || draxtonPageAllows(href)),
+    { crmImportacionesCerradas: importacionesCrmCerradas(), isActing: isViewingAsUser && !draxtonRestricted })
 
   return {
     mode: isPrivilegedRealRole ? 'privileged' : 'seed',
@@ -134,6 +139,9 @@ export default async function AdminLayout({
   const effectiveUserId = Number(session.user.id)
   const livePrincipal = await resolveLiveAdminPrincipal(prisma, effectiveUserId)
   if (!livePrincipal) redirect('/login')
+  const draxtonScope = await readDraxtonPageScope(prisma, effectiveUserId)
+  if (draxtonScope !== null && !draxtonScope.valid) return <main role="alert">{DRAXTON_PAGE_DENIED}</main>
+  const draxtonRestricted = draxtonScope?.valid === true
   const userRole = livePrincipal.rol
   const userRoles = [...(livePrincipal.roles || [])]
   const isViewingAsUser = Boolean(session.impersonation)
@@ -171,7 +179,7 @@ export default async function AdminLayout({
     isOwner ? Promise.resolve([]) : readArea4SurfacePermissionSeedWithFallback(prisma, effectiveUserId),
   ])
   trace('environment-and-access')
-  const easyOnly = profileEnvironment !== null && await isEasyOnlyFinanceUser(Number(session.user.id))
+  const easyOnly = !draxtonRestricted && profileEnvironment !== null && await isEasyOnlyFinanceUser(Number(session.user.id))
   trace('profile')
   if (!canAccessAdmin && !easyOnly) {
     redirect('/empleado')
@@ -195,8 +203,11 @@ export default async function AdminLayout({
     permissionsAdopted,
     surfacePermissions,
     payrollAllowed,
+    draxtonRestricted,
   })
-  const initialMenu = initialSidebar ? (
+  // The legacy SSR logo points at /admin. Limited profiles mount the original
+  // live filtered menu instead, without adding another SSR renderer or root link.
+  const initialMenu = initialSidebar && !draxtonRestricted ? (
     <AdminSidebarMenu
       navigation={initialSidebar.navigation}
       user={session.user}
@@ -210,6 +221,7 @@ export default async function AdminLayout({
     <SessionProvider session={session}>
       <ActuationProvider>
         <ImpersonationBanner />
+      <DraxtonPageScopeProvider restricted={draxtonRestricted}>
       <RoleProvider
         key={`effective-actor:${session.user.id}`}
         userRole={userRole}
@@ -232,7 +244,7 @@ export default async function AdminLayout({
               conciliarEnabled={conciliarEnabled}
               crmImportacionesCerradas={importacionesCrmCerradas()}
               initialMenu={initialMenu}
-              initialMenuMode={initialSidebar?.mode ?? 'unavailable'}
+              initialMenuMode={draxtonRestricted ? 'unavailable' : initialSidebar?.mode ?? 'unavailable'}
               initialPermissionSignature={initialSidebar?.permissionSignature}
               menuPresentation={menuPresentation}
               payrollAllowed={payrollAllowed}
@@ -241,7 +253,7 @@ export default async function AdminLayout({
               <AdminHeader />
               <main className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
                 {easyOnly ? children : <ProtectedRoute>
-                  {process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
+                  {!draxtonRestricted && process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
                   {children}
                 </ProtectedRoute>}
               </main>
@@ -249,6 +261,7 @@ export default async function AdminLayout({
           </div>
         </SidebarProvider>
       </RoleProvider>
+      </DraxtonPageScopeProvider>
       </ActuationProvider>
     </SessionProvider>
   )

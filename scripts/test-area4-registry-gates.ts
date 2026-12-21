@@ -16,11 +16,19 @@ const start = source.indexOf("  if (process.env.FINANCE_STAGING_SANDBOX === '1' 
 const end = source.indexOf('\n  const path = request.nextUrl.pathname;', start)
 assert.ok(start >= 0 && end > start, 'la guarda real debe existir; no sustituirla por una simulación del resultado')
 const block = source.slice(start, end)
+// Reuse the real closed personal cut; these existing requests have no cookies.
+const personalStart = source.indexOf('async function draxtonPersonalPageBoundary(')
+const personalEnd = source.indexOf('\n}', personalStart) + 2
+const cookieStart = source.indexOf('function configuredSessionCookieName(')
+const cookieEnd = source.indexOf('\n}', cookieStart) + 2
+assert.ok(personalStart >= 0 && personalEnd > personalStart && cookieStart >= 0 && cookieEnd > cookieStart)
+const personalBoundary = source.slice(personalStart, personalEnd)
+const cookieName = source.slice(cookieStart, cookieEnd)
 const parserStart = source.indexOf('async function area4JsonCommand(')
 const parserEnd = source.indexOf('\n}', parserStart) + 2
 assert.ok(parserStart >= 0 && parserEnd > parserStart)
 const parser = source.slice(parserStart, parserEnd)
-const code = ts.transpileModule(`${parser}\n(async function(request) { ${block}\n return null; })(request)`, {
+const code = ts.transpileModule(`${cookieName}\n${personalBoundary}\n${parser}\n(async function(request) {\n const draxtonDecision = await draxtonPersonalPageBoundary(request);\n const draxtonNativeMutationAllowed = draxtonDecision.nativeMutationAllowed === true;\n ${block}\n return null; })(request)`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 async function gate(sandbox: string | undefined, path: string, method: string): Promise<{ status: number } | null> {

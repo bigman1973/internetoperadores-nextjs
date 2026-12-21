@@ -18,6 +18,8 @@ import {
   BanknotesIcon,
 } from '@heroicons/react/24/outline';
 import { useImpersonation } from './ImpersonationContext';
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope';
+import { DRAXTON_OWN_PAGES, DRAXTON_PAGE_SURFACES } from '@/lib/area4/draxton-page-contract';
 
 interface EmpleadoSidebarProps {
   canAccessAdmin: boolean;
@@ -46,6 +48,90 @@ function esEmpleadoAprobador(email?: string | null, categoria?: string | null): 
 }
 
 export default function EmpleadoSidebar({ user, canAccessAdmin }: EmpleadoSidebarProps) {
+  const restricted = useDraxtonPageScope();
+  return restricted ? <LimitedEmpleadoSidebar user={user} /> : <LegacyEmpleadoSidebar user={user} canAccessAdmin={canAccessAdmin} />;
+}
+
+function LimitedEmpleadoSidebar({ user }: Pick<EmpleadoSidebarProps, 'user'>) {
+  const pathname = usePathname();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  useEffect(() => { setMobileOpen(false); }, [pathname]);
+  const icons = [HomeIcon, ChatBubbleLeftEllipsisIcon, ReceiptPercentIcon];
+  return (
+    <>
+      <button
+        onClick={() => setMobileOpen(!mobileOpen)}
+        className="fixed left-4 top-4 z-50 flex h-11 w-11 items-center justify-center rounded-lg bg-white shadow-md lg:hidden"
+        aria-label={mobileOpen ? 'Cerrar menú' : 'Abrir menú'}
+        aria-expanded={mobileOpen}
+      >
+        {mobileOpen ? <XMarkIcon className="h-6 w-6" /> : <Bars3Icon className="h-6 w-6" />}
+      </button>
+      {mobileOpen && <div className="lg:hidden fixed inset-0 bg-black/30 z-40" onClick={() => setMobileOpen(false)} />}
+      <aside className={`fixed inset-y-0 left-0 z-40 w-[min(88vw,20rem)] max-w-[calc(100vw-3rem)] border-r bg-white transition-transform duration-200 lg:flex lg:w-64 ${mobileOpen ? 'flex translate-x-0' : 'hidden -translate-x-full lg:translate-x-0'}`}>
+        <div className="flex flex-col h-full w-full">
+          <div className="px-6 py-5 border-b">
+            <h1 className="text-lg font-bold text-gray-900">Internet Operadores</h1>
+            <p className="text-xs text-gray-500 mt-0.5">Mi espacio</p>
+          </div>
+          <nav aria-label="Mi espacio y Draxton" className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+            {DRAXTON_OWN_PAGES.map((page, index) => {
+              const isActive = pathname === page.path;
+              const Icon = icons[index];
+              return (
+                <Link
+                  key={page.path}
+                  href={page.path}
+                  onClick={() => setMobileOpen(false)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`flex min-h-11 items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${isActive ? 'bg-orange-50 text-orange-700' : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'}`}
+                >
+                  <Icon className={`h-5 w-5 ${isActive ? 'text-orange-600' : 'text-gray-400'}`} />
+                  {page.name}
+                </Link>
+              );
+            })}
+            <div className="pt-4 mt-4 border-t">
+              <p className="px-3 pb-2 text-xs font-semibold text-gray-500">Draxton</p>
+              {DRAXTON_PAGE_SURFACES.map(page => {
+                const isActive = pathname === page.path;
+                return (
+                  <Link
+                    key={page.path}
+                    href={page.path}
+                    onClick={() => setMobileOpen(false)}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex min-h-11 items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${isActive ? 'bg-orange-50 text-orange-700' : 'text-gray-600 hover:bg-gray-50 hover:text-gray-900'}`}
+                  >
+                    <ShieldCheckIcon className={`h-5 w-5 ${isActive ? 'text-orange-600' : 'text-gray-400'}`} />
+                    {page.name}
+                  </Link>
+                );
+              })}
+            </div>
+          </nav>
+          <div className="px-4 py-4 border-t">
+            <div className="flex items-center gap-3">
+              <div className="w-8 h-8 rounded-full bg-orange-100 flex items-center justify-center">
+                <span className="text-sm font-bold text-orange-700">{user.name?.[0] || user.email?.[0] || '?'}</span>
+              </div>
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-gray-900 truncate">{user.name}</p>
+                <p className="text-xs text-gray-500 truncate">{user.email}</p>
+              </div>
+            </div>
+            <button onClick={() => signOut({ callbackUrl: '/login' })} className="mt-3 flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-sm text-red-600 hover:bg-red-50">
+              <ArrowLeftOnRectangleIcon className="h-4 w-4" />
+              Cerrar sesión
+            </button>
+          </div>
+        </div>
+      </aside>
+    </>
+  );
+}
+
+function LegacyEmpleadoSidebar({ user, canAccessAdmin }: EmpleadoSidebarProps) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   // Área 5: acceso a «Revisar gastos» solo para David y Víctor (lo decide el servidor, no el rol).

@@ -2,6 +2,8 @@
 
 import { useState, useEffect } from 'react'
 import { UserGroupIcon } from '@heroicons/react/24/outline'
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
+import { readOperationalList, readOperationalObject, readOperationalText, requestOperational } from '@/components/admin/DraxtonGuardiasOperational'
 
 interface Asignacion {
   id: string
@@ -59,23 +61,54 @@ function getNivelColor(nivel: number | null): string {
   }
 }
 
+function parseReadonlyPersonal(raw: unknown): Asignacion[] {
+  return readOperationalList(raw).map(value => {
+    const a = readOperationalObject(value)
+    const contrato = readOperationalObject(a.contrato)
+    const empleado = readOperationalObject(a.empleado)
+    if (typeof a.activo !== 'boolean' || typeof a.porcentajeDedicacion !== 'number' || !Number.isFinite(a.porcentajeDedicacion)
+      || (a.nivelTecnico != null && (typeof a.nivelTecnico !== 'number' || !Number.isFinite(a.nivelTecnico)))) {
+      throw new Error('El servicio ha devuelto una asignación de personal no válida.')
+    }
+    return {
+      id: readOperationalText(a.id, true)!, contratoDraxtonId: readOperationalText(a.contratoDraxtonId, true)!,
+      contrato: { id: readOperationalText(contrato.id, true)!, titulo: readOperationalText(contrato.titulo, true)!, tipo: readOperationalText(contrato.tipo, true)!, modalidadContrato: readOperationalText(contrato.modalidadContrato) },
+      empleadoId: readOperationalText(a.empleadoId, true)!,
+      empleado: { id: readOperationalText(empleado.id, true)!, nombreCompleto: readOperationalText(empleado.nombreCompleto, true)!, categoria: readOperationalText(empleado.categoria), departamento: readOperationalText(empleado.departamento), estado: readOperationalText(empleado.estado) },
+      porcentajeDedicacion: a.porcentajeDedicacion, nivelTecnico: a.nivelTecnico == null ? null : a.nivelTecnico as number,
+      rol: readOperationalText(a.rol), funciones: readOperationalText(a.funciones), fechaInicio: readOperationalText(a.fechaInicio),
+      fechaFin: readOperationalText(a.fechaFin), activo: a.activo, notas: readOperationalText(a.notas),
+    }
+  })
+}
+
 export default function DraxtonPersonalPage() {
+  const restricted = useDraxtonPageScope()
   const [asignaciones, setAsignaciones] = useState<Asignacion[]>([])
   const [loading, setLoading] = useState(true)
+  const [dataError, setDataError] = useState<string | null>(null)
 
   useEffect(() => {
     fetchPersonal()
-  }, [])
+  }, [restricted])
 
   const fetchPersonal = async () => {
+    if (restricted) { setLoading(true); setAsignaciones([]); setDataError(null) }
     try {
+      if (restricted) {
+        const data = await requestOperational('/api/admin/clientes/ggcc/draxton/personal-contrato')
+        if (data.operational !== true) throw new Error('El servicio no ha confirmado la vista de consulta. No se han mostrado los datos.')
+        setAsignaciones(parseReadonlyPersonal(data.asignaciones))
+        return
+      }
       const res = await fetch('/api/admin/clientes/ggcc/draxton/personal-contrato')
       if (res.ok) {
         const data = await res.json()
         setAsignaciones(data.asignaciones || [])
       }
     } catch (error) {
-      console.error('Error cargando personal:', error)
+      if (restricted) { setAsignaciones([]); setDataError(error instanceof Error ? error.message : 'No se pudo cargar el personal asignado.') }
+      else console.error('Error cargando personal:', error)
     } finally {
       setLoading(false)
     }
@@ -117,6 +150,8 @@ export default function DraxtonPersonalPage() {
 
   return (
     <div className="space-y-6">
+      {restricted && <p role="note" className="rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-[#2D2A26]">Personal de consulta. No se permite editar ni imprimir asignaciones.</p>}
+      {restricted && dataError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{dataError} <button type="button" disabled={loading} className="ml-2 underline" onClick={fetchPersonal}>Volver a cargar</button></div>}
       {/* Cabecera */}
       <div className="bg-white rounded-xl border border-gray-200 p-6">
         <div className="flex items-center gap-3">
@@ -124,14 +159,14 @@ export default function DraxtonPersonalPage() {
           <div>
             <h2 className="text-lg font-semibold text-gray-900">Personal Asignado a Contratos</h2>
             <p className="text-sm text-gray-500">
-              Relación de personas de IO asignadas a cada contrato de Draxton — Nivel técnico y horas equivalentes imputadas
+              {restricted ? 'Relación de personas de IO asignadas a cada contrato de Draxton — Nivel técnico y dedicación' : 'Relación de personas de IO asignadas a cada contrato de Draxton — Nivel técnico y horas equivalentes imputadas'}
             </p>
           </div>
         </div>
       </div>
 
       {/* Sin datos */}
-      {contratoGroups.length === 0 && (
+      {contratoGroups.length === 0 && !(restricted && dataError) && (
         <div className="bg-white rounded-xl border border-gray-200 p-12 text-center">
           <p className="text-gray-400">No hay personal asignado a contratos activos.</p>
         </div>
@@ -139,7 +174,7 @@ export default function DraxtonPersonalPage() {
 
       {/* Tabla por contrato */}
       {contratoGroups.map(group => {
-        const esHoras = group.modalidadContrato === 'horas'
+        const esHoras = !restricted && group.modalidadContrato === 'horas'
         const totalHoras = esHoras ? group.asignaciones.reduce(
           (sum, a) => sum + calcularHorasImputadas(a.porcentajeDedicacion, a.nivelTecnico),
           0
@@ -153,10 +188,10 @@ export default function DraxtonPersonalPage() {
                   <h3 className="text-sm font-semibold text-gray-900">{group.titulo}</h3>
                   <p className="text-xs text-gray-500 mt-0.5">{group.tipo}</p>
                 </div>
-                <div className="text-right">
+                {!restricted && <div className="text-right">
                   <span className="text-xs text-gray-500">Total horas equiv./mes</span>
                   <p className="text-lg font-bold text-indigo-600">{totalHoras !== null ? `${totalHoras.toFixed(1)} h` : '—'}</p>
-                </div>
+                </div>}
               </div>
             </div>
 
@@ -168,7 +203,7 @@ export default function DraxtonPersonalPage() {
                     <th className="text-left px-4 py-3 font-medium text-gray-600">Persona</th>
                     <th className="text-center px-4 py-3 font-medium text-gray-600">Nivel</th>
                     <th className="text-center px-4 py-3 font-medium text-gray-600">Dedicación</th>
-                    <th className="text-right px-4 py-3 font-medium text-gray-600">Horas equiv./mes</th>
+                    {!restricted && <th className="text-right px-4 py-3 font-medium text-gray-600">Horas equiv./mes</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -190,21 +225,21 @@ export default function DraxtonPersonalPage() {
                         <td className="px-4 py-3 text-center font-medium text-gray-700">
                           {a.porcentajeDedicacion}%
                         </td>
-                        <td className="px-4 py-3 text-right font-semibold text-gray-900">
+                        {!restricted && <td className="px-4 py-3 text-right font-semibold text-gray-900">
                           {horasImputadas !== null ? `${horasImputadas.toFixed(1)} h` : '—'}
-                        </td>
+                        </td>}
                       </tr>
                     )
                   })}
                   {/* Fila total */}
-                  <tr className="bg-gray-50 border-t-2 border-gray-200">
+                  {!restricted && <tr className="bg-gray-50 border-t-2 border-gray-200">
                     <td className="px-4 py-3 font-semibold text-gray-700" colSpan={3}>
                       Total Contrato
                     </td>
                     <td className="px-4 py-3 text-right font-bold text-indigo-600">
                       {totalHoras !== null ? `${totalHoras.toFixed(1)} h` : '—'}
                     </td>
-                  </tr>
+                  </tr>}
                 </tbody>
               </table>
             </div>
@@ -231,9 +266,9 @@ export default function DraxtonPersonalPage() {
             </span>
           </div>
           <p className="text-xs text-gray-400 mt-2">
-            El nivel indica cualificación técnica. Los contratos por recurso conservan la dedicación sin equivalencia ni multiplicador de horas.
+            {restricted ? 'El nivel indica cualificación técnica. La dedicación corresponde a la asignación registrada.' : 'El nivel indica cualificación técnica. Los contratos por recurso conservan la dedicación sin equivalencia ni multiplicador de horas.'}
           </p>
-          {contratoGroups.some(g => g.modalidadContrato === 'horas') && (
+          {!restricted && contratoGroups.some(g => g.modalidadContrato === 'horas') && (
             <p className="text-xs text-gray-400 mt-2">
               Solo en modalidad horas: Horas equiv./mes = 128,67h × %dedicación × multiplicador nivel. Base: 1.720h/año netas (descontando vacaciones).
             </p>

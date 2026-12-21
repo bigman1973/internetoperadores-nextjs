@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef } from 'react'
 import { ShieldCheckIcon, PlusIcon, PencilIcon, TrashIcon, UserIcon, ArrowUpTrayIcon, DocumentTextIcon, InformationCircleIcon, PrinterIcon, FunnelIcon, XMarkIcon } from '@heroicons/react/24/outline'
 import { normalizeGuardiasArray, normalizeTecnicosDisponibles, type TecnicoDisponible } from '@/lib/draxton-guardias-validation'
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
+import DraxtonGuardiasOperational from '@/components/admin/DraxtonGuardiasOperational'
 
 interface HistoricoNivel {
   id: string
@@ -104,6 +106,11 @@ interface Filtros {
 }
 
 export default function DraxtonContratoGuardiasPage() {
+  const restricted = useDraxtonPageScope()
+  return restricted ? <DraxtonGuardiasOperational /> : <LegacyDraxtonContratoGuardiasPage />
+}
+
+function LegacyDraxtonContratoGuardiasPage() {
   const [loading, setLoading] = useState(true)
   const [config, setConfig] = useState<Config | null>(null)
   const [contrato, setContrato] = useState<Contrato | null>(null)

@@ -17,6 +17,7 @@ import {
 } from '../sidebar-navigation'
 import type { AdminSidebarUser } from '../server/AdminSidebarMenu'
 import { area4PayrollSurface } from '@/lib/area4/payroll-access'
+import { useDraxtonPageScope } from '../DraxtonPageScope'
 
 interface InteractiveAdminSidebarMenuProps {
   user: AdminSidebarUser
@@ -44,13 +45,14 @@ export default function InteractiveAdminSidebarMenu({
   const search = useSearchParams()?.toString() || ''
   const [openGroups, setOpenGroups] = useState<string[]>([])
   const { hasAccess, hasSurfaceAccess, effectiveRole, isViewingAs } = useRole()
+  const draxtonRestricted = useDraxtonPageScope()
   const easyHome = conciliarEnabled ? '/admin/finanzas/conciliar' : '/admin/finanzas/modo-facil'
   const visibleNavigation = useMemo(() => (
     easyOnly
       ? []
       : filterAuthorizedSidebarNavigation(financeEnvironment, hasAccess, conciliarEnabled, menuPresentation,
-        href => (!area4PayrollSurface(href) || payrollAllowed && !isViewingAs) && hasSurfaceAccess(href), { crmImportacionesCerradas, isActing: isViewingAs })
-  ), [easyOnly, financeEnvironment, conciliarEnabled, crmImportacionesCerradas, menuPresentation, hasAccess, hasSurfaceAccess, payrollAllowed, isViewingAs])
+        href => (!area4PayrollSurface(href) || payrollAllowed && !isViewingAs) && hasSurfaceAccess(href), { crmImportacionesCerradas, isActing: isViewingAs && !draxtonRestricted })
+  ), [easyOnly, financeEnvironment, conciliarEnabled, crmImportacionesCerradas, menuPresentation, hasAccess, hasSurfaceAccess, payrollAllowed, isViewingAs, draxtonRestricted])
 
   const easyNavigation = useMemo(() => getEasyOnlySidebarNavigation(financeEnvironment, conciliarEnabled),
     [financeEnvironment, conciliarEnabled])
@@ -129,7 +131,7 @@ export default function InteractiveAdminSidebarMenu({
   return (
     <div className="flex grow flex-col gap-y-5 overflow-y-auto bg-white px-6 pb-4">
       <div className="flex h-16 shrink-0 items-center">
-        <Link href={easyOnly ? easyHome : '/admin'} prefetch={false} className="flex items-center" onClick={onNavigate}>
+        <Link href={draxtonRestricted ? '/admin/clientes/ggcc/draxton/actualizaciones' : easyOnly ? easyHome : '/admin'} prefetch={false} className="flex items-center" onClick={onNavigate}>
           <span className="text-2xl font-bold">
             <span className="text-black">internet</span>
             <span className="text-orange-500">operadores</span>

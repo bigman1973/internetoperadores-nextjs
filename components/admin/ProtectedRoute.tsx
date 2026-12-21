@@ -4,6 +4,8 @@ import { usePathname } from 'next/navigation'
 import { useRole } from './RoleContext'
 import { area4RegisteredSurface, area4RegisteredSurfaceArea } from '@/lib/area4/section-registry'
 import { isArea4OwnerOnlyArea } from '@/lib/area4/policy'
+import { draxtonPageAllows, DRAXTON_PAGE_DENIED } from '@/lib/area4/draxton-page-contract'
+import { useDraxtonPageScope } from './DraxtonPageScope'
 
 /**
  * Mapeo de rutas planas a su padre lógico en el árbol de permisos.
@@ -72,6 +74,7 @@ export function pathToAreaCode(pathname: string): string {
  */
 export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
+  const draxtonRestricted = useDraxtonPageScope()
   const { 
     hasAreaAccess, 
     hasSurfaceAccess,
@@ -86,6 +89,8 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
   if (isArea4Owner && !isViewingAs) {
     return <>{children}</>
   }
+
+  if (draxtonRestricted && !draxtonPageAllows(pathname)) return <AccessDenied message={DRAXTON_PAGE_DENIED} />
 
   // Usuarios, auditoría y actuación nunca se habilitan por rol ni por un grant visual.
   if (isArea4OwnerOnlyArea(areaCode)) return <AccessDenied />
@@ -108,7 +113,7 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
   return <>{children}</>
 }
 
-function AccessDenied() {
+function AccessDenied({ message }: { message?: string } = {}) {
   return (
     <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
       <div className="w-16 h-16 rounded-full bg-red-100 flex items-center justify-center mb-4">
@@ -116,7 +121,7 @@ function AccessDenied() {
           <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
         </svg>
       </div>
-      <h2 className="text-xl font-semibold text-gray-900 mb-2">Acceso denegado</h2>
+      <h2 className="text-xl font-semibold text-gray-900 mb-2">{message || 'Acceso denegado'}</h2>
       <p className="text-gray-500 max-w-md">
         No tienes permisos para acceder a esta sección. 
         Contacta con un administrador si necesitas acceso.

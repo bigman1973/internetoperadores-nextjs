@@ -2,9 +2,24 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { prisma } from '@/lib/prisma'
+import { authorizeDraxtonOperationalRequest } from '@/lib/area4/draxton-page-server'
+import {
+  readDraxtonOperational, DraxtonOperationalError,
+  draxtonOperationalErrorResponse, draxtonOperationalHeaders,
+} from '@/lib/area4/draxton-operational'
 
 // GET: Obtener personal asignado a un contrato (o todos los contratos)
 export async function GET(request: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, request, 'lectura')
+    if (operational) {
+      if (operational.ok === false) return operational.response
+      if (new URL(request.url).searchParams.size !== 0) throw new DraxtonOperationalError(400)
+      return NextResponse.json(await readDraxtonOperational(prisma, 'personal'), { headers: draxtonOperationalHeaders })
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error)
+  }
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
 
@@ -111,6 +126,15 @@ export async function GET(request: NextRequest) {
 
 // POST: Asignar personal a un contrato
 export async function POST(request: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, request, 'escritura')
+    if (operational) {
+      if (operational.ok === false) return operational.response
+      return draxtonOperationalErrorResponse(new DraxtonOperationalError(403))
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error)
+  }
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
 

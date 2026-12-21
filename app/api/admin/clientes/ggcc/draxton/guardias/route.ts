@@ -4,6 +4,11 @@ import { prisma } from '@/lib/prisma'
 import { authOptions } from '@/lib/auth'
 import { checkAdminAreaRead, checkAdminAreaWrite } from '@/lib/api-admin-area-read'
 import { validateAddTecnicoInput } from '@/lib/draxton-guardias-validation'
+import { authorizeDraxtonOperationalRequest } from '@/lib/area4/draxton-page-server'
+import {
+  readDraxtonOperational, mutateDraxtonOperational, DraxtonOperationalError,
+  draxtonOperationalErrorResponse, draxtonOperationalHeaders,
+} from '@/lib/area4/draxton-operational'
 
 // ID del contrato de guardias de Draxton
 const CONTRATO_GUARDIAS_ID = '8d5e4790-cf71-4047-a286-9b0d6e6e8cef'
@@ -11,6 +16,16 @@ const AREA_CONTRATO_GUARDIAS = 'admin.clientes.ggcc.draxton.contrato_guardias'
 
 // GET: Obtener toda la configuración de guardias
 export async function GET(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'lectura')
+    if (operational) {
+      if (operational.ok === false) return operational.response
+      if (new URL(req.url).searchParams.size !== 0) throw new DraxtonOperationalError(400)
+      return NextResponse.json(await readDraxtonOperational(prisma, 'guardias'), { headers: draxtonOperationalHeaders })
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error)
+  }
   try {
     const { searchParams } = new URL(req.url)
     const section = searchParams.get('section') || 'all'
@@ -137,6 +152,18 @@ export async function GET(req: NextRequest) {
 
 // POST: Crear/actualizar configuración, técnicos, tarifas, asignaciones o incidencias
 export async function POST(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'escritura')
+    if (operational) {
+      if (operational.ok === false) return operational.response
+      if (new URL(req.url).searchParams.size !== 0) throw new DraxtonOperationalError(400)
+      let body: unknown
+      try { body = await req.json() } catch { throw new DraxtonOperationalError(400) }
+      return NextResponse.json(await mutateDraxtonOperational(prisma, 'guardias', body), { headers: draxtonOperationalHeaders })
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error)
+  }
   try {
     const session = await getServerSession(authOptions)
     const denied = await checkAdminAreaWrite(AREA_CONTRATO_GUARDIAS, [], session)
@@ -491,6 +518,15 @@ function getMonday(date: Date): Date {
 
 // DELETE: Eliminar asignación o incidencia
 export async function DELETE(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'escritura')
+    if (operational) {
+      if (operational.ok === false) return operational.response
+      return draxtonOperationalErrorResponse(new DraxtonOperationalError(403))
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error)
+  }
   try {
     const session = await getServerSession(authOptions)
     const denied = await checkAdminAreaWrite(AREA_CONTRATO_GUARDIAS, [], session)

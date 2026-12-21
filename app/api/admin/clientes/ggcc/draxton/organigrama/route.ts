@@ -2,9 +2,24 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { authorizeDraxtonOperationalRequest } from '@/lib/area4/draxton-page-server';
+import {
+  readDraxtonOperational, DraxtonOperationalError,
+  draxtonOperationalErrorResponse, draxtonOperationalHeaders,
+} from '@/lib/area4/draxton-operational';
 
 // GET: Obtener todo el organigrama
 export async function GET(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'lectura');
+    if (operational) {
+      if (operational.ok === false) return operational.response;
+      if (new URL(req.url).searchParams.size !== 0) throw new DraxtonOperationalError(400);
+      return NextResponse.json(await readDraxtonOperational(prisma, 'organigrama'), { headers: draxtonOperationalHeaders });
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error);
+  }
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -18,6 +33,15 @@ export async function GET(req: NextRequest) {
 
 // POST: Crear nodo
 export async function POST(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'escritura');
+    if (operational) {
+      if (operational.ok === false) return operational.response;
+      return draxtonOperationalErrorResponse(new DraxtonOperationalError(403));
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error);
+  }
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -46,6 +70,15 @@ export async function POST(req: NextRequest) {
 
 // PUT: Actualizar nodo
 export async function PUT(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'escritura');
+    if (operational) {
+      if (operational.ok === false) return operational.response;
+      return draxtonOperationalErrorResponse(new DraxtonOperationalError(403));
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error);
+  }
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -79,6 +112,15 @@ export async function PUT(req: NextRequest) {
 
 // DELETE: Eliminar nodo (soft delete)
 export async function DELETE(req: NextRequest) {
+  try {
+    const operational = await authorizeDraxtonOperationalRequest(prisma, req, 'escritura');
+    if (operational) {
+      if (operational.ok === false) return operational.response;
+      return draxtonOperationalErrorResponse(new DraxtonOperationalError(403));
+    }
+  } catch (error: unknown) {
+    return draxtonOperationalErrorResponse(error);
+  }
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 

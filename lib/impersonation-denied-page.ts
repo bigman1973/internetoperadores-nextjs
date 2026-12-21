@@ -42,8 +42,10 @@ const EXIT_SCRIPT = `(function(){
   });
 })();`
 
-export function renderActingDeniedPage(targetName: string): string {
+export function renderActingDeniedPage(targetName: string, options?: { message: string; backPath: string }): string {
   const name = escapeHtml(targetName.trim().slice(0, 120) || 'otra persona')
+  const message = options ? escapeHtml(options.message) : 'Esta pantalla no está disponible'
+  const fallback = options ? escapeHtml(JSON.stringify(options.backPath).replace(/</g, '\\u003c')) : "'/admin/finanzas/modo-facil'"
   return `<!doctype html>
 <html lang="es">
 <head>
@@ -72,12 +74,17 @@ export function renderActingDeniedPage(targetName: string): string {
 </div>
 <main>
   <section class="card" aria-labelledby="io-denied-title">
-    <h1 id="io-denied-title">Esta pantalla no está disponible</h1>
+    <h1 id="io-denied-title">${message}</h1>
     <p>Mientras actúas como otra persona sólo puedes usar las pantallas que esa persona tiene permitidas y que se pueden revisar con seguridad. Esta queda bloqueada y el intento se ha anotado en el registro.</p>
-    <button class="back" type="button" onclick="history.length>1?history.back():location.assign('/admin/finanzas/modo-facil')">Volver a la pantalla anterior</button>
+    <button class="back" type="button" onclick="history.length>1?history.back():location.assign(${fallback})">Volver a la pantalla anterior</button>
   </section>
 </main>
 <script>${EXIT_SCRIPT}</script>
 </body>
 </html>`
+}
+
+/** A real 403 document, generated before SSR or business readers, not a redirect. */
+export function renderDraxtonPageDenied(): string {
+  return `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>No tienes acceso a esta página</title><style>*{box-sizing:border-box}body{margin:0;background:#f9fafb;color:#2D2A26;font-family:Roboto,system-ui,sans-serif}main{max-width:640px;margin:48px auto;padding:24px}section{background:white;border:1px solid #e5e7eb;border-radius:16px;padding:24px}h1{font-size:24px}a{display:inline-block;color:#FF5300;padding:12px 0}</style></head><body><main><section><h1>No tienes acceso a esta página</h1><p>Tu acceso está limitado a las páginas autorizadas. Puedes volver a tu espacio.</p><a href="/empleado">Ir a Mi portal</a></section></main></body></html>`
 }

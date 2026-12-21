@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope';
+import { readOperationalList, readOperationalObject, readOperationalText, requestOperational } from '@/components/admin/DraxtonGuardiasOperational';
 import {
   PlusIcon,
   PencilIcon,
@@ -25,9 +27,9 @@ interface NodoOrganigrama {
   departamento: string | null;
   esColaborador: boolean;
   especialidad: string | null;
-  email: string | null;
-  telefono: string | null;
-  notas: string | null;
+  email?: string | null;
+  telefono?: string | null;
+  notas?: string | null;
   reportaAId: string | null;
   orden: number;
 }
@@ -46,7 +48,25 @@ const emptyForm = {
   notas: '', reportaAId: '',
 };
 
+function parseReadonlyNodes(raw: unknown): NodoOrganigrama[] {
+  return readOperationalList(raw).map(value => {
+    const n = readOperationalObject(value);
+    if (typeof n.esColaborador !== 'boolean' || typeof n.orden !== 'number' || !Number.isFinite(n.orden)) {
+      throw new Error('El servicio ha devuelto un nodo no válido.');
+    }
+    return {
+      id: readOperationalText(n.id, true)!, nombre: readOperationalText(n.nombre, true)!,
+      rol: readOperationalText(n.rol, true)!, tipoEntidad: readOperationalText(n.tipoEntidad, true)!,
+      empresa: readOperationalText(n.empresa), ubicacion: readOperationalText(n.ubicacion, true)!,
+      departamento: readOperationalText(n.departamento), esColaborador: n.esColaborador,
+      especialidad: readOperationalText(n.especialidad),
+      reportaAId: readOperationalText(n.reportaAId), orden: n.orden,
+    };
+  });
+}
+
 export default function OrganigramaDraxtonPage() {
+  const restricted = useDraxtonPageScope();
   const [nodos, setNodos] = useState<NodoOrganigrama[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
@@ -54,16 +74,27 @@ export default function OrganigramaDraxtonPage() {
   const [form, setForm] = useState(emptyForm);
   const [saving, setSaving] = useState(false);
   const [filtroUbicacion, setFiltroUbicacion] = useState('todos');
+  const [dataError, setDataError] = useState<string | null>(null);
 
-  useEffect(() => { fetchNodos(); }, []);
+  useEffect(() => { fetchNodos(); }, [restricted]);
 
   async function fetchNodos() {
     setLoading(true);
+    if (restricted) { setNodos([]); setDataError(null); }
     try {
+      if (restricted) {
+        const data = await requestOperational('/api/admin/clientes/ggcc/draxton/organigrama');
+        if (data.operational !== true) throw new Error('El servicio no ha confirmado la vista de consulta. No se han mostrado los datos.');
+        setNodos(parseReadonlyNodes(data.nodos));
+        return;
+      }
       const res = await fetch('/api/admin/clientes/ggcc/draxton/organigrama');
       const data = await res.json();
       setNodos(data.nodos || []);
-    } catch (e) { console.error(e); }
+    } catch (e) {
+      if (restricted) { setNodos([]); setDataError(e instanceof Error ? e.message : 'No se pudo cargar el organigrama.'); }
+      else console.error(e);
+    }
     finally { setLoading(false); }
   }
 
@@ -87,12 +118,14 @@ export default function OrganigramaDraxtonPage() {
   }, [nodos, filtroUbicacion]);
 
   function openNew(reportaAId?: string) {
+    if (restricted) return;
     setEditingId(null);
     setForm({ ...emptyForm, reportaAId: reportaAId || '' });
     setShowModal(true);
   }
 
   function openEdit(nodo: NodoOrganigrama) {
+    if (restricted) return;
     setEditingId(nodo.id);
     setForm({
       nombre: nodo.nombre,
@@ -112,6 +145,7 @@ export default function OrganigramaDraxtonPage() {
   }
 
   async function guardar() {
+    if (restricted) return;
     setSaving(true);
     try {
       const payload = {
@@ -144,6 +178,7 @@ export default function OrganigramaDraxtonPage() {
   }
 
   async function eliminar(id: string) {
+    if (restricted) return;
     if (!confirm('¿Eliminar este nodo del organigrama?')) return;
     await fetch(`/api/admin/clientes/ggcc/draxton/organigrama?id=${id}`, { method: 'DELETE' });
     await fetchNodos();
@@ -165,8 +200,8 @@ export default function OrganigramaDraxtonPage() {
     return (
       <li className="org-li">
         <div
-          className={`relative border-2 rounded-lg px-4 py-3 min-w-[140px] max-w-[180px] text-center cursor-pointer hover:shadow-md transition-shadow ${tipoStyle}`}
-          onClick={() => openEdit(nodo)}
+          className={`relative border-2 rounded-lg px-4 py-3 min-w-[140px] max-w-[180px] text-center ${restricted ? '' : 'cursor-pointer hover:shadow-md transition-shadow'} ${tipoStyle}`}
+          onClick={restricted ? undefined : () => openEdit(nodo)}
         >
           <p className="font-semibold text-sm leading-tight">{nodo.nombre}</p>
           <p className="text-xs mt-0.5 opacity-80">{nodo.rol}</p>
@@ -188,6 +223,8 @@ export default function OrganigramaDraxtonPage() {
 
   return (
     <div className="space-y-6">
+      {restricted && <p role="note" className="rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-[#2D2A26]">Organigrama de consulta. No se permite editar, añadir, eliminar ni imprimir personas.</p>}
+      {restricted && dataError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{dataError} <button type="button" disabled={loading} onClick={fetchNodos} className="ml-2 underline">Volver a cargar</button></div>}
       {/* Header */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-3">
@@ -208,18 +245,18 @@ export default function OrganigramaDraxtonPage() {
             <option value="todos">Todas las ubicaciones</option>
             {UBICACIONES.map(u => <option key={u} value={u}>{u}</option>)}
           </select>
-          <button
+          {!restricted && <button
             onClick={() => window.open('/api/admin/clientes/ggcc/draxton/organigrama/imprimir', '_blank')}
             className="flex items-center gap-1 px-3 py-2 bg-gray-100 text-gray-700 rounded-lg text-sm font-medium hover:bg-gray-200 border"
           >
             <PrinterIcon className="h-4 w-4" /> Imprimir
-          </button>
-          <button
+          </button>}
+          {!restricted && <button
             onClick={() => openNew()}
             className="flex items-center gap-1 px-3 py-2 bg-orange-600 text-white rounded-lg text-sm font-medium hover:bg-orange-700"
           >
             <PlusIcon className="h-4 w-4" /> Añadir persona
-          </button>
+          </button>}
         </div>
       </div>
 
@@ -233,7 +270,7 @@ export default function OrganigramaDraxtonPage() {
 
       {loading ? (
         <div className="text-center py-12 text-gray-400">Cargando organigrama...</div>
-      ) : (
+      ) : restricted && dataError ? null : (
         <>
           {/* Organigrama visual */}
           <div className="bg-white rounded-xl border p-8 overflow-x-auto">
@@ -275,12 +312,12 @@ export default function OrganigramaDraxtonPage() {
                   <UserGroupIcon className="h-5 w-5 text-purple-600" />
                   Colaboradores Externos
                 </h3>
-                <button
+                {!restricted && <button
                   onClick={() => { setEditingId(null); setForm({ ...emptyForm, esColaborador: true, tipoEntidad: 'externo' }); setShowModal(true); }}
                   className="flex items-center gap-1 px-3 py-1.5 bg-purple-600 text-white rounded-lg text-xs hover:bg-purple-700"
                 >
                   <PlusIcon className="h-3 w-3" /> Añadir colaborador
-                </button>
+                </button>}
               </div>
 
               {/* Agrupar por empresa */}
@@ -306,14 +343,14 @@ export default function OrganigramaDraxtonPage() {
                                 <span className="font-medium text-gray-900">{c.nombre}</span>
                                 {c.especialidad && <span className="text-gray-500 ml-1">· {c.especialidad}</span>}
                               </div>
-                              <div className="flex items-center gap-1">
+                              {!restricted && <div className="flex items-center gap-1">
                                 <button onClick={() => openEdit(c)} className="text-gray-400 hover:text-blue-600 p-0.5">
                                   <PencilIcon className="h-3 w-3" />
                                 </button>
                                 <button onClick={() => eliminar(c.id)} className="text-gray-400 hover:text-red-600 p-0.5">
                                   <TrashIcon className="h-3 w-3" />
                                 </button>
-                              </div>
+                              </div>}
                             </div>
                           ))}
                         </div>
@@ -329,7 +366,7 @@ export default function OrganigramaDraxtonPage() {
           <div className="bg-white rounded-xl border overflow-hidden">
             <div className="px-6 py-4 border-b bg-gray-50">
               <h3 className="font-semibold text-gray-900">Directorio completo</h3>
-              <p className="text-xs text-gray-500">Click en un nombre para editar</p>
+              <p className="text-xs text-gray-500">{restricted ? 'Consulta de personas y responsables' : 'Click en un nombre para editar'}</p>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
@@ -341,7 +378,7 @@ export default function OrganigramaDraxtonPage() {
                     <th className="text-left px-4 py-2 font-medium text-gray-600">Empresa</th>
                     <th className="text-left px-4 py-2 font-medium text-gray-600">Ubicación</th>
                     <th className="text-left px-4 py-2 font-medium text-gray-600">Reporta a</th>
-                    <th className="text-right px-4 py-2 font-medium text-gray-600">Acciones</th>
+                    {!restricted && <th className="text-right px-4 py-2 font-medium text-gray-600">Acciones</th>}
                   </tr>
                 </thead>
                 <tbody className="divide-y">
@@ -349,7 +386,7 @@ export default function OrganigramaDraxtonPage() {
                     const superior = nodos.find(x => x.id === n.reportaAId);
                     return (
                       <tr key={n.id} className="hover:bg-gray-50">
-                        <td className="px-4 py-2 font-medium cursor-pointer hover:text-orange-600" onClick={() => openEdit(n)}>
+                        <td className={restricted ? 'px-4 py-2 font-medium' : 'px-4 py-2 font-medium cursor-pointer hover:text-orange-600'} onClick={restricted ? undefined : () => openEdit(n)}>
                           {n.nombre}
                         </td>
                         <td className="px-4 py-2 text-gray-600">{n.rol}</td>
@@ -361,14 +398,14 @@ export default function OrganigramaDraxtonPage() {
                         <td className="px-4 py-2 text-gray-600">{n.empresa || '—'}</td>
                         <td className="px-4 py-2 text-gray-600">{n.ubicacion}</td>
                         <td className="px-4 py-2 text-gray-500 text-xs">{superior?.nombre || '—'}</td>
-                        <td className="px-4 py-2 text-right">
+                        {!restricted && <td className="px-4 py-2 text-right">
                           <button onClick={() => openEdit(n)} className="text-gray-400 hover:text-blue-600 p-1">
                             <PencilIcon className="h-4 w-4" />
                           </button>
                           <button onClick={() => eliminar(n.id)} className="text-gray-400 hover:text-red-600 p-1 ml-1">
                             <TrashIcon className="h-4 w-4" />
                           </button>
-                        </td>
+                        </td>}
                       </tr>
                     );
                   })}
@@ -380,7 +417,7 @@ export default function OrganigramaDraxtonPage() {
       )}
 
       {/* Modal CRUD */}
-      {showModal && (
+      {!restricted && showModal && (
         <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" onClick={() => setShowModal(false)}>
           <div className="bg-white rounded-xl shadow-xl max-w-lg w-full max-h-[85vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
             <div className="p-6 border-b">

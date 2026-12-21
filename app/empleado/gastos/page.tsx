@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSession } from 'next-auth/react';
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope';
 import {
   ReceiptPercentIcon, CameraIcon, ArrowUpTrayIcon,
   CheckCircleIcon, ClockIcon, XCircleIcon,
@@ -44,10 +45,13 @@ const ESTADOS: Record<string, { label: string; color: string; icon: any }> = {
 
 export default function EmpleadoGastosPage() {
   const { data: session } = useSession();
+  const restricted = useDraxtonPageScope();
   const [gastos, setGastos] = useState<Gasto[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [total, setTotal] = useState(0);
-  const [verTodos, setVerTodos] = useState(false);
+  const [verTodosRecibido, setVerTodos] = useState(false);
+  const verTodos = restricted ? false : verTodosRecibido;
   const [filtroEmpleado, setFiltroEmpleado] = useState('');
   const [empleados, setEmpleados] = useState<{id: string; email: string; name: string | null}[]>([]);
 
@@ -74,6 +78,30 @@ export default function EmpleadoGastosPage() {
 
   const fetchGastos = useCallback(async () => {
     setLoading(true);
+    if (restricted) {
+      setLoadError(null);
+      try {
+        // La identidad y la propiedad las resuelve el servidor; no se envía selector.
+        const res = await fetch('/api/empleado/gastos', { cache: 'no-store' });
+        if (!res.ok) {
+          setLoadError(res.status === 403 ? 'No tienes acceso a esta página' : 'No se han podido cargar tus gastos. Inténtalo de nuevo.');
+          return;
+        }
+        const data = await res.json();
+        if (!Array.isArray(data.gastos) || typeof data.total !== 'number' || !Number.isFinite(data.total) || data.total < 0) {
+          setLoadError('No se han podido cargar tus gastos. Inténtalo de nuevo.');
+          return;
+        }
+        setGastos(data.gastos);
+        setTotal(data.total);
+        setVerTodos(false);
+      } catch {
+        setLoadError('No se han podido cargar tus gastos. Inténtalo de nuevo.');
+      } finally {
+        setLoading(false);
+      }
+      return;
+    }
     try {
       const url = filtroEmpleado 
         ? `/api/empleado/gastos?empleado=${encodeURIComponent(filtroEmpleado)}`
@@ -87,13 +115,13 @@ export default function EmpleadoGastosPage() {
       console.error('Error cargando gastos:', error);
     }
     setLoading(false);
-  }, [filtroEmpleado]);
+  }, [filtroEmpleado, restricted]);
 
   useEffect(() => { fetchGastos(); }, [fetchGastos]);
 
   // Cargar lista de usuarios registrados si es supervisor
   useEffect(() => {
-    if (verTodos) {
+    if (!restricted && verTodos) {
       fetch('/api/empleado/usuarios')
         .then(res => res.json())
         .then(data => {
@@ -103,10 +131,11 @@ export default function EmpleadoGastosPage() {
         })
         .catch(() => {});
     }
-  }, [verTodos]);
+  }, [verTodos, restricted]);
 
   // Buscar clientes
   async function buscarClientes(q: string) {
+    if (restricted) return;
     try {
       const res = await fetch(`/api/empleado/gastos/clientes?q=${encodeURIComponent(q)}`);
       const data = await res.json();
@@ -117,11 +146,12 @@ export default function EmpleadoGastosPage() {
   }
 
   useEffect(() => {
+    if (restricted) return;
     const timer = setTimeout(() => {
       buscarClientes(clienteSearch);
     }, 300);
     return () => clearTimeout(timer);
-  }, [clienteSearch]);
+  }, [clienteSearch, restricted]);
 
   // Seleccionar archivo
   function handleFileSelect(file: File) {
@@ -132,8 +162,8 @@ export default function EmpleadoGastosPage() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!selectedFile) return;
-    if (!clienteNombre) {
-      alert('Debe seleccionar un cliente');
+    if (restricted ? !clienteNombre.trim() : !clienteNombre) {
+      alert(restricted ? 'Debe indicar el nombre del cliente' : 'Debe seleccionar un cliente');
       return;
     }
 
@@ -154,10 +184,16 @@ export default function EmpleadoGastosPage() {
         body: formData,
       });
 
+      if (restricted && !res.ok) {
+        setUploadStep('error');
+        setUploadMessage(res.status === 403 ? 'No tienes acceso a esta página' : 'No se ha podido subir el ticket. Inténtalo de nuevo.');
+        setUploading(false);
+        return;
+      }
       const data = await res.json();
 
       if (!res.ok || !data.success) {
-        throw new Error(data.error || 'Error al subir');
+        throw new Error(restricted ? 'No se ha podido subir el ticket. Inténtalo de nuevo.' : data.error || 'Error al subir');
       }
 
       setUploadStep('done');
@@ -169,7 +205,7 @@ export default function EmpleadoGastosPage() {
       }, 2000);
     } catch (error: any) {
       setUploadStep('error');
-      setUploadMessage(error.message);
+      setUploadMessage(restricted ? 'No se ha podido subir el ticket. Inténtalo de nuevo.' : error.message);
     }
     setUploading(false);
   }
@@ -195,7 +231,7 @@ export default function EmpleadoGastosPage() {
   }
 
   const supervisorEsperado = session?.user?.role === 'SUPER_ADMIN' || session?.user?.role === 'GERENTE';
-  const reservarVistaSupervisor = loading ? supervisorEsperado : verTodos;
+  const reservarVistaSupervisor = !restricted && (loading ? supervisorEsperado : verTodos);
 
   return (
     <div className="max-w-5xl mx-auto">
@@ -249,6 +285,7 @@ export default function EmpleadoGastosPage() {
       ) : null}
 
       {/* Resumen rápido */}
+      {(!restricted || (!loading && !loadError)) && (
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
         <div className="bg-white rounded-xl border p-4">
           <p className="text-xs text-gray-500">Total subidos</p>
@@ -273,6 +310,7 @@ export default function EmpleadoGastosPage() {
           </p>
         </div>
       </div>
+      )}
 
       {/* Tabla de tickets */}
       <div className={`bg-white rounded-xl border shadow-sm overflow-hidden ${loading ? 'min-h-[249px]' : ''}`}>
@@ -293,6 +331,11 @@ export default function EmpleadoGastosPage() {
             <tbody className="divide-y divide-gray-100">
               {loading ? (
                 <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">Cargando...</td></tr>
+              ) : restricted && loadError ? (
+                <tr><td colSpan={8} className="px-4 py-8 text-center">
+                  <p role="alert" className="text-red-700">{loadError}</p>
+                  <button type="button" onClick={() => fetchGastos()} className="mt-3 min-h-11 px-3 text-sm text-orange-600 hover:underline">Reintentar</button>
+                </td></tr>
               ) : gastos.length === 0 ? (
                 <tr><td colSpan={8} className="px-4 py-12 text-center">
                   <ReceiptPercentIcon className="h-12 w-12 text-gray-300 mx-auto mb-3" />
@@ -435,6 +478,21 @@ export default function EmpleadoGastosPage() {
                   <label className="block text-sm font-medium text-gray-700 mb-1">
                     Cliente *
                   </label>
+                  {restricted ? (
+                    <>
+                      <input
+                        type="text"
+                        value={clienteNombre}
+                        onChange={(e) => setClienteNombre(e.target.value)}
+                        placeholder="Nombre del cliente"
+                        required
+                        aria-label="Nombre del cliente"
+                        className="min-h-11 w-full px-3 py-2 border rounded-lg text-sm focus:ring-2 focus:ring-orange-200 focus:border-orange-400"
+                      />
+                      <p className="text-xs text-gray-500 mt-1">Indica el nombre que corresponde al ticket.</p>
+                    </>
+                  ) : (
+                  <>
                   <input
                     type="text"
                     value={clienteSearch}
@@ -469,6 +527,8 @@ export default function EmpleadoGastosPage() {
                         </button>
                       ))}
                     </div>
+                  )}
+                  </>
                   )}
                 </div>
 
@@ -537,7 +597,7 @@ export default function EmpleadoGastosPage() {
                 {/* Submit */}
                 <button
                   type="submit"
-                  disabled={!selectedFile || !clienteNombre || uploading}
+                  disabled={!selectedFile || (restricted ? !clienteNombre.trim() : !clienteNombre) || uploading}
                   className="min-h-11 w-full py-3 bg-orange-600 text-white rounded-lg font-medium hover:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
                 >
                   Enviar para aprobación

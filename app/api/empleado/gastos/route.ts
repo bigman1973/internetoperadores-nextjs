@@ -3,6 +3,8 @@ import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import prisma from '@/lib/prisma';
 import { uploadTicketToOneDrive } from '@/lib/finanzas/onedrive-tickets';
+import { readDraxtonPageScope } from '@/lib/area4/draxton-page-server';
+import { DRAXTON_PAGE_DENIED, draxtonHasIdentitySelector } from '@/lib/area4/draxton-page-contract';
 
 export const maxDuration = 60;
 
@@ -28,6 +30,36 @@ export async function GET(req: NextRequest) {
     const session = await getServerSession(authOptions);
     if (!session?.user?.email) {
       return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
+    }
+
+    // Personal page profile: resolve ownership afresh; no reviewer or browser selector.
+    let pageScope;
+    try { pageScope = await readDraxtonPageScope(prisma, Number(session.user.id)); }
+    catch { return NextResponse.json({ error: 'No se pudo verificar tu acceso' }, { status: 503 }); }
+    if (pageScope !== null) {
+      const query = req.nextUrl.searchParams;
+      if (!pageScope.valid || session.impersonation || draxtonHasIdentitySelector(query)
+        || [...query.keys()].some(key => !['page', 'limit'].includes(key))) {
+        return NextResponse.json({ error: DRAXTON_PAGE_DENIED }, { status: 403 });
+      }
+      const page = Number(query.get('page') || '1');
+      const limit = Number(query.get('limit') || '50');
+      if (!Number.isSafeInteger(page) || page < 1 || page > 200 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) {
+        return NextResponse.json({ error: 'La paginación no es válida' }, { status: 400 });
+      }
+      try {
+        const employee = await prisma.empleado.findFirst({ where: { email: { equals: pageScope.email, mode: 'insensitive' } }, select: { id: true, email: true } });
+        if (!employee) return NextResponse.json({ error: 'No se encontró tu perfil de empleado' }, { status: 403 });
+        const where = { empleadoId: pageScope.email };
+        const [gastos, total] = await Promise.all([
+          prisma.gasto.findMany({ where, orderBy: { createdAt: 'desc' }, skip: (page - 1) * limit, take: limit,
+            select: { id: true, concepto: true, importe: true, fecha: true, tipo: true, clienteNombre: true, proyecto: true,
+              metodoPago: true, comercio: true, archivoUrl: true, archivoNombre: true, ocrCompletado: true, estado: true,
+              motivoRechazo: true, empleado: true, empleadoId: true, createdAt: true } }),
+          prisma.gasto.count({ where }),
+        ]);
+        return NextResponse.json({ gastos, total, page, totalPages: Math.ceil(total / limit), verTodos: false }, { headers: { 'Cache-Control': 'private, no-store' } });
+      } catch { return NextResponse.json({ error: 'No se pudieron cargar tus gastos' }, { status: 503 }); }
     }
 
     const { searchParams } = new URL(req.url);

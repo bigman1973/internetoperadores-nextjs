@@ -11,6 +11,7 @@ import * as payroll from '../lib/area4/payroll-access'
 import { AREA4_DRAXTON_TECHNICAL_MENU, area4SectionByKey } from '../lib/area4/section-registry'
 import * as sidebarNavigation from '../components/admin/sidebar-navigation'
 import * as sidebarIcons from '../components/admin/presentation/AdminSidebarIcon'
+import * as draxtonPageScope from '../components/admin/DraxtonPageScope'
 import {
   hasAccess,
   permissionSignature,
@@ -271,6 +272,7 @@ function clientRender(presentation: 'historico' | 'agrupado', canRead: (section:
     if (id === 'next/link') return { default: ({ href, children, className, ...props }: any) => createElement('a', { href, className, 'aria-label': props['aria-label'], 'aria-current': props['aria-current'] }, children) }
     if (id === 'next/navigation') return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(options.search) }
     if (id === '../RoleContext') return { useRole: () => ({ hasAccess: canRead, hasSurfaceAccess: options.hasSurfaceAccess ?? (() => true), effectiveRole: 'VISOR', isViewingAs: Boolean(options.isViewingAs) }) }
+    if (id === '../DraxtonPageScope') return draxtonPageScope
     if (id === '../sidebar-navigation') return sidebarNavigation
     if (id === '../presentation/AdminSidebarIcon') return sidebarIcons
     if (id === '@/lib/area4/payroll-access') return payroll
@@ -630,17 +632,21 @@ function orderedClient(canRead: (section: string) => boolean, options: {
     if (id === 'next/link') return { default: ({ href, children, className, ...props }: any) => createElement('a', { href, className, 'aria-label': props['aria-label'], 'aria-current': props['aria-current'] }, children) }
     if (id === 'next/navigation') return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(search) }
     if (id === '../RoleContext') return { useRole: () => role }
+    if (id === '../DraxtonPageScope') return draxtonPageScope
     if (id === '../sidebar-navigation') return sidebarNavigation
     if (id === '../presentation/AdminSidebarIcon') return sidebarIcons
     if (id === '@/lib/area4/payroll-access') return payroll
     throw new Error(`Dependencia cliente ordenado inesperada: ${id}`)
   } })
   let element: React.ReactNode
+  function OrderedMenuProbe(props: Record<string, unknown>): React.ReactNode {
+    element = exports.default(props)
+    return element
+  }
   function render(flushEffects = true): string {
     for (let attempt = 0; attempt < 8; attempt++) {
       memoCursor = 0; effectCursor = 0; dirty = false; pending = []
-      element = exports.default({ user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment: 'staging', conciliarEnabled: true, menuPresentation: 'ordenado', payrollAllowed })
-      const html = renderToStaticMarkup(element)
+      const html = renderToStaticMarkup(createElement(OrderedMenuProbe, { user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment: 'staging', conciliarEnabled: true, menuPresentation: 'ordenado', payrollAllowed }))
       if (flushEffects) pending.forEach(fn => fn())
       if (!dirty) return html
     }

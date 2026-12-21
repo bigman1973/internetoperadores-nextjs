@@ -3,6 +3,8 @@
 import { createContext, useContext, useState, useCallback, useEffect } from 'react'
 import { grantAllowsArea4Capability, isArea4OwnerOnlyArea, area4FinanceModuleAllows, type Area4Capability } from '@/lib/area4/policy'
 import { area4CodeIsBaseline, area4RegisteredSurface } from '@/lib/area4/section-registry'
+import { draxtonPageAllows } from '@/lib/area4/draxton-page-contract'
+import { useDraxtonPageScope } from './DraxtonPageScope'
 import { area4CodeSeedAllows, area4SurfaceSeedAllows, type Area4SurfacePermissionSeed } from '@/lib/area4/surface-access-contract'
 import {
   decideAdminPermissionSeedLoad,
@@ -112,6 +114,7 @@ export function RoleProvider({
   /** Solo superficies nuevas con consentimiento vivo del actor efectivo. */
   initialSurfacePermissions?: readonly Area4SurfacePermissionSeed[]
 }) {
+  const draxtonRestricted = useDraxtonPageScope()
   const [viewAsRole, setViewAsRoleState] = useState<RolId | null>(null)
   const [viewingUser, setViewingUser] = useState<UsuarioSimulado | null>(null)
   const [permisosGranulares, setPermisosGranulares] = useState<PermisoGranular[]>(() =>
@@ -239,6 +242,7 @@ export function RoleProvider({
   }), [effectiveRole, isSuperAdmin, isArea4Owner, isViewingAs, isViewingAsUser, viewAsRole, userRoles, effectiveViewingUser, permisosGranulares, tienePermisosGranulares, permisosLoaded, adopted, surfacePermissions])
 
   const hasSurfaceAccess = useCallback((href: string) => {
+    if (draxtonRestricted && !draxtonPageAllows(href)) return false
     const match = area4RegisteredSurface(href.split('?')[0], 'page')
     if (!match) return false
     if (isArea4Owner && !isViewingAs) return true
@@ -246,7 +250,7 @@ export function RoleProvider({
     if (!permisosLoaded || !adopted || (viewAsRole !== null && !isViewingAsUser)) return false
     return area4SurfaceSeedAllows(surfacePermissions, href)
       && permisosGranulares.some(p => p.codigo === match.section.areaCode && p.lectura)
-  }, [isArea4Owner, isViewingAs, permisosLoaded, adopted, viewAsRole, isViewingAsUser, surfacePermissions, permisosGranulares])
+  }, [draxtonRestricted, isArea4Owner, isViewingAs, permisosLoaded, adopted, viewAsRole, isViewingAsUser, surfacePermissions, permisosGranulares])
 
   // Verificación granular por código de área
   const hasAreaAccess = useCallback((codigoArea: string, tipo: Area4Capability = 'lectura') => {
