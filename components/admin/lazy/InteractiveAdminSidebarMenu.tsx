@@ -49,7 +49,7 @@ export default function InteractiveAdminSidebarMenu({
     easyOnly
       ? []
       : filterAuthorizedSidebarNavigation(financeEnvironment, hasAccess, conciliarEnabled, menuPresentation,
-        href => (!area4PayrollSurface(href) || payrollAllowed && !isViewingAs) && hasSurfaceAccess(href), { crmImportacionesCerradas })
+        href => (!area4PayrollSurface(href) || payrollAllowed && !isViewingAs) && hasSurfaceAccess(href), { crmImportacionesCerradas, isActing: isViewingAs })
   ), [easyOnly, financeEnvironment, conciliarEnabled, crmImportacionesCerradas, menuPresentation, hasAccess, hasSurfaceAccess, payrollAllowed, isViewingAs])
 
   const easyNavigation = useMemo(() => getEasyOnlySidebarNavigation(financeEnvironment, conciliarEnabled),

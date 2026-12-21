@@ -109,7 +109,7 @@ function getSidebarInitialModel({
     permissionsAdopted,
     surfacePermissions,
   }), conciliarEnabled, menuPresentation, href => (!area4PayrollSurface(href) || payrollAllowed) && (isOwner || area4SurfaceSeedAllows(surfacePermissions, href)),
-    { crmImportacionesCerradas: importacionesCrmCerradas() })
+    { crmImportacionesCerradas: importacionesCrmCerradas(), isActing: isViewingAsUser })
 
   return {
     mode: isPrivilegedRealRole ? 'privileged' : 'seed',

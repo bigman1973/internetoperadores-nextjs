@@ -443,17 +443,108 @@ console.log(`sidebar active link/query, negative segment boundaries and ancestry
 const orderedLabels = ['Inicio', 'Clientes', 'Dinero', 'Proyectos', 'Equipo', 'Mi espacio', 'Herramientas']
 const orderedOwnerAccess = (section: string) => hasAccess({ ...noPreview, section, isArea4Owner: true,
   isSuperAdmin: true, effectiveRole: 'SUPER_ADMIN', userRoles: ['SUPER_ADMIN'], permisosGranulares: [], tienePermisosGranulares: false })
-const orderedNavigation = (canRead: (section: string) => boolean, surface: (href: string) => boolean = () => true) =>
-  filterAuthorizedSidebarNavigation('staging', canRead, true, 'ordenado', surface)
+const orderedNavigation = (canRead: (section: string) => boolean, surface: (href: string) => boolean = () => true, gates: sidebarNavigation.SidebarGates = {}) =>
+  filterAuthorizedSidebarNavigation('staging', canRead, true, 'ordenado', surface, gates)
 // The brand is outside nav and is an extra /admin anchor, not a menu occurrence.
 const orderedHtmlLinks = (html: string) => [...(html.match(/<nav\b[\s\S]*?<\/nav>/)?.[0] ?? '').matchAll(/href="([^"]+)"/g)]
   .map(match => match[1].replaceAll('&amp;', '&')).sort()
+const orderedOwnExpense = '/empleado/gastos'
+const orderedApprovedAliases = ['/admin/clientes', '/admin/leads-soluciones']
+// Preserve every other occurrence (including financial aliases), not just a Set.
+const orderedExpectedOccurrences = (catalog: readonly SidebarNavigationEntry[], includeOwn = true) => {
+  const seen = new Set<string>()
+  const original = links(catalog).filter(href => {
+    if (!orderedApprovedAliases.includes(href)) return true
+    if (seen.has(href)) return false
+    seen.add(href)
+    return true
+  })
+  return [...original, ...(includeOwn ? [orderedOwnExpense] : [])].sort()
+}
+const orderedExpectedUnique = (catalog: readonly SidebarNavigationEntry[], includeOwn = true) =>
+  [...new Set([...links(catalog), ...(includeOwn ? [orderedOwnExpense] : [])])].sort()
+const orderedReferenceCatalog = getSidebarNavigation('staging', true, 'agrupado')
 const orderedRaw = getSidebarNavigation('staging', true, 'ordenado')
 const orderedOwnerTree = orderedNavigation(orderedOwnerAccess)
-assert.equal(links(orderedRaw).length, 93, 'ordenado raw: se conservan 93 apariciones, no se deduplican padres ni vistas')
-assert.equal(new Set(links(orderedRaw)).size, 90, 'ordenado raw: 90 URLs distintas')
-assert.deepEqual(links(orderedOwnerTree), links(getSidebarNavigation('staging', true, 'agrupado')), 'owner con evidencia de superficie conserva el multiconjunto original')
+assert.equal(links(orderedReferenceCatalog).length, 93, 'el catálogo agrupado de referencia conserva sus 93 apariciones')
+assert.equal(new Set(links(orderedReferenceCatalog)).size, 90, 'el catálogo agrupado de referencia conserva sus 90 URLs distintas')
+for (const href of orderedApprovedAliases) assert.equal(links(orderedReferenceCatalog).filter(link => link === href).length, 2, `${href}: exactamente un alias aprobado en el catálogo original`)
+assert.equal(links(orderedRaw).length, 92, 'ordenado raw: 93 originales + Mis gastos - dos aliases aprobados')
+assert.equal(new Set(links(orderedRaw)).size, 91, 'ordenado raw: las 90 URLs originales más Mis gastos')
+assert.deepEqual(links(orderedRaw), orderedExpectedOccurrences(orderedReferenceCatalog), 'firma raw exacta: solo se deduplican Clientes/Leads; las demás apariciones permanecen')
+assert.deepEqual([...new Set(links(orderedRaw))].sort(), orderedExpectedUnique(orderedReferenceCatalog), 'URLs raw exactas: catálogo original único más la página propia baseline')
+assert.deepEqual(links(orderedOwnerTree), orderedExpectedOccurrences(orderedReferenceCatalog), 'owner conserva todas las demás apariciones originales y la página propia')
+assert.deepEqual([...new Set(links(orderedOwnerTree))].sort(), orderedExpectedUnique(orderedReferenceCatalog), 'owner no pierde ni fabrica URLs originales')
 assert.deepEqual(orderedOwnerTree.map(entry => entry.name), orderedLabels)
+const orderedClientsTop = ['Resumen CRM', 'Empresas', 'Particulares', 'Contactos', 'Leads', 'Contratos',
+  'Altas pendientes', 'Grandes cuentas', 'Tarifas', 'Subida de precios', 'Listas', 'Partners', 'Migración Adamo']
+const orderedMoneyTop = ['Resumen financiero', 'Facturación', 'Cobros pendientes', 'Gastos del equipo',
+  'Facturas de proveedores', 'Banco', 'Rentabilidad', 'Presupuesto', 'Costes', 'Reparto por cliente',
+  'Analítica por cliente', 'Centros de coste', 'Impuestos y A3']
+const orderedGroupChildren = (tree: readonly SidebarNavigationEntry[], name: string) => {
+  const group = tree.find(entry => entry.name === name)
+  assert.ok(group && isSidebarNavigationGroup(group), `${name}: grupo real con hijos`)
+  return group.children
+}
+for (const tree of [orderedRaw, orderedOwnerTree]) {
+  assert.deepEqual(orderedGroupChildren(tree, 'Clientes').map(item => item.name), orderedClientsTop, 'Clientes: exactamente trece apartados en el orden aprobado')
+  assert.deepEqual(orderedGroupChildren(tree, 'Dinero').map(item => item.name), orderedMoneyTop, 'Dinero: exactamente trece apartados en el orden aprobado')
+  const clients = orderedGroupChildren(tree, 'Clientes')
+  const summary = clients.find(item => item.name === 'Resumen CRM')!
+  assert.equal(summary.href, '/admin/crm', 'Resumen CRM conserva su enlace cuando su propio permiso lo permite')
+  assert.ok(!summary.containerOnly)
+  assert.deepEqual(summary.subitems!.map(item => item.href), ['/admin/clientes', '/admin/crm/isp'], 'Todos los clientes e Importación ISP son hijos directos de Resumen CRM')
+  assert.ok(!clients.some(item => ['/admin/clientes', '/admin/crm/isp'].includes(item.href)), 'ni Clientes ni ISP son apartados superiores separados')
+  const leads = clients.find(item => item.name === 'Leads')!
+  assert.equal(leads.href, '#menu-leads')
+  assert.equal(leads.containerOnly, true)
+  assert.equal(leads.section, undefined)
+  assert.deepEqual(leads.subitems!.map(item => [item.name, item.href]), [
+    ['Generales', '/admin/leads'], ['Soluciones', '/admin/leads-soluciones'], ['Mantenimiento', '/admin/leads-mantenimiento'],
+  ], 'Leads: un contenedor sintético con exactamente tres páginas deduplicadas y ordenadas')
+  assert.deepEqual(orderedGroupChildren(tree, 'Mi espacio').map(item => item.name), ['Mi portal', 'Mis peticiones', 'Mis gastos'])
+}
+type OrderedHtmlNode = { tag: string; attrs: string; children: (OrderedHtmlNode | string)[]; parent?: OrderedHtmlNode }
+const orderedHtmlAttribute = (node: OrderedHtmlNode, name: string) => node.attrs.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`))?.[1]
+const orderedHtmlText = (node: OrderedHtmlNode): string => node.tag === 'svg' ? '' : node.children.map(child => typeof child === 'string' ? child : orderedHtmlText(child)).join('').trim()
+const orderedHtmlDescendants = (node: OrderedHtmlNode): OrderedHtmlNode[] => [node, ...node.children.flatMap(child => typeof child === 'string' ? [] : orderedHtmlDescendants(child))]
+// Tiny static-markup tree only: no DOM, browser, dependencies or execution of HTML.
+const orderedHtmlTree = (html: string) => {
+  const root: OrderedHtmlNode = { tag: 'root', attrs: '', children: [] }
+  const stack = [root]
+  for (const token of html.match(/<[^>]+>|[^<]+/g) ?? []) {
+    if (token.startsWith('</')) { stack.pop(); continue }
+    const opening = token.match(/^<([a-z][a-z0-9-]*)\b([^>]*)>/i)
+    if (!opening) { if (!token.startsWith('<')) stack.at(-1)!.children.push(token); continue }
+    const node: OrderedHtmlNode = { tag: opening[1], attrs: opening[2], children: [], parent: stack.at(-1)! }
+    node.parent!.children.push(node)
+    if (!/\/\s*>$/.test(token) && !['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr'].includes(node.tag)) stack.push(node)
+  }
+  assert.equal(stack.length, 1, 'el HTML sintético mantiene etiquetas balanceadas')
+  return root
+}
+const orderedHtmlFirstList = (node: OrderedHtmlNode) => orderedHtmlDescendants(node).find(child => child.tag === 'ul')
+const orderedHtmlItemLabel = (node: OrderedHtmlNode) => {
+  for (const child of orderedHtmlDescendants(node)) {
+    const label = orderedHtmlAttribute(child, 'data-admin-sidebar-item') ?? orderedHtmlAttribute(child, 'aria-label')?.match(/^(?:Abrir|Desplegar) (.+)$/)?.[1]
+    if (label) return label
+    if (['a', 'button', 'summary'].includes(child.tag)) return orderedHtmlText(child)
+  }
+  throw new Error('Apartado HTML ordenado sin etiqueta real')
+}
+const orderedHtmlTopItems = (html: string, groupName: string) => {
+  const nodes = orderedHtmlDescendants(orderedHtmlTree(html))
+  const ssrGroup = nodes.find(node => orderedHtmlAttribute(node, 'data-admin-sidebar-group') === groupName)
+  const clientButton = nodes.find(node => node.tag === 'button' && orderedHtmlText(node) === groupName)
+  const group = ssrGroup ?? clientButton?.parent
+  assert.ok(group, `${groupName}: grupo HTML real`)
+  const list = orderedHtmlFirstList(group)
+  assert.ok(list, `${groupName}: lista HTML de apartados superiores`)
+  return list.children.filter((node): node is OrderedHtmlNode => typeof node !== 'string' && node.tag === 'li')
+}
+const orderedAssertTopHtml = (html: string, groupName: string, expected: readonly string[], presentation: string) => {
+  assert.deepEqual(orderedHtmlTopItems(html, groupName).map(orderedHtmlItemLabel), expected, `${presentation}: exactamente trece apartados superiores en el orden fijo`)
+}
 for (const configured of ['historico', 'agrupado'] as const) {
   assert.equal(sidebarNavigation.resolveSidebarPresentation('staging', configured), 'ordenado')
   assert.equal(sidebarNavigation.resolveSidebarPresentation('production', configured), configured)
@@ -475,6 +566,19 @@ orderedNavigation(section => { orderedEvaluatedSections.push(section); return tr
 assert.ok(orderedEvaluatedSections.length > 0 && orderedEvaluatedSurfaces.length > 0)
 assert.ok(!orderedEvaluatedSections.some(section => section.startsWith('#menu-')))
 assert.ok(!orderedEvaluatedSurfaces.some(href => href.startsWith('#menu-')), 'autorizar ANTES de reordenar: ningún identificador sintético entra en el evaluador')
+assert.ok(orderedEvaluatedSections.includes('empleado.portal'), 'Mis gastos utiliza únicamente la sección baseline empleado.portal')
+assert.equal(orderedEvaluatedSurfaces.filter(href => href === orderedOwnExpense).length, 1, 'Mis gastos entra en el callback original de superficie exactamente una vez')
+const orderedActingSurfaces: string[] = []
+const orderedActingRaw = getSidebarNavigation('staging', true, 'ordenado', { isActing: true })
+assert.deepEqual(links(orderedActingRaw), orderedExpectedOccurrences(orderedReferenceCatalog, false), 'raw actuando: mismo catálogo deduplicado, sin insertar Mis gastos')
+assert.ok(!links(orderedNavigation(() => true, href => { orderedActingSurfaces.push(href); return true }, { isActing: true })).includes(orderedOwnExpense))
+assert.ok(!orderedActingSurfaces.includes(orderedOwnExpense), 'isActing omite la página propia ANTES de los callbacks, no después de autorizarla')
+for (const presentation of ['historico', 'agrupado'] as const) {
+  assert.ok(!links(getSidebarNavigation('staging', true, presentation)).includes(orderedOwnExpense), `${presentation}: no se añade la nueva aparición propia`)
+}
+for (const environment of ['production', null] as const) {
+  assert.deepEqual(getSidebarNavigation(environment, false, 'ordenado'), getSidebarNavigation(environment, false, 'historico'), 'fuera de staging no se activa la presentación ni se añade Mis gastos')
+}
 
 // Reuse clientSource, React, icons, payroll and tree helpers; only adapt hooks to
 // direct setState + dependency-aware rerenders. No DOM/browser/DB or network.
@@ -484,7 +588,7 @@ function orderedClient(canRead: (section: string) => boolean, options: {
 } = {}) {
   const surface = options.hasSurfaceAccess ?? (() => true)
   const payrollAllowed = options.payrollAllowed ?? false
-  const tree = orderedNavigation(canRead, href => (!payroll.area4PayrollSurface(href) || payrollAllowed && !options.isViewingAs) && surface(href))
+  const tree = orderedNavigation(canRead, href => (!payroll.area4PayrollSurface(href) || payrollAllowed && !options.isViewingAs) && surface(href), { isActing: Boolean(options.isViewingAs) })
   let state = options.allOpen ? [...tree.map(entry => entry.name), ...allNodes(tree).map(item => `item:${item.href}`)] : options.initialOpen ?? []
   let pathname = options.pathname ?? financeDraxton
   let search = options.search ?? ''
@@ -550,6 +654,48 @@ const orderedOwnerClient = orderedClient(orderedOwnerAccess, { allOpen: true, pa
 for (const label of orderedLabels) assert.match(orderedOwnerClient, new RegExp(`>${label}<`), `móvil real: grupo ${label}`)
 assert.deepEqual(orderedHtmlLinks(orderedOwnerClient), links(orderedOwnerTree), 'móvil totalmente expandido: mismo multiconjunto de enlaces que SSR')
 assert.doesNotMatch(orderedOwnerClient, /href="#menu-/)
+for (const [presentation, html] of [['SSR', orderedOwnerSsr], ['cliente', orderedOwnerClient]] as const) {
+  orderedAssertTopHtml(html, 'Clientes', orderedClientsTop, `${presentation}/Clientes`)
+  orderedAssertTopHtml(html, 'Dinero', orderedMoneyTop, `${presentation}/Dinero`)
+  for (const href of ['/admin/clientes', '/admin/leads', '/admin/leads-soluciones', '/admin/leads-mantenimiento', '/admin/crm/isp', orderedOwnExpense]) {
+    assert.equal(orderedHtmlLinks(html).filter(link => link === href).length, 1, `${presentation}: exactamente una aparición de ${href}`)
+  }
+  const summary = orderedHtmlTopItems(html, 'Clientes').find(item => orderedHtmlItemLabel(item) === 'Resumen CRM')!
+  const crmList = orderedHtmlFirstList(summary)
+  assert.ok(crmList, `${presentation}: lista anidada real de Resumen CRM`)
+  assert.deepEqual(orderedHtmlDescendants(crmList).filter(node => node.tag === 'a').map(node => orderedHtmlAttribute(node, 'href')), ['/admin/clientes', '/admin/crm/isp'], `${presentation}: ISP y Todos los clientes anidados, nunca apartados superiores`)
+  assert.doesNotMatch(html, /aria-label="Subapartados de Clientes"/, `${presentation}: no queda el subapartado Clientes duplicado`)
+  for (const href of [financeDraxton, `${draxtonRoot}/finanzas`]) {
+    assert.ok(orderedHtmlLinks(html).includes(href), `${presentation}: ambas URLs financieras Draxton permanecen hasta aclaración del redirect`)
+  }
+}
+
+const orderedCrmPages = ['/admin/clientes', '/admin/crm/isp']
+const orderedCrmDenials = [
+  { canRead: (section: string) => section !== 'admin.crm', surface: (href: string) => ['/admin/crm', ...orderedCrmPages].includes(href), expected: ['/admin/clientes'] },
+  { canRead: () => true, surface: (href: string) => orderedCrmPages.includes(href), expected: orderedCrmPages },
+]
+for (const { canRead, surface, expected } of orderedCrmDenials) {
+  const tree = orderedNavigation(canRead, surface)
+  const clients = orderedGroupChildren(tree, 'Clientes')
+  assert.deepEqual(clients.map(item => item.name), ['Resumen CRM'], 'el permiso hijo no fabrica el padre CRM ni otro apartado Clientes')
+  assert.equal(clients[0].href, '#menu-resumen-crm')
+  assert.equal(clients[0].containerOnly, true)
+  assert.equal(clients[0].section, undefined)
+  assert.deepEqual(clients[0].subitems!.map(item => item.href), expected, 'ISP también requiere admin.crm: denegarlo no conserva ese hijo')
+  for (const html of [ssrHtml(tree), orderedClient(canRead, { allOpen: true, hasSurfaceAccess: surface }).render(false)]) {
+    assert.deepEqual(orderedHtmlLinks(html), [...expected].sort(), 'SSR/cliente conservan solo los hijos realmente autorizados de Resumen CRM')
+    assert.doesNotMatch(html, /href="\/admin\/crm"|href="#menu-|aria-label="Subapartados de Clientes"/)
+  }
+  for (const pathname of expected) {
+    const mobile = orderedClient(canRead, { pathname, hasSurfaceAccess: surface })
+    const html = mobile.render()
+    assert.equal(currentHref(html), pathname)
+    assert.equal(currentLinks(html).length, 1)
+    assert.deepEqual(mobile.open(), ['Clientes', 'item:#menu-resumen-crm'], 'padre CRM denegado: solo abre Clientes → Resumen CRM sintético')
+    assert.doesNotMatch(html, /href="\/admin\/crm"|href="#menu-/)
+  }
+}
 
 const orderedTechnical = orderedNavigation(technicalAccess())
 assert.deepEqual(links(orderedTechnical), expectedTechnical, 'ordenado técnico: ocho enlaces exactos, no padres ni Finanzas')
@@ -569,9 +715,9 @@ for (const html of [ssrHtml(orderedNavigation(technicalAccess(), orderedNarrowSu
   assert.deepEqual(orderedHtmlLinks(html), [orderedNarrowHref], 'callback de superficie no concede el root ni hermanos')
   assert.doesNotMatch(html, /href="#menu-/)
 }
-const orderedActing = orderedNavigation(section => hasAccess({ ...actingAsUser, section }))
+const orderedActing = orderedNavigation(section => hasAccess({ ...actingAsUser, section }), () => true, { isActing: true })
 assert.deepEqual(links(orderedActing), ['/admin/crm/contactos'])
-assert.deepEqual(orderedHtmlLinks(orderedClient(section => hasAccess({ ...actingAsUser, section }), { allOpen: true }).render(false)), links(orderedActing), 'actuación móvil conserva únicamente ACL efectiva')
+assert.deepEqual(orderedHtmlLinks(orderedClient(section => hasAccess({ ...actingAsUser, section }), { allOpen: true, isViewingAs: true }).render(false)), links(orderedActing), 'actuación móvil conserva únicamente ACL efectiva y transmite su gate')
 for (const canRead of [() => false, (section: string) => hasAccess({ ...actingAsUser, section, viewingUser: null }), (section: string) => hasAccess({ ...closedManager, section })]) {
   assert.deepEqual(orderedNavigation(canRead), [], 'denegación, actuación sin identidad y ACL adoptada vacía siguen cerradas')
   assert.deepEqual(orderedHtmlLinks(orderedClient(canRead).render()), [])
@@ -579,7 +725,11 @@ for (const canRead of [() => false, (section: string) => hasAccess({ ...actingAs
 const orderedDefaultSeed = filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado')
 assert.ok(links(orderedDefaultSeed).length < links(orderedOwnerTree).length, 'la superficie por defecto no abre descriptores nuevos ni siquiera con callback amplio')
 const orderedOriginalSeed = filterAuthorizedSidebarNavigation('staging', () => true, true, 'agrupado')
-assert.deepEqual(links(orderedDefaultSeed), links(orderedOriginalSeed), 'reordenar después del filtro mantiene el fail-closed original')
+assert.deepEqual(links(orderedDefaultSeed), orderedExpectedOccurrences(orderedOriginalSeed), 'semilla por defecto: mismas apariciones baseline salvo los dos aliases aprobados, más Mis gastos')
+assert.deepEqual([...new Set(links(orderedDefaultSeed))].sort(), orderedExpectedUnique(orderedOriginalSeed), 'semilla por defecto: URLs originales únicas más Mis gastos baseline, nunca NEW')
+for (const href of orderedExpectedUnique(orderedReferenceCatalog, false).filter(href => !links(orderedOriginalSeed).includes(href))) {
+  assert.ok(!links(orderedDefaultSeed).includes(href), `${href}: el descriptor NEW cerrado en el catálogo original sigue cerrado`)
+}
 for (const allowed of [false, true]) {
   const tree = orderedNavigation(() => true, href => !payroll.area4PayrollSurface(href) || allowed)
   const html = orderedClient(() => true, { allOpen: true, payrollAllowed: allowed }).render(false)
@@ -587,6 +737,59 @@ for (const allowed of [false, true]) {
   assert.equal(orderedHtmlLinks(html).some(payroll.area4PayrollSurface), allowed)
 }
 assert.ok(!orderedHtmlLinks(orderedClient(() => true, { allOpen: true, payrollAllowed: true, isViewingAs: true }).render(false)).some(payroll.area4PayrollSurface), 'ordenado: previsualización veta nóminas aunque el booleano sea true')
+
+// Reuse only the real pure layout function, with every runtime dependency supplied.
+// The gate must come from the effective viewing flag, independently of ACL callbacks.
+assert.match(pureLayoutText, /isActing:\s*isViewingAsUser/, 'SSR transmite isViewingAsUser como gate de actuación')
+assert.match(clientSource, /isActing:\s*isViewingAs\b/, 'cliente transmite isViewingAs como el mismo gate de actuación')
+function orderedLayout(canRead: (section: string) => boolean, surface: (href: string) => boolean, viewing = false) {
+  const exports: Record<string, any> = {}
+  runInNewContext(ts.transpileModule(pureLayoutText + '\nexports.initial = getSidebarInitialModel', {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText, { exports, hasAccess: ({ section }: { section: string }) => canRead(section),
+    filterAuthorizedSidebarNavigation, getEasyOnlySidebarNavigation, permissionSignature,
+    area4PayrollSurface: payroll.area4PayrollSurface, area4SurfaceSeedAllows: (_seed: unknown, href: string) => surface(href),
+    area4SurfacePermissionSignature: () => '', importacionesCrmCerradas: () => false })
+  return exports.initial({ userRole: 'VISOR', userRoles: ['VISOR'], easyOnly: false, financeEnvironment: 'staging',
+    conciliarEnabled: true, initialPermissions: [], isArea4Owner: false, isViewingAsUser: viewing,
+    viewingUser: viewing ? actingAsUser.viewingUser : null, menuPresentation: 'ordenado', permissionsAdopted: true,
+    surfacePermissions: [], payrollAllowed: false })
+}
+const orderedOwnSurface = (href: string) => href === orderedOwnExpense
+const orderedOwnAcl = (section: string) => section === 'empleado.portal'
+const orderedOwnTree = orderedNavigation(orderedOwnAcl, orderedOwnSurface)
+assert.deepEqual(links(orderedOwnTree), [orderedOwnExpense], 'la página propia baseline se inserta antes de filtrar, pero requiere los dos callbacks originales')
+assert.equal(allNodes(orderedOwnTree)[0].name, 'Mis gastos')
+assert.equal(allNodes(orderedOwnTree)[0].section, 'empleado.portal')
+for (const { canRead, surface } of [
+  { canRead: () => false, surface: orderedOwnSurface },
+  { canRead: orderedOwnAcl, surface: () => false },
+  { canRead: (section: string) => hasAccess({ ...closedManager, section, permisosGranulares: [{ codigo: 'empleado.portal', lectura: false, escritura: false }] }), surface: orderedOwnSurface },
+]) {
+  const tree = orderedNavigation(canRead, surface)
+  const ssr = orderedLayout(canRead, surface)
+  const html = orderedClient(canRead, { allOpen: true, hasSurfaceAccess: surface }).render(false)
+  assert.deepEqual(tree, [], 'Mis gastos nunca elude la denegación de sección, superficie o revocación explícita')
+  assert.deepEqual(links(ssr.navigation), [])
+  assert.deepEqual(orderedHtmlLinks(html), [])
+  assert.doesNotMatch(ssrHtml(ssr.navigation), /href="\/empleado\/gastos"/)
+  assert.doesNotMatch(html, /href="\/empleado\/gastos"/)
+}
+for (const viewing of [false, true]) {
+  for (const surface of [() => true, orderedOwnSurface]) {
+    const ssr = orderedLayout(() => true, surface, viewing)
+    const html = orderedClient(() => true, { allOpen: true, hasSurfaceAccess: surface, isViewingAs: viewing }).render(false)
+    assert.deepEqual(orderedHtmlLinks(html), links(ssr.navigation), 'layout SSR puro y cliente real coinciden también al actuar/previsualizar')
+    assert.deepEqual(orderedHtmlLinks(ssrHtml(ssr.navigation)), links(ssr.navigation))
+    assert.equal(links(ssr.navigation).includes(orderedOwnExpense), !viewing, 'Mis gastos baseline solo existe fuera de actuación, aunque ambos callbacks permitan todo')
+    assert.equal(orderedHtmlLinks(html).includes(orderedOwnExpense), !viewing)
+    if (surface === orderedOwnSurface) assert.deepEqual(links(ssr.navigation), viewing ? [] : [orderedOwnExpense])
+  }
+}
+const orderedManagerTickets = orderedNavigation(section => hasAccess({ ...noPreview, section, effectiveRole: 'GERENTE',
+  isSuperAdmin: false, userRoles: ['GERENTE'], permisosGranulares: [{ codigo: 'admin.finanzas', lectura: true, escritura: false }, ...revokedTickets], tienePermisosGranulares: true }))
+assert.ok(links(orderedManagerTickets).includes('/admin/finanzas'), 'revocar Tickets no elimina el resto de Finanzas')
+assert.ok(!links(orderedManagerTickets).includes('/admin/finanzas/tickets'), 'ordenado conserva la revocación baseline de Tickets, sin excepciones nuevas')
 
 const orderedDraxtonAncestry = ['Clientes', 'item:#menu-grandes-cuentas', `item:${draxtonRoot}`]
 for (const href of [financeDraxton, draxtonRoot, ...AREA4_DRAXTON_TECHNICAL_MENU.map(item => item.href)]) {
@@ -608,9 +811,19 @@ for (const search of ['segmento=PARTICULAR', 'pagina=2&segmento=%50ARTICULAR']) 
 }
 for (const search of ['', 'pagina=2', 'segmento=particular', 'segmento=EMPRESA']) {
   const mobile = orderedClient(orderedOwnerAccess, { pathname: '/admin/clientes', search })
-  assert.equal(currentHref(mobile.render()), '/admin/clientes')
-  assert.deepEqual(mobile.open(), ['Clientes', 'item:/admin/clientes'], 'solo la ascendencia real de Todos los clientes, nunca Grandes cuentas ni Draxton')
+  const html = mobile.render()
+  assert.equal(currentHref(html), '/admin/clientes')
+  assert.equal(currentLinks(html).length, 1, 'Todos los clientes tiene un único marcador activo, no un alias padre')
+  assert.match(currentLinks(html)[0], /aria-label="Abrir Todos los clientes"/)
+  assert.deepEqual(activeGroupLabels(html), ['Clientes'])
+  assert.deepEqual(mobile.open(), ['Clientes', 'item:/admin/crm'], 'Todos los clientes abre Clientes → Resumen CRM, sin subapartado Clientes ni Grandes cuentas/Draxton')
+  assert.doesNotMatch(html, /aria-label="Subapartados de Clientes"/)
 }
+const orderedIspClient = orderedClient(orderedOwnerAccess, { pathname: '/admin/crm/isp' })
+const orderedIspHtml = orderedIspClient.render()
+assert.equal(currentHref(orderedIspHtml), '/admin/crm/isp')
+assert.equal(currentLinks(orderedIspHtml).length, 1)
+assert.deepEqual(orderedIspClient.open(), ['Clientes', 'item:/admin/crm'], 'Importación ISP abre únicamente Clientes → Resumen CRM')
 const orderedNegative = orderedClient(orderedOwnerAccess, { pathname: `${financeDraxton}-no-es-esta-pagina`, search: 'segmento=PARTICULAR' })
 const orderedNegativeHtml = orderedNegative.render()
 assert.equal(currentLinks(orderedNegativeHtml).length, 1)
@@ -648,3 +861,4 @@ assert.equal(allNodes(orderedOwnerTree).filter(item => item.name === 'Leads' && 
 assert.equal((orderedOwnerSsr.match(/aria-label="Desplegar Leads"/g) ?? []).length, 1, 'SSR real: un único Desplegar Leads')
 assert.equal((orderedOwnerClient.match(/aria-label="Desplegar Leads"/g) ?? []).length, 1, 'cliente real expandido: un único Desplegar Leads')
 console.log('ordered staging Leads unique SSR/mobile toggle: ok')
+console.log('ordered staging approved aliases, exact Clientes/Dinero order, CRM/ISP nesting and own-expense ACL/acting SSR-client agreement: ok')
