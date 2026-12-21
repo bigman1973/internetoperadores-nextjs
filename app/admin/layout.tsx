@@ -22,13 +22,15 @@ import {
   filterAuthorizedSidebarNavigation,
   getEasyOnlySidebarNavigation,
   type FinanceEnvironment,
+  type SidebarPresentation,
+  resolveSidebarPresentation,
 } from '@/components/admin/sidebar-navigation'
 import AdminSidebarMenu from '@/components/admin/server/AdminSidebarMenu'
 import { AdminSidebarPlaceholder } from '@/components/admin/presentation/AdminSidebarPlaceholder'
 import { isArea4Owner } from '@/lib/area4/policy'
 import { importacionesCrmCerradas } from '@/lib/area1-puertas-produccion'
 import { resolveLiveAdminPrincipal, readLiveArea4Adoption } from '@/lib/area4/live-admin'
-import { readArea4MenuConfiguration, resolveArea4MenuPresentation, type Area4MenuPresentation } from '@/lib/area4/menu-presentation'
+import { readArea4MenuConfiguration, resolveArea4MenuPresentation } from '@/lib/area4/menu-presentation'
 import { readArea4SurfacePermissionSeedWithFallback } from '@/lib/area4/surface-access'
 import { area4SurfacePermissionSignature, area4SurfaceSeedAllows, type Area4SurfacePermissionSeed } from '@/lib/area4/surface-access-contract'
 import { area4CanManagePayroll, area4PayrollSurface } from '@/lib/area4/payroll-access'
@@ -68,7 +70,7 @@ function getSidebarInitialModel({
   isArea4Owner: boolean
   isViewingAsUser: boolean
   viewingUser: AdminSidebarPreviewUser | null
-  menuPresentation: Area4MenuPresentation
+  menuPresentation: SidebarPresentation
   permissionsAdopted: boolean
   surfacePermissions: readonly Area4SurfacePermissionSeed[]
   payrollAllowed: boolean
@@ -177,7 +179,8 @@ export default async function AdminLayout({
 
   const financeEnvironment = financeContext?.runtime ?? null
   const conciliarEnabled = conciliarContext !== null
-  const menuPresentation = resolveArea4MenuPresentation(menuConfiguration, livePrincipal)
+  const menuPresentation = resolveSidebarPresentation(financeEnvironment,
+    resolveArea4MenuPresentation(menuConfiguration, livePrincipal))
   const initialSidebar = getSidebarInitialModel({
     userRole,
     userRoles,

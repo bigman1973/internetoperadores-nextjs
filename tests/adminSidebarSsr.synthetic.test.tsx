@@ -438,3 +438,213 @@ for (const presentation of ['historico', 'agrupado'] as const) {
   }
 }
 console.log(`sidebar active link/query, negative segment boundaries and ancestry HTML synthetic tests: ok (${checkedVisibleHrefs} visible href/environment/presentation cases)`)
+
+// Ordered staging regressions. Keep the historical harness and expectations above intact.
+const orderedLabels = ['Inicio', 'Clientes', 'Dinero', 'Proyectos', 'Equipo', 'Mi espacio', 'Herramientas']
+const orderedOwnerAccess = (section: string) => hasAccess({ ...noPreview, section, isArea4Owner: true,
+  isSuperAdmin: true, effectiveRole: 'SUPER_ADMIN', userRoles: ['SUPER_ADMIN'], permisosGranulares: [], tienePermisosGranulares: false })
+const orderedNavigation = (canRead: (section: string) => boolean, surface: (href: string) => boolean = () => true) =>
+  filterAuthorizedSidebarNavigation('staging', canRead, true, 'ordenado', surface)
+// The brand is outside nav and is an extra /admin anchor, not a menu occurrence.
+const orderedHtmlLinks = (html: string) => [...(html.match(/<nav\b[\s\S]*?<\/nav>/)?.[0] ?? '').matchAll(/href="([^"]+)"/g)]
+  .map(match => match[1].replaceAll('&amp;', '&')).sort()
+const orderedRaw = getSidebarNavigation('staging', true, 'ordenado')
+const orderedOwnerTree = orderedNavigation(orderedOwnerAccess)
+assert.equal(links(orderedRaw).length, 93, 'ordenado raw: se conservan 93 apariciones, no se deduplican padres ni vistas')
+assert.equal(new Set(links(orderedRaw)).size, 90, 'ordenado raw: 90 URLs distintas')
+assert.deepEqual(links(orderedOwnerTree), links(getSidebarNavigation('staging', true, 'agrupado')), 'owner con evidencia de superficie conserva el multiconjunto original')
+assert.deepEqual(orderedOwnerTree.map(entry => entry.name), orderedLabels)
+for (const configured of ['historico', 'agrupado'] as const) {
+  assert.equal(sidebarNavigation.resolveSidebarPresentation('staging', configured), 'ordenado')
+  assert.equal(sidebarNavigation.resolveSidebarPresentation('production', configured), configured)
+  assert.equal(sidebarNavigation.resolveSidebarPresentation(null, configured), configured)
+}
+const orderedOwnerSsr = ssrHtml(orderedOwnerTree)
+assert.deepEqual([...orderedOwnerSsr.matchAll(/data-admin-sidebar-group="([^"]+)"/g)].map(match => match[1]), orderedLabels, 'SSR real: siete grupos en orden')
+assert.deepEqual(orderedHtmlLinks(orderedOwnerSsr), links(orderedOwnerTree), 'SSR: exactamente los enlaces del árbol autorizado, sin contar el logotipo')
+assert.match(orderedOwnerSsr, /<details data-admin-sidebar-item="Grandes cuentas">/)
+assert.match(orderedOwnerSsr, /<details data-admin-sidebar-item="Draxton">/)
+assert.doesNotMatch(orderedOwnerSsr, /href="#menu-/)
+for (const item of allNodes(orderedOwnerTree).filter(item => item.href.startsWith('#menu-'))) {
+  assert.equal(item.containerOnly, true, `${item.href}: identificador sintético nunca concede enlace`)
+  assert.equal(item.section, undefined, `${item.href}: contenedor sintético no representa una sección ACL`)
+}
+const orderedEvaluatedSections: string[] = []
+const orderedEvaluatedSurfaces: string[] = []
+orderedNavigation(section => { orderedEvaluatedSections.push(section); return true }, href => { orderedEvaluatedSurfaces.push(href); return true })
+assert.ok(orderedEvaluatedSections.length > 0 && orderedEvaluatedSurfaces.length > 0)
+assert.ok(!orderedEvaluatedSections.some(section => section.startsWith('#menu-')))
+assert.ok(!orderedEvaluatedSurfaces.some(href => href.startsWith('#menu-')), 'autorizar ANTES de reordenar: ningún identificador sintético entra en el evaluador')
+
+// Reuse clientSource, React, icons, payroll and tree helpers; only adapt hooks to
+// direct setState + dependency-aware rerenders. No DOM/browser/DB or network.
+function orderedClient(canRead: (section: string) => boolean, options: {
+  allOpen?: boolean; initialOpen?: string[]; payrollAllowed?: boolean; isViewingAs?: boolean;
+  hasSurfaceAccess?: (href: string) => boolean; pathname?: string; search?: string;
+} = {}) {
+  const surface = options.hasSurfaceAccess ?? (() => true)
+  const payrollAllowed = options.payrollAllowed ?? false
+  const tree = orderedNavigation(canRead, href => (!payroll.area4PayrollSurface(href) || payrollAllowed && !options.isViewingAs) && surface(href))
+  let state = options.allOpen ? [...tree.map(entry => entry.name), ...allNodes(tree).map(item => `item:${item.href}`)] : options.initialOpen ?? []
+  let pathname = options.pathname ?? financeDraxton
+  let search = options.search ?? ''
+  let dirty = false
+  let memoCursor = 0
+  let effectCursor = 0
+  let pending: (() => void)[] = []
+  const memos: { deps: readonly unknown[]; value: unknown }[] = []
+  const effects: (readonly unknown[])[] = []
+  const sameDeps = (a: readonly unknown[] | undefined, b: readonly unknown[]) => Boolean(a && a.length === b.length && a.every((value, index) => Object.is(value, b[index])))
+  const setState = (update: string[] | ((previous: string[]) => string[])) => {
+    const next = typeof update === 'function' ? update(state) : update
+    if (!Object.is(next, state)) { state = next; dirty = true }
+  }
+  const exports: Record<string, any> = {}
+  const role = { hasAccess: canRead, hasSurfaceAccess: surface, effectiveRole: 'VISOR', isViewingAs: Boolean(options.isViewingAs) }
+  runInNewContext(clientSource, { exports, React, require: (id: string) => {
+    if (id === 'react') return { ...React, useState: () => [state, setState],
+      useMemo: (fn: () => unknown, deps: readonly unknown[]) => {
+        const index = memoCursor++
+        if (!sameDeps(memos[index]?.deps, deps)) memos[index] = { deps, value: fn() }
+        return memos[index].value
+      },
+      useEffect: (fn: () => void, deps: readonly unknown[]) => {
+        const index = effectCursor++
+        if (!sameDeps(effects[index], deps)) { effects[index] = deps; pending.push(fn) }
+      } }
+    if (id === 'next/link') return { default: ({ href, children, className, ...props }: any) => createElement('a', { href, className, 'aria-label': props['aria-label'], 'aria-current': props['aria-current'] }, children) }
+    if (id === 'next/navigation') return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(search) }
+    if (id === '../RoleContext') return { useRole: () => role }
+    if (id === '../sidebar-navigation') return sidebarNavigation
+    if (id === '../presentation/AdminSidebarIcon') return sidebarIcons
+    if (id === '@/lib/area4/payroll-access') return payroll
+    throw new Error(`Dependencia cliente ordenado inesperada: ${id}`)
+  } })
+  let element: React.ReactNode
+  function render(flushEffects = true): string {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      memoCursor = 0; effectCursor = 0; dirty = false; pending = []
+      element = exports.default({ user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment: 'staging', conciliarEnabled: true, menuPresentation: 'ordenado', payrollAllowed })
+      const html = renderToStaticMarkup(element)
+      if (flushEffects) pending.forEach(fn => fn())
+      if (!dirty) return html
+    }
+    throw new Error('Los hooks ordenados no estabilizaron en ocho renders')
+  }
+  const text = (node: React.ReactNode): string => React.Children.toArray(node).map(child => React.isValidElement<{ children?: React.ReactNode }>(child)
+    ? text(child.props.children) : typeof child === 'string' ? child : '').join('')
+  function click(label: string) {
+    const buttons: React.ReactElement<any>[] = []
+    const visit = (node: React.ReactNode) => React.Children.forEach(node, child => {
+      if (!React.isValidElement<any>(child)) return
+      if (child.type === 'button' && (child.props['aria-label'] === `Desplegar ${label}` || text(child.props.children) === label)) buttons.push(child)
+      visit(child.props.children)
+    })
+    visit(element)
+    assert.equal(buttons.length, 1, `un único botón real para ${label}`)
+    buttons[0].props.onClick()
+  }
+  return { render, click, open: () => Array.from(state), route: (nextPath: string, nextSearch = '') => { pathname = nextPath; search = nextSearch } }
+}
+const orderedOwnerClient = orderedClient(orderedOwnerAccess, { allOpen: true, payrollAllowed: true }).render(false)
+for (const label of orderedLabels) assert.match(orderedOwnerClient, new RegExp(`>${label}<`), `móvil real: grupo ${label}`)
+assert.deepEqual(orderedHtmlLinks(orderedOwnerClient), links(orderedOwnerTree), 'móvil totalmente expandido: mismo multiconjunto de enlaces que SSR')
+assert.doesNotMatch(orderedOwnerClient, /href="#menu-/)
+
+const orderedTechnical = orderedNavigation(technicalAccess())
+assert.deepEqual(links(orderedTechnical), expectedTechnical, 'ordenado técnico: ocho enlaces exactos, no padres ni Finanzas')
+assert.deepEqual(orderedTechnical.map(entry => entry.name), ['Clientes'], 'no se fabrican grupos vacíos ni autorizaciones')
+for (const html of [ssrHtml(orderedTechnical), orderedClient(technicalAccess(), { allOpen: true }).render(false)]) {
+  assert.deepEqual(orderedHtmlLinks(html), expectedTechnical)
+  assert.doesNotMatch(html, /href="\/admin\/clientes"|href="\/admin\/clientes\/ggcc\/draxton"|href="\/admin\/finanzas\/clientes\/ggcc-draxton"|href="#menu-/)
+}
+const orderedRevoked = technicalGrants.map(grant => ({ ...grant, lectura: !grant.codigo.endsWith('.informes') }))
+for (const html of [ssrHtml(orderedNavigation(technicalAccess(orderedRevoked))), orderedClient(technicalAccess(orderedRevoked), { allOpen: true }).render(false)]) {
+  assert.equal(orderedHtmlLinks(html).length, 7)
+  assert.doesNotMatch(html, /href="\/admin\/clientes\/ggcc\/draxton\/informes"/)
+}
+const orderedNarrowHref = `${draxtonRoot}/informes`
+const orderedNarrowSurface = (href: string) => href === orderedNarrowHref
+for (const html of [ssrHtml(orderedNavigation(technicalAccess(), orderedNarrowSurface)), orderedClient(technicalAccess(), { allOpen: true, hasSurfaceAccess: orderedNarrowSurface }).render(false)]) {
+  assert.deepEqual(orderedHtmlLinks(html), [orderedNarrowHref], 'callback de superficie no concede el root ni hermanos')
+  assert.doesNotMatch(html, /href="#menu-/)
+}
+const orderedActing = orderedNavigation(section => hasAccess({ ...actingAsUser, section }))
+assert.deepEqual(links(orderedActing), ['/admin/crm/contactos'])
+assert.deepEqual(orderedHtmlLinks(orderedClient(section => hasAccess({ ...actingAsUser, section }), { allOpen: true }).render(false)), links(orderedActing), 'actuación móvil conserva únicamente ACL efectiva')
+for (const canRead of [() => false, (section: string) => hasAccess({ ...actingAsUser, section, viewingUser: null }), (section: string) => hasAccess({ ...closedManager, section })]) {
+  assert.deepEqual(orderedNavigation(canRead), [], 'denegación, actuación sin identidad y ACL adoptada vacía siguen cerradas')
+  assert.deepEqual(orderedHtmlLinks(orderedClient(canRead).render()), [])
+}
+const orderedDefaultSeed = filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado')
+assert.ok(links(orderedDefaultSeed).length < links(orderedOwnerTree).length, 'la superficie por defecto no abre descriptores nuevos ni siquiera con callback amplio')
+const orderedOriginalSeed = filterAuthorizedSidebarNavigation('staging', () => true, true, 'agrupado')
+assert.deepEqual(links(orderedDefaultSeed), links(orderedOriginalSeed), 'reordenar después del filtro mantiene el fail-closed original')
+for (const allowed of [false, true]) {
+  const tree = orderedNavigation(() => true, href => !payroll.area4PayrollSurface(href) || allowed)
+  const html = orderedClient(() => true, { allOpen: true, payrollAllowed: allowed }).render(false)
+  assert.deepEqual(orderedHtmlLinks(html), links(tree), 'ordenado: booleano de nómina mantiene equivalencia SSR/móvil')
+  assert.equal(orderedHtmlLinks(html).some(payroll.area4PayrollSurface), allowed)
+}
+assert.ok(!orderedHtmlLinks(orderedClient(() => true, { allOpen: true, payrollAllowed: true, isViewingAs: true }).render(false)).some(payroll.area4PayrollSurface), 'ordenado: previsualización veta nóminas aunque el booleano sea true')
+
+const orderedDraxtonAncestry = ['Clientes', 'item:#menu-grandes-cuentas', `item:${draxtonRoot}`]
+for (const href of [financeDraxton, draxtonRoot, ...AREA4_DRAXTON_TECHNICAL_MENU.map(item => item.href)]) {
+  const mobile = orderedClient(orderedOwnerAccess, { pathname: href, search: 'segmento=PARTICULAR', payrollAllowed: true })
+  const html = mobile.render()
+  assert.equal(currentLinks(html).length, 1)
+  assert.equal(currentHref(html), href, 'la query Particular no secuestra una ruta Draxton ni su Finanzas fuera del prefix')
+  assert.deepEqual(mobile.open(), orderedDraxtonAncestry, 'móvil abre exactamente Clientes → Grandes cuentas → Draxton')
+  assert.deepEqual(activeGroupLabels(html), ['Clientes'], 'Dinero no se activa para la Finanzas alojada bajo Draxton')
+  assert.doesNotMatch(html, /href="#menu-/)
+}
+for (const search of ['segmento=PARTICULAR', 'pagina=2&segmento=%50ARTICULAR']) {
+  const mobile = orderedClient(orderedOwnerAccess, { pathname: '/admin/clientes', search })
+  const html = mobile.render()
+  assert.equal(currentLinks(html).length, 1)
+  assert.equal(currentHref(html), '/admin/clientes?segmento=PARTICULAR')
+  assert.deepEqual(mobile.open(), ['Clientes'], 'Particular no abre Grandes cuentas ni Draxton')
+  assert.doesNotMatch(html, /aria-label="Desplegar Draxton" aria-expanded="true"/)
+}
+for (const search of ['', 'pagina=2', 'segmento=particular', 'segmento=EMPRESA']) {
+  const mobile = orderedClient(orderedOwnerAccess, { pathname: '/admin/clientes', search })
+  assert.equal(currentHref(mobile.render()), '/admin/clientes')
+  assert.deepEqual(mobile.open(), ['Clientes', 'item:/admin/clientes'], 'solo la ascendencia real de Todos los clientes, nunca Grandes cuentas ni Draxton')
+}
+const orderedNegative = orderedClient(orderedOwnerAccess, { pathname: `${financeDraxton}-no-es-esta-pagina`, search: 'segmento=PARTICULAR' })
+const orderedNegativeHtml = orderedNegative.render()
+assert.equal(currentLinks(orderedNegativeHtml).length, 1)
+assert.equal(currentHref(orderedNegativeHtml), '/admin/finanzas', 'el límite negativo de segmento no engancha Draxton: solo el fallback financiero real')
+assert.deepEqual(orderedNegative.open(), ['Dinero'], 'el fallback no abre Clientes, Grandes cuentas ni Draxton')
+
+const orderedLifecycle = orderedClient(orderedOwnerAccess, { payrollAllowed: true, initialOpen: ['Dinero', 'item:#menu-banco'] })
+assert.equal(currentHref(orderedLifecycle.render()), financeDraxton)
+assert.deepEqual(orderedLifecycle.open(), orderedDraxtonAncestry, 'setOpenGroups(activeGroups) cierra ramas previamente abiertas')
+orderedLifecycle.click('Draxton')
+assert.equal(currentHref(orderedLifecycle.render()), undefined, 'colapsar Draxton oculta su enlace activo, no fabrica otro activo')
+assert.deepEqual(orderedLifecycle.open(), orderedDraxtonAncestry.slice(0, 2))
+orderedLifecycle.render()
+assert.deepEqual(orderedLifecycle.open(), orderedDraxtonAncestry.slice(0, 2), 'el efecto no reabre el colapso manual sin cambio de ruta/árbol')
+orderedLifecycle.route(orderedNarrowHref)
+assert.equal(currentHref(orderedLifecycle.render()), orderedNarrowHref)
+assert.deepEqual(orderedLifecycle.open(), orderedDraxtonAncestry, 'una ruta nueva reabre su ascendencia')
+orderedLifecycle.route('/admin/finanzas/conciliar')
+assert.equal(currentHref(orderedLifecycle.render()), '/admin/finanzas/conciliar')
+assert.deepEqual(orderedLifecycle.open(), ['Dinero', 'item:#menu-banco'], 'cambio a Banco cierra Clientes, Grandes cuentas y Draxton')
+orderedLifecycle.click('Dinero')
+orderedLifecycle.render()
+assert.deepEqual(orderedLifecycle.open(), ['item:#menu-banco'])
+orderedLifecycle.render()
+assert.deepEqual(orderedLifecycle.open(), ['item:#menu-banco'], 'grupo superior permanece colapsado hasta cambiar la ruta')
+orderedLifecycle.route('/admin/no-menu-ordenado')
+assert.deepEqual(currentLinks(orderedLifecycle.render()), [])
+assert.deepEqual(orderedLifecycle.open(), [], 'ruta sin menú limpia todas las ramas anteriores')
+orderedLifecycle.route(financeDraxton, 'segmento=PARTICULAR')
+assert.equal(currentHref(orderedLifecycle.render()), financeDraxton)
+assert.deepEqual(orderedLifecycle.open(), orderedDraxtonAncestry)
+console.log('ordered staging real SSR/mobile: seven groups, authorized links, fail-closed, payroll, synthetic containers, Draxton/query ancestry and route/manual-collapse lifecycle: ok')
+
+assert.equal(allNodes(orderedOwnerTree).filter(item => item.name === 'Leads' && item.collapsible).length, 1, 'ordenado: un solo contenedor Leads, sin wrapper duplicado')
+assert.equal((orderedOwnerSsr.match(/aria-label="Desplegar Leads"/g) ?? []).length, 1, 'SSR real: un único Desplegar Leads')
+assert.equal((orderedOwnerClient.match(/aria-label="Desplegar Leads"/g) ?? []).length, 1, 'cliente real expandido: un único Desplegar Leads')
+console.log('ordered staging Leads unique SSR/mobile toggle: ok')

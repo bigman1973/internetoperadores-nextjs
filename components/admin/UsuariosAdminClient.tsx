@@ -21,7 +21,7 @@ const TAB_LABELS: Record<View, string> = {
 }
 type OpenDialog = PersonAction | 'invite' | 'new' | null
 
-export default function UsuariosAdminClient({ initialSnapshot }: { initialSnapshot: UsersSnapshot }) {
+export default function UsuariosAdminClient({ initialSnapshot, menuOrderedStaging = false }: { initialSnapshot: UsersSnapshot; menuOrderedStaging?: boolean }) {
   const rootRef = useRef<HTMLDivElement>(null)
   const tabRefs = useRef<(HTMLAnchorElement | null)[]>([])
   const [view, setView] = useState<View>('usuarios')
@@ -97,7 +97,8 @@ export default function UsuariosAdminClient({ initialSnapshot }: { initialSnapsh
     </TopBar>
     <Wrap as="main"><div className="area4-page">
       <p className="small muted">Revisa quién tiene acceso y qué puede hacer. Los cambios requieren tu confirmación.</p>
-      <MenuControl onSaved={() => { void audit.load() }} />
+      {menuOrderedStaging ? <Note><b>Menú ordenado · solo staging.</b> Nadie pierde acceso a lo que ya ve hoy. Solo cambia DÓNDE está cada enlace. El interruptor guardado del menú anterior no se ha cambiado.</Note>
+        : <MenuControl onSaved={() => { void audit.load() }} />}
       <RegistryAssignments registry={snapshot.registry} roles={snapshot.roles} busy={busy} onSaved={async () => { await workspace.refreshSnapshot(true); await audit.load() }} />
       {workspace.error && <Note tone="bad"><span role="alert">{workspace.error}</span></Note>}
       {workspace.notice && <p className="small muted" role="status">{workspace.notice}</p>}

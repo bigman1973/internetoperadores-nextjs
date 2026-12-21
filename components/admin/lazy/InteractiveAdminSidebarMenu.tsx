@@ -61,10 +61,14 @@ export default function InteractiveAdminSidebarMenu({
   // Auto-abrir solo los contenedores del enlace más específico del árbol visible.
   useEffect(() => {
     const activeGroups = activeNavigation.openGroups
+    if (menuPresentation === 'ordenado') {
+      setOpenGroups(activeGroups)
+      return
+    }
     setOpenGroups(prev => activeGroups.some(name => !prev.includes(name))
       ? [...new Set([...prev, ...activeGroups])] : prev)
     // A manual collapse stays closed until the route or authorized tree changes.
-  }, [activeNavigation])
+  }, [activeNavigation, menuPresentation])
 
   const toggleGroup = (name: string) => {
     setOpenGroups(prev => (

@@ -6,7 +6,7 @@ import {
 export { resolveSidebarActiveLink, resolveSidebarActiveNavigation, sidebarItemContainsActivePath } from './sidebar-active'
 
 export type FinanceEnvironment = 'staging' | 'production' | null
-export type SidebarPresentation = 'historico' | 'agrupado'
+export type SidebarPresentation = 'historico' | 'agrupado' | 'ordenado'
 /** Puertas de producción calculadas en servidor (el cliente no ve process.env). */
 export interface SidebarGates { crmImportacionesCerradas?: boolean }
 
@@ -40,6 +40,119 @@ export interface SidebarNavigationGroup {
 export type SidebarNavigationEntry = SidebarNavigationItem | SidebarNavigationGroup
 export function isSidebarNavigationGroup(entry: SidebarNavigationEntry): entry is SidebarNavigationGroup {
   return 'children' in entry
+}
+
+/** Staging prueba el orden nuevo; no cambia el interruptor guardado ni Production. */
+export function resolveSidebarPresentation(
+  financeEnvironment: FinanceEnvironment,
+  configuredPresentation: 'historico' | 'agrupado',
+): SidebarPresentation {
+  return financeEnvironment === 'staging' ? 'ordenado' : configuredPresentation
+}
+
+const ORDERED_GROUPS: readonly { name: string; icon: SidebarIconName }[] = [
+  { name: 'Inicio', icon: 'home' }, { name: 'Clientes', icon: 'users' },
+  { name: 'Dinero', icon: 'banknotes' }, { name: 'Proyectos', icon: 'folder' },
+  { name: 'Equipo', icon: 'userGroup' }, { name: 'Mi espacio', icon: 'user' },
+  { name: 'Herramientas', icon: 'wrenchScrewdriver' },
+]
+
+function orderedGroup(href: string): string {
+  const path = href.split('?')[0]
+  if (path === '/admin' || path === '/admin/estadisticas') return 'Inicio'
+  // Esta página financiera ya pertenece al submenú Draxton: solo se conserva.
+  if (path === '/admin/finanzas/clientes/ggcc-draxton' ||
+      /^\/admin\/(crm|clientes|leads(?:-soluciones|-mantenimiento)?|contratos|altas-pendientes|tarifas|subida-precios)(\/|$)/.test(path)) return 'Clientes'
+  if (/^\/admin\/(finanzas|facturacion|rentabilidad|gastos-extras)(\/|$)/.test(path)) return 'Dinero'
+  if (/^\/admin\/(proyectos|proyectos-internos|aapp|certificaciones)(\/|$)/.test(path)) return 'Proyectos'
+  if (/^\/admin\/(empleados|imputaciones|peticiones)(\/|$)/.test(path)) return 'Equipo'
+  if (path === '/empleado' || path.startsWith('/empleado/') || path === '/peticiones') return 'Mi espacio'
+  return 'Herramientas'
+}
+
+const ORDERED_LABELS: Readonly<Record<string, string>> = {
+  '/admin': 'Dashboard', '/admin/crm': 'Resumen CRM', '/admin/crm/empresas': 'Empresas',
+  '/admin/crm/listas': 'Listas', '/admin/crm/isp': 'Gestión ISP',
+  '/admin/clientes': 'Clientes', '/admin/clientes/migracion-adamo': 'Migración Adamo',
+  '/admin/clientes/ggcc/draxton': 'Draxton', '/admin/clientes/ggcc/exagrid': 'Exagrid',
+  '/admin/leads': 'Generales', '/admin/leads-mantenimiento': 'Mantenimiento',
+  '/admin/finanzas': 'Resumen financiero', '/admin/finanzas/facturas': 'Facturas de proveedores',
+  '/admin/finanzas/reparto-clientes': 'Reparto por cliente', '/admin/finanzas/analitica-cliente': 'Analítica por cliente',
+  '/admin/finanzas/analitica-costes': 'Analítica de costes',
+  '/admin/finanzas/analitica-costes/red-propia': 'Red propia',
+  '/admin/finanzas/analitica-costes/costes-operadora': 'Operadoras',
+  '/admin/finanzas/tickets': 'Conciliar tickets', '/admin/finanzas/importar': 'Importar extracto',
+  '/admin/finanzas/exportar-a3': 'Exportar A3', '/admin/rentabilidad': 'Rentabilidad',
+  '/admin/gastos-extras': 'Gastos del equipo', '/admin/proyectos': 'Proyectos',
+  '/admin/aapp': 'Administraciones públicas', '/admin/certificaciones/cuestionarios': 'Cuestionarios',
+  '/admin/empleados/nominas': 'Nóminas', '/empleado': 'Mi portal',
+  '/admin/sistemas': 'Sistemas y servicios',
+}
+
+/** Pure presentation of an ALREADY authorized tree. No lookup, grants or filtering here.
+ * Every clickable occurrence (including parent/child aliases and query views) survives.
+ */
+export function reorderSidebarNavigation(entries: readonly SidebarNavigationEntry[]): SidebarNavigationEntry[] {
+  const buckets = new Map(ORDERED_GROUPS.map(group => [group.name, [] as SidebarNavigationItem[]]))
+  const rename = (item: SidebarNavigationItem): SidebarNavigationItem => ({ ...item,
+    name: item.href === '/admin/leads-soluciones' ? (item.subitems?.length ? 'Leads' : 'Soluciones')
+      : item.href === '/admin/clientes' && item.name === 'Todos los clientes' ? 'Todos los clientes'
+      : item.href === '/admin/empleados' && item.name === 'Costes de personal' ? 'Costes de personal'
+      : ORDERED_LABELS[item.href] ?? item.name,
+  })
+  const visit = (source: SidebarNavigationItem): void => {
+    const item = rename(source)
+    const group = orderedGroup(item.href)
+    const children = source.subitems ?? []
+    // Acercar los apartados al grupo: no obliga a abrir CRM/Finanzas/Personal antes.
+    const flatten = ['/admin/crm', '/admin/finanzas', '/admin/clientes', '/admin/empleados'].includes(item.href)
+    if (flatten) {
+      const aliases = children.filter(child => child.href === item.href).map(child => ({ ...rename(child), subitems: child.subitems?.map(rename) }))
+      if (!item.containerOnly || aliases.length) buckets.get(group)!.push({ ...item, subitems: aliases.length ? aliases : undefined,
+        collapsible: aliases.length > 0 })
+      children.filter(child => child.href !== item.href).forEach(visit)
+      return
+    }
+    const keep = (node: SidebarNavigationItem): SidebarNavigationItem => {
+      const ownChildren: SidebarNavigationItem[] = []
+      for (const child of node.subitems ?? []) {
+        if (orderedGroup(child.href) !== group) visit(child)
+        else ownChildren.push(keep(child))
+      }
+      return { ...rename(node), subitems: ownChildren.length ? ownChildren : undefined,
+        collapsible: ownChildren.length > 0 }
+    }
+    const projected = keep(source)
+    if (!projected.containerOnly || projected.subitems?.length) buckets.get(group)!.push(projected)
+  }
+  entries.forEach(entry => isSidebarNavigationGroup(entry) ? entry.children.forEach(visit) : visit(entry))
+
+  const wrap = (group: string, name: string, key: string, icon: SidebarIconName, matches: (href: string) => boolean): void => {
+    const list = buckets.get(group)!
+    const selected = list.filter(item => matches(item.href))
+    if (!selected.length) return
+    if (selected.length === 1 && selected[0].name === name && selected[0].subitems?.length) return
+    const first = list.findIndex(item => matches(item.href))
+    const rest = list.filter(item => !matches(item.href))
+    // Synthetic identifiers are never links and never enter the ACL evaluator.
+    rest.splice(first, 0, { name, href: `#menu-${key}`, icon, containerOnly: true, collapsible: true, subitems: selected })
+    buckets.set(group, rest)
+  }
+  wrap('Clientes', 'Grandes cuentas', 'grandes-cuentas', 'buildingOffice', href => href.startsWith('/admin/clientes/ggcc/') || href === '/admin/finanzas/clientes/ggcc-draxton')
+  wrap('Clientes', 'Leads', 'leads', 'inboxStack', href => /^\/admin\/leads(?:-soluciones|-mantenimiento)?$/.test(href))
+  wrap('Dinero', 'Banco', 'banco', 'buildingLibrary', href => [
+    '/admin/finanzas/movimientos', '/admin/finanzas/conciliar', '/admin/finanzas/conciliacion-remesas',
+    '/admin/finanzas/tickets', '/admin/finanzas/importar', '/admin/finanzas/pendientes',
+    '/admin/finanzas/conciliacion-v2', '/admin/finanzas/modo-facil', '/admin/finanzas/para-pedir',
+  ].includes(href))
+  wrap('Dinero', 'Costes', 'costes', 'calculator', href => href.startsWith('/admin/finanzas/analitica-costes'))
+  wrap('Dinero', 'Impuestos y A3', 'impuestos-a3', 'receiptPercent', href => [
+    '/admin/finanzas/impuestos', '/admin/finanzas/datos-fiscales', '/admin/finanzas/exportar-a3',
+  ].includes(href))
+  return ORDERED_GROUPS.flatMap(group => {
+    const children = buckets.get(group.name)!
+    return children.length ? [{ ...group, children }] : []
+  })
 }
 
 function registryItem(item: Area4MenuItem): SidebarNavigationItem {
@@ -82,10 +195,12 @@ export function getSidebarNavigation(
       name: availability?.financeSuffix && financeEnvironment === 'staging' ? `${item.name} · staging` : item.name,
       subitems: item.subitems?.map(adaptItem).filter((child): child is SidebarNavigationItem => child !== null) }
   }
-  const base = presentation === 'agrupado' ? groupedNavigation() : historicalNavigation()
-  return base.map(entry => !isSidebarNavigationGroup(entry) ? adaptItem(entry)
+  const ordered = presentation === 'ordenado' && financeEnvironment === 'staging'
+  const base = presentation === 'agrupado' || ordered ? groupedNavigation() : historicalNavigation()
+  const adapted = base.map(entry => !isSidebarNavigationGroup(entry) ? adaptItem(entry)
     : { ...entry, children: entry.children.map(adaptItem).filter((child): child is SidebarNavigationItem => child !== null) })
     .filter((entry): entry is SidebarNavigationEntry => entry !== null)
+  return ordered ? reorderSidebarNavigation(adapted) : adapted
 }
 
 export function getEasyOnlySidebarNavigation(financeEnvironment: FinanceEnvironment, conciliarEnabled = financeEnvironment === 'staging'): SidebarNavigationItem[] {
@@ -117,10 +232,13 @@ export function filterAuthorizedSidebarNavigation(
   hasSurfaceAccess: (href: string) => boolean = href => area4RegisteredSurface(href, 'page')?.baseline === true,
   gates: SidebarGates = {},
 ): SidebarNavigationEntry[] {
-  return getSidebarNavigation(financeEnvironment, conciliarEnabled, presentation, gates)
+  const ordered = presentation === 'ordenado' && financeEnvironment === 'staging'
+  // ALWAYS authorize the original projection first. Synthetic groups are not grants.
+  const filtered = getSidebarNavigation(financeEnvironment, conciliarEnabled, ordered ? 'agrupado' : presentation, gates)
     .flatMap((entry): SidebarNavigationEntry[] => {
       if (!isSidebarNavigationGroup(entry)) return filterItem(entry, hasAccess, hasSurfaceAccess)
       const children = entry.children.flatMap(child => filterItem(child, hasAccess, hasSurfaceAccess))
       return children.length > 0 ? [{ ...entry, children }] : []
     })
+  return ordered ? reorderSidebarNavigation(filtered) : filtered
 }

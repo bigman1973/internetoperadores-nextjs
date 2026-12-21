@@ -65,3 +65,50 @@ test('los avisos están plegados y aplicar sigue bloqueado sin confirmación', (
   assert.match(html, /Confirmo que he revisado todas las pérdidas/)
   assert.match(html, /<button[^>]+disabled=""[^>]*>Confirmar y aplicar esta revisión<\/button>/)
 })
+
+// Real Usuarios client + real Next router provider; reuse the snapshot, kit and
+// CSS/font handling above. SSR deliberately runs no effects or HTTP requests.
+const beforeClientCss = require.extensions['.css']
+require.extensions['.css'] = () => {}
+const { default: UsuariosAdminClient } = require('../UsuariosAdminClient')
+if (beforeClientCss) require.extensions['.css'] = beforeClientCss
+else delete require.extensions['.css']
+const { AppRouterContext } = require('next/dist/shared/lib/app-router-context.shared-runtime')
+const noRouterAction = () => { throw new Error('El render SSR no navega ni modifica la presentación') }
+const router = { back: noRouterAction, forward: noRouterAction, refresh: noRouterAction,
+  push: noRouterAction, replace: noRouterAction, prefetch: noRouterAction }
+function renderUsuarios(menuOrderedStaging?: boolean) {
+  const priorFetch = globalThis.fetch
+  let requests = 0
+  globalThis.fetch = (() => { requests++; throw new Error('La regresión de presentación no permite red ni PUT') }) as typeof fetch
+  try {
+    const props = menuOrderedStaging === undefined ? { initialSnapshot: snapshot } : { initialSnapshot: snapshot, menuOrderedStaging }
+    const html = renderToStaticMarkup(<AppRouterContext.Provider value={router}><UsuariosAdminClient {...props} /></AppRouterContext.Provider>)
+    assert.equal(requests, 0, 'el render real no envía requests ni escribe configuración')
+    return html
+  } finally { globalThis.fetch = priorFetch }
+}
+
+test('Usuarios ordenado staging muestra una nota readonly sin MenuControl ni controles PUT del menú', () => {
+  const html = renderUsuarios(true)
+  assert.match(html, /Menú ordenado · solo staging\./)
+  assert.match(html, /Nadie pierde acceso a lo que ya ve hoy\./)
+  assert.match(html, /Solo cambia DÓNDE está cada enlace\./)
+  assert.match(html, /El interruptor guardado del menú anterior no se ha cambiado\./)
+  const note = html.match(/<div class="note[^\"]*">(?:(?!<\/div>)[\s\S])*Menú ordenado(?:(?!<\/div>)[\s\S])*<\/div>/)?.[0]
+  assert.ok(note, 'el aviso se renderiza con el componente Note real')
+  assert.doesNotMatch(note, /<button|<input|<select|<form|href=/, 'la nota no incluye acciones de escritura ni navegación')
+  assert.doesNotMatch(html, /aria-label="Menú nuevo"|Menú en 7 grupos|Elige quién verá el menú agrupado\.|Confirmar cambio de menú|>Apagado<|>Solo yo<|>Todos</, 'ningún control del antiguo interruptor PUT aparece en staging ordenado')
+  assert.match(html, /Invitar por correo/, 'la nota no elimina el resto de Usuarios')
+})
+
+for (const [name, ordered] of [['false / producción', false], ['prop omitida / default', undefined]] as const) {
+  test(`Usuarios ${name} mantiene MenuControl real y no muestra el aviso staging`, () => {
+    const html = renderUsuarios(ordered)
+    assert.doesNotMatch(html, /Menú ordenado · solo staging|Nadie pierde acceso a lo que ya ve hoy|Solo cambia DÓNDE está cada enlace|El interruptor guardado del menú anterior no se ha cambiado/)
+    assert.match(html, /Menú en 7 grupos/)
+    assert.match(html, /aria-label="Menú nuevo"/)
+    for (const label of ['Apagado', 'Solo yo', 'Todos']) assert.match(html, new RegExp(`<button[^>]*>${label}<\/button>`))
+    assert.match(html, /Comprobando configuración…/, 'el control mantiene su estado inicial de lectura')
+  })
+}
