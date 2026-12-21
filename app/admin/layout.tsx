@@ -2,6 +2,11 @@ export const dynamic = "force-dynamic";
 import { requireAuth } from '../../lib/middleware/auth'
 import { redirect } from 'next/navigation'
 import AdminSidebar from '../../components/admin/AdminSidebar'
+import { headers } from 'next/headers'
+import { DraxtonPageScopeProvider } from '@/components/admin/DraxtonPageScope'
+import { readDraxtonPageScope } from '@/lib/area4/draxton-page-server'
+import { DRAXTON_PAGE_DENIED } from '@/lib/area4/draxton-page-contract'
+import { productionPresentationEnabled, productionPresentationOrigin } from '@/lib/area4/production-presentation'
 import { SidebarProvider } from '../../components/admin/AdminSidebarContext'
 import AdminHeader from '../../components/admin/AdminHeader'
 import SessionProvider from '../../components/SessionProvider'
@@ -21,6 +26,10 @@ import { hasAccess, permissionSignature, type AdminSidebarPreviewUser } from '@/
 import {
   filterAuthorizedSidebarNavigation,
   getEasyOnlySidebarNavigation,
+  filterDraxtonSidebarNavigation,
+  sidebarAuthorizedHomeItems,
+  resolveSidebarPresentation,
+  type SidebarPresentation,
   type FinanceEnvironment,
 } from '@/components/admin/sidebar-navigation'
 import AdminSidebarMenu from '@/components/admin/server/AdminSidebarMenu'
@@ -57,6 +66,8 @@ function getSidebarInitialModel({
   menuPresentation,
   permissionsAdopted,
   surfacePermissions,
+  orderedEnabled,
+  draxtonRestricted,
 }: {
   userRole: string
   userRoles: string[]
@@ -69,9 +80,11 @@ function getSidebarInitialModel({
   isArea4Owner: boolean
   isViewingAsUser: boolean
   viewingUser: AdminSidebarPreviewUser | null
-  menuPresentation: Area4MenuPresentation
+  menuPresentation: SidebarPresentation
   permissionsAdopted: boolean
   surfacePermissions: readonly Area4SurfacePermissionSeed[]
+  orderedEnabled: boolean
+  draxtonRestricted: boolean
 }): SidebarInitialModel | null {
   if (easyOnly) {
     return {
@@ -107,11 +120,11 @@ function getSidebarInitialModel({
     permissionsAdopted,
     surfacePermissions,
   }), conciliarEnabled, menuPresentation, href => isOwner || area4SurfaceSeedAllows(surfacePermissions, href), rentabilidadReadonlyEnabled,
-    { crmImportacionesCerradas: importacionesCrmCerradas() })
+    { crmImportacionesCerradas: importacionesCrmCerradas(), orderedEnabled, isActing: isViewingAsUser })
 
   return {
     mode: isPrivilegedRealRole ? 'privileged' : 'seed',
-    navigation,
+    navigation: filterDraxtonSidebarNavigation(navigation, draxtonRestricted, isViewingAsUser),
     permissionSignature: `${permissionSignature(permissions)}::${area4SurfacePermissionSignature(surfacePermissions)}`,
   }
 }
@@ -132,6 +145,11 @@ export default async function AdminLayout({
   const effectiveUserId = Number(session.user.id)
   const livePrincipal = await resolveLiveAdminPrincipal(prisma, effectiveUserId)
   if (!livePrincipal) redirect('/login')
+  // Identifiable invalid scope never reaches legacy/menu/Dashboard readers.
+  const draxtonScope = await readDraxtonPageScope(prisma, effectiveUserId)
+  if (draxtonScope && !draxtonScope.valid) return <section role="alert">{DRAXTON_PAGE_DENIED}</section>
+  const requestHeaders = await headers()
+  const orderedEnabled = productionPresentationEnabled(productionPresentationOrigin(requestHeaders))
   const userRole = livePrincipal.rol
   const userRoles = [...(livePrincipal.roles || [])]
   const isViewingAsUser = Boolean(session.impersonation)
@@ -177,7 +195,7 @@ export default async function AdminLayout({
   // The existing profile runtime also proves production identity when the easy
   // UI is off/read-only. Do not widen financeEnvironment for unrelated entries.
   const rentabilidadReadonlyEnabled = rentabilidadReadonlyMenuDisponible(financeEnvironment ?? profileEnvironment)
-  const menuPresentation = resolveArea4MenuPresentation(menuConfiguration, livePrincipal)
+  const menuPresentation = resolveSidebarPresentation(orderedEnabled, resolveArea4MenuPresentation(menuConfiguration, livePrincipal))
   const initialSidebar = getSidebarInitialModel({
     userRole,
     userRoles,
@@ -192,7 +210,11 @@ export default async function AdminLayout({
     menuPresentation,
     permissionsAdopted,
     surfacePermissions,
+    orderedEnabled,
+    draxtonRestricted: draxtonScope !== null,
   })
+  const productionHomeItems = initialSidebar ? sidebarAuthorizedHomeItems(initialSidebar.navigation) : []
+  const homePath = draxtonScope ? productionHomeItems[0]?.href : orderedEnabled ? '/admin' : undefined
   const initialMenu = initialSidebar ? (
     <AdminSidebarMenu
       navigation={initialSidebar.navigation}
@@ -200,6 +222,9 @@ export default async function AdminLayout({
       easyOnly={easyOnly}
       financeEnvironment={financeEnvironment}
       conciliarEnabled={conciliarEnabled}
+      orderedEnabled={orderedEnabled}
+      homePath={homePath}
+      pathname={requestHeaders.get('x-invoke-path') || '/admin'}
     />
   ) : <AdminSidebarPlaceholder />
 
@@ -207,6 +232,7 @@ export default async function AdminLayout({
     <SessionProvider session={session}>
       <ActuationProvider>
         <ImpersonationBanner />
+      <DraxtonPageScopeProvider restricted={draxtonScope !== null}>
       <RoleProvider
         key={`effective-actor:${session.user.id}`}
         userRole={userRole}
@@ -233,11 +259,18 @@ export default async function AdminLayout({
               initialMenuMode={initialSidebar?.mode ?? 'unavailable'}
               initialPermissionSignature={initialSidebar?.permissionSignature}
               menuPresentation={menuPresentation}
+              orderedEnabled={orderedEnabled}
+              homePath={homePath}
             />
             <div className="min-w-0 lg:pl-64">
               <AdminHeader />
               <main className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
-                {easyOnly ? children : <ProtectedRoute>
+                {draxtonScope && <nav aria-label="Apartados Draxton" className="mb-5 flex flex-wrap gap-2">
+                  {productionHomeItems.filter(item => item.href.startsWith('/admin/clientes/ggcc/draxton/')).map(item =>
+                    <a key={item.href} href={item.href} className="inline-flex min-h-11 items-center rounded-lg border border-orange-500 px-4 py-2 text-sm font-medium text-orange-600">{item.name}</a>)}
+                </nav>}
+                {easyOnly ? children : <ProtectedRoute productionHomeEnabled={orderedEnabled}
+                  productionHomeItems={productionHomeItems} productionHomeName={session.user.name || undefined} homePath={homePath}>
                   {process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
                   {children}
                 </ProtectedRoute>}
@@ -246,6 +279,7 @@ export default async function AdminLayout({
           </div>
         </SidebarProvider>
       </RoleProvider>
+      </DraxtonPageScopeProvider>
       </ActuationProvider>
     </SessionProvider>
   )

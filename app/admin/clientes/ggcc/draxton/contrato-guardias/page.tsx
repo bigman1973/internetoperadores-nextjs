@@ -1,4 +1,6 @@
 'use client'
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
+import DraxtonGuardiasOperational from '@/components/admin/DraxtonGuardiasOperational'
 
 import { useState, useEffect, useRef } from 'react'
 import { ShieldCheckIcon, PlusIcon, PencilIcon, TrashIcon, UserIcon, ArrowUpTrayIcon, DocumentTextIcon, InformationCircleIcon, PrinterIcon, FunnelIcon, XMarkIcon } from '@heroicons/react/24/outline'
@@ -104,6 +106,10 @@ interface Filtros {
 }
 
 export default function DraxtonContratoGuardiasPage() {
+  return useDraxtonPageScope() ? <DraxtonGuardiasOperational /> : <LegacyDraxtonContratoGuardiasPage />
+}
+
+function LegacyDraxtonContratoGuardiasPage() {
   const [loading, setLoading] = useState(true)
   const [config, setConfig] = useState<Config | null>(null)
   const [contrato, setContrato] = useState<Contrato | null>(null)

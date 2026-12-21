@@ -1,3 +1,4 @@
+import { handleDraxtonOwnRequest } from '@/lib/area4/draxton-operational'
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
@@ -24,6 +25,10 @@ function esSupervisor(email: string, role: string): boolean {
  * Listar gastos: SUPER_ADMIN/aprobadores ven todos, empleados solo los suyos
  */
 export async function GET(req: NextRequest) {
+  // Area4 Production selective: fail closed before native readers/uploads.
+  const operational = await handleDraxtonOwnRequest(prisma, req, 'gastos')
+  if (operational !== null) return operational
+
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.email) {
@@ -68,6 +73,10 @@ export async function GET(req: NextRequest) {
  * El archivo se sube a OneDrive/SharePoint en la carpeta del trimestre correspondiente
  */
 export async function POST(req: NextRequest) {
+  // Area4 Production selective: fail closed before native readers/uploads.
+  const operational = await handleDraxtonOwnRequest(prisma, req, 'gastos')
+  if (operational !== null) return operational
+
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.email) {

@@ -41,6 +41,8 @@ interface AdminSidebarProps {
   initialPermissionSignature?: string
   /** Sólo presentación; los permisos efectivos se recalculan dentro del menú. */
   menuPresentation?: SidebarPresentation
+  orderedEnabled?: boolean
+  homePath?: string
 }
 
 /**
@@ -59,6 +61,8 @@ export default function AdminSidebar({
   initialMenuMode,
   initialPermissionSignature = '',
   menuPresentation = 'historico',
+  orderedEnabled = false,
+  homePath,
 }: AdminSidebarProps) {
   const { isOpen, setIsOpen } = useSidebar()
   const pathname = usePathname()
@@ -225,6 +229,8 @@ export default function AdminSidebar({
         rentabilidadReadonlyEnabled={rentabilidadReadonlyEnabled}
         crmImportacionesCerradas={crmImportacionesCerradas}
         menuPresentation={menuPresentation}
+        orderedEnabled={orderedEnabled}
+        homePath={homePath}
         onNavigate={onNavigate}
       />
     )

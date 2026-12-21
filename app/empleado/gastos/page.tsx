@@ -1,4 +1,5 @@
 'use client';
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useSession } from 'next-auth/react';
@@ -43,6 +44,10 @@ const ESTADOS: Record<string, { label: string; color: string; icon: any }> = {
 };
 
 export default function EmpleadoGastosPage() {
+  return useDraxtonPageScope() ? <DraxtonOwnGastosReadonly /> : <LegacyEmpleadoGastosPage />
+}
+
+function LegacyEmpleadoGastosPage() {
   const { data: session } = useSession();
   const [gastos, setGastos] = useState<Gasto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -549,4 +554,31 @@ export default function EmpleadoGastosPage() {
       )}
     </div>
   );
+}
+
+function DraxtonOwnGastosReadonly() {
+  const [rows, setRows] = useState<Array<{id: string; concepto: string; fecha: string; estado: string; importe: number}>>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(false)
+  useEffect(() => {
+    const controller = new AbortController()
+    void fetch('/api/empleado/gastos', { cache: 'no-store', signal: controller.signal }).then(async response => {
+      if (!response.ok) throw new Error('Denied')
+      const data: unknown = await response.json()
+      if (!data || typeof data !== 'object' || !('readonly' in data) || data.readonly !== true || !('gastos' in data) || !Array.isArray(data.gastos)) throw new Error('Invalid')
+      const parsed = data.gastos.map((row: unknown) => {
+        if (!row || typeof row !== 'object') throw new Error('Invalid')
+        const g = row as Record<string, unknown>
+        if (typeof g.id !== 'string' || typeof g.concepto !== 'string' || typeof g.fecha !== 'string' || typeof g.estado !== 'string' || typeof g.importe !== 'number' || !Number.isFinite(g.importe)) throw new Error('Invalid')
+        return { id: g.id, concepto: g.concepto, fecha: g.fecha, estado: g.estado, importe: g.importe }
+      })
+      if (!controller.signal.aborted) setRows(parsed)
+    }).catch(() => { if (!controller.signal.aborted) { setRows([]); setError(true) } }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [])
+  return <main className="mx-auto max-w-5xl space-y-4"><h1 className="text-2xl font-bold">Mis gastos</h1>
+    <p role="note">Consulta de tus gastos. Esta cuenta no tiene permiso para subir tickets ni modificar gastos.</p>
+    {loading && <p role="status">Cargando…</p>}{error && <p role="alert">No se pudieron consultar tus gastos.</p>}
+    {!loading && !error && <ul className="space-y-3">{rows.map(row => <li key={row.id} className="rounded-xl border bg-white p-4"><h2 className="font-semibold">{row.concepto}</h2><p>{new Date(row.fecha).toLocaleDateString('es-ES')} · {row.estado}</p><p>{new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR' }).format(row.importe)}</p></li>)}</ul>}
+  </main>
 }

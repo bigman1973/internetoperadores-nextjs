@@ -1,6 +1,7 @@
 import { AdminSidebarChevron, AdminSidebarIcon } from '../presentation/AdminSidebarIcon'
 import {
   isSidebarNavigationGroup,
+  resolveSidebarActiveNavigation,
   type FinanceEnvironment,
   type SidebarNavigationEntry,
   type SidebarNavigationGroup,
@@ -20,19 +21,23 @@ interface AdminSidebarMenuProps {
   easyOnly?: boolean
   financeEnvironment?: FinanceEnvironment
   conciliarEnabled?: boolean
+  orderedEnabled?: boolean
+  pathname?: string
+  search?: string
+  homePath?: string
 }
 
-function NavItem({ item, isChild = false, depth = 0 }: { item: SidebarNavigationItem; isChild?: boolean; depth?: number }) {
+function NavItem({ item, isChild = false, depth = 0, openGroups = [] }: { item: SidebarNavigationItem; isChild?: boolean; depth?: number; openGroups?: readonly string[] }) {
   const className = `group flex min-h-11 items-center gap-x-3 rounded-lg px-3 py-2 text-sm font-semibold leading-6 text-gray-700 hover:bg-gray-50 hover:text-orange-600 ${depth > 0 ? 'pl-8 text-xs' : isChild ? 'pl-10' : ''}`
   const label = <><AdminSidebarIcon name={item.icon} className={`${depth > 0 ? 'h-5 w-5' : 'h-6 w-6'} shrink-0 text-gray-400 group-hover:text-orange-600`} />{item.name}</>
   const children = item.subitems?.length ? (
     <ul className="ml-5 mt-1 space-y-1 border-l border-slate-200" aria-label={`Subapartados de ${item.name}`}>
-      {item.subitems.map(child => <NavItem key={child.href} item={child} isChild depth={depth + 1} />)}
+      {item.subitems.map(child => <NavItem key={child.href} item={child} isChild depth={depth + 1} openGroups={openGroups} />)}
     </ul>
   ) : null
   if (item.collapsible && children) return (
     <li>
-      <details data-admin-sidebar-item={item.name}>
+      <details data-admin-sidebar-item={item.name} open={openGroups.includes(`item:${item.href}`) || undefined}>
         <summary className={`${className} cursor-pointer list-none [&::-webkit-details-marker]:hidden`} aria-label={`Desplegar ${item.name}`}>
           {label}
           <AdminSidebarChevron className="ml-auto h-4 w-4 shrink-0 text-gray-400" />
@@ -51,18 +56,18 @@ function NavItem({ item, isChild = false, depth = 0 }: { item: SidebarNavigation
   )
 }
 
-function NavGroup({ group }: { group: SidebarNavigationGroup }) {
+function NavGroup({ group, openGroups = [] }: { group: SidebarNavigationGroup; openGroups?: readonly string[] }) {
   return (
     <li>
       {/* details conserva la expansión en escritorio sin cargar el controlador cliente. */}
-      <details className="group" data-admin-sidebar-group={group.name}>
+      <details className="group" data-admin-sidebar-group={group.name} open={openGroups.includes(group.name) || undefined}>
         <summary className="flex min-h-11 cursor-pointer list-none items-center gap-x-3 rounded-lg px-3 py-2 text-sm font-semibold leading-6 text-gray-700 hover:bg-gray-50 hover:text-orange-600 [&::-webkit-details-marker]:hidden">
           <AdminSidebarIcon name={group.icon} className="h-6 w-6 shrink-0 text-gray-400 group-hover:text-orange-600" />
           {group.name}
           <AdminSidebarChevron className="ml-auto h-4 w-4 shrink-0 text-gray-400 transition-transform duration-200 group-open:rotate-180 group-hover:text-orange-600" />
         </summary>
         <ul className="mt-1 space-y-1">
-          {group.children.map(child => <NavItem key={child.name} item={child} isChild />)}
+          {group.children.map(child => <NavItem key={child.name} item={child} isChild openGroups={openGroups} />)}
         </ul>
       </details>
     </li>
@@ -75,13 +80,18 @@ export default function AdminSidebarMenu({
   easyOnly = false,
   financeEnvironment = null,
   conciliarEnabled = false,
+  orderedEnabled = false,
+  pathname = '/admin',
+  search = '',
+  homePath,
 }: AdminSidebarMenuProps) {
   const easyHome = conciliarEnabled ? '/admin/finanzas/conciliar' : '/admin/finanzas/modo-facil'
+  const openGroups = orderedEnabled ? resolveSidebarActiveNavigation(navigation, pathname, search).openGroups : []
 
   return (
     <div data-admin-sidebar-ssr className="flex grow flex-col gap-y-5 overflow-y-auto bg-white px-6 pb-4">
       <div className="flex h-16 shrink-0 items-center">
-        <a href={easyOnly ? easyHome : '/admin'} className="flex items-center">
+        <a href={easyOnly ? easyHome : homePath || '/admin'} className="flex items-center">
           <span className="text-2xl font-bold">
             <span className="text-black">internet</span>
             <span className="text-orange-500">operadores</span>
@@ -95,8 +105,8 @@ export default function AdminSidebarMenu({
             <ul role="list" className="-mx-2 space-y-1">
               {navigation.map(entry => (
                 isSidebarNavigationGroup(entry)
-                  ? <NavGroup key={entry.name} group={entry} />
-                  : <NavItem key={entry.name} item={entry} />
+                  ? <NavGroup key={entry.name} group={entry} openGroups={openGroups} />
+                  : <NavItem key={entry.name} item={entry} openGroups={openGroups} />
               ))}
             </ul>
           </li>

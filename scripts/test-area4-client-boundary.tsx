@@ -12,6 +12,9 @@ import * as policy from '../lib/area4/policy'
 import * as seedContract from '../lib/admin-permissions-ssr-contract'
 import * as surfaceContract from '../lib/area4/surface-access-contract'
 import * as roleModuleForHooks from '../components/admin/sidebar-access-evaluator'
+import * as draxtonPageContract from '../lib/area4/draxton-page-contract'
+import * as draxtonPageScope from '../components/admin/DraxtonPageScope'
+import * as loginReturn from '../lib/area4/login-return'
 
 let currentPath = '/admin/finanzas/conciliar'
 const source = readFileSync('components/admin/ProtectedRoute.tsx', 'utf8')
@@ -25,6 +28,9 @@ vm.runInNewContext(code, {
     if (name === './RoleContext') return roleModule
     if (name === '@/lib/area4/section-registry') return registry
     if (name === '@/lib/area4/policy') return policy
+    if (name === '@/lib/area4/draxton-page-contract') return draxtonPageContract
+    if (name === './DraxtonPageScope') return draxtonPageScope
+    if (name === '@/lib/area4/login-return') return loginReturn
     throw new Error(`Unexpected module ${name}`)
   },
 })
@@ -125,9 +131,11 @@ const hookModule: any = { exports: {} }
 const providerCode = ts.transpileModule(readFileSync('components/admin/RoleContext.tsx', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText
-vm.runInNewContext(providerCode, {
-  module: hookModule, exports: hookModule.exports,
-  require(name: string) {
+let scopeHookModule: any
+const scopeHookCode = ts.transpileModule(readFileSync('components/admin/DraxtonPageScope.tsx', 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText
+function providerRequire(name: string): any {
     if (name === 'react/jsx-runtime') return jsxRuntime
     if (name === 'react') return {
       createContext: (value: any) => ({ Provider: 'synthetic-provider', value }), useContext: (context: any) => context.value,
@@ -148,8 +156,19 @@ vm.runInNewContext(providerCode, {
     if (name === '@/lib/area4/surface-access-contract') return surfaceContract
     if (name === '@/lib/admin-permissions-ssr-contract') return seedContract
     if (name === './sidebar-access-evaluator') return { hasAccess: (input: any) => roleModuleForHooks.hasAccess(input) }
+    if (name === '@/lib/area4/draxton-page-contract') return draxtonPageContract
+    if (name === './DraxtonPageScope') {
+      if (!scopeHookModule) {
+        const scoped: any = { exports: {} }
+        vm.runInNewContext(scopeHookCode, { module: scoped, exports: scoped.exports, require: providerRequire })
+        scopeHookModule = scoped.exports
+      }
+      return scopeHookModule
+    }
     throw new Error(`Unexpected provider module ${name}`)
-  },
+}
+vm.runInNewContext(providerCode, {
+  module: hookModule, exports: hookModule.exports, require: providerRequire,
   fetch: () => { throw new Error('Unexpected real permission fetch in synthetic SSR seed test') },
 })
 function seeded(props: Record<string, unknown>) {

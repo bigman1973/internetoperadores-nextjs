@@ -1,4 +1,6 @@
 'use client';
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
+import { DRAXTON_PAGE_SURFACES, DRAXTON_OWN_PAGES } from '@/lib/area4/draxton-page-contract'
 
 import { useSession } from 'next-auth/react';
 import { useState, useEffect, useRef } from 'react';
@@ -19,6 +21,10 @@ interface Alerta {
 }
 
 export default function EmpleadoPage() {
+  return useDraxtonPageScope() ? <DraxtonOwnPortal /> : <LegacyEmpleadoPage />
+}
+
+function LegacyEmpleadoPage() {
   const { data: session } = useSession();
   const { impersonatedEmail, impersonatedEmpleado, getQueryParam, isReady } = useImpersonation();
   const [alertas, setAlertas] = useState<Alerta[]>([]);
@@ -191,4 +197,13 @@ export default function EmpleadoPage() {
       )}
     </div>
   );
+}
+
+function DraxtonOwnPortal() {
+  return <main className="mx-auto max-w-4xl space-y-5">
+    <h1 className="text-2xl font-bold">Tus apartados</h1><p>Accede a las páginas disponibles para tu cuenta.</p>
+    <nav aria-label="Tus apartados" className="grid gap-3 sm:grid-cols-2">
+      {[...DRAXTON_PAGE_SURFACES, ...DRAXTON_OWN_PAGES].map(page => <Link key={page.path} href={page.path} prefetch={false} className="rounded-xl border bg-white p-5">{page.name}</Link>)}
+    </nav>
+  </main>
 }

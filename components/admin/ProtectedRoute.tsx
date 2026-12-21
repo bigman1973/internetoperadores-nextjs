@@ -4,6 +4,9 @@ import { usePathname } from 'next/navigation'
 import { useRole } from './RoleContext'
 import { area4RegisteredSurface, area4RegisteredSurfaceArea } from '@/lib/area4/section-registry'
 import { isArea4OwnerOnlyArea } from '@/lib/area4/policy'
+import { draxtonPageAllows, DRAXTON_PAGE_DENIED } from '@/lib/area4/draxton-page-contract'
+import { useDraxtonPageScope } from './DraxtonPageScope'
+import { safeLoginReturn } from '@/lib/area4/login-return'
 
 /**
  * Mapeo de rutas planas a su padre lógico en el árbol de permisos.
@@ -70,9 +73,17 @@ export function pathToAreaCode(pathname: string): string {
  * - Compatibilidad legacy se evalúa, no concede todo por tener cero grants
  * - Mientras se verifican permisos: no muestra contenido
  */
-export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
+export default function ProtectedRoute({ children, productionHomeEnabled = false, productionHomeItems, productionHomeName, homePath }: {
+  children: React.ReactNode
+  productionHomeEnabled?: boolean
+  productionHomeItems?: readonly { name: string; href: string }[]
+  productionHomeName?: string
+  homePath?: string
+}) {
   const pathname = usePathname()
+  const draxtonRestricted = useDraxtonPageScope()
   const { 
+    hasAccess,
     hasAreaAccess, 
     hasSurfaceAccess,
     isArea4Owner,
@@ -81,6 +92,9 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
   } = useRole()
   
   const areaCode = pathToAreaCode(pathname)
+  const baselineHome = areaCode === 'admin' && area4RegisteredSurface(pathname, 'page')?.baseline
+  const terminalHome = homePath && safeLoginReturn(homePath) === homePath && homePath.split('?')[0] !== pathname
+    ? homePath : undefined
   
   // Víctor sin simulación: acceso total.
   if (isArea4Owner && !isViewingAs) {
@@ -88,10 +102,11 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
   }
 
   // Usuarios, auditoría y actuación nunca se habilitan por rol ni por un grant visual.
-  if (isArea4OwnerOnlyArea(areaCode)) return <AccessDenied />
+  if (isArea4OwnerOnlyArea(areaCode)) return <AccessDenied homePath={terminalHome} />
   
-  // Dashboard siempre accesible
-  if (areaCode === 'admin' && area4RegisteredSurface(pathname, 'page')?.baseline) {
+  // The original baseline remains outside this production presentation. Server
+  // HOME decides before Dashboard; this client component cannot rescue a reader.
+  if (baselineHome && !productionHomeEnabled && !draxtonRestricted) {
     return <>{children}</>
   }
 
@@ -103,12 +118,35 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
       </div>
     )
   }
+
+  if (baselineHome && productionHomeEnabled && (draxtonRestricted || !hasAreaAccess('admin', 'lectura'))) {
+    const items = (productionHomeItems || []).filter(item => {
+      if (item.href.split('?')[0] === '/admin' || safeLoginReturn(item.href) !== item.href
+        || draxtonRestricted && !draxtonPageAllows(item.href)) return false
+      const match = area4RegisteredSurface(item.href.split('?')[0], 'page')
+      return Boolean(match && hasAccess(match.section.key) && hasSurfaceAccess(item.href)
+        && hasAreaAccess(match.section.areaCode, 'lectura'))
+    })
+    return <ProductionHome name={productionHomeName} items={items} />
+  }
+
+  if (draxtonRestricted && !draxtonPageAllows(pathname)) return <AccessDenied message={DRAXTON_PAGE_DENIED} homePath={terminalHome} />
   
-  if (!hasSurfaceAccess(pathname) || !hasAreaAccess(areaCode, 'lectura')) return <AccessDenied />
+  if (!hasSurfaceAccess(pathname) || !hasAreaAccess(areaCode, 'lectura')) return <AccessDenied message={draxtonRestricted ? DRAXTON_PAGE_DENIED : undefined} homePath={terminalHome} />
   return <>{children}</>
 }
 
-function AccessDenied() {
+export function ProductionHome({ name, items }: { name?: string; items: readonly { name: string; href: string }[] }) {
+  return <section className="mx-auto max-w-3xl rounded-xl border border-gray-200 bg-white p-4 text-gray-900 sm:p-6">
+    <h1 className="text-2xl font-semibold">{name ? `Hola, ${name}.` : 'Tus apartados'}</h1>
+    <p className="mb-5 mt-2">Tus apartados:</p>
+    {items.length ? <nav aria-label="Tus apartados" className="grid gap-3 sm:grid-cols-2">
+      {items.map(item => <a key={item.href} href={item.href} className="flex min-h-11 items-center rounded-lg border border-orange-500 px-4 py-3 text-orange-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2">{item.name}</a>)}
+    </nav> : <p>No tienes apartados disponibles con tus permisos actuales. Contacta con un administrador.</p>}
+  </section>
+}
+
+function AccessDenied({ message, homePath }: { message?: string; homePath?: string } = {}) {
   return (
     <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
       <div className="w-16 h-16 rounded-full bg-red-100 flex items-center justify-center mb-4">
@@ -116,11 +154,12 @@ function AccessDenied() {
           <path strokeLinecap="round" strokeLinejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636" />
         </svg>
       </div>
-      <h2 className="text-xl font-semibold text-gray-900 mb-2">Acceso denegado</h2>
+      <h2 className="text-xl font-semibold text-gray-900 mb-2">{message || 'Acceso denegado'}</h2>
       <p className="text-gray-500 max-w-md">
         No tienes permisos para acceder a esta sección. 
         Contacta con un administrador si necesitas acceso.
       </p>
+      {homePath && <a href={homePath} className="mt-5 inline-flex min-h-11 items-center justify-center rounded-lg bg-orange-500 px-4 py-3 font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500 focus-visible:ring-offset-2">Ir a mis apartados</a>}
     </div>
   )
 }

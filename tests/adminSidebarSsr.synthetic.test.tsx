@@ -10,6 +10,7 @@ import * as sidebarActive from '../components/admin/sidebar-active'
 import { AREA4_DRAXTON_TECHNICAL_MENU, area4SectionByKey } from '../lib/area4/section-registry'
 import * as sidebarNavigation from '../components/admin/sidebar-navigation'
 import * as sidebarIcons from '../components/admin/presentation/AdminSidebarIcon'
+import * as draxtonPageScope from '../components/admin/DraxtonPageScope'
 import {
   hasAccess,
   permissionSignature,
@@ -266,14 +267,16 @@ type ClientOptions = {
   hasSurfaceAccess?: (href: string) => boolean
   rentabilidadReadonlyEnabled?: boolean
   crmImportacionesCerradas?: boolean
+  orderedEnabled?: boolean
+  restricted?: boolean
 }
 function clientRender(presentation: 'historico' | 'agrupado', canRead: (section: string) => boolean, opened = true, pathname = financeDraxton, options: ClientOptions = {}) {
   const financeEnvironment = options.financeEnvironment === undefined ? 'staging' : options.financeEnvironment
   const conciliarEnabled = options.conciliarEnabled ?? true
   const navigation = options.easyOnly ? getEasyOnlySidebarNavigation(financeEnvironment, conciliarEnabled)
-    : filterAuthorizedSidebarNavigation(financeEnvironment, canRead, conciliarEnabled, presentation,
+    : sidebarNavigation.filterDraxtonSidebarNavigation(filterAuthorizedSidebarNavigation(financeEnvironment, canRead, conciliarEnabled, options.orderedEnabled ? 'ordenado' : presentation,
       options.hasSurfaceAccess ?? (() => true), options.rentabilidadReadonlyEnabled ?? false,
-      { crmImportacionesCerradas: options.crmImportacionesCerradas })
+      { crmImportacionesCerradas: options.crmImportacionesCerradas, orderedEnabled: options.orderedEnabled, isActing: options.isViewingAs }), Boolean(options.restricted), Boolean(options.isViewingAs))
   const initialOpen = opened ? [...navigation.map(entry => entry.name), ...allNodes(navigation).map(item => `item:${item.href}`)] : []
   let autoOpened: string[] = []
   const exports: Record<string, any> = {}
@@ -282,13 +285,14 @@ function clientRender(presentation: 'historico' | 'agrupado', canRead: (section:
     if (id === 'next/link') return { default: ({ href, children, className, ...props }: any) => createElement('a', { href, className, 'aria-label': props['aria-label'], 'aria-current': props['aria-current'] }, children) }
     if (id === 'next/navigation') return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(options.search) }
     if (id === '../RoleContext') return { useRole: () => ({ hasAccess: canRead, hasSurfaceAccess: options.hasSurfaceAccess ?? (() => true), effectiveRole: 'VISOR', isViewingAs: Boolean(options.isViewingAs) }) }
+    if (id === '../DraxtonPageScope') return draxtonPageScope
     if (id === '../sidebar-navigation') return sidebarNavigation
     if (id === '../sidebar-active') return sidebarActive
     if (id === '../presentation/AdminSidebarIcon') return sidebarIcons
     throw new Error(`Dependencia cliente inesperada: ${id}`)
   } })
-  const html = renderToStaticMarkup(createElement(exports.default, { user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment, conciliarEnabled, menuPresentation: presentation,
-    rentabilidadReadonlyEnabled: options.rentabilidadReadonlyEnabled, crmImportacionesCerradas: options.crmImportacionesCerradas, easyOnly: options.easyOnly }))
+  const html = renderToStaticMarkup(createElement(draxtonPageScope.DraxtonPageScopeProvider, { restricted: Boolean(options.restricted), children: createElement(exports.default, { user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment, conciliarEnabled, menuPresentation: presentation,
+    rentabilidadReadonlyEnabled: options.rentabilidadReadonlyEnabled, crmImportacionesCerradas: options.crmImportacionesCerradas, easyOnly: options.easyOnly, orderedEnabled: options.orderedEnabled }) }))
   return { html, autoOpened }
 }
 for (const presentation of ['historico', 'agrupado'] as const) {
@@ -478,6 +482,7 @@ function interactiveMount(presentation: 'historico' | 'agrupado', canRead: (sect
     }, children) }
     if (id === 'next/navigation') return { usePathname: () => pathname, useSearchParams: () => new URLSearchParams(search) }
     if (id === '../RoleContext') return { useRole: () => ({ hasAccess: canRead, hasSurfaceAccess: surfaceAccess, effectiveRole: 'VISOR', isViewingAs: false }) }
+    if (id === '../DraxtonPageScope') return draxtonPageScope
     if (id === '../sidebar-navigation') return sidebarNavigation
     if (id === '../sidebar-active') return sidebarActive
     if (id === '../presentation/AdminSidebarIcon') return sidebarIcons
@@ -494,12 +499,16 @@ function interactiveMount(presentation: 'historico' | 'agrupado', canRead: (sect
       hookIndex = 0
       dirty = false
       pending = []
-      tree = exports.default({ user: { name: 'Sintético', email: 'sintetico@example.test' },
-        financeEnvironment: 'staging', conciliarEnabled: true, rentabilidadReadonlyEnabled: false,
-        crmImportacionesCerradas: false, menuPresentation: presentation })
+      // Execute the new REAL context hook inside a real React render dispatcher;
+      // the existing stateful expansion harness remains unchanged.
+      html = renderToStaticMarkup(createElement(() => {
+        tree = exports.default({ user: { name: 'Sintético', email: 'sintetico@example.test' },
+          financeEnvironment: 'staging', conciliarEnabled: true, rentabilidadReadonlyEnabled: false,
+          crmImportacionesCerradas: false, menuPresentation: presentation })
+        return tree
+      }))
       for (const effect of pending) effect()
     } while (dirty)
-    html = renderToStaticMarkup(tree)
     return html
   }
   const buttons = () => {
@@ -585,3 +594,34 @@ for (const presentation of ['historico', 'agrupado'] as const) {
   }
 }
 console.log('interactive manual collapse/rerender, external Finanzas ancestry and eight technical current-link negatives: synthetic only')
+
+// Production presentation extends, never replaces, the original matrix above.
+import { DRAXTON_PAGE_GRANTS, DRAXTON_PAGE_SURFACES, DRAXTON_OWN_PAGES } from '../lib/area4/draxton-page-contract'
+const productionPersonalAccess = (section: string) => hasAccess({ ...noPreview, section, effectiveRole: 'VISOR', isSuperAdmin: false,
+  userRoles: ['VISOR'], permisosGranulares: [...DRAXTON_PAGE_GRANTS], tienePermisosGranulares: true, permissionsAdopted: true })
+const personalExpected = [...DRAXTON_PAGE_SURFACES, ...DRAXTON_OWN_PAGES].map(surface => surface.path).sort()
+const personalOrdered = sidebarNavigation.filterDraxtonSidebarNavigation(filterAuthorizedSidebarNavigation(null,
+  productionPersonalAccess, false, 'ordenado', () => true, false, { orderedEnabled: true }), true)
+assert.deepEqual(links(personalOrdered), personalExpected, 'Production scope conserva sólo cuatro páginas + tres Own después de ACL')
+const orderedSsr = renderToStaticMarkup(createElement(AdminSidebarMenu, { navigation: personalOrdered,
+  user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment: null, orderedEnabled: true,
+  pathname: DRAXTON_PAGE_SURFACES[0].path, homePath: DRAXTON_PAGE_SURFACES[0].path }))
+assert.match(orderedSsr, /data-admin-sidebar-group="Clientes" open=""/)
+assert.doesNotMatch(orderedSsr, /href="\/admin"|href="\/admin\/clientes\/ggcc\/draxton"|prefetch/)
+for (const path of personalExpected) {
+  const rendered = clientRender('agrupado', productionPersonalAccess, true, path,
+    { financeEnvironment: null, conciliarEnabled: false, orderedEnabled: true, restricted: true })
+  const hrefs = [...rendered.html.matchAll(/href="([^"]+)"/g)].map(match => match[1])
+  assert.deepEqual([...new Set(hrefs)].sort(), personalExpected, 'lazy mantiene exactas las siete rutas y logo ya autorizado')
+  assert.equal(currentLinks(rendered.html).length, 1)
+  assert.equal(currentHref(rendered.html), path)
+  assert.doesNotMatch(rendered.html, /href="\/admin"|href="\/admin\/clientes\/ggcc\/draxton"/)
+}
+const personalSurfaceRevoked = clientRender('agrupado', productionPersonalAccess, true, DRAXTON_PAGE_SURFACES[0].path,
+  { financeEnvironment: null, conciliarEnabled: false, orderedEnabled: true, restricted: true,
+    hasSurfaceAccess: href => href !== DRAXTON_PAGE_SURFACES[0].path })
+assert.doesNotMatch(personalSurfaceRevoked.html, /href="\/admin\/clientes\/ggcc\/draxton\/actualizaciones"/)
+const personalActing = clientRender('agrupado', productionPersonalAccess, true, DRAXTON_PAGE_SURFACES[0].path,
+  { financeEnvironment: null, conciliarEnabled: false, orderedEnabled: true, restricted: true, isViewingAs: true })
+assert.doesNotMatch(personalActing.html, /href="\/empleado(?:\/gastos)?"|href="\/peticiones"/)
+console.log('Production ordered SSR/lazy and REAL Scope exact seven/post-surface revocation/acting four: synthetic only')

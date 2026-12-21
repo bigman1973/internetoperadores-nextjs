@@ -1,3 +1,4 @@
+import { handleDraxtonOperationalRequest } from '@/lib/area4/draxton-operational'
 import { NextRequest, NextResponse } from 'next/server'
 import { prisma } from '@/lib/prisma'
 import { requireArea4Capability } from '@/lib/area4/live-admin'
@@ -25,6 +26,10 @@ async function requireMutationAccess(req: NextRequest) {
 
 // GET: Obtener planificaciones, ejecuciones, imputaciones, tarifas y balance
 export async function GET(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'actualizaciones')
+  if (operational !== null) return operational
+
   try {
     const headers = actualizacionesPrivateHeaders
     if (req.headers.has('x-io-acting-session') || req.headers.has('next-action')) {
@@ -250,6 +255,10 @@ export async function GET(req: NextRequest) {
 
 // POST: CRUD de planificaciones, ejecuciones, imputaciones y tarifas
 export async function POST(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'actualizaciones')
+  if (operational !== null) return operational
+
   try {
     const access = await requireMutationAccess(req)
     if ('response' in access) return access.response
@@ -519,6 +528,10 @@ export async function POST(req: NextRequest) {
 
 // DELETE
 export async function DELETE(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'actualizaciones')
+  if (operational !== null) return operational
+
   try {
     const access = await requireMutationAccess(req)
     if ('response' in access) return access.response

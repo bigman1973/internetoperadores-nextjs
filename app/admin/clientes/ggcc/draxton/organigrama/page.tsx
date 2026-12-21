@@ -1,4 +1,6 @@
 'use client';
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
+import { readOperationalList, readOperationalObject, readOperationalText, requestOperational } from '@/components/admin/DraxtonGuardiasOperational'
 
 import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
@@ -47,6 +49,10 @@ const emptyForm = {
 };
 
 export default function OrganigramaDraxtonPage() {
+  return useDraxtonPageScope() ? <ReadonlyOrganigrama /> : <LegacyOrganigramaDraxtonPage />
+}
+
+function LegacyOrganigramaDraxtonPage() {
   const [nodos, setNodos] = useState<NodoOrganigrama[]>([]);
   const [loading, setLoading] = useState(true);
   const [showModal, setShowModal] = useState(false);
@@ -475,4 +481,30 @@ export default function OrganigramaDraxtonPage() {
       )}
     </div>
   );
+}
+
+function ReadonlyOrganigrama() {
+  const [rows, setRows] = useState<Array<{ id: string; nombre: string; rol: string | null; detalle: string | null; funciones: string | null }>>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    const controller = new AbortController()
+    void requestOperational('/api/admin/clientes/ggcc/draxton/organigrama', undefined, controller.signal).then(data => {
+      if (data.operational !== true) throw new Error('Vista no disponible.')
+      const parsed = readOperationalList(data.nodos).map(value => {
+        const row = readOperationalObject(value)
+        return { id: readOperationalText(row.id, true)!, nombre: readOperationalText(row.nombre, true)!, rol: readOperationalText(row.rol), detalle: readOperationalText(row.departamento), funciones: readOperationalText(row.especialidad) }
+      })
+      if (!controller.signal.aborted) setRows(parsed)
+    }).catch(() => { if (!controller.signal.aborted) { setRows([]); setError('No se pudo consultar la información.') } })
+      .finally(() => { if (!controller.signal.aborted) setLoading(false) })
+    return () => controller.abort()
+  }, [])
+  return <main className="mx-auto max-w-6xl space-y-4 p-6">
+    <h1 className="text-2xl font-bold">Organigrama · vista de consulta</h1>
+    {loading && <p role="status">Cargando…</p>}{error && <p role="alert">{error}</p>}
+    {!loading && !error && <ul className="grid gap-4 sm:grid-cols-2">{rows.map(row => <li key={row.id} className="rounded-xl border bg-white p-4">
+      <h2 className="font-semibold">{row.nombre}</h2>{row.rol && <p>{row.rol}</p>}{row.detalle && <p>{row.detalle}</p>}{row.funciones && <p className="whitespace-pre-wrap">{row.funciones}</p>}
+    </li>)}</ul>}
+  </main>
 }
