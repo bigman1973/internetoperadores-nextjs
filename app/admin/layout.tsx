@@ -23,6 +23,7 @@ import {
   getEasyOnlySidebarNavigation,
   type FinanceEnvironment,
   type SidebarPresentation,
+  type SidebarNavigationEntry,
   resolveSidebarPresentation,
 } from '@/components/admin/sidebar-navigation'
 import AdminSidebarMenu from '@/components/admin/server/AdminSidebarMenu'
@@ -123,6 +124,23 @@ function getSidebarInitialModel({
   }
 }
 
+/** Flatten only the already-authorized menu; never introduce a catalog or root link. */
+function stagingHomeItems(navigation: readonly SidebarNavigationEntry[]): { name: string; href: string }[] {
+  const items = new Map<string, { name: string; href: string }>()
+  const visit = (entry: SidebarNavigationEntry) => {
+    if ('children' in entry) {
+      entry.children.forEach(visit)
+      return
+    }
+    if (!entry.containerOnly && entry.href.split('?')[0] !== '/admin' && !items.has(entry.href)) {
+      items.set(entry.href, { name: entry.name, href: entry.href })
+    }
+    entry.subitems?.forEach(visit)
+  }
+  navigation.forEach(visit)
+  return [...items.values()]
+}
+
 export default async function AdminLayout({
   children,
 }: {
@@ -216,6 +234,7 @@ export default async function AdminLayout({
       conciliarEnabled={conciliarEnabled}
     />
   ) : <AdminSidebarPlaceholder />
+  const stagingHomeEnabled = process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'staging'
 
   return (
     <SessionProvider session={session}>
@@ -252,7 +271,9 @@ export default async function AdminLayout({
             <div className="min-w-0 lg:pl-64">
               <AdminHeader />
               <main className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
-                {easyOnly ? children : <ProtectedRoute>
+                {easyOnly ? children : <ProtectedRoute stagingHomeEnabled={stagingHomeEnabled}
+                  stagingHomeItems={stagingHomeEnabled ? stagingHomeItems(initialSidebar?.navigation ?? []) : undefined}
+                  stagingHomeName={stagingHomeEnabled ? session.user.name ?? 'Usuario' : undefined}>
                   {!draxtonRestricted && process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
                   {children}
                 </ProtectedRoute>}

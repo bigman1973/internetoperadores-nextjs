@@ -72,10 +72,16 @@ export function pathToAreaCode(pathname: string): string {
  * - Compatibilidad legacy se evalúa, no concede todo por tener cero grants
  * - Mientras se verifican permisos: no muestra contenido
  */
-export default function ProtectedRoute({ children }: { children: React.ReactNode }) {
+export default function ProtectedRoute({ children, stagingHomeEnabled = false, stagingHomeItems, stagingHomeName }: {
+  children: React.ReactNode
+  stagingHomeEnabled?: boolean
+  stagingHomeItems?: readonly { name: string; href: string }[]
+  stagingHomeName?: string
+}) {
   const pathname = usePathname()
   const draxtonRestricted = useDraxtonPageScope()
-  const { 
+  const {
+    hasAccess,
     hasAreaAccess, 
     hasSurfaceAccess,
     isArea4Owner,
@@ -84,19 +90,21 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
   } = useRole()
   
   const areaCode = pathToAreaCode(pathname)
+  const homePath = stagingHomeEnabled ? '/admin' : undefined
   
   // Víctor sin simulación: acceso total.
   if (isArea4Owner && !isViewingAs) {
     return <>{children}</>
   }
 
-  if (draxtonRestricted && !draxtonPageAllows(pathname)) return <AccessDenied message={DRAXTON_PAGE_DENIED} />
+  if (draxtonRestricted && !draxtonPageAllows(pathname)) return <AccessDenied message={DRAXTON_PAGE_DENIED} homePath={homePath} />
 
   // Usuarios, auditoría y actuación nunca se habilitan por rol ni por un grant visual.
-  if (isArea4OwnerOnlyArea(areaCode)) return <AccessDenied />
+  if (isArea4OwnerOnlyArea(areaCode)) return <AccessDenied homePath={homePath} />
   
-  // Dashboard siempre accesible
-  if (areaCode === 'admin' && area4RegisteredSurface(pathname, 'page')?.baseline) {
+  // Production/default retains the original baseline; staging can show only a home.
+  const baselineHome = areaCode === 'admin' && area4RegisteredSurface(pathname, 'page')?.baseline
+  if (baselineHome && (!stagingHomeEnabled || hasAreaAccess('admin', 'lectura'))) {
     return <>{children}</>
   }
 
@@ -108,12 +116,34 @@ export default function ProtectedRoute({ children }: { children: React.ReactNode
       </div>
     )
   }
+
+  if (baselineHome && stagingHomeEnabled) {
+    // Presentation seed is already filtered server-side, then intersected with live client ACL.
+    const items = (stagingHomeItems || []).filter(item => {
+      if (item.href.split('?')[0] === '/admin') return false
+      const match = area4RegisteredSurface(item.href.split('?')[0], 'page')
+      return Boolean(match && hasAccess(match.section.key) && hasSurfaceAccess(item.href)
+        && hasAreaAccess(match.section.areaCode, 'lectura'))
+    })
+    return <StagingHome name={stagingHomeName} items={items} />
+  }
   
-  if (!hasSurfaceAccess(pathname) || !hasAreaAccess(areaCode, 'lectura')) return <AccessDenied />
+  if (!hasSurfaceAccess(pathname) || !hasAreaAccess(areaCode, 'lectura')) return <AccessDenied homePath={homePath} />
   return <>{children}</>
 }
 
-function AccessDenied({ message }: { message?: string } = {}) {
+function StagingHome({ name, items }: { name?: string; items: readonly { name: string; href: string }[] }) {
+  return <section className="mx-auto max-w-3xl rounded-xl border border-gray-200 bg-white p-4 text-[#2D2A26] sm:p-6">
+    <h1 className="text-2xl font-semibold">Hola, {name || 'Usuario'}.</h1>
+    <p className="mt-2 mb-5">Tus apartados:</p>
+    {items.length ? <nav aria-label="Tus apartados" className="grid gap-3 sm:grid-cols-2">
+      {items.map(item => <a key={item.href} href={item.href}
+        className="flex min-h-11 items-center rounded-lg border border-[#FF5300] px-4 py-3 text-[#FF5300] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5300] focus-visible:ring-offset-2">{item.name}</a>)}
+    </nav> : <p>No tienes apartados disponibles con tus permisos actuales. Contacta con un administrador.</p>}
+  </section>
+}
+
+function AccessDenied({ message, homePath }: { message?: string; homePath?: string } = {}) {
   return (
     <div className="flex flex-col items-center justify-center min-h-[60vh] text-center">
       <div className="w-16 h-16 rounded-full bg-red-100 flex items-center justify-center mb-4">
@@ -126,6 +156,7 @@ function AccessDenied({ message }: { message?: string } = {}) {
         No tienes permisos para acceder a esta sección. 
         Contacta con un administrador si necesitas acceso.
       </p>
+      {homePath && <a href={homePath} className="mt-5 inline-flex min-h-11 items-center justify-center rounded-lg bg-[#FF5300] px-4 py-3 font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5300] focus-visible:ring-offset-2">Ir a mis apartados</a>}
     </div>
   )
 }

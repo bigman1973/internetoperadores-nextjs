@@ -4,6 +4,7 @@ export const dynamic = "force-dynamic";
 import { useState, Suspense } from 'react'
 import { useRouter, useSearchParams } from 'next/navigation'
 import { signIn } from 'next-auth/react'
+import { stagingLoginReturn } from '../../lib/area4/staging-login-return'
 
 function LoginForm() {
   const router = useRouter()
@@ -18,7 +19,9 @@ function LoginForm() {
 
   const handleMicrosoftLogin = () => {
     setLoading(true)
-    signIn('azure-ad', { callbackUrl: '/admin' })
+    signIn('azure-ad', {
+      callbackUrl: stagingLoginReturn(searchParams.get('next') ?? searchParams.get('callbackUrl'), window.location.origin),
+    })
   }
 
   const handleSubmit = async (e: React.FormEvent) => {

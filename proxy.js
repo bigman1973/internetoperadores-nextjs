@@ -26,12 +26,35 @@ async function draxtonPageDeniedResponse(request, targetName = null) {
   const page = await import('@/lib/impersonation-denied-page');
   const body = { error: 'No tienes acceso a esta página', codigo: 'AREA4_DRAXTON_PAGE_DENIED' };
   if (!page.isDocumentNavigation(request.nextUrl.pathname, request.method, request.headers)) return privateBoundary(body);
-  const html = targetName === null ? page.renderDraxtonPageDenied()
-    : page.renderActingDeniedPage(String(targetName || ''), { message: body.error, backPath: '/admin/clientes/ggcc/draxton/actualizaciones' });
+  const homePath = process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'staging'
+    && request.nextUrl.origin === 'https://staging.internetoperadores.com'
+    ? '/admin/clientes/ggcc/draxton/actualizaciones' : undefined;
+  const html = targetName === null ? page.renderDraxtonPageDenied(homePath)
+    : page.renderActingDeniedPage(String(targetName || ''), { message: body.error, backPath: '/admin/clientes/ggcc/draxton/actualizaciones', homePath });
   return new NextResponse(request.method === 'HEAD' ? null : html, { status: 403, headers: {
     'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store, max-age=0', Vary: 'Cookie',
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
   } });
+}
+
+/** A home redirect is navigation, not a Dashboard or parent-page grant. */
+function draxtonHomeDestination(request, scope, contract, scoped) {
+  const query = request.nextUrl.searchParams;
+  if (request.nextUrl.pathname !== '/admin' || request.method !== 'GET'
+    || request.headers.has('next-action') || !scope?.valid
+    || process.env.VERCEL_ENV !== 'preview' || process.env.VERCEL_GIT_COMMIT_REF !== 'staging'
+    || request.nextUrl.origin !== 'https://staging.internetoperadores.com'
+    || !contract.isDraxtonPageTarget(scope.userId) || !contract.draxtonStageEnvironment(process.env)
+    || !(query.size === 0 || query.size === 1 && /^[A-Za-z0-9_-]{1,100}$/.test(query.get('_rsc') || ''))) return null;
+  const first = contract.DRAXTON_PAGE_SURFACES.find(surface => scoped.draxtonScopeCapability(scope, surface.code, 'lectura'));
+  return first?.path ?? null;
+}
+
+function draxtonHomeRedirectResponse(request, destination) {
+  const response = NextResponse.redirect(new URL(destination, request.url), 307);
+  response.headers.set('Cache-Control', 'private, no-store, max-age=0');
+  response.headers.set('Vary', 'Cookie');
+  return response;
 }
 
 async function draxtonPersonalPageBoundary(request, verifiedActingScope) {
@@ -56,6 +79,9 @@ async function draxtonPersonalPageBoundary(request, verifiedActingScope) {
   if (contract.draxtonOwnPermissionsRead(path, request.method, query, scope.userId)) return { nativeMutationAllowed: false };
   if (contract.draxtonHasIdentitySelector(query)) return deny();
   if (acting && !contract.draxtonActingReadAllows(path, request.method, query)) return deny();
+  // Acting /admin is handled only after live MAC/ledger validation and audit above.
+  const home = !acting && path === '/admin' ? draxtonHomeDestination(request, scope, contract, scoped) : null;
+  if (home) return { response: draxtonHomeRedirectResponse(request, home), nativeMutationAllowed: false };
   if (!path.startsWith('/api/')) {
     if (request.method !== 'GET' || !contract.draxtonPageAllows(path)) return deny();
     const surface = contract.DRAXTON_PAGE_SURFACES.find(s => s.path === path);
@@ -335,6 +361,16 @@ async function impersonationBoundary(request) {
     ]);
     const draxtonScope = draxtonContract.isDraxtonPageTarget(live.target.id)
       ? await draxtonServer.readDraxtonPageScope(draxtonPrisma, live.target.id) : null;
+    const draxtonHome = draxtonScope?.valid && path === '/admin'
+      ? draxtonHomeDestination(request, draxtonScope, draxtonContract, draxtonServer) : null;
+    if (draxtonHome) {
+      await acting.appendImpersonationAudit({
+        sessionId: live.active.sessionId, actorId: live.actor.id, targetId: live.target.id,
+        kind: 'REQUEST', outcome: 'ATTEMPT', method: request.method, path, ip: origin.ip, reason: live.reason,
+        detail: { purpose: 'AREA4_DRAXTON_HOME_REDIRECT', action, ipSource: origin.source },
+      });
+      return { response: draxtonHomeRedirectResponse(request, draxtonHome) };
+    }
     const draxtonReadAllowed = draxtonScope !== null && draxtonScope.valid
       && draxtonContract.draxtonActingReadAllows(path, request.method, request.nextUrl.searchParams);
     const scopedSurface = draxtonContract.DRAXTON_PAGE_SURFACES.find(s => s.path === path || s.api === path);
@@ -821,7 +857,35 @@ async function area4RegisteredAdminApiBoundary(request) {
     const grants = surfaceUser ? surfaceUser.grants : user.permisos.map(p => ({ codigo: p.area.codigo, lectura: p.lectura, escritura: p.escritura, confirmar: p.confirmar, exportar: p.exportar }));
     // The dashboard shell is readable only for a principal with an admin grant.
     if (isPage && pathname === '/admin' && !policy.isArea4Owner(user)) {
-      return grants.some(p => p.codigo.startsWith('admin.') && p.lectura) ? null : privateBoundary({ error: 'Usa tu Portal del empleado' }, 403);
+      if (grants.some(p => p.codigo.startsWith('admin.') && p.lectura)) return null;
+      // Data-free home only for a healthy, adopted native staging identity.
+      if (!isImpersonating && request.method === 'GET' && query.size === 0
+        && request.nextUrl.origin === 'https://staging.internetoperadores.com'
+        && process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'staging') {
+        const homeContract = await import('@/lib/area4/draxton-page-contract');
+        const homePage = await import('@/lib/impersonation-denied-page');
+        if (homeContract.draxtonStageEnvironment(process.env)
+          && homePage.isDocumentNavigation(pathname, request.method, request.headers)) {
+          if (request.cookies.get('staging-auth')?.value !== 'authenticated') {
+            const { STAGING_ACCESS_PATH } = await import('./lib/staging-access');
+            const door = new URL(STAGING_ACCESS_PATH, request.url);
+            door.searchParams.set('next', '/admin');
+            return NextResponse.redirect(door, 307);
+          }
+          const homeRegistry = await import('@/lib/area4/section-registry');
+          const items = homeContract.DRAXTON_OWN_PAGES.filter(item => {
+            const match = homeRegistry.area4RegisteredSurface(item.path, 'page');
+            return match?.baseline && grants.some(p => p.codigo === match.section.areaCode && p.lectura)
+              && policy.evaluateArea4Capability({ principal: user, grants, codigoArea: match.section.areaCode,
+                capability: 'lectura', isImpersonating: false, permissionsAdopted: true });
+          }).map(item => ({ name: item.name, href: item.path }));
+          return new NextResponse(homePage.renderStagingHomePage(items), { status: 200, headers: {
+            'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store, max-age=0',
+            Vary: 'Cookie', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
+          } });
+        }
+      }
+      return privateBoundary({ error: 'Usa tu Portal del empleado' }, 403);
     }
     const maximumBytes = isApi ? requestPolicy.area4CommandBodyLimit(pathname, request.method) : null;
     const command = maximumBytes === null ? { action: null } : await area4JsonCommand(request, maximumBytes);
