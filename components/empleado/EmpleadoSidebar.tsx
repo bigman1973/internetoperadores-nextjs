@@ -1,4 +1,6 @@
 'use client';
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
+import { DRAXTON_PAGE_SURFACES, DRAXTON_OWN_PAGES } from '@/lib/area4/draxton-page-contract'
 
 import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
@@ -44,7 +46,11 @@ function esEmpleadoAprobador(email?: string | null, categoria?: string | null): 
   return false;
 }
 
-export default function EmpleadoSidebar({ user, canAccessAdmin }: EmpleadoSidebarProps) {
+export default function EmpleadoSidebar(props: EmpleadoSidebarProps) {
+  return useDraxtonPageScope() ? <DraxtonOwnSidebar user={props.user} /> : <LegacyEmpleadoSidebar {...props} />
+}
+
+function LegacyEmpleadoSidebar({ user, canAccessAdmin }: EmpleadoSidebarProps) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   const { impersonatedEmail, impersonatedEmpleado, getQueryParam } = useImpersonation();
@@ -175,4 +181,18 @@ export default function EmpleadoSidebar({ user, canAccessAdmin }: EmpleadoSideba
       </aside>
     </>
   );
+}
+
+function DraxtonOwnSidebar({ user }: { user: EmpleadoSidebarProps['user'] }) {
+  const pathname = usePathname()
+  const [open, setOpen] = useState(false)
+  useEffect(() => setOpen(false), [pathname])
+  return <>
+    <button type="button" aria-label={open ? 'Cerrar menú' : 'Abrir menú'} aria-expanded={open} onClick={() => setOpen(!open)} className="fixed left-4 top-4 z-50 rounded-lg border bg-white p-3 lg:hidden">{open ? <XMarkIcon className="h-5 w-5" /> : <Bars3Icon className="h-5 w-5" />}</button>
+    <aside className={`fixed inset-y-0 left-0 z-40 w-64 border-r bg-white p-4 ${open ? 'block' : 'hidden'} lg:block`}>
+      <h1 className="mb-5 font-bold">Tus apartados</h1><nav aria-label="Tus apartados" className="space-y-1">
+        {[...DRAXTON_PAGE_SURFACES, ...DRAXTON_OWN_PAGES].map(page => <Link key={page.path} href={page.path} prefetch={false} aria-current={pathname === page.path ? 'page' : undefined} onClick={() => setOpen(false)} className={`block rounded-lg p-3 text-sm ${pathname === page.path ? 'bg-orange-50 text-orange-700' : 'text-gray-700'}`}>{page.name}</Link>)}
+      </nav><p className="mt-6 truncate text-sm">{user.name}</p><button type="button" onClick={() => signOut({ callbackUrl: '/login' })} className="mt-3 rounded-lg p-3 text-red-700">Cerrar sesión</button>
+    </aside>
+  </>
 }

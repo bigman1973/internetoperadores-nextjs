@@ -21,11 +21,122 @@ function privateBoundary(body, status = 403) {
   } });
 }
 
+async function draxtonPageDeniedResponse(request, targetName = null, scope = null) {
+  const page = await import('@/lib/impersonation-denied-page');
+  const body = { error: 'No tienes acceso a esta página', codigo: 'AREA4_DRAXTON_PAGE_DENIED' };
+  if (!page.isDocumentNavigation(request.nextUrl.pathname, request.method, request.headers)) return privateBoundary(body);
+  const { productionPresentationEnabled } = await import('@/lib/area4/production-presentation');
+  let homePath;
+  if (scope?.valid && productionPresentationEnabled(request.url)) {
+    const [contract, scoped] = await Promise.all([
+      import('@/lib/area4/draxton-page-contract'), import('@/lib/area4/draxton-page-server'),
+    ]);
+    if (contract.draxtonProductionEnvironment(process.env)) {
+      homePath = contract.DRAXTON_PAGE_SURFACES.find(surface => surface.path !== request.nextUrl.pathname
+        && scoped.draxtonScopeCapability(scope, surface.code, 'lectura'))?.path;
+    }
+  }
+  const html = targetName === null ? page.renderDraxtonPageDenied(homePath)
+    : page.renderActingDeniedPage(String(targetName || ''), { message: body.error, backPath: homePath, homePath });
+  return new NextResponse(html, { status: 403, headers: {
+    'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store, max-age=0', Pragma: 'no-cache', Expires: '0', Vary: 'Cookie',
+    'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
+  } });
+}
+
+async function draxtonHomeDestination(request, scope, contract, scoped) {
+  const query = request.nextUrl.searchParams;
+  if (request.nextUrl.pathname !== '/admin' || request.method !== 'GET' || request.headers.has('next-action')
+    || request.headers.has('rsc') || request.headers.has('next-router-state-tree')
+    || request.headers.has('next-router-prefetch') || request.headers.has('next-router-segment-prefetch')
+    || !scope?.valid || request.nextUrl.origin !== contract.DRAXTON_PRODUCTION_ORIGIN
+    || !contract.draxtonProductionEnvironment(process.env)
+    || query.size !== 0) return null;
+  const page = await import('@/lib/impersonation-denied-page');
+  if (!page.isDocumentNavigation(request.nextUrl.pathname, request.method, request.headers)) return null;
+  return contract.DRAXTON_PAGE_SURFACES.find(s => scoped.draxtonScopeCapability(scope, s.code, 'lectura'))?.path ?? null;
+}
+
+function draxtonHomeRedirectResponse(request, destination) {
+  const response = NextResponse.redirect(new URL(destination, request.url), 307);
+  response.headers.set('Cache-Control', 'private, no-store, max-age=0');
+  response.headers.set('Vary', 'Cookie');
+  return response;
+}
+
+/** This boundary never grants a Stage bypass or a parent/role capability. */
+async function draxtonPersonalPageBoundary(request, verifiedActingScope) {
+  const path = request.nextUrl.pathname;
+  if (path.startsWith('/api/auth/') || path.startsWith('/_next/') || path === '/favicon.ico'
+    || path === '/api/admin/actuar-como' || ['/login', '/acceso-staging'].includes(path)) return {};
+  const cookieName = configuredSessionCookieName();
+  if (!request.cookies.getAll().some(c => c.name === cookieName || c.name.startsWith(`${cookieName}.`))) return {};
+  try {
+    const { getToken } = await import('next-auth/jwt');
+    const token = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET, cookieName });
+    const userId = Number(token?.id);
+    if (token?.userType !== 'admin' || !Number.isSafeInteger(userId) || userId <= 0) return {};
+    const [{ default: prisma }, scoped, contract, policy] = await Promise.all([
+      import('@/lib/prisma'), import('@/lib/area4/draxton-page-server'), import('@/lib/area4/draxton-page-contract'), import('@/lib/impersonation-policy'),
+    ]);
+    const scope = verifiedActingScope ?? await scoped.readDraxtonPageScope(prisma, userId);
+    if (scope === null) return {};
+    const query = request.nextUrl.searchParams;
+    const acting = token.impersonation !== undefined && token.impersonation !== null;
+    const deny = async () => ({ response: await draxtonPageDeniedResponse(request, acting ? token.name : null, scope) });
+    if (!scope.valid || scope.userId !== userId || request.headers.has('next-action')
+      || request.nextUrl.origin !== contract.DRAXTON_PRODUCTION_ORIGIN || !contract.draxtonProductionEnvironment(process.env)
+      || !policy.canonicalActingPath(policy.rawRequestPathBeforeNormalization(request.url), path)) return deny();
+    if (contract.draxtonOwnPermissionsRead(path, request.method, query, scope.userId)) return acting ? deny() : {};
+    if (contract.draxtonHasIdentitySelector(query)) return deny();
+    if (acting && (!verifiedActingScope || !contract.draxtonActingReadAllows(path, request.method, query))) return deny();
+    const home = !acting ? await draxtonHomeDestination(request, scope, contract, scoped) : null;
+    if (home) return { response: draxtonHomeRedirectResponse(request, home) };
+    if (!path.startsWith('/api/')) {
+      if (request.method !== 'GET' || !contract.draxtonPageAllows(path)
+        || !(query.size === 0 || query.size === 1 && /^[A-Za-z0-9_-]{1,100}$/.test(query.get('_rsc') || ''))) return deny();
+      const surface = contract.DRAXTON_PAGE_SURFACES.find(s => s.path === path);
+      const code = surface?.code ?? (path === '/peticiones' ? 'empleado.peticiones' : 'empleado.portal');
+      return scoped.draxtonScopeCapability(scope, code, 'lectura') ? {} : deny();
+    }
+    const requirement = contract.draxtonApiCapability(path, request.method);
+    if (!requirement || !scoped.draxtonScopeCapability(scope, requirement.code, requirement.capability)) return deny();
+    if (path === '/api/peticiones') {
+      const allowed = request.method === 'GET' ? query.size === 0 || query.size === 1 && query.get('resumen') === 'validacion'
+        : request.method === 'DELETE' ? query.size === 1 && /^[1-9][0-9]*$/.test(query.get('id') || '') : query.size === 0;
+      if (!allowed) return deny();
+    } else if (query.size !== 0) return deny();
+    return {};
+  } catch { return { response: privateBoundary({ error: 'No se pudo verificar el acceso personal.' }, 503) }; }
+}
+
+/** The effective identity below comes from the already-validated native ledger. */
+async function actingProductionHomePath(request, live, policy) {
+  const { productionPresentationEnabled } = await import('@/lib/area4/production-presentation');
+  if (!productionPresentationEnabled(request.url)) return undefined;
+  const page = await import('@/lib/impersonation-denied-page');
+  if (!page.isDocumentNavigation(request.nextUrl.pathname, request.method, request.headers)) return undefined;
+  const [{ default: prisma }, { readProductionHomeForSession }] = await Promise.all([
+    import('@/lib/prisma'), import('@/lib/area4/production-home-server'),
+  ]);
+  const home = await readProductionHomeForSession(prisma, {
+    user: { id: String(live.target.id), userType: 'admin' }, impersonation: { sessionId: live.active.sessionId },
+  }, request.nextUrl.origin);
+  if (home.kind !== 'home' && home.kind !== 'redirect') return undefined;
+  for (const item of home.items) {
+    const destination = new URL(item.href, request.nextUrl.origin);
+    if (destination.origin !== request.nextUrl.origin || destination.pathname === '/admin') continue;
+    const decision = policy.impersonationRouteDecision(destination.pathname, 'GET', destination.searchParams, live.target.id, null);
+    if (decision.allowed && (!decision.permission || await targetHasLiveMatrixPermission(policy, live.target.id, decision.permission))) return item.href;
+  }
+  return undefined;
+}
+
 /** Document navigations keep the orange band and exit; APIs and RSC keep JSON. */
-async function actingDeniedResponse(request, path, targetName, body) {
+async function actingDeniedResponse(request, path, targetName, body, homePath) {
   const page = await import('@/lib/impersonation-denied-page');
   if (!page.isDocumentNavigation(path, request.method, request.headers)) return privateBoundary(body);
-  return new NextResponse(request.method === 'HEAD' ? null : page.renderActingDeniedPage(String(targetName || '')), { status: 403, headers: {
+  return new NextResponse(request.method === 'HEAD' ? null : page.renderActingDeniedPage(String(targetName || ''), { homePath }), { status: 403, headers: {
     'Content-Type': 'text/html; charset=utf-8',
     'Cache-Control': 'private, no-store, max-age=0', Pragma: 'no-cache', Expires: '0', Vary: 'Cookie',
     'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
@@ -281,14 +392,42 @@ async function impersonationBoundary(request) {
       return { response: privateBoundary({ error: 'La solicitud debe confirmar la sesión de actuación vigente.', codigo: 'IMPERSONATION_EXPECTED_SESSION_REQUIRED' }) };
     }
 
-    const route = policy.impersonationRouteDecision(path, request.method, request.nextUrl.searchParams, live.target.id, action);
+    const [draxtonServer, draxtonContract, { default: draxtonPrisma }] = await Promise.all([
+      import('@/lib/area4/draxton-page-server'), import('@/lib/area4/draxton-page-contract'), import('@/lib/prisma'),
+    ]);
+    const draxtonScope = await draxtonServer.readDraxtonPageScope(draxtonPrisma, live.target.id);
+    const draxtonHome = draxtonScope?.valid ? await draxtonHomeDestination(request, draxtonScope, draxtonContract, draxtonServer) : null;
+    if (draxtonHome) {
+      await acting.appendImpersonationAudit({
+        sessionId: live.active.sessionId, actorId: live.actor.id, targetId: live.target.id,
+        kind: 'REQUEST', outcome: 'ATTEMPT', method: request.method, path, ip: origin.ip, reason: live.reason,
+        detail: { purpose: 'AREA4_DRAXTON_HOME_REDIRECT', action, ipSource: origin.source },
+      });
+      return { response: draxtonHomeRedirectResponse(request, draxtonHome) };
+    }
+    const scopedSurface = draxtonContract.DRAXTON_PAGE_SURFACES.find(s => s.path === path || s.api === path);
+    const scopedRead = draxtonScope?.valid && request.nextUrl.origin === draxtonContract.DRAXTON_PRODUCTION_ORIGIN
+      && draxtonContract.draxtonProductionEnvironment(process.env)
+      && draxtonContract.draxtonActingReadAllows(path, request.method, request.nextUrl.searchParams) && scopedSurface
+      && draxtonServer.draxtonScopeCapability(draxtonScope, scopedSurface.code, 'lectura');
+    const route = scopedRead ? { allowed: true, permission: null, purpose: 'AREA4_DRAXTON_OPERATIONAL_READ' }
+      : policy.impersonationRouteDecision(path, request.method, request.nextUrl.searchParams, live.target.id, action);
+    if (draxtonScope !== null && !scopedRead) {
+      await acting.appendImpersonationAudit({
+        sessionId: live.active.sessionId, actorId: live.actor.id, targetId: live.target.id,
+        kind: 'REQUEST', outcome: 'DENIED', method: request.method, path, ip: origin.ip, reason: live.reason,
+        detail: { code: 'AREA4_DRAXTON_PAGE_DENIED', ipSource: origin.source },
+      });
+      return { response: await draxtonPageDeniedResponse(request, live.active.targetName, draxtonScope) };
+    }
     if (!route.allowed) {
       await acting.appendImpersonationAudit({
         sessionId: live.active.sessionId, actorId: live.actor.id, targetId: live.target.id,
         kind: 'REQUEST', outcome: 'DENIED', method: request.method, path, ip: origin.ip, reason: live.reason,
         detail: { code: 'IMPERSONATION_ROUTE_DENIED', action, ipSource: origin.source },
       });
-      return { response: await actingDeniedResponse(request, path, live.active.targetName, { error: 'Esta superficie no está disponible durante una actuación.', codigo: 'IMPERSONATION_ROUTE_DENIED' }) };
+      const homePath = await actingProductionHomePath(request, live, policy);
+      return { response: await actingDeniedResponse(request, path, live.active.targetName, { error: 'Esta superficie no está disponible durante una actuación.', codigo: 'IMPERSONATION_ROUTE_DENIED' }, homePath) };
     }
     if (route.permission && !await targetHasLiveMatrixPermission(policy, live.target.id, route.permission)) {
       await acting.appendImpersonationAudit({
@@ -296,7 +435,8 @@ async function impersonationBoundary(request) {
         kind: 'REQUEST', outcome: 'DENIED', method: request.method, path, ip: origin.ip, reason: live.reason,
         detail: { code: 'IMPERSONATION_TARGET_PERMISSION_DENIED', purpose: route.purpose, action, ipSource: origin.source },
       });
-      return { response: await actingDeniedResponse(request, path, live.active.targetName, { error: 'El destino efectivo no dispone del permiso actual para esta superficie.', codigo: 'IMPERSONATION_TARGET_PERMISSION_DENIED' }) };
+      const homePath = await actingProductionHomePath(request, live, policy);
+      return { response: await actingDeniedResponse(request, path, live.active.targetName, { error: 'El destino efectivo no dispone del permiso actual para esta superficie.', codigo: 'IMPERSONATION_TARGET_PERMISSION_DENIED' }, homePath) };
     }
 
     // Every forwarded request has a durable pre-dispatch record. The browser
@@ -310,7 +450,7 @@ async function impersonationBoundary(request) {
       v: 'v1', sessionId: live.active.sessionId, actorId: live.actor.id, targetId: live.target.id,
       reason: live.reason, method: request.method, path, action, ip: origin.ip, ipSource: origin.source,
     }));
-    return { headers };
+    return { headers, draxtonScope: scopedRead ? draxtonScope : undefined };
   } catch (error) {
     // A DB/audit/configuration failure is never permission to enter a handler.
     return { response: privateBoundary({ error: 'No se pudo verificar la seguridad de actuación.', codigo: 'IMPERSONATION_FAIL_CLOSED' }, 503) };
@@ -712,7 +852,27 @@ async function area4RegisteredAdminApiBoundary(request) {
     const grants = surfaceUser ? surfaceUser.grants : user.permisos.map(p => ({ codigo: p.area.codigo, lectura: p.lectura, escritura: p.escritura, confirmar: p.confirmar, exportar: p.exportar }));
     // The dashboard shell is readable only for a principal with an admin grant.
     if (isPage && pathname === '/admin' && !policy.isArea4Owner(user)) {
-      return grants.some(p => p.codigo.startsWith('admin.') && p.lectura) ? null : privateBoundary({ error: 'Usa tu Portal del empleado' }, 403);
+      if (grants.some(p => p.codigo.startsWith('admin.') && p.lectura)) return null;
+      if (!isImpersonating && request.method === 'GET' && query.size === 0 && !request.headers.has('next-action')
+        && process.env.VERCEL_ENV === 'production' && request.nextUrl.origin === 'https://www.internetoperadores.com'
+        && (process.env.VERCEL_TARGET_ENV === undefined || process.env.VERCEL_TARGET_ENV === 'production')) {
+        const [presentation, page] = await Promise.all([import('@/lib/area4/production-presentation'), import('@/lib/impersonation-denied-page')]);
+        if (!presentation.productionPresentationEnabled(request.url) || !page.isDocumentNavigation(pathname, request.method, request.headers)) {
+          return privateBoundary({ error: 'Usa tu Portal del empleado' }, 403);
+        }
+        const own = [{ name: 'Mi portal', href: '/empleado', code: 'empleado.portal' },
+          { name: 'Mis peticiones', href: '/peticiones', code: 'empleado.peticiones' },
+          { name: 'Mis gastos', href: '/empleado/gastos', code: 'empleado.portal' }].filter(item => {
+          const surface = registry.area4RegisteredSurface(item.href, 'page');
+          return surface?.baseline && policy.evaluateArea4Capability({ principal: user, grants, codigoArea: item.code,
+            capability: 'lectura', permissionsAdopted: true, isImpersonating: false });
+        });
+        return new NextResponse(page.renderProductionHomePage(own), { status: 200, headers: {
+          'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'private, no-store, max-age=0', Pragma: 'no-cache', Expires: '0', Vary: 'Cookie',
+          'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
+        } });
+      }
+      return privateBoundary({ error: 'Usa tu Portal del empleado' }, 403);
     }
     const maximumBytes = isApi ? requestPolicy.area4CommandBodyLimit(pathname, request.method) : null;
     const command = maximumBytes === null ? { action: null } : await area4JsonCommand(request, maximumBytes);
@@ -756,6 +916,8 @@ export async function proxy(request) {
   const actingBoundary = await impersonationBoundary(request);
   traceTiming('acting');
   if (actingBoundary.response) return actingBoundary.response;
+  const personalBoundary = await draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope);
+  if (personalBoundary.response) return personalBoundary.response;
   // No early return: the profile and financial middleware below must evaluate
   // every acting request with its effective target JWT.
   const trustedHeaders = actingBoundary.headers;

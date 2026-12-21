@@ -20,7 +20,13 @@ const parserStart = source.indexOf('async function area4JsonCommand(')
 const parserEnd = source.indexOf('\n}', parserStart) + 2
 assert.ok(parserStart >= 0 && parserEnd > parserStart)
 const parser = source.slice(parserStart, parserEnd)
-const code = ts.transpileModule(`${parser}\n(async function(request) { ${block}\n return null; })(request)`, {
+const cookieStart = source.indexOf('function configuredSessionCookieName(')
+const cookieEnd = source.indexOf('\n}', cookieStart) + 2
+const boundaryStart = source.indexOf('async function draxtonPersonalPageBoundary(')
+const boundaryEnd = source.indexOf('\n}', boundaryStart) + 2
+assert.ok(cookieStart >= 0 && cookieEnd > cookieStart && boundaryStart >= 0 && boundaryEnd > boundaryStart)
+const dependencies = source.slice(cookieStart, cookieEnd) + '\n' + source.slice(boundaryStart, boundaryEnd)
+const code = ts.transpileModule(`${dependencies}\n${parser}\n(async function(request) { const personal = await draxtonPersonalPageBoundary(request); if (personal.response) return personal.response; ${block}\n return null; })(request)`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 async function gate(sandbox: string | undefined, path: string, method: string): Promise<{ status: number } | null> {

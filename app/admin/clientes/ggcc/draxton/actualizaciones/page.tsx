@@ -1,4 +1,6 @@
 'use client'
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
+import DraxtonActualizacionesOperational from '@/components/admin/DraxtonActualizacionesOperational'
 import React, { useState, useEffect, useMemo } from 'react'
 
 interface Planificacion { id: string; titulo: string; descripcion: string | null; prioridad: string; estado: string; fechaPropuesta: string | null; servidoresAfectados: string | null; plantasAfectadas: string | null; solicitadoPor: string | null; tecnicoAsignado: string | null; notas: string | null; ejecuciones: { id: string; fecha: string; horasDedicadas: number }[] }
@@ -11,6 +13,10 @@ interface Preview { contrato: string; horasContratadas: number; horasYaImputadas
 interface KPIs { totalHoras: number; totalHorasContrato: number; totalCoste: number; horasImputadas: number; horasImputadasContrato: number; horasPendientes: number; horasPendientesContrato: number; totalEjecuciones: number; planificacionesPendientes: number; factorVigente: number }
 
 export default function ActualizacionesPage() {
+  return useDraxtonPageScope() ? <DraxtonActualizacionesOperational /> : <LegacyActualizacionesPage />
+}
+
+function LegacyActualizacionesPage() {
   const [tab, setTab] = useState<'planificacion' | 'ejecuciones' | 'imputacion' | 'tarifas'>('ejecuciones')
   const [planificaciones, setPlanificaciones] = useState<Planificacion[]>([])
   const [planHistorico, setPlanHistorico] = useState<Planificacion[]>([])

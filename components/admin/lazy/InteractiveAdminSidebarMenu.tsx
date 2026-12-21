@@ -5,8 +5,11 @@ import Link from 'next/link'
 import { usePathname, useSearchParams } from 'next/navigation'
 import { useRole } from '../RoleContext'
 import { AdminSidebarChevron, AdminSidebarIcon } from '../presentation/AdminSidebarIcon'
+import { useDraxtonPageScope } from '../DraxtonPageScope'
 import {
   filterAuthorizedSidebarNavigation,
+  filterDraxtonSidebarNavigation,
+  sidebarAuthorizedHomeItems,
   getEasyOnlySidebarNavigation,
   isSidebarNavigationGroup,
   resolveSidebarActiveNavigation,
@@ -26,6 +29,8 @@ interface InteractiveAdminSidebarMenuProps {
   rentabilidadReadonlyEnabled?: boolean
   crmImportacionesCerradas?: boolean
   menuPresentation?: SidebarPresentation
+  orderedEnabled?: boolean
+  homePath?: string
   onNavigate?: () => void
 }
 
@@ -37,6 +42,8 @@ export default function InteractiveAdminSidebarMenu({
   rentabilidadReadonlyEnabled = false,
   crmImportacionesCerradas = false,
   menuPresentation = 'historico',
+  orderedEnabled = false,
+  homePath,
   onNavigate,
 }: InteractiveAdminSidebarMenuProps) {
   const pathname = usePathname()
@@ -44,11 +51,14 @@ export default function InteractiveAdminSidebarMenu({
   const [openGroups, setOpenGroups] = useState<string[]>([])
   const { hasAccess, hasSurfaceAccess, effectiveRole, isViewingAs } = useRole()
   const easyHome = conciliarEnabled ? '/admin/finanzas/conciliar' : '/admin/finanzas/modo-facil'
+  const draxtonRestricted = useDraxtonPageScope()
   const visibleNavigation = useMemo(() => (
     easyOnly
       ? []
-      : filterAuthorizedSidebarNavigation(financeEnvironment, hasAccess, conciliarEnabled, menuPresentation, hasSurfaceAccess, rentabilidadReadonlyEnabled, { crmImportacionesCerradas })
-  ), [easyOnly, financeEnvironment, conciliarEnabled, crmImportacionesCerradas, menuPresentation, hasAccess, hasSurfaceAccess, rentabilidadReadonlyEnabled])
+      : filterDraxtonSidebarNavigation(filterAuthorizedSidebarNavigation(financeEnvironment, hasAccess, conciliarEnabled,
+        orderedEnabled ? 'ordenado' : menuPresentation, hasSurfaceAccess, rentabilidadReadonlyEnabled,
+        { crmImportacionesCerradas, orderedEnabled, isActing: isViewingAs }), draxtonRestricted, isViewingAs)
+  ), [easyOnly, financeEnvironment, conciliarEnabled, crmImportacionesCerradas, menuPresentation, hasAccess, hasSurfaceAccess, rentabilidadReadonlyEnabled, orderedEnabled, draxtonRestricted, isViewingAs])
 
   const easyNavigation = useMemo(() => getEasyOnlySidebarNavigation(financeEnvironment, conciliarEnabled),
     [financeEnvironment, conciliarEnabled])
@@ -123,7 +133,7 @@ export default function InteractiveAdminSidebarMenu({
   return (
     <div className="flex grow flex-col gap-y-5 overflow-y-auto bg-white px-6 pb-4">
       <div className="flex h-16 shrink-0 items-center">
-        <Link href={easyOnly ? easyHome : '/admin'} prefetch={false} className="flex items-center" onClick={onNavigate}>
+        <Link href={easyOnly ? easyHome : draxtonRestricted ? sidebarAuthorizedHomeItems(navigation)[0]?.href || '/admin' : homePath || '/admin'} prefetch={false} className="flex items-center" onClick={onNavigate}>
           <span className="text-2xl font-bold">
             <span className="text-black">internet</span>
             <span className="text-orange-500">operadores</span>

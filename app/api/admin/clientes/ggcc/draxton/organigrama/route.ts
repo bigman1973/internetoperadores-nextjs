@@ -1,3 +1,4 @@
+import { handleDraxtonOperationalRequest } from '@/lib/area4/draxton-operational'
 import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
@@ -5,6 +6,10 @@ import { prisma } from '@/lib/prisma';
 
 // GET: Obtener todo el organigrama
 export async function GET(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'organigrama')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -18,6 +23,10 @@ export async function GET(req: NextRequest) {
 
 // POST: Crear nodo
 export async function POST(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'organigrama')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -46,6 +55,10 @@ export async function POST(req: NextRequest) {
 
 // PUT: Actualizar nodo
 export async function PUT(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'organigrama')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -79,6 +92,10 @@ export async function PUT(req: NextRequest) {
 
 // DELETE: Eliminar nodo (soft delete)
 export async function DELETE(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'organigrama')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 

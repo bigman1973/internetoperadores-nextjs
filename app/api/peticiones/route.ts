@@ -1,3 +1,4 @@
+import { handleDraxtonOwnRequest } from '@/lib/area4/draxton-operational'
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -17,6 +18,10 @@ function peticionPropia(id: number, email: string) {
 
 // GET — obtener mis peticiones con su conversación o un resumen para el aviso de inicio
 export async function GET(req: NextRequest) {
+  // Area4 Production selective: fail closed before native readers/uploads.
+  const operational = await handleDraxtonOwnRequest(prisma, req, 'peticiones')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions)
   if (!session?.user?.email) return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
 
@@ -70,6 +75,10 @@ export async function GET(req: NextRequest) {
 
 // PUT — editar mi petición (solo si está pendiente)
 export async function PUT(req: NextRequest) {
+  // Area4 Production selective: fail closed before native readers/uploads.
+  const operational = await handleDraxtonOwnRequest(prisma, req, 'peticiones')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions)
   if (!session?.user?.email) return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
 
@@ -98,6 +107,10 @@ export async function PUT(req: NextRequest) {
 
 // PATCH — validar una entrega como solicitante
 export async function PATCH(req: NextRequest) {
+  // Area4 Production selective: fail closed before native readers/uploads.
+  const operational = await handleDraxtonOwnRequest(prisma, req, 'peticiones')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions)
   if (!session?.user?.email) return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
 
@@ -163,6 +176,10 @@ export async function PATCH(req: NextRequest) {
 
 // DELETE — eliminar mi petición (solo si está pendiente)
 export async function DELETE(req: NextRequest) {
+  // Area4 Production selective: fail closed before native readers/uploads.
+  const operational = await handleDraxtonOwnRequest(prisma, req, 'peticiones')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions)
   if (!session?.user?.email) return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
 
@@ -184,6 +201,10 @@ export async function DELETE(req: NextRequest) {
 
 // POST — crear nueva petición
 export async function POST(req: NextRequest) {
+  // Area4 Production selective: fail closed before native readers/uploads.
+  const operational = await handleDraxtonOwnRequest(prisma, req, 'peticiones')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions)
   if (!session?.user?.email) return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
 

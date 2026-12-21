@@ -1,3 +1,4 @@
+import { handleDraxtonOperationalRequest } from '@/lib/area4/draxton-operational'
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { prisma } from '@/lib/prisma'
@@ -11,6 +12,10 @@ const AREA_CONTRATO_GUARDIAS = 'admin.clientes.ggcc.draxton.contrato_guardias'
 
 // GET: Obtener toda la configuración de guardias
 export async function GET(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'guardias', CONTRATO_GUARDIAS_ID)
+  if (operational !== null) return operational
+
   try {
     const { searchParams } = new URL(req.url)
     const section = searchParams.get('section') || 'all'
@@ -137,6 +142,10 @@ export async function GET(req: NextRequest) {
 
 // POST: Crear/actualizar configuración, técnicos, tarifas, asignaciones o incidencias
 export async function POST(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'guardias', CONTRATO_GUARDIAS_ID)
+  if (operational !== null) return operational
+
   try {
     const session = await getServerSession(authOptions)
     const denied = await checkAdminAreaWrite(AREA_CONTRATO_GUARDIAS, [], session)
@@ -491,6 +500,10 @@ function getMonday(date: Date): Date {
 
 // DELETE: Eliminar asignación o incidencia
 export async function DELETE(req: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, req, 'guardias', CONTRATO_GUARDIAS_ID)
+  if (operational !== null) return operational
+
   try {
     const session = await getServerSession(authOptions)
     const denied = await checkAdminAreaWrite(AREA_CONTRATO_GUARDIAS, [], session)

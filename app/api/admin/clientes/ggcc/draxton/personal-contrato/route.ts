@@ -1,3 +1,4 @@
+import { handleDraxtonOperationalRequest } from '@/lib/area4/draxton-operational'
 import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
@@ -5,6 +6,10 @@ import { prisma } from '@/lib/prisma'
 
 // GET: Obtener personal asignado a un contrato (o todos los contratos)
 export async function GET(request: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, request, 'personal')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
 
@@ -110,6 +115,10 @@ export async function GET(request: NextRequest) {
 
 // POST: Asignar personal a un contrato
 export async function POST(request: NextRequest) {
+  // Area4 Production selective: no scoped request reaches a MAIN business reader.
+  const operational = await handleDraxtonOperationalRequest(prisma, request, 'personal')
+  if (operational !== null) return operational
+
   const session = await getServerSession(authOptions)
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 })
 
