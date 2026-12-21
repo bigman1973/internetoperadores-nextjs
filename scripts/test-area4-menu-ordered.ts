@@ -149,15 +149,21 @@ test('Clientes y Dinero tienen el orden TOP fijo y Banco conserva sus cinco URLs
   ])
 })
 
-test('Todos los clientes queda una vez bajo Resumen CRM junto a ISP y Leads es un solo contenedor de tres páginas', () => {
+test('Todos los clientes queda una vez bajo Resumen CRM, Gestión ISP queda en Herramientas y Leads es un solo contenedor de tres páginas', () => {
   const clients = groupChildren(ORDERED, 'Clientes')
   const crm = clients.find(item => item.name === 'Resumen CRM')
   assert.ok(crm)
   assert.equal(crm.href, '/admin/crm')
   assert.equal(Boolean(crm.containerOnly), false)
-  assertSameMultiset(crm.subitems?.map(item => item.href) ?? [], ['/admin/clientes', '/admin/crm/isp'], 'hijos CRM')
+  assertSameMultiset(crm.subitems?.map(item => item.href) ?? [], ['/admin/clientes'], 'hijos CRM')
   assert.equal(crm.subitems?.find(item => item.href === '/admin/clientes')?.name, 'Todos los clientes')
-  assert.equal(crm.subitems?.find(item => item.href === '/admin/crm/isp')?.name, 'Importación ISP')
+  assert.equal(findHref(clients, '/admin/crm/isp'), undefined, 'ISP no queda bajo Clientes ni CRM')
+  const isp = groupChildren(ORDERED, 'Herramientas').find(item => item.href === '/admin/crm/isp')
+  assert.ok(isp)
+  assert.equal(isp.name, 'Gestión ISP')
+  assert.equal(isp.section, 'admin.crm')
+  assert.equal(isp.exact, findHref(STAGING, '/admin/crm/isp')?.exact, 'ISP conserva exact de la fuente original')
+  assert.equal(hrefs(ORDERED).filter(href => href === '/admin/crm/isp').length, 1)
   assert.equal(clients.some(item => item.href === '/admin/clientes'), false)
   const leads = clients.filter(item => item.name === 'Leads')
   assert.equal(leads.length, 1)
@@ -169,7 +175,7 @@ test('Todos los clientes queda una vez bajo Resumen CRM junto a ISP y Leads es u
   assert.equal(items(ORDERED).filter(item => item.href === '#menu-leads').length, 1)
 })
 
-test('Resumen CRM denegado conserva únicamente contenedor con Clientes e ISP autorizados, no un enlace al padre', () => {
+test('Resumen CRM denegado conserva únicamente contenedor con Clientes autorizados e ISP separado en Herramientas, no un enlace al padre', () => {
   const allowedChildren = ['/admin/clientes', '/admin/crm/isp']
   const surfaceAccess = (href: string) => allowedChildren.includes(href)
   const original = filterAuthorizedSidebarNavigation('staging', () => true, true, 'agrupado', surfaceAccess)
@@ -180,7 +186,48 @@ test('Resumen CRM denegado conserva únicamente contenedor con Clientes e ISP au
   assert.ok(crm)
   assert.equal(crm.href, '#menu-resumen-crm')
   assert.equal(crm.containerOnly, true)
-  assertSameMultiset(crm.subitems?.map(item => item.href) ?? [], allowedChildren, 'solo hijos autorizados')
+  assertSameMultiset(crm.subitems?.map(item => item.href) ?? [], ['/admin/clientes'], 'solo Clientes autorizado bajo CRM')
+  assert.equal(crm.subitems?.find(item => item.href === '/admin/clientes')?.name, 'Todos los clientes')
+  assert.equal(findHref(groupChildren(ordered, 'Clientes'), '/admin/crm/isp'), undefined, 'ISP no queda bajo Clientes ni CRM')
+  assert.deepEqual(groupChildren(ordered, 'Herramientas').map(item => [item.name, item.href]), [
+    ['Gestión ISP', '/admin/crm/isp'],
+  ])
+  assertSameMultiset(hrefs(ordered), allowedChildren, 'Clientes e ISP siguen autorizados sin conceder CRM')
+})
+
+test('admin.crm denegado mantiene ISP cerrado aunque se presente en Herramientas', () => {
+  const sectionAccess = (section: string) => section !== 'admin.crm'
+  const original = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'agrupado', () => true)
+  const ordered = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'ordenado', () => true)
+  assertOrderedMatchesOriginal(ordered, original, true)
+  assert.equal(findHref(ordered, '/admin/crm/isp'), undefined, 'Herramientas no concede admin.crm')
+  assert.equal(findHref(groupChildren(ordered, 'Herramientas'), '/admin/crm/isp'), undefined)
+  assert.equal(findHref(ordered, '/admin/crm'), undefined, 'la sección CRM continúa denegada')
+})
+
+test('la superficie ISP denegada sigue cerrada con admin.crm autorizado y grupo Herramientas visible', () => {
+  const surfaceAccess = (href: string) => href !== '/admin/crm/isp'
+  const original = filterAuthorizedSidebarNavigation('staging', () => true, true, 'agrupado', surfaceAccess)
+  const ordered = filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado', surfaceAccess)
+  assertOrderedMatchesOriginal(ordered, original, true)
+  assert.equal(findHref(ordered, '/admin/crm/isp'), undefined, 'Herramientas no concede la superficie ISP')
+  assert.equal(findHref(groupChildren(ordered, 'Herramientas'), '/admin/crm/isp'), undefined)
+  assert.ok(findHref(ordered, '/admin/crm'), 'denegar ISP no deniega la superficie CRM autorizada')
+})
+
+test('solo ISP autorizado puede dar Herramientas sin conceder CRM ni Clientes', () => {
+  const sectionAccess = (section: string) => section === 'admin.crm'
+  const surfaceAccess = (href: string) => href === '/admin/crm/isp'
+  const original = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'agrupado', surfaceAccess)
+  const ordered = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'ordenado', surfaceAccess)
+  assertOrderedMatchesOriginal(ordered, original)
+  assert.deepEqual(hrefs(ordered), ['/admin/crm/isp'])
+  assert.deepEqual(ordered.map(entry => entry.name), ['Herramientas'])
+  assert.deepEqual(groupChildren(ordered, 'Herramientas').map(item => [item.name, item.href, item.section]), [
+    ['Gestión ISP', '/admin/crm/isp', 'admin.crm'],
+  ])
+  assert.equal(findHref(ordered, '/admin/crm'), undefined, 'ISP no concede el padre CRM')
+  assert.equal(findHref(ordered, '/admin/clientes'), undefined, 'ISP no concede Todos los clientes')
 })
 
 test('reorderSidebarNavigation es pura: dedup aprobada sin añadir own, que se registra fuera de reorder', () => {

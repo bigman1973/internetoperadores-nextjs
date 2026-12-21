@@ -493,8 +493,19 @@ for (const tree of [orderedRaw, orderedOwnerTree]) {
   const summary = clients.find(item => item.name === 'Resumen CRM')!
   assert.equal(summary.href, '/admin/crm', 'Resumen CRM conserva su enlace cuando su propio permiso lo permite')
   assert.ok(!summary.containerOnly)
-  assert.deepEqual(summary.subitems!.map(item => item.href), ['/admin/clientes', '/admin/crm/isp'], 'Todos los clientes e Importación ISP son hijos directos de Resumen CRM')
+  assert.deepEqual(summary.subitems!.map(item => [item.name, item.href]), [['Todos los clientes', '/admin/clientes']], 'Resumen CRM conserva únicamente Todos los clientes como hijo directo')
   assert.ok(!clients.some(item => ['/admin/clientes', '/admin/crm/isp'].includes(item.href)), 'ni Clientes ni ISP son apartados superiores separados')
+  assert.ok(!allNodes(clients).some(item => item.href === '/admin/crm/isp'), 'ISP no permanece anidado bajo Clientes ni Resumen CRM')
+  const isp = orderedGroupChildren(tree, 'Herramientas').filter(item => item.href === '/admin/crm/isp')
+  assert.equal(isp.length, 1, 'ISP es un único hijo directo de Herramientas')
+  assert.equal(allNodes(tree).filter(item => item.href === '/admin/crm/isp').length, 1, 'ISP no se duplica en ningún otro grupo ni nivel')
+  assert.equal(isp[0].name, 'Gestión ISP')
+  assert.equal(isp[0].section, 'admin.crm', 'mover ISP no cambia su sección ACL')
+  const originalIsp = allNodes(orderedReferenceCatalog).find(item => item.href === '/admin/crm/isp')
+  assert.ok(originalIsp, 'ISP existe en la fuente agrupada original independiente')
+  assert.equal(originalIsp.exact, undefined, 'ISP no tenía exact true en la fuente original')
+  assert.equal(isp[0].exact, originalIsp.exact, 'ISP conserva el valor exact original al moverlo a Herramientas')
+  assert.ok(!isp[0].containerOnly, 'ISP conserva su enlace propio autorizado, no un contenedor sintético')
   const leads = clients.find(item => item.name === 'Leads')!
   assert.equal(leads.href, '#menu-leads')
   assert.equal(leads.containerOnly, true)
@@ -663,17 +674,23 @@ for (const [presentation, html] of [['SSR', orderedOwnerSsr], ['cliente', ordere
   const summary = orderedHtmlTopItems(html, 'Clientes').find(item => orderedHtmlItemLabel(item) === 'Resumen CRM')!
   const crmList = orderedHtmlFirstList(summary)
   assert.ok(crmList, `${presentation}: lista anidada real de Resumen CRM`)
-  assert.deepEqual(orderedHtmlDescendants(crmList).filter(node => node.tag === 'a').map(node => orderedHtmlAttribute(node, 'href')), ['/admin/clientes', '/admin/crm/isp'], `${presentation}: ISP y Todos los clientes anidados, nunca apartados superiores`)
+  assert.deepEqual(orderedHtmlDescendants(crmList).filter(node => node.tag === 'a').map(node => orderedHtmlAttribute(node, 'href')), ['/admin/clientes'], `${presentation}: únicamente Todos los clientes anidado bajo Resumen CRM`)
+  assert.ok(!orderedHtmlTopItems(html, 'Clientes').some(item => orderedHtmlDescendants(item).some(node => node.tag === 'a' && orderedHtmlAttribute(node, 'href') === '/admin/crm/isp')), `${presentation}: ISP no se renderiza bajo Clientes`)
+  const isp = orderedHtmlTopItems(html, 'Herramientas').filter(item => orderedHtmlDescendants(item).some(node => node.tag === 'a' && orderedHtmlAttribute(node, 'href') === '/admin/crm/isp'))
+  assert.equal(isp.length, 1, `${presentation}: ISP ocupa un único apartado superior directo de Herramientas`)
+  assert.equal(orderedHtmlItemLabel(isp[0]), 'Gestión ISP', `${presentation}: ISP presenta la etiqueta aprobada`)
+  assert.equal(orderedHtmlDescendants(isp[0]).filter(node => node.tag === 'a' && orderedHtmlAttribute(node, 'href') === '/admin/crm/isp').length, 1, `${presentation}: un único enlace ISP bajo Herramientas`)
   assert.doesNotMatch(html, /aria-label="Subapartados de Clientes"/, `${presentation}: no queda el subapartado Clientes duplicado`)
   for (const href of [financeDraxton, `${draxtonRoot}/finanzas`]) {
     assert.ok(orderedHtmlLinks(html).includes(href), `${presentation}: ambas URLs financieras Draxton permanecen hasta aclaración del redirect`)
   }
 }
 
-const orderedCrmPages = ['/admin/clientes', '/admin/crm/isp']
+const orderedCrmPages = ['/admin/clientes']
+const orderedCrmAndIspPages = [...orderedCrmPages, '/admin/crm/isp']
 const orderedCrmDenials = [
-  { canRead: (section: string) => section !== 'admin.crm', surface: (href: string) => ['/admin/crm', ...orderedCrmPages].includes(href), expected: ['/admin/clientes'] },
-  { canRead: () => true, surface: (href: string) => orderedCrmPages.includes(href), expected: orderedCrmPages },
+  { canRead: (section: string) => section !== 'admin.crm', surface: (href: string) => ['/admin/crm', ...orderedCrmAndIspPages].includes(href), expected: orderedCrmPages },
+  { canRead: () => true, surface: (href: string) => orderedCrmAndIspPages.includes(href), expected: orderedCrmAndIspPages },
 ]
 for (const { canRead, surface, expected } of orderedCrmDenials) {
   const tree = orderedNavigation(canRead, surface)
@@ -682,9 +699,22 @@ for (const { canRead, surface, expected } of orderedCrmDenials) {
   assert.equal(clients[0].href, '#menu-resumen-crm')
   assert.equal(clients[0].containerOnly, true)
   assert.equal(clients[0].section, undefined)
-  assert.deepEqual(clients[0].subitems!.map(item => item.href), expected, 'ISP también requiere admin.crm: denegarlo no conserva ese hijo')
+  assert.deepEqual(clients[0].subitems!.map(item => item.href), orderedCrmPages, 'CRM denegado conserva solo Todos los clientes bajo Resumen CRM sintético')
+  assert.ok(!allNodes(clients).some(item => item.href === '/admin/crm/isp'), 'CRM denegado nunca promueve ISP bajo Clientes')
+  if (expected.includes('/admin/crm/isp')) {
+    const tools = orderedGroupChildren(tree, 'Herramientas')
+    assert.deepEqual(tools.map(item => [item.name, item.href, item.section]), [['Gestión ISP', '/admin/crm/isp', 'admin.crm']], 'ISP queda solo en Herramientas cuando su sección y superficie sí permiten')
+    assert.deepEqual(tree.map(entry => entry.name), ['Clientes', 'Herramientas'], 'los hijos autorizados no fabrican otros grupos')
+  } else {
+    assert.deepEqual(tree.map(entry => entry.name), ['Clientes'], 'denegar admin.crm elimina ISP y el grupo Herramientas vacío')
+  }
   for (const html of [ssrHtml(tree), orderedClient(canRead, { allOpen: true, hasSurfaceAccess: surface }).render(false)]) {
-    assert.deepEqual(orderedHtmlLinks(html), [...expected].sort(), 'SSR/cliente conservan solo los hijos realmente autorizados de Resumen CRM')
+    assert.deepEqual(orderedHtmlLinks(html), [...expected].sort(), 'SSR/cliente conservan solo Clientes bajo CRM sintético e ISP autorizado bajo Herramientas')
+    const summary = orderedHtmlTopItems(html, 'Clientes')[0]
+    const crmList = orderedHtmlFirstList(summary)
+    assert.ok(crmList, 'SSR/cliente conservan la lista real del CRM sintético')
+    assert.deepEqual(orderedHtmlDescendants(crmList).filter(node => node.tag === 'a').map(node => orderedHtmlAttribute(node, 'href')), orderedCrmPages)
+    if (expected.includes('/admin/crm/isp')) assert.deepEqual(orderedHtmlTopItems(html, 'Herramientas').map(orderedHtmlItemLabel), ['Gestión ISP'])
     assert.doesNotMatch(html, /href="\/admin\/crm"|href="#menu-|aria-label="Subapartados de Clientes"/)
   }
   for (const pathname of expected) {
@@ -692,9 +722,38 @@ for (const { canRead, surface, expected } of orderedCrmDenials) {
     const html = mobile.render()
     assert.equal(currentHref(html), pathname)
     assert.equal(currentLinks(html).length, 1)
-    assert.deepEqual(mobile.open(), ['Clientes', 'item:#menu-resumen-crm'], 'padre CRM denegado: solo abre Clientes → Resumen CRM sintético')
+    assert.deepEqual(mobile.open(), pathname === '/admin/crm/isp' ? ['Herramientas'] : ['Clientes', 'item:#menu-resumen-crm'], 'CRM denegado: Clientes abre su CRM sintético; ISP abre solo Herramientas')
+    assert.deepEqual(activeGroupLabels(html), pathname === '/admin/crm/isp' ? ['Herramientas'] : ['Clientes'], 'el marcador activo sigue el grupo real, no el prefix CRM de ISP')
+    if (pathname === '/admin/crm/isp') assert.match(currentLinks(html)[0], /aria-label="Abrir Gestión ISP"/)
     assert.doesNotMatch(html, /href="\/admin\/crm"|href="#menu-/)
   }
+}
+
+const orderedIspSurface = (href: string) => href === '/admin/crm/isp'
+const orderedIspAcl = (section: string) => section === 'admin.crm'
+const orderedIspOnly = orderedNavigation(orderedIspAcl, orderedIspSurface)
+assert.deepEqual(links(orderedIspOnly), ['/admin/crm/isp'], 'el permiso ISP y su superficie no conceden ningún otro enlace CRM')
+assert.deepEqual(orderedIspOnly.map(entry => entry.name), ['Herramientas'], 'ISP autorizado solo crea su grupo real, nunca Clientes ni CRM')
+assert.deepEqual(orderedGroupChildren(orderedIspOnly, 'Herramientas').map(item => [item.name, item.href, item.section]), [['Gestión ISP', '/admin/crm/isp', 'admin.crm']])
+for (const html of [ssrHtml(orderedIspOnly), orderedClient(orderedIspAcl, { allOpen: true, hasSurfaceAccess: orderedIspSurface }).render(false)]) {
+  assert.deepEqual(orderedHtmlLinks(html), ['/admin/crm/isp'])
+  assert.deepEqual(orderedHtmlTopItems(html, 'Herramientas').map(orderedHtmlItemLabel), ['Gestión ISP'])
+  assert.doesNotMatch(html, /href="\/admin\/crm"|href="#menu-/)
+}
+for (const { canRead, surface } of [
+  { canRead: (section: string) => section !== 'admin.crm', surface: orderedIspSurface },
+  { canRead: orderedIspAcl, surface: () => false },
+]) {
+  const tree = orderedNavigation(canRead, surface)
+  const mobile = orderedClient(canRead, { pathname: '/admin/crm/isp', hasSurfaceAccess: surface })
+  const html = mobile.render()
+  assert.deepEqual(tree, [], 'Herramientas no concede ISP cuando su sección o superficie están denegadas')
+  assert.deepEqual(orderedHtmlLinks(ssrHtml(tree)), [])
+  assert.deepEqual(orderedHtmlLinks(html), [])
+  assert.deepEqual(currentLinks(html), [])
+  assert.deepEqual(activeGroupLabels(html), [])
+  assert.deepEqual(mobile.open(), [], 'ISP denegado no abre Herramientas ni fabrica ascendencia CRM')
+  assert.doesNotMatch(html, /href="\/admin\/crm(?:\/isp)?"|href="#menu-/)
 }
 
 const orderedTechnical = orderedNavigation(technicalAccess())
@@ -823,7 +882,9 @@ const orderedIspClient = orderedClient(orderedOwnerAccess, { pathname: '/admin/c
 const orderedIspHtml = orderedIspClient.render()
 assert.equal(currentHref(orderedIspHtml), '/admin/crm/isp')
 assert.equal(currentLinks(orderedIspHtml).length, 1)
-assert.deepEqual(orderedIspClient.open(), ['Clientes', 'item:/admin/crm'], 'Importación ISP abre únicamente Clientes → Resumen CRM')
+assert.match(currentLinks(orderedIspHtml)[0], /aria-label="Abrir Gestión ISP"/, 'ISP conserva un único aria-current con su nueva etiqueta')
+assert.deepEqual(activeGroupLabels(orderedIspHtml), ['Herramientas'], 'ISP marca solo su grupo real, no Clientes ni CRM por el prefix de URL')
+assert.deepEqual(orderedIspClient.open(), ['Herramientas'], 'Gestión ISP abre únicamente Herramientas, sin Resumen CRM')
 const orderedNegative = orderedClient(orderedOwnerAccess, { pathname: `${financeDraxton}-no-es-esta-pagina`, search: 'segmento=PARTICULAR' })
 const orderedNegativeHtml = orderedNegative.render()
 assert.equal(currentLinks(orderedNegativeHtml).length, 1)
@@ -861,4 +922,4 @@ assert.equal(allNodes(orderedOwnerTree).filter(item => item.name === 'Leads' && 
 assert.equal((orderedOwnerSsr.match(/aria-label="Desplegar Leads"/g) ?? []).length, 1, 'SSR real: un único Desplegar Leads')
 assert.equal((orderedOwnerClient.match(/aria-label="Desplegar Leads"/g) ?? []).length, 1, 'cliente real expandido: un único Desplegar Leads')
 console.log('ordered staging Leads unique SSR/mobile toggle: ok')
-console.log('ordered staging approved aliases, exact Clientes/Dinero order, CRM/ISP nesting and own-expense ACL/acting SSR-client agreement: ok')
+console.log('ordered staging approved aliases, exact Clientes/Dinero order, CRM clients nesting, direct Herramientas ISP and own-expense ACL/acting SSR-client agreement: ok')

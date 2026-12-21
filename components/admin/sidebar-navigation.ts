@@ -60,6 +60,7 @@ const ORDERED_GROUPS: readonly { name: string; icon: SidebarIconName }[] = [
 function orderedGroup(href: string): string {
   const path = href.split('?')[0]
   if (path === '/admin' || path === '/admin/estadisticas') return 'Inicio'
+  if (path === '/admin/crm/isp') return 'Herramientas'
   // Esta página financiera ya pertenece al submenú Draxton: solo se conserva.
   if (path === '/admin/finanzas/clientes/ggcc-draxton' ||
       /^\/admin\/(crm|clientes|leads(?:-soluciones|-mantenimiento)?|contratos|altas-pendientes|tarifas|subida-precios)(\/|$)/.test(path)) return 'Clientes'
@@ -72,7 +73,7 @@ function orderedGroup(href: string): string {
 
 const ORDERED_LABELS: Readonly<Record<string, string>> = {
   '/admin': 'Dashboard', '/admin/crm': 'Resumen CRM', '/admin/crm/empresas': 'Empresas',
-  '/admin/crm/listas': 'Listas', '/admin/crm/isp': 'Importación ISP',
+  '/admin/crm/listas': 'Listas', '/admin/crm/isp': 'Gestión ISP',
   '/admin/clientes': 'Todos los clientes', '/admin/clientes/migracion-adamo': 'Migración Adamo',
   '/admin/clientes/ggcc/draxton': 'Draxton', '/admin/clientes/ggcc/exagrid': 'Exagrid',
   '/admin/leads': 'Generales', '/admin/leads-soluciones': 'Soluciones', '/admin/leads-mantenimiento': 'Mantenimiento',
@@ -172,7 +173,7 @@ export function reorderSidebarNavigation(entries: readonly SidebarNavigationEntr
   wrap('Clientes', 'Grandes cuentas', 'grandes-cuentas', 'buildingOffice', href => href.startsWith('/admin/clientes/ggcc/') || href === '/admin/finanzas/clientes/ggcc-draxton')
   wrap('Clientes', 'Leads', 'leads', 'inboxStack', href => /^\/admin\/leads(?:-soluciones|-mantenimiento)?$/.test(href))
   const clientItems = buckets.get('Clientes')!
-  const crmOrder = ['/admin/clientes', '/admin/crm/isp']
+  const crmOrder = ['/admin/clientes']
   const crmChildren = clientItems.filter(item => crmOrder.includes(item.href))
     .sort((a, b) => crmOrder.indexOf(a.href) - crmOrder.indexOf(b.href))
   if (crmChildren.length) {
