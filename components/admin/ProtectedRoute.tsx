@@ -88,7 +88,8 @@ export default function ProtectedRoute({ children, productionHomeEnabled = false
     hasSurfaceAccess,
     isArea4Owner,
     isViewingAs, 
-    permisosLoaded 
+    permisosLoaded,
+    permisosError
   } = useRole()
   
   const areaCode = pathToAreaCode(pathname)
@@ -109,6 +110,12 @@ export default function ProtectedRoute({ children, productionHomeEnabled = false
   if (baselineHome && !productionHomeEnabled && !draxtonRestricted) {
     return <>{children}</>
   }
+
+  // A terminal failure is neither a grant nor a pending load.
+  if (permisosError) return <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+    <p>{permisosError}</p>
+    <button type="button" className="mt-2 underline" onClick={() => window.location.reload()}>Volver a cargar</button>
+  </div>
 
   // Si los permisos aún no se han cargado, mostrar loading
   if (!permisosLoaded) {

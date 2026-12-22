@@ -28,6 +28,7 @@ import { strictSameOrigin, validIdempotencyKey } from '@/lib/impersonation-polic
 import { trustedRequestOrigin } from '@/lib/impersonation-context'
 import prisma from '@/lib/prisma'
 import { requireArea4Owner } from '@/lib/area4/live-admin'
+import { readDraxtonPageScope } from '@/lib/area4/draxton-page-server'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -243,8 +244,12 @@ export async function POST(req: NextRequest) {
             ip: origin.ip,
           })
         })()
+      // Only identifiable Draxton targets use the validated document HOME.
+      // Other targets retain their original destination; this is not a grant.
+      const scope = await readDraxtonPageScope(prisma, Number(result.token.id))
+      const redirectTo = scope === null ? EASY_ONLY_HOME : '/admin'
       const cookie = await issueEffectiveSessionCookieToken(result.token)
-      const response = jsonWithCsrf({ ok: true, redirectTo: EASY_ONLY_HOME, active: result.active }, result.token)
+      const response = jsonWithCsrf({ ok: true, redirectTo, active: result.active }, result.token)
       // The ledger, not browser cookie expiry, enforces the 60 minute acting
       // limit. Retain the encrypted original proof until its real session ends
       // so an expired foreground can still submit its safe exit recovery.

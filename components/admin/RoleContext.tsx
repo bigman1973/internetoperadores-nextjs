@@ -59,6 +59,7 @@ interface RoleContextType {
   effectiveUserId: number | null
   tienePermisosGranulares: boolean
   permisosLoaded: boolean
+  permisosError: string | null
 }
 
 const RoleContext = createContext<RoleContextType>({
@@ -81,6 +82,7 @@ const RoleContext = createContext<RoleContextType>({
   effectiveUserId: null,
   tienePermisosGranulares: false,
   permisosLoaded: false,
+  permisosError: null,
 })
 
 export function RoleProvider({
@@ -127,6 +129,7 @@ export function RoleProvider({
   // restaurar una ACL serializada al hidratar: incluso al volver al actor inicial
   // se consulta de nuevo la API, que vuelve a validar la sesión.
   const [initialSeedInvalidated, setInitialSeedInvalidated] = useState(false)
+  const [permisosError, setPermisosError] = useState<string | null>(null)
 
   const isSuperAdmin = userRole === 'SUPER_ADMIN'
   const effectiveViewingUser = actingUser || (isArea4Owner ? viewingUser : null)
@@ -143,6 +146,11 @@ export function RoleProvider({
 
   // Una ACL negativa o adoptada vacía sigue siendo una política explícita.
   const tienePermisosGranulares = adopted || permisosGranulares.length > 0
+  // The layout validated the real acting target for this same SSR response.
+  // Local previews still invalidate it; this seed never authorizes an API.
+  const reusableDraxtonActingSeed = draxtonRestricted && Boolean(actingUser)
+    && userId === effectiveUserId && initialPermissionsLoaded === true
+    && !initialSeedInvalidated
 
   // Cargar permisos granulares del usuario efectivo. La foto SSR sólo evita el
   // GET inicial del mismo actor, no concede permisos a una API ni sobrevive a
@@ -156,13 +164,19 @@ export function RoleProvider({
       initialPermissionsLoaded,
       skipPermissionLoad,
       isPrivilegedRealRole,
-      isViewingAs,
+      isViewingAs: isViewingAs && !reusableDraxtonActingSeed,
       initialSeedInvalidated,
     })
 
-    if (mode === 'idle') return
+    if (mode === 'idle') {
+      setPermisosGranulares([]); setSurfacePermissions([])
+      setPermisosLoaded(false)
+      setPermisosError('No se pudo verificar tu acceso. Vuelve a cargar la página.')
+      return
+    }
 
     if (mode === 'seed' || mode === 'skip' || mode === 'privileged') {
+      setPermisosError(null)
       if (permissionsAdopted !== undefined) setAdopted(permissionsAdopted)
       setPermisosGranulares(mode === 'seed' ? (initialPermissions || []).map(permission => ({ ...permission })) : [])
       setSurfacePermissions(mode === 'seed' ? initialSurfacePermissions || [] : [])
@@ -174,43 +188,68 @@ export function RoleProvider({
     if (!uid) return
     const controller = new AbortController()
     let current = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    setPermisosError(null)
     setPermisosGranulares([])
     setSurfacePermissions([])
     setAdopted(false)
     setPermisosLoaded(false)
-    fetch(`/api/admin/permisos?action=usuario&usuarioId=${uid}`, { signal: controller.signal, cache: 'no-store' })
+    const pending = fetch(`/api/admin/permisos?action=usuario&usuarioId=${uid}`, { signal: controller.signal, cache: 'no-store' })
       .then(res => {
         if (!res.ok) throw new Error('No se pudo verificar tu acceso')
         return res.json()
       })
+    Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('No se pudo verificar tu acceso'))
+          controller.abort()
+        }, 15_000)
+      }),
+    ])
       .then(data => {
         if (!current) return
-        if (Array.isArray(data.permisos)) {
-          setAdopted(data.permisosArea4Vivos === true)
-          setSurfacePermissions(Array.isArray(data.surfacePermissions) ? data.surfacePermissions : [])
-          setPermisosGranulares(data.permisos.map((p: any) => ({
-            areaId: p.areaId,
-            codigo: p.area.codigo,
-            lectura: p.lectura,
-            escritura: p.escritura,
-            confirmar: p.confirmar === true,
-            exportar: p.exportar === true,
-          })))
-        } else {
+        const isObject = (value: unknown) => value !== null && typeof value === 'object'
+          && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
+        const validPermission = (value: any) => isObject(value)
+          && typeof value.areaId === 'string' && value.areaId.trim().length > 0
+          && isObject(value.area) && typeof value.area.codigo === 'string' && value.area.codigo.trim().length > 0
+          && ['lectura', 'escritura', 'confirmar', 'exportar'].every(key => typeof value[key] === 'boolean')
+        const validSurface = (value: any) => isObject(value)
+          && typeof value.id === 'string' && typeof value.descriptor === 'string' && typeof value.actions === 'string'
+        // A missing/invalid adoption marker is never evidence of legacy access.
+        // Validate the complete response before changing any permission state.
+        if (!isObject(data) || !Array.isArray(data.permisos) || typeof data.permisosArea4Vivos !== 'boolean'
+          || !Array.isArray(data.surfacePermissions) || !data.permisos.every(validPermission)
+          || !data.surfacePermissions.every(validSurface)) {
           throw new Error('La respuesta no incluye permisos verificables')
         }
+        setAdopted(data.permisosArea4Vivos)
+        setSurfacePermissions(data.surfacePermissions)
+        setPermisosGranulares(data.permisos.map((p: any) => ({
+          areaId: p.areaId,
+          codigo: p.area.codigo,
+          lectura: p.lectura,
+          escritura: p.escritura,
+          confirmar: p.confirmar,
+          exportar: p.exportar,
+        })))
         setPermisosLoaded(true)
       })
-      .catch(err => {
-        if (!current || controller.signal.aborted) return
-        console.error('Error cargando permisos granulares:', err)
+      .catch(() => {
+        if (!current) return
+        setPermisosGranulares([]); setSurfacePermissions([])
         setPermisosLoaded(false)
+        setPermisosError('No se pudo verificar tu acceso. Vuelve a cargar la página.')
       })
+      .finally(() => { if (timer !== undefined) clearTimeout(timer) })
     return () => {
       current = false
+      if (timer !== undefined) clearTimeout(timer)
       controller.abort()
     }
-  }, [effectiveUserId, initialPermissions, initialPermissionsLoaded, initialSeedInvalidated, isPrivilegedRealRole, isViewingAs, skipPermissionLoad, userId, permissionsAdopted, initialSurfacePermissions])
+  }, [effectiveUserId, initialPermissions, initialPermissionsLoaded, initialSeedInvalidated, isPrivilegedRealRole, isViewingAs, skipPermissionLoad, userId, permissionsAdopted, initialSurfacePermissions, reusableDraxtonActingSeed])
 
   const setViewAsRole = useCallback((role: RolId | null) => {
     if (role !== null) setInitialSeedInvalidated(true)
@@ -295,6 +334,7 @@ export function RoleProvider({
       effectiveUserId,
       tienePermisosGranulares,
       permisosLoaded,
+      permisosError,
     }}>
       {children}
     </RoleContext.Provider>
