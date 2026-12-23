@@ -171,6 +171,21 @@ test('05 · revisión canónica e invariante; lector scope usa ids/select mínim
   assert.notEqual(draxtonPageRevision({ ...base, grants: base.grants.map((g, i) => i === 6 ? { ...g, escritura: true } : g) }), revision)
   const calls: string[] = []
   const fake = {
+    $queryRaw: async function(this: DraxtonPageDatabase, query: import('@prisma/client').Prisma.Sql): Promise<unknown[]> {
+      assert.match(query.sql, /ORDER BY created_at DESC LIMIT 1/)
+      assert.deepEqual(query.values, [5, 5, DRAXTON_PAGE_AUDIT_ORIGIN, 5])
+      // Bind to each spread fixture, so negative delegate overrides remain effective.
+      const user = await this.usuarioAdmin.findUnique({ where: { id: 5 },
+        select: { id: true, activo: true, email: true, perfilAsignado: true, permisosArea4Vivos: true } })
+      const latest = await this.auditoriaPermisosArea4.findFirst({
+        where: { objetivoUsuarioId: 5, operacion: 'PERMISO_CAMBIO', origen: DRAXTON_PAGE_AUDIT_ORIGIN },
+        orderBy: { createdAt: 'desc' }, select: { despues: true },
+      })
+      // The missing-user fixture has no ACL rows; do not invoke its sentinel delegate.
+      const rows = user ? await this.permisoUsuario.findMany({ where: { usuarioId: 5 },
+        select: { lectura: true, escritura: true, confirmar: true, exportar: true, area: { select: { codigo: true, activo: true } } } }) : []
+      return [{ user, latest, rows }]
+    },
     usuarioAdmin: { findUnique: async (args: any) => {
       calls.push('user'); assert.deepEqual(args, { where: { id: 5 }, select: { id: true, activo: true, email: true, perfilAsignado: true, permisosArea4Vivos: true } })
       return { ...base, id: 5, email: '' }
@@ -191,7 +206,7 @@ test('05 · revisión canónica e invariante; lector scope usa ids/select mínim
   assert.equal(scope?.revision, revision)
   // The reader has no env parameter. Do not mutate process.env to manufacture Stage.
   assert.equal(scope?.valid, draxtonStageEnvironment())
-  const nonAdopted = { ...fake, usuarioAdmin: { findUnique: async () => ({ id: 5, perfilAsignado: null }) },
+  const nonAdopted = { ...fake, usuarioAdmin: { findUnique: async () => ({ ...base, id: 5, email: '', perfilAsignado: null }) },
     auditoriaPermisosArea4: { findFirst: async () => null } } as unknown as DraxtonPageDatabase
   assert.equal(await readDraxtonPageScope(nonAdopted, 5), null)
   const invalid = { ...fake, auditoriaPermisosArea4: { findFirst: async () => null } } as unknown as DraxtonPageDatabase

@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import * as Auth from 'next-auth/react'
 import type { Session } from 'next-auth'
 import { NextRequest, NextResponse } from 'next/server'
+import { Prisma } from '@prisma/client'
 import { AppRouterContext, type AppRouterInstance } from 'next/dist/shared/lib/app-router-context.shared-runtime'
 import { PathnameContext, SearchParamsContext, PathParamsContext } from 'next/dist/shared/lib/hooks-client-context.shared-runtime'
 import ts from 'typescript'
@@ -71,13 +72,21 @@ function moduleVm(text: string, dependencies: Record<string, any>, globals: Reco
     } })
   return mod.exports
 }
-const Server = moduleVm(source('lib/area4/draxton-page-server.ts'), { './draxton-page-contract': Contract })
+const Server = moduleVm(source('lib/area4/draxton-page-server.ts'), { './draxton-page-contract': Contract, '@prisma/client': { Prisma } })
 function scopeRig(userId = 5, patch: Record<string, any> = {}) {
   const grants = patch.grants ?? syntheticGrants()
   const user = { id: userId, activo: true, email: '', permisosArea4Vivos: true, perfilAsignado: Contract.DRAXTON_PAGE_PROFILE, ...patch.user }
   const revision = Server.draxtonPageRevision({ userId, ...user, grants })
   const after = { usuarioId: userId, perfilAsignado: Contract.DRAXTON_PAGE_PROFILE, revision, ...patch.audit }
   const database = {
+    $queryRaw: async (query: Prisma.Sql): Promise<unknown[]> => {
+      assert.match(query.sql, /ORDER BY created_at DESC LIMIT 1/)
+      assert.deepEqual(query.values, [userId, userId, Server.DRAXTON_PAGE_AUDIT_ORIGIN, userId])
+      const selectedUser = await database.usuarioAdmin.findUnique({ where: { id: userId } })
+      const latest = await database.auditoriaPermisosArea4.findFirst({ where: { objetivoUsuarioId: userId, origen: Server.DRAXTON_PAGE_AUDIT_ORIGIN } })
+      const rows = await database.permisoUsuario.findMany({ where: { usuarioId: userId } })
+      return [{ user: selectedUser, latest, rows }]
+    },
     usuarioAdmin: { findUnique: async (args: any) => { assert.equal(args.where.id, userId); return user } },
     permisoUsuario: { findMany: async (args: any) => { assert.equal(args.where.usuarioId, userId)
       return grants.map((g: any) => ({ ...g, area: { codigo: g.codigo, activo: patch.areasActive !== false } })) } },
@@ -261,7 +270,12 @@ test('SYNTHETIC HOME03 · orden fuente REAL: acting live/scope y ATTEMPT durable
   const live = functions('lib/impersonation.ts', ['resolveLiveImpersonation'])
   assert.match(live, /ledger\.source_session_hash === claims\.sourceSessionHash/)
   assert.match(live, /effectiveSourceSessionHash\(token\) === claims\.sourceSessionHash/)
-  assert.match(live, /readAdmin\(positiveId\(claims\.actorId\)\), readAdmin\(positiveId\(claims\.targetId\)\)/)
+  assert.match(live, /readLiveImpersonationSnapshot\(claims, positiveId\(claims\.actorId\), positiveId\(claims\.targetId\)\)/)
+  const liveSnapshot = functions('lib/impersonation.ts', ['readLiveImpersonationSnapshot'])
+  assert.match(liveSnapshot, /LEFT JOIN usuarios_admin actor ON connection\.environment_matches AND actor\.id=\$\{actorId\}::integer/)
+  assert.match(liveSnapshot, /LEFT JOIN usuarios_admin target ON connection\.environment_matches AND target\.id=\$\{targetId\}::integer/)
+  assert.match(liveSnapshot, /identityFromRow\(\{ id: row\.actor_user_id, email: row\.actor_email/)
+  assert.match(liveSnapshot, /identityFromRow\(\{ id: row\.target_user_id, email: row\.target_email/)
   assert.match(live, /sourceSessionMatches: sourceMatches, runtimeEnabled: impersonationActorAllowed/)
   assert.match(live, /if \(decision\.ok === false\)/)
   assert.ok(caller.indexOf('if (actingBoundary.response)') < caller.indexOf('await draxtonPersonalPageBoundary('))

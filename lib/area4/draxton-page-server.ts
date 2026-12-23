@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { PrismaClient } from '@prisma/client'
+import { Prisma, type PrismaClient } from '@prisma/client'
 import type { Session } from 'next-auth'
 import { NextResponse, type NextRequest } from 'next/server'
 import type { Area4Grant } from './policy'
@@ -11,7 +11,7 @@ import {
 } from './draxton-page-contract'
 
 export const DRAXTON_PAGE_AUDIT_ORIGIN = 'area4/staging/draxton-pages/v1'
-export type DraxtonPageDatabase = Pick<PrismaClient, 'usuarioAdmin' | 'permisoUsuario' | 'auditoriaPermisosArea4'>
+export type DraxtonPageDatabase = Pick<PrismaClient, 'usuarioAdmin' | 'permisoUsuario' | 'auditoriaPermisosArea4' | '$queryRaw'>
 export type DraxtonPageScope = Readonly<{ userId: number; valid: boolean; email: string; revision: string; grants: readonly Area4Grant[] }>
 
 export function draxtonPageRevision(input: { userId: number; activo: boolean; permisosArea4Vivos: boolean; perfilAsignado: string | null; grants: readonly Area4Grant[] }): string {
@@ -36,21 +36,64 @@ export function draxtonPersonalProfileValid(input: {
     && input.audited?.usuarioId === input.userId
 }
 
+type DraxtonStageScopeUser = Readonly<{
+  id: number; activo: boolean; email: string; perfilAsignado: string | null; permisosArea4Vivos: boolean
+}>
+type DraxtonStageScopeRow = Readonly<{
+  lectura: boolean; escritura: boolean; confirmar: boolean; exportar: boolean;
+  area: Readonly<{ codigo: string; activo: boolean }>
+}>
+type DraxtonStageScopeEvidence = Readonly<{
+  user: DraxtonStageScopeUser | null; latest: Readonly<{ despues: unknown }> | null; rows: readonly DraxtonStageScopeRow[]
+}>
+function draxtonStageScopeObject(v: unknown): v is Record<string, unknown> {
+  return v !== null && typeof v === 'object' && !Array.isArray(v)
+}
+function draxtonStageScopeUserShape(v: unknown): v is DraxtonStageScopeUser {
+  return draxtonStageScopeObject(v) && typeof v.id === 'number' && Number.isSafeInteger(v.id) && v.id > 0
+    && typeof v.activo === 'boolean' && typeof v.email === 'string'
+    && (v.perfilAsignado === null || typeof v.perfilAsignado === 'string') && typeof v.permisosArea4Vivos === 'boolean'
+}
+function draxtonStageScopeRowShape(v: unknown): v is DraxtonStageScopeRow {
+  return draxtonStageScopeObject(v) && ['lectura', 'escritura', 'confirmar', 'exportar'].every(k => typeof v[k] === 'boolean')
+    && draxtonStageScopeObject(v.area) && typeof v.area.codigo === 'string' && typeof v.area.activo === 'boolean'
+}
+/** Stage only: original user/latest filtered receipt/ACL projections. No Production pair or full-history engine. */
+async function draxtonReadStageScopeEvidence(database: DraxtonPageDatabase, userId: number): Promise<DraxtonStageScopeEvidence> {
+  const result = await database.$queryRaw<unknown>(Prisma.sql`
+    SELECT
+      (SELECT row_to_json(u) FROM
+        (SELECT id, activo, email, perfil_asignado AS "perfilAsignado", permisos_area4_vivos AS "permisosArea4Vivos"
+           FROM usuarios_admin WHERE id = ${userId}) AS u) AS "user",
+      (SELECT row_to_json(r) FROM
+        (SELECT despues FROM auditoria_permisos_area4
+          WHERE objetivo_usuario_id = ${userId} AND operacion = 'PERMISO_CAMBIO' AND origen = ${DRAXTON_PAGE_AUDIT_ORIGIN}
+          ORDER BY created_at DESC LIMIT 1) AS r) AS latest,
+      (SELECT coalesce(json_agg(row_to_json(p)), '[]'::json) FROM
+        (SELECT p.lectura, p.escritura, p.confirmar, p.exportar,
+                jsonb_build_object('codigo', a.codigo, 'activo', a.activo) AS area
+           FROM permiso_usuarios AS p LEFT JOIN permiso_areas AS a ON a.id = p.area_id
+          WHERE p.usuario_id = ${userId}) AS p) AS rows
+  `)
+  if (!Array.isArray(result) || result.length !== 1 || !draxtonStageScopeObject(result[0])) throw new Error('DRAXTON_STAGE_SCOPE_EVIDENCE_SHAPE')
+  const raw = result[0]
+  if (!(raw.user === null || draxtonStageScopeUserShape(raw.user))
+    || !(raw.latest === null || draxtonStageScopeObject(raw.latest) && 'despues' in raw.latest)
+    || !Array.isArray(raw.rows) || !raw.rows.every(draxtonStageScopeRowShape)) throw new Error('DRAXTON_STAGE_SCOPE_EVIDENCE_SHAPE')
+  const user: DraxtonStageScopeUser | null = raw.user
+  if (user && user.id !== userId) throw new Error('DRAXTON_STAGE_SCOPE_EVIDENCE_ID')
+  const latest = raw.latest as Readonly<{ despues: unknown }> | null
+  return { user, latest, rows: raw.rows }
+}
+
 /** null is exclusively a non-adopted personal profile; identifiable invalid markers never fall back. */
 export async function readDraxtonPageScope(database: DraxtonPageDatabase, userId: number): Promise<DraxtonPageScope | null> {
   if (!isDraxtonPageTarget(userId)) return null
-  const user = await database.usuarioAdmin.findUnique({ where: { id: userId },
-    select: { id: true, activo: true, email: true, perfilAsignado: true, permisosArea4Vivos: true } })
-  const latest = await database.auditoriaPermisosArea4.findFirst({
-    where: { objetivoUsuarioId: userId, operacion: 'PERMISO_CAMBIO', origen: DRAXTON_PAGE_AUDIT_ORIGIN },
-    orderBy: { createdAt: 'desc' }, select: { despues: true },
-  })
+  const { user, latest, rows } = await draxtonReadStageScopeEvidence(database, userId)
   // An immutable application receipt identifies the profile even if its marker
   // is subsequently removed/replaced: never reopen economic legacy readers.
   if (!user) return latest ? { userId, valid: false, email: '', revision: '', grants: [] } : null
   if (!hasDraxtonPageMarker(user.perfilAsignado) && !latest) return null
-  const rows = await database.permisoUsuario.findMany({ where: { usuarioId: userId },
-    select: { lectura: true, escritura: true, confirmar: true, exportar: true, area: { select: { codigo: true, activo: true } } } })
   const grants = rows.map(row => ({ codigo: row.area.codigo, lectura: row.lectura, escritura: row.escritura,
     confirmar: row.confirmar, exportar: row.exportar }))
   const revision = draxtonPageRevision({ userId, activo: user.activo, permisosArea4Vivos: user.permisosArea4Vivos, perfilAsignado: user.perfilAsignado, grants })

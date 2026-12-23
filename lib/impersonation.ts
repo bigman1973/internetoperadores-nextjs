@@ -571,27 +571,105 @@ async function appendBestEffortImpersonationEnd(
   try { await appendImpersonationEnd(sessionId, reason, endedById) } catch { /* denial remains fail-closed */ }
 }
 
+type LiveImpersonationSnapshotRow = Readonly<{
+  database_name: string
+  database_user: string
+  id: string | null
+  actor_id: number | null
+  target_id: number | null
+  expires_at: Date | null
+  source_session_hash: string | null
+  reason: string | null
+  end_id: string | null
+  actor_user_id: number | null
+  actor_email: string | null
+  actor_nombre: string | null
+  actor_rol: string | null
+  actor_roles: string[] | null
+  actor_activo: boolean | null
+  target_user_id: number | null
+  target_email: string | null
+  target_nombre: string | null
+  target_rol: string | null
+  target_roles: string[] | null
+  target_activo: boolean | null
+}>
+
+/** One statement snapshot, always on the global client, never a scoped grant/cache. */
+async function readLiveImpersonationSnapshot(claims: ImpersonationClaims, actorId: number, targetId: number) {
+  const environment = impersonationEnvironment(process.env)
+  if (!environment) fail(404, 'IMPERSONATION_UNAVAILABLE', 'Actuar como no está disponible en este entorno.')
+  const expected = environment === 'staging'
+    ? { database: IMPERSONATION_STAGING_IDENTITY.database, user: IMPERSONATION_STAGING_IDENTITY.user }
+    : { database: IMPERSONATION_PRODUCTION_IDENTITY.database, user: IMPERSONATION_PRODUCTION_IDENTITY.user }
+  let rows: LiveImpersonationSnapshotRow[]
+  try {
+    rows = await prisma.$queryRaw<LiveImpersonationSnapshotRow[]>(Prisma.sql`
+      SELECT connection.database_name,connection.database_user,
+             s.id::text,s.actor_id,s.target_id,s.expires_at,s.source_session_hash,s.reason,e.id::text AS end_id,
+             actor.id AS actor_user_id,actor.email AS actor_email,actor.nombre AS actor_nombre,
+             actor.rol::text AS actor_rol,actor.roles AS actor_roles,actor.activo AS actor_activo,
+             target.id AS target_user_id,target.email AS target_email,target.nombre AS target_nombre,
+             target.rol::text AS target_rol,target.roles AS target_roles,target.activo AS target_activo
+        FROM (
+          SELECT current_database() AS database_name,current_user AS database_user,
+                 current_database()=${expected.database} AND current_user=${expected.user} AS environment_matches
+        ) AS connection
+        LEFT JOIN impersonation_sessions s ON connection.environment_matches AND s.id=${claims.sessionId}::uuid
+        LEFT JOIN impersonation_session_ends e ON e.session_id=s.id
+        LEFT JOIN usuarios_admin actor ON connection.environment_matches AND actor.id=${actorId}::integer
+        LEFT JOIN usuarios_admin target ON connection.environment_matches AND target.id=${targetId}::integer
+       LIMIT 1
+    `)
+  } catch (error) {
+    // Recognisable connection/pool failures belonged to the old identity probe.
+    // All other errors retain the resolver's existing verification/migration path.
+    const code = typeof error === 'object' && error !== null ? (error as { code?: unknown }).code : undefined
+    const metaCode = typeof error === 'object' && error !== null
+      ? (error as { meta?: { code?: unknown } }).meta?.code : undefined
+    const connectionCode = typeof metaCode === 'string' ? metaCode : code
+    if ((typeof code === 'string' && ['P1000', 'P1001', 'P1002', 'P1003', 'P1008', 'P1010', 'P1011', 'P1017', 'P2024', 'P2037'].includes(code))
+      || (typeof connectionCode === 'string' && /^(?:08[0-9A-Z]{3}|28000|28P01|3D000|53300|57P0[123])$/.test(connectionCode))) {
+      fail(503, 'IMPERSONATION_IDENTITY_UNAVAILABLE', 'No se pudo verificar el entorno de actuación.')
+    }
+    throw error
+  }
+  const row = rows[0]
+  if (rows.length !== 1 || !row || row.database_name !== expected.database || row.database_user !== expected.user) {
+    fail(404, 'IMPERSONATION_UNAVAILABLE', 'Actuar como no está disponible en este entorno.')
+  }
+  // Join users by the claim ids, as readAdmin did. Ledger/claim equality and
+  // the original source proof still belong to the unchanged decision below.
+  return {
+    ledger: row.id ? row : null,
+    actorRow: {
+      effective: identityFromRow({ id: row.actor_user_id, email: row.actor_email, nombre: row.actor_nombre, rol: row.actor_rol, roles: row.actor_roles }),
+      active: row.actor_activo === true,
+    },
+    targetRow: {
+      effective: identityFromRow({ id: row.target_user_id, email: row.target_email, nombre: row.target_nombre, rol: row.target_rol, roles: row.target_roles }),
+      active: row.target_activo === true,
+    },
+  }
+}
+
 /** Verifies ledger, original-session fingerprint and both current identities every request. */
 export async function resolveLiveImpersonation(token: JWT, now = new Date()): Promise<LiveImpersonation> {
-  await assertImpersonationEnvironment()
   const claims = readImpersonationClaims(token)
+  const claimedExpiry = claims ? new Date(claims.expiresAt) : new Date(0)
+  const claimedExpiryInvalid = !Number.isFinite(claimedExpiry.getTime()) || claimedExpiry.getTime() <= now.getTime()
+  // These branches previously checked only the connection before denying.
+  // Keep that exact probe/order without touching ledger tables or live users.
+  if (!claims || claimedExpiryInvalid || Number(claims.actorId) <= 0 || Number(claims.targetId) <= 0) {
+    await assertImpersonationEnvironment()
+  }
   if (!claims) fail(401, 'IMPERSONATION_INVALID', 'La sesión de actuación no es válida.')
-  const claimedExpiry = new Date(claims.expiresAt)
-  if (!Number.isFinite(claimedExpiry.getTime()) || claimedExpiry.getTime() <= now.getTime()) {
+  if (claimedExpiryInvalid) {
     await appendBestEffortImpersonationEnd(claims.sessionId, 'EXPIRED')
     fail(401, 'IMPERSONATION_EXPIRED', 'La sesión de actuación ha caducado.')
   }
   try {
-    const [ledgerRows, actorRow, targetRow] = await Promise.all([
-      prisma.$queryRaw<Array<any>>(Prisma.sql`
-        SELECT s.id::text,s.actor_id,s.target_id,s.expires_at,s.source_session_hash,s.reason,e.id::text AS end_id
-          FROM impersonation_sessions s
-          LEFT JOIN impersonation_session_ends e ON e.session_id=s.id
-         WHERE s.id=${claims.sessionId}::uuid LIMIT 1
-      `),
-      readAdmin(positiveId(claims.actorId)), readAdmin(positiveId(claims.targetId)),
-    ])
-    const ledger = ledgerRows[0]
+    const { ledger, actorRow, targetRow } = await readLiveImpersonationSnapshot(claims, positiveId(claims.actorId), positiveId(claims.targetId))
     const ledgerExpiry = ledger?.expires_at instanceof Date ? ledger.expires_at : new Date(0)
     const sourceMatches = !!ledger
       && ledger.actor_id === positiveId(claims.actorId)
@@ -613,7 +691,7 @@ export async function resolveLiveImpersonation(token: JWT, now = new Date()): Pr
     const actor = actorRow.effective!
     const target = targetRow.effective!
     return {
-      actor, target, reason: typeof ledger.reason === 'string' ? ledger.reason : null,
+      actor, target, reason: typeof ledger!.reason === 'string' ? ledger!.reason : null,
       active: { sessionId: claims.sessionId, actorName: actor.name, targetName: target.name, targetId: String(target.id), expiresAt: ledgerExpiry.toISOString() },
     }
   } catch (error) {

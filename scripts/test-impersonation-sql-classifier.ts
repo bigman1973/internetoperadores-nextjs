@@ -77,6 +77,27 @@ const cases: Array<[string, RawSqlStatementKind]> = [
 
 async function main(): Promise<void> {
   for (const [sql, expected] of cases) assert.equal(kind(sql), expected, sql)
+  // Source-real live snapshot: do not duplicate SQL or widen reviewed functions.
+  const impersonationSource = readFileSync('lib/impersonation.ts', 'utf8')
+  const snapshotStart = impersonationSource.indexOf('async function readLiveImpersonationSnapshot(')
+  const snapshotEnd = impersonationSource.indexOf('/** Verifies ledger, original-session fingerprint', snapshotStart)
+  assert.ok(snapshotStart >= 0 && snapshotEnd > snapshotStart, 'live snapshot helper missing')
+  const snapshotBody = impersonationSource.slice(snapshotStart, snapshotEnd)
+  const snapshotTemplate = /Prisma\.sql`([\s\S]*?)`/.exec(snapshotBody)?.[1]
+  assert.ok(snapshotTemplate, 'original live snapshot Prisma.sql missing')
+  const snapshotParts = snapshotTemplate.split(/\$\{[^}]+\}/)
+  assert.equal(snapshotParts.length, 6, 'configuration identity, session id and both claim ids remain bound')
+  const snapshotSql = Prisma.sql(snapshotParts as unknown as TemplateStringsArray,
+    'railway', 'postgres', '00000000-0000-4000-8000-000000000001', 101, 202)
+  assert.equal(classifyPrisma5RawSqlStatement([snapshotSql]), 'read_only')
+  assert.equal(classifyPrisma5RawSqlStatement([snapshotParts, ...snapshotSql.values]), 'read_only')
+  assert.equal(kind(snapshotParts.join('?')), 'read_only')
+  assert.match(snapshotParts.join('?'), /FROM\s*\(\s*SELECT current_database\(\)/)
+  assert.match(snapshotParts.join('?'), /LEFT JOIN impersonation_sessions/)
+  assert.match(snapshotParts.join('?'), /LEFT JOIN impersonation_session_ends/)
+  assert.match(snapshotParts.join('?'), /LEFT JOIN usuarios_admin actor/)
+  assert.match(snapshotParts.join('?'), /LEFT JOIN usuarios_admin target/)
+  assert.doesNotMatch(snapshotParts.join('?'), /row_to_json|jsonb_build_object|SELECT\s+\*|FOR UPDATE|FOR SHARE/)
   // pg_advisory_xact_lock returns void, which Prisma $queryRaw cannot
   // deserialize ($executeRaw returns only a row count and is unaffected).
   // Every $queryRaw occurrence must therefore end in ::text.

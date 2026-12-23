@@ -8,6 +8,7 @@ import * as React from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { NextRequest, NextResponse } from 'next/server'
+import { Prisma } from '@prisma/client'
 import * as icons from '@heroicons/react/24/outline'
 import * as registry from '../lib/area4/section-registry'
 import * as policy from '../lib/area4/policy'
@@ -71,6 +72,7 @@ const STAGE_ENV = Object.freeze({ VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 
   NEXTAUTH_URL: ORIGIN, AREA4_OWNER_USER_ID: '3',
   DATABASE_URL: 'postgresql://io_staging_finanzas:SYNTHETIC-NOT-A-CREDENTIAL@yamanote.proxy.rlwy.net:34880/io_staging_finanzas?sslmode=require' })
 const realStageServer = loadActual('lib/area4/draxton-page-server.ts', name => {
+  if (name === '@prisma/client') return { Prisma }
   if (name === 'node:crypto') return crypto
   if (name === 'next/server') return { NextRequest, NextResponse }
   if (name === './draxton-page-contract') return draxtonContract
@@ -1573,6 +1575,16 @@ function stageScopeIo(options: { userId?: number; inactiveDenied?: boolean; inva
     activo: !options.inactiveDenied || grant.lectura } }))
   const events: Array<{ kind: string; id: number; args: any }> = []
   const database = {
+    $queryRaw: async (query: Prisma.Sql): Promise<unknown[]> => {
+      assert.match(query.sql, /ORDER BY created_at DESC LIMIT 1/)
+      const requestedId = query.values[0] as number
+      assert.deepEqual(query.values, [requestedId, requestedId, realStageServer.DRAXTON_PAGE_AUDIT_ORIGIN, requestedId])
+      // Synthetic projection events, not physical query counts. Preserve mutable negative fixtures.
+      const selectedUser = await database.usuarioAdmin.findUnique({ where: { id: requestedId } })
+      const latest = await database.auditoriaPermisosArea4.findFirst({ where: { objetivoUsuarioId: requestedId, origen: realStageServer.DRAXTON_PAGE_AUDIT_ORIGIN } })
+      const selectedRows = await database.permisoUsuario.findMany({ where: { usuarioId: requestedId } })
+      return [{ user: selectedUser, latest, rows: selectedRows }]
+    },
     usuarioAdmin: { findUnique: async (args: any) => { events.push({ kind: 'scope-user', id: args.where.id, args }); return user } },
     auditoriaPermisosArea4: { findFirst: async (args: any) => {
       events.push({ kind: 'scope-audit', id: args.where.objetivoUsuarioId, args })

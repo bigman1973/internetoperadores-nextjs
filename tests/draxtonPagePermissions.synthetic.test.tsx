@@ -576,14 +576,23 @@ function ownRig(options: OwnRigOptions = {}) {
   }, env)
   const nativeGlobal = {
     $queryRaw: async (sql: Prisma.Sql) => {
-      if (/current_database/.test(sql.sql)) return [{ database_name: 'io_staging_finanzas', database_user: 'io_staging_finanzas' }]
+      const liveSnapshot = /AS actor_user_id/.test(sql.sql)
+      if (/current_database/.test(sql.sql) && !liveSnapshot) return [{ database_name: 'io_staging_finanzas', database_user: 'io_staging_finanzas' }]
       if (/FOR UPDATE/.test(sql.sql)) return [] // Best-effort native expiry/revocation fence, no mutation.
       counts.nativeLedger++
       if (options.ledger === 'error') throw new Error('SYNTHETIC_PRIVATE_LEDGER_ERROR')
-      if (options.ledger === 'missing') return []
-      return [{ id, actor_id: 3, target_id: 5, expires_at: new Date(options.ledger === 'expired' ? '2000-01-01' : '2099-01-01'),
+      const ledger = options.ledger === 'missing' ? null : { id, actor_id: 3, target_id: 5, expires_at: new Date(options.ledger === 'expired' ? '2000-01-01' : '2099-01-01'),
         source_session_hash: options.ledger === 'fingerprint' ? '0'.repeat(64) : token.impersonation.sourceSessionHash,
-        reason: null, end_id: options.ledger === 'closed' || options.ledgerDrift && counts.nativeLedger >= 2 ? id : null }]
+        reason: null, end_id: options.ledger === 'closed' || options.ledgerDrift && counts.nativeLedger >= 2 ? id : null }
+      if (!liveSnapshot) return ledger ? [ledger] : []
+      // Same source-real native resolver, but connection+ledger+both live users
+      // now arrive together. A missing ledger still leaves one connection row.
+      return [{ database_name: 'io_staging_finanzas', database_user: 'io_staging_finanzas',
+        ...(ledger ?? { id: null, actor_id: null, target_id: null, expires_at: null, source_session_hash: null, reason: null, end_id: null }),
+        actor_user_id: 3, actor_email: 'actor@example.test', actor_nombre: 'Synthetic identity',
+        actor_rol: 'SUPER_ADMIN', actor_roles: ['SUPER_ADMIN'], actor_activo: options.ledger !== 'actor',
+        target_user_id: 5, target_email: 'own@example.test', target_nombre: 'Synthetic identity',
+        target_rol: 'VISOR', target_roles: ['VISOR'], target_activo: options.ledger !== 'target' }]
     },
     $transaction: async (fn: (tx: any) => Promise<unknown>) => { counts.nativeEnd++; return fn(nativeGlobal) },
     $executeRaw: async () => { counts.nativeAudit++; return 1 },
@@ -604,6 +613,16 @@ function ownRig(options: OwnRigOptions = {}) {
   let server: any
   const grants = syntheticGrants()
   const adapter = {
+    $queryRaw: async (query: Prisma.Sql): Promise<unknown[]> => {
+      assert.match(query.sql, /ORDER BY created_at DESC LIMIT 1/)
+      const userId = query.values[0] as number
+      assert.deepEqual(query.values, [userId, userId, DRAXTON_PAGE_AUDIT_ORIGIN, userId])
+      // Compose existing synthetic projections; retain scopeError, drift and all counters.
+      const user = await adapter.usuarioAdmin.findUnique({ where: { id: userId } })
+      const latest = await adapter.auditoriaPermisosArea4.findFirst({ where: { objetivoUsuarioId: userId, origen: DRAXTON_PAGE_AUDIT_ORIGIN } })
+      const rows = await adapter.permisoUsuario.findMany()
+      return [{ user, latest, rows }]
+    },
     usuarioAdmin: { findUnique: async (args: any) => {
       counts.scope++
       if (options.scopeError) throw new Error('SYNTHETIC_PRIVATE_SCOPE_ERROR')
