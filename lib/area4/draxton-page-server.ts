@@ -279,16 +279,114 @@ export function draxtonPersonalProfileValid(input: Readonly<{
     && receipt.usuarioId === input.state.userId && receipt.revision === draxtonTargetRevision(input.state)
 }
 
-/** Read all relevant own history, including altered origins and old lineage, without a latest-only cutoff. */
-async function draxtonReadOwnAuditHistory(database: DraxtonPageDatabase, userIds: readonly number[]): Promise<DraxtonAuditRow[]> {
-  const audits: DraxtonAuditRow[] = []
-  const take = 100
-  for (let skip = 0; ; skip += take) {
-    const page = await database.auditoriaPermisosArea4.findMany({ where: { objetivoUsuarioId: { in: [...userIds] } },
-      orderBy: DRAXTON_AUDIT_ORDER, select: DRAXTON_AUDIT_SELECT, take, skip })
-    audits.push(...page)
-    if (page.length < take) return audits
+type DraxtonScopeUser = Readonly<{
+  id: number; nombre: string; email: string; activo: boolean; rol: string; roles: readonly string[];
+  perfilAsignado: string | null; permisosArea4Vivos: boolean
+}>
+type DraxtonScopePermission = Readonly<{
+  usuarioId: number; id: string; areaId: string; lectura: boolean; escritura: boolean; confirmar: boolean; exportar: boolean;
+  area: Readonly<{ codigo: string; activo: boolean }>
+}>
+type DraxtonScopeAuditJson = Omit<DraxtonAuditRow, 'createdAt'> & Readonly<{ createdAt: string }>
+type DraxtonScopeEvidence = Readonly<{
+  ownerId: number | null; requestedUser: DraxtonScopeUser | null; users: readonly DraxtonScopeUser[];
+  permissions: readonly DraxtonScopePermission[]; catalog: readonly DraxtonCatalogState[]; history: readonly DraxtonAuditRow[]
+}>
+function draxtonScopeUserShape(v: unknown): v is DraxtonScopeUser {
+  return object(v) && positiveId(v.id) && typeof v.nombre === 'string' && typeof v.email === 'string'
+    && typeof v.activo === 'boolean' && typeof v.rol === 'string' && Array.isArray(v.roles)
+    && v.roles.every(r => typeof r === 'string') && (v.perfilAsignado === null || typeof v.perfilAsignado === 'string')
+    && typeof v.permisosArea4Vivos === 'boolean'
+}
+function draxtonScopePermissionShape(v: unknown): v is DraxtonScopePermission {
+  return object(v) && positiveId(v.usuarioId) && typeof v.id === 'string' && v.id.length > 0
+    && typeof v.areaId === 'string' && v.areaId.length > 0
+    && ['lectura', 'escritura', 'confirmar', 'exportar'].every(k => typeof v[k] === 'boolean')
+    && object(v.area) && typeof v.area.codigo === 'string' && typeof v.area.activo === 'boolean'
+}
+function draxtonScopeCatalogShape(v: unknown): v is DraxtonCatalogState {
+  return object(v) && typeof v.id === 'string' && typeof v.codigo === 'string' && typeof v.activo === 'boolean'
+}
+function draxtonScopeAuditShape(v: unknown): v is DraxtonScopeAuditJson {
+  return object(v) && typeof v.id === 'string' && v.id.length > 0 && typeof v.actorId === 'number' && Number.isSafeInteger(v.actorId)
+    && (v.objetivoUsuarioId === null || positiveId(v.objetivoUsuarioId)) && typeof v.operacion === 'string'
+    && (v.origen === null || typeof v.origen === 'string') && 'antes' in v && 'despues' in v
+    && typeof v.createdAt === 'string' && Number.isFinite(Date.parse(v.createdAt))
+}
+
+/** Scope-only, one statement snapshot. Never used by native apply/rollback.
+ * Full history for the requested ID (even non-hints) and both hints, with no namespace/origin filter.
+ * Aggregate each independent relation before combining; relation PKs are projected literally.
+ */
+async function draxtonReadScopeEvidence(database: DraxtonPageDatabase, userId: number, ownerId: number | null): Promise<DraxtonScopeEvidence> {
+  const [first, second] = DRAXTON_PRODUCTION_TARGET_BINDING_HINTS
+  const result = await database.$queryRaw<unknown>(Prisma.sql`
+    SELECT
+      (SELECT coalesce(json_agg(row_to_json(u)), '[]'::json)
+         FROM (SELECT id, nombre, email, activo, rol, roles, perfil_asignado AS "perfilAsignado",
+                      permisos_area4_vivos AS "permisosArea4Vivos"
+                 FROM usuarios_admin WHERE id IN (${userId}, ${ownerId}, ${first.id}, ${second.id})) AS u) AS users,
+      (SELECT coalesce(json_agg(row_to_json(p) ORDER BY p.id ASC), '[]'::json)
+         FROM (SELECT p.usuario_id AS "usuarioId", p.id, p.area_id AS "areaId",
+                      p.lectura, p.escritura, p.confirmar, p.exportar,
+                      jsonb_build_object('codigo', a.codigo, 'activo', a.activo) AS area
+                 FROM permiso_usuarios AS p LEFT JOIN permiso_areas AS a ON a.id = p.area_id
+                WHERE p.usuario_id IN (${first.id}, ${second.id})) AS p) AS permissions,
+      (SELECT coalesce(json_agg(row_to_json(c) ORDER BY c.id ASC), '[]'::json)
+         FROM (SELECT id, codigo, activo FROM permiso_areas) AS c) AS catalog,
+      (SELECT coalesce(json_agg(row_to_json(h) ORDER BY h."createdAt" DESC, h.id DESC), '[]'::json)
+         FROM (SELECT id, actor_id AS "actorId", objetivo_usuario_id AS "objetivoUsuarioId", operacion,
+                      origen, antes, despues, created_at AS "createdAt"
+                 FROM auditoria_permisos_area4
+                WHERE objetivo_usuario_id IN (${userId}, ${first.id}, ${second.id})) AS h) AS history
+  `)
+  if (!Array.isArray(result) || result.length !== 1 || !object(result[0])) throw new Error('DRAXTON_SCOPE_EVIDENCE_SHAPE')
+  const raw = result[0]
+  if (!Array.isArray(raw.users) || !raw.users.every(draxtonScopeUserShape)
+    || !Array.isArray(raw.permissions) || !raw.permissions.every(draxtonScopePermissionShape)
+    || !Array.isArray(raw.catalog) || !raw.catalog.every(draxtonScopeCatalogShape)
+    || !Array.isArray(raw.history) || !raw.history.every(draxtonScopeAuditShape)) throw new Error('DRAXTON_SCOPE_EVIDENCE_SHAPE')
+  const users: DraxtonScopeUser[] = raw.users
+  const permissions: DraxtonScopePermission[] = raw.permissions
+  const catalog: DraxtonCatalogState[] = raw.catalog
+  const auditJson: DraxtonScopeAuditJson[] = raw.history
+  const userIds = new Set([userId, ownerId, first.id, second.id])
+  const historyIds = new Set([userId, first.id, second.id])
+  if (users.some(u => !userIds.has(u.id)) || new Set(users.map(u => u.id)).size !== users.length
+    || permissions.some(p => p.usuarioId !== first.id && p.usuarioId !== second.id)
+    || new Set(permissions.map(p => p.id)).size !== permissions.length
+    || new Set(catalog.map(a => a.id)).size !== catalog.length
+    || auditJson.some(a => a.objetivoUsuarioId === null || !historyIds.has(a.objetivoUsuarioId))
+    || new Set(auditJson.map(a => a.id)).size !== auditJson.length) throw new Error('DRAXTON_SCOPE_EVIDENCE_COVERAGE')
+  // SQL orders at PostgreSQL timestamp precision. Do not re-sort after JS millisecond conversion.
+  const history: DraxtonAuditRow[] = auditJson.map(a => ({ ...a, createdAt: new Date(a.createdAt) }))
+  return { ownerId, requestedUser: users.find(u => u.id === userId) ?? null, users, permissions, catalog, history }
+}
+
+/** Parsed binding must be exactly covered by this statement's server-selected owner and pair. */
+function draxtonScopeLiveSnapshot(evidence: DraxtonScopeEvidence, binding: DraxtonBinding): DraxtonLiveSnapshot {
+  const hints = DRAXTON_PRODUCTION_TARGET_BINDING_HINTS
+  if (binding.ownerId !== evidence.ownerId || binding.targets.length !== hints.length
+    || new Set(binding.targets.map(t => t.id)).size !== hints.length
+    || !binding.targets.every(t => hints.some(h => h.id === t.id && h.identityHash === t.identityHash))) {
+    throw new Error('DRAXTON_SCOPE_BINDING_NOT_COVERED')
   }
+  const owner = evidence.users.find(u => u.id === binding.ownerId)
+  if (!owner) throw new Error('DRAXTON_OWNER_MISSING')
+  const targets: DraxtonTargetState[] = []
+  const latestAuditIds: Array<{ userId: number; auditId: string | null }> = []
+  for (const t of [...binding.targets].sort((a, b) => a.id - b.id)) {
+    const user = evidence.users.find(u => u.id === t.id)
+    if (!user) throw new Error('DRAXTON_TARGET_MISSING')
+    const rows = evidence.permissions.filter(p => p.usuarioId === t.id)
+    targets.push({ userId: user.id, identityHash: draxtonIdentityHash(user.nombre, user.email), activo: user.activo,
+      rol: user.rol, roles: [...user.roles], perfilAsignado: user.perfilAsignado, permisosArea4Vivos: user.permisosArea4Vivos,
+      rows: rows.map(({ usuarioId: _userId, area, ...r }) => ({ ...r, codigo: area.codigo, activo: area.activo })) })
+    // History includes EVERY audit of each target, in the same order as DRAXTON_AUDIT_ORDER.
+    latestAuditIds.push({ userId: t.id, auditId: evidence.history.find(a => a.objetivoUsuarioId === t.id)?.id ?? null })
+  }
+  return { owner: { id: owner.id, identityHash: draxtonIdentityHash(owner.nombre, owner.email), activo: owner.activo,
+    rol: owner.rol, roles: [...owner.roles] }, catalog: evidence.catalog, targets, latestAuditIds }
 }
 
 /** null exclusively means no identifiable namespace/receipt, or fully proven compensation to the prior state. */
@@ -297,13 +395,14 @@ export async function readDraxtonPageScope(database: DraxtonPageDatabase, userId
   if (!positiveId(userId)) return invalid('INVALID_LIVE_ID')
   let identifiable = false
   try {
-    const user = await database.usuarioAdmin.findUnique({ where: { id: userId }, select: DRAXTON_USER_SELECT })
     const ownerId = configuredArea4OwnerId()
+    const evidence = await draxtonReadScopeEvidence(database, userId, ownerId)
+    const user = evidence.requestedUser
     const identityHash = user && typeof user.nombre === 'string' && typeof user.email === 'string'
       ? draxtonIdentityHash(user.nombre, user.email) : null
     // ID or identity overlap is only a denial signal; mismatches never enable legacy or grant access.
     const targetHint = DRAXTON_PRODUCTION_TARGET_BINDING_HINTS.find(t => t.id === userId || t.identityHash === identityHash)
-    const ownHistory = await draxtonReadOwnAuditHistory(database, [userId])
+    const ownHistory = evidence.history.filter(a => a.objetivoUsuarioId === userId)
     const namespace = ownHistory.find(a => a.origen?.includes('draxton-pages')
       || draxtonHasReceiptNamespace(a.despues) || draxtonHasReceiptNamespace(a.antes))
     identifiable = hasDraxtonPageMarker(user?.perfilAsignado) || !!namespace
@@ -316,13 +415,13 @@ export async function readDraxtonPageScope(database: DraxtonPageDatabase, userId
     await draxtonAssertProductionDatabase(database)
     const receipt = draxtonParseReceipt(namespace.despues, ownerId)
     if (!receipt) return invalid('INVALID_BINDING_OR_RECEIPT', user.email)
-    const live = await draxtonReadLiveSnapshot(database, receipt.binding)
+    const live = draxtonScopeLiveSnapshot(evidence, receipt.binding)
     const state = live.targets.find(t => t.userId === userId)
     if (!state) return invalid('NOT_BOUND_LIVE_TARGET', user.email)
     if (draxtonIdentityHash(user.nombre, user.email) !== state.identityHash) return invalid('LIVE_EMAIL_IDENTITY_RACE', user.email)
     const grants: Area4Grant[] = state.rows.map(r => ({ codigo: r.codigo, lectura: r.lectura, escritura: r.escritura, confirmar: r.confirmar, exportar: r.exportar }))
     const revision = draxtonPageRevision({ ...state, grants })
-    const audits = await draxtonReadOwnAuditHistory(database, receipt.binding.targets.map(t => t.id))
+    const audits = evidence.history.filter(a => receipt.binding.targets.some(t => t.id === a.objetivoUsuarioId))
     if (!draxtonReceiptPairValid(audits, live, receipt.kind, receipt.operationId, ownerId)) return invalid('PAIR_STATE_OR_LINEAGE_INVALID', user.email, revision, grants)
     if (receipt.kind === 'ROLLED_BACK') return null
     if (!draxtonPersonalProfileValid({ state, ownerId, binding: receipt.binding, audited: receipt,
