@@ -63,6 +63,7 @@ export default function InteractiveAdminSidebarMenu({
   const easyNavigation = useMemo(() => getEasyOnlySidebarNavigation(financeEnvironment, conciliarEnabled),
     [financeEnvironment, conciliarEnabled])
   const navigation = easyOnly ? easyNavigation : visibleNavigation
+  const restrictedHomePath = draxtonRestricted ? sidebarAuthorizedHomeItems(navigation)[0]?.href : undefined
   const activeNavigation = useMemo(() => resolveSidebarActiveNavigation(navigation, pathname, search),
     [navigation, pathname, search])
 
@@ -133,12 +134,14 @@ export default function InteractiveAdminSidebarMenu({
   return (
     <div className="flex grow flex-col gap-y-5 overflow-y-auto bg-white px-6 pb-4">
       <div className="flex h-16 shrink-0 items-center">
-        <Link href={easyOnly ? easyHome : draxtonRestricted ? sidebarAuthorizedHomeItems(navigation)[0]?.href || '/admin' : homePath || '/admin'} prefetch={false} className="flex items-center" onClick={onNavigate}>
+        {draxtonRestricted && !restrictedHomePath ? <span className="text-2xl font-bold">
+          <span className="text-black">internet</span><span className="text-orange-500">operadores</span>
+        </span> : <Link href={easyOnly ? easyHome : draxtonRestricted ? restrictedHomePath! : homePath || '/admin'} prefetch={false} className="flex items-center" onClick={onNavigate}>
           <span className="text-2xl font-bold">
             <span className="text-black">internet</span>
             <span className="text-orange-500">operadores</span>
           </span>
-        </Link>
+        </Link>}
       </div>
 
       {isViewingAs && (

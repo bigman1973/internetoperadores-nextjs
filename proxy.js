@@ -87,7 +87,7 @@ async function draxtonPersonalPageBoundary(request, verifiedActingScope) {
     if (!scope.valid || scope.userId !== userId || request.headers.has('next-action')
       || request.nextUrl.origin !== contract.DRAXTON_PRODUCTION_ORIGIN || !contract.draxtonProductionEnvironment(process.env)
       || !policy.canonicalActingPath(policy.rawRequestPathBeforeNormalization(request.url), path)) return deny();
-    if (contract.draxtonOwnPermissionsRead(path, request.method, query, scope.userId)) return acting ? deny() : {};
+    if (contract.draxtonOwnPermissionsRead(path, request.method, query, scope.userId)) return acting && !verifiedActingScope ? deny() : {};
     if (contract.draxtonHasIdentitySelector(query)) return deny();
     if (acting && (!verifiedActingScope || !contract.draxtonActingReadAllows(path, request.method, query))) return deny();
     const home = !acting ? await draxtonHomeDestination(request, scope, contract, scoped) : null;
@@ -102,9 +102,9 @@ async function draxtonPersonalPageBoundary(request, verifiedActingScope) {
     const requirement = contract.draxtonApiCapability(path, request.method);
     if (!requirement || !scoped.draxtonScopeCapability(scope, requirement.code, requirement.capability)) return deny();
     if (path === '/api/peticiones') {
-      const allowed = request.method === 'GET' ? query.size === 0 || query.size === 1 && query.get('resumen') === 'validacion'
-        : request.method === 'DELETE' ? query.size === 1 && /^[1-9][0-9]*$/.test(query.get('id') || '') : query.size === 0;
-      if (!allowed) return deny();
+      if (!contract.draxtonOwnQueryAllowed('peticiones', request.method, query)) return deny();
+    } else if (path === '/api/empleado/gastos') {
+      if (!contract.draxtonOwnQueryAllowed('gastos', request.method, query)) return deny();
     } else if (query.size !== 0) return deny();
     return {};
   } catch { return { response: privateBoundary({ error: 'No se pudo verificar el acceso personal.' }, 503) }; }
@@ -345,10 +345,13 @@ async function impersonationBoundary(request) {
     }
     if (path === '/api/auth/signout' && request.method === 'POST') return { headers };
 
-    const action = await impersonationAction(request);
     if (request.headers.has('next-action')) {
       return { response: privateBoundary({ error: 'Las Server Actions no están disponibles durante una actuación.', codigo: 'IMPERSONATION_SERVER_ACTION_DENIED' }) };
     }
+    // Acting Own E0 is determined before any body clone, unlike ordinary Peticiones V/E.
+    const ownBodyDenied = request.method !== 'GET'
+      && ['/empleado', '/empleado/gastos', '/peticiones', '/api/empleado/gastos', '/api/peticiones'].includes(path);
+    const action = ownBodyDenied ? null : await impersonationAction(request);
 
     // Explicit exit remains reachable after expiry/revocation so it can recover
     // the encrypted original identity. `iniciar` is equally narrow here: it
@@ -380,6 +383,15 @@ async function impersonationBoundary(request) {
       return { response: privateBoundary({ error: 'La sesión de actuación no está autorizada.', codigo: error?.code || 'IMPERSONATION_INVALID' }, status) };
     }
 
+    if (ownBodyDenied) {
+      await acting.appendImpersonationAudit({
+        sessionId: live.active.sessionId, actorId: live.actor.id, targetId: live.target.id,
+        kind: 'REQUEST', outcome: 'DENIED', method: request.method, path, ip: origin.ip, reason: live.reason,
+        detail: { code: 'AREA4_DRAXTON_PAGE_DENIED', action: null, ipSource: origin.source },
+      });
+      return { response: await draxtonPageDeniedResponse(request, live.active.targetName) };
+    }
+
     const isBusinessMutation = !SAFE_API_METHODS.has(request.method)
       && !path.startsWith('/api/auth/')
       && path !== '/api/admin/actuar-como';
@@ -405,14 +417,17 @@ async function impersonationBoundary(request) {
       });
       return { response: draxtonHomeRedirectResponse(request, draxtonHome) };
     }
-    const scopedSurface = draxtonContract.DRAXTON_PAGE_SURFACES.find(s => s.path === path || s.api === path);
+    const scopedCode = draxtonContract.draxtonActingReadCode(path);
     const scopedRead = draxtonScope?.valid && request.nextUrl.origin === draxtonContract.DRAXTON_PRODUCTION_ORIGIN
       && draxtonContract.draxtonProductionEnvironment(process.env)
-      && draxtonContract.draxtonActingReadAllows(path, request.method, request.nextUrl.searchParams) && scopedSurface
-      && draxtonServer.draxtonScopeCapability(draxtonScope, scopedSurface.code, 'lectura');
+      && draxtonContract.draxtonActingReadAllows(path, request.method, request.nextUrl.searchParams) && scopedCode
+      && draxtonServer.draxtonScopeCapability(draxtonScope, scopedCode, 'lectura');
     const route = scopedRead ? { allowed: true, permission: null, purpose: 'AREA4_DRAXTON_OPERATIONAL_READ' }
       : policy.impersonationRouteDecision(path, request.method, request.nextUrl.searchParams, live.target.id, action);
-    if (draxtonScope !== null && !scopedRead) {
+    // These native policy reads are not business exceptions or grants to another UID.
+    const nativeControlRead = route.allowed && request.method === 'GET' && (route.purpose === 'auth.control'
+      || route.purpose === 'permissions.self' && draxtonContract.draxtonOwnPermissionsRead(path, request.method, request.nextUrl.searchParams, live.target.id));
+    if (draxtonScope !== null && !scopedRead && !nativeControlRead) {
       await acting.appendImpersonationAudit({
         sessionId: live.active.sessionId, actorId: live.actor.id, targetId: live.target.id,
         kind: 'REQUEST', outcome: 'DENIED', method: request.method, path, ip: origin.ip, reason: live.reason,
@@ -450,7 +465,7 @@ async function impersonationBoundary(request) {
       v: 'v1', sessionId: live.active.sessionId, actorId: live.actor.id, targetId: live.target.id,
       reason: live.reason, method: request.method, path, action, ip: origin.ip, ipSource: origin.source,
     }));
-    return { headers, draxtonScope: scopedRead ? draxtonScope : undefined };
+    return { headers, draxtonScope: scopedRead || nativeControlRead ? draxtonScope : undefined };
   } catch (error) {
     // A DB/audit/configuration failure is never permission to enter a handler.
     return { response: privateBoundary({ error: 'No se pudo verificar la seguridad de actuación.', codigo: 'IMPERSONATION_FAIL_CLOSED' }, 503) };

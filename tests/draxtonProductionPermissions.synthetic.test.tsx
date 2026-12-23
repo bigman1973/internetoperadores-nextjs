@@ -50,25 +50,44 @@ function load(path: string, modules: Record<string, unknown>) {
   }, { env: {} })
   return exports
 }
-function serviceRig(options: { scopes?: Array<DraxtonPageScope | null>; acting?: boolean; failAuthAt?: number } = {}) {
+type ServiceRigOptions = {
+  scopes?: Array<DraxtonPageScope | null>; acting?: boolean; failAuthAt?: number
+  contextPatch?: Record<string, unknown>; revoked?: boolean; noToken?: boolean; ledgerPatch?: Record<string, unknown>
+  initialMissingSession?: boolean; initialScopeNull?: boolean; wrongType?: boolean; sessionPatch?: Record<string, unknown>
+  tokenActingEarly?: boolean; tokenThrows?: boolean; tokenPatch?: Record<string, unknown>; cookieName?: string
+  expectedCookies?: Array<{ name: string; value: string }>
+}
+const actingSession = { ...session, impersonation: { sessionId: id, actorId: '31', actorName: 'Actor sintético', targetId: '41', targetName: 'Destino sintético', expiresAt: session.expires } }
+function serviceRig(options: ServiceRigOptions = {}) {
   const events: string[] = []
-  let scopeReads = 0, authReads = 0, inTx = false, transactions = 0, writes = 0, bodyReads = 0
+  let scopeReads = 0, authReads = 0, inTx = false, transactions = 0, writes = 0, bodyReads = 0, legacy = 0, businessReads = 0
+  const nativeSession = () => options.initialMissingSession ? null : {
+    ...(options.acting ? actingSession : session),
+    user: { ...session.user, userType: options.wrongType ? 'cliente' : 'admin' }, ...options.sessionPatch,
+  }
+  const trackBody = (req: NextRequest) => {
+    const json = req.json.bind(req), formData = req.formData.bind(req)
+    req.json = async () => { bodyReads++; events.push('body:json'); return json() }
+    req.formData = async () => { bodyReads++; events.push('body:formData'); return formData() }
+    return req
+  }
   const live = () => {
     scopeReads++
     events.push(inTx ? 'scope:tx' : 'scope:outside')
+    if (options.initialScopeNull && scopeReads === 1) return null
     return options.scopes?.[Math.min(scopeReads - 1, options.scopes.length - 1)] ?? (options.scopes ? null : scope)
   }
   const auth = async () => {
     authReads++
     events.push(inTx ? 'auth:tx' : 'auth:outside')
     if (authReads === options.failAuthAt) return { ok: false, response: NextResponse.json({ error: 'Denied' }, { status: 403 }) }
-    return { ok: true, scope, session: options.acting ? { ...session, impersonation: { sessionId: 'synthetic' } } : session }
+    return { ok: true, scope, session: options.acting ? actingSession : session }
   }
   const selected = (row: Record<string, any>, select: Record<string, any>): Record<string, any> => Object.fromEntries(Object.entries(select).filter(([, value]) => value).map(([key, value]) => [key, value === true ? row[key] : Array.isArray(row[key]) ? row[key].map((child: any) => selected(child, value.select)) : selected(row[key], value.select)]))
   const ownRow = { id: 101, tipo: 'mejora', seccion: 'portal_empleado', titulo: 'Prueba', descripcion: 'Sintética', captura: null, estado: 'pendiente', prioridad: 'media', createdAt: new Date('2026-12-21'), updatedAt: new Date('2026-12-21'), fechaResolucion: null, feedbackSatisfecho: null, fechaFeedback: null, fechaCierre: null, usuarioEmail: scope.email, notasAdmin: 'DO_NOT_RETURN', resueltaPor: 'DO_NOT_RETURN', mensajes: [] }
   let owned = true, pending = true, ambiguous = false
   let ownLookups = 0, ownLookupHook: ((count: number) => void) | undefined
-  const business = (kind: string) => { assert.ok(inTx, `Reader/effect outside transaction: ${kind}`); events.push(kind) }
+  const business = (kind: string) => { assert.ok(inTx, `Reader/effect outside transaction: ${kind}`); businessReads++; events.push(kind) }
   const checkOwnWhere = (args: any) => { assert.equal(args.where.usuarioEmail.equals, scope.email); assert.equal(args.where.usuarioEmail.mode, 'insensitive') }
   const db: any = {
     actualizacionPlanificada: {
@@ -100,18 +119,48 @@ function serviceRig(options: { scopes?: Array<DraxtonPageScope | null>; acting?:
   const op = load('lib/area4/draxton-operational.ts', {
     './draxton-page-server': { authorizeDraxtonOperationalRequest: auth, readDraxtonPageScope: async () => live(), draxtonScopeCapability: (s: DraxtonPageScope, code: string, cap: 'lectura' | 'escritura') => s.valid && s.grants.some(g => g.codigo === code && g.lectura && g[cap]) },
     './draxton-page-contract': { ...Contract, draxtonProductionEnvironment: () => true },
-    'next-auth': { getServerSession: async () => options.acting ? { ...session, impersonation: { sessionId: 'synthetic' } } : session },
+    'next-auth': { getServerSession: async () => nativeSession() },
     '@/lib/auth': { authOptions: {} },
+    '@/lib/area4/policy': { configuredArea4OwnerId: () => 31 },
+    '@/lib/impersonation-context': {
+      resolveSignedImpersonationContext: (value: string | null) => {
+        events.push(inTx ? 'mac:tx' : 'mac:outside')
+        if (value === null) return { status: 'absent' }
+        if (!value.startsWith('synthetic-valid:')) return { status: 'invalid' }
+        return { status: 'valid', context: {
+          v: 'v1', sessionId: id, actorId: 31, targetId: scope.userId,
+          path: value.slice('synthetic-valid:'.length), method: 'GET', action: null,
+          reason: null, ip: null, ipSource: 'untrusted_proxy', ...options.contextPatch,
+        } }
+      },
+    },
+    'next-auth/jwt': { getToken: async (input: any) => {
+      events.push(inTx ? 'token:tx' : 'token:outside')
+      assert.equal(input.cookieName, options.cookieName ?? 'next-auth.session-token')
+      if (options.expectedCookies) assert.deepEqual(input.req.cookies.getAll().map(({ name, value }: { name: string; value: string }) => ({ name, value })), options.expectedCookies)
+      if (options.tokenThrows) throw new Error('SYNTHETIC_DECODE_ERROR')
+      return options.noToken ? null : { id: '41', userType: 'admin',
+        ...((options.acting || options.tokenActingEarly) ? { impersonation: { sessionId: id, actorId: '31', targetId: '41' } } : {}),
+        ...options.tokenPatch }
+    } },
+    '@/lib/impersonation': {
+      nextAuthSessionCookieName: () => options.cookieName ?? 'next-auth.session-token',
+      resolveLiveImpersonation: async () => {
+        events.push(inTx ? 'ledger:tx' : 'ledger:outside')
+        if (options.revoked) throw new Error('SYNTHETIC_REVOKED')
+        return { actor: { id: 31 }, target: { id: scope.userId }, active: { sessionId: id }, ...options.ledgerPatch }
+      },
+    },
   })
   const route = (path: string) => load(path, {
     '@/lib/area4/draxton-operational': op, '@/lib/prisma': { default: db, prisma: db, __esModule: true },
-    'next-auth': { getServerSession: async () => { throw new Error('MAIN session reader reached') } }, '@/lib/auth': { authOptions: {} },
+    'next-auth': { getServerSession: async () => { legacy++; throw new Error('MAIN session reader reached') } }, '@/lib/auth': { authOptions: {} },
     '@/lib/peticiones-flujo': { normalizarEmail: (v: string) => v.toLowerCase() }, '@/lib/empleado-impersonation': {},
     '@/lib/finanzas/onedrive-tickets': { uploadTicketToOneDrive: async () => { throw new Error('Forbidden upload') } },
     '@/lib/area4/live-admin': {}, '@/lib/area4/section-registry': {}, '@/lib/draxton-actualizaciones-privacy': {},
     '@/lib/api-admin-area-read': {}, '@/lib/draxton-guardias-validation': {},
   })
-  return { op, db, route, events, counts: () => ({ transactions, writes, scopeReads, bodyReads }), ownership: (value: boolean) => { owned = value }, pending: (value: boolean) => { pending = value }, ambiguous: () => { ambiguous = true }, metadata: (tipo: string, seccion: string) => { ownRow.tipo = tipo; ownRow.seccion = seccion }, onOwnLookup: (hook: (count: number) => void) => { ownLookupHook = hook } }
+  return { op, db, route, events, trackBody, counts: () => ({ transactions, writes, scopeReads, bodyReads, legacy, businessReads }), ownership: (value: boolean) => { owned = value }, pending: (value: boolean) => { pending = value }, ambiguous: () => { ambiguous = true }, metadata: (tipo: string, seccion: string) => { ownRow.tipo = tipo; ownRow.seccion = seccion }, onOwnLookup: (hook: (count: number) => void) => { ownLookupHook = hook } }
 }
 
 test('Production binding is canonical, exact-two, owner-bound and not synthetic IDs as authority', () => {
@@ -335,7 +384,7 @@ test('MAIN9f33 byte invariants: remove only explicit additive wrappers, never St
       .replace(/^import \{ readOperationalList, readOperationalObject, readOperationalText, requestOperational \} from '[^']+'\n/gm, '')
       .replace(/^import \{ DRAXTON_PAGE_SURFACES, DRAXTON_OWN_PAGES \} from '[^']+'\n/gm, '')
       .replace(/export default function (\w+)\(\) \{\n  return useDraxtonPageScope\(\) \? [^\n]+\n\}\n\nfunction Legacy\1\(\) \{/, 'export default function $1() {')
-    const appended = main.search(/\nfunction (?:ReadonlyPersonal|ReadonlyOrganigrama|DraxtonOwnPortal|DraxtonOwnGastosReadonly)\(/)
+    const appended = main.search(/\n(?:type ReadonlyPersonalAssignment\b|function (?:ReadonlyPersonal|ReadonlyOrganigrama|DraxtonOwnPortal|DraxtonOwnGastosReadonly)\()/)
     if (appended >= 0) main = main.slice(0, appended)
     assert.equal(hash(main), expected, path)
   }
@@ -352,7 +401,7 @@ test('MAIN employee sidebar/layout remain byte-identical outside the limited bra
     .replace(/^import \{ DraxtonPageScopeProvider \} from '[^']+'\n/gm, '')
     .replace(/^import \{ readDraxtonPageScope, draxtonScopeCapability \} from '[^']+'\n/gm, '')
     .replace(/^import \{ DRAXTON_PAGE_DENIED \} from '[^']+'\n/gm, '')
-    .replace(/  \/\/ Live scope\/identity before any general portal reader or impersonation provider\.[\s\S]*?  const canAccessAdmin =/, '  const canAccessAdmin =')
+    .replace(/  \/\/ Live scope\/identity before any general portal reader or impersonation provider\.[\s\S]*?  const canAccessAdmin =/, "  const session = await requireAuth('admin') // Todos los de Azure AD son 'admin' userType\n  const canAccessAdmin =")
   assert.equal(hash(layout), '59c2b27ac322e7cf534f1da408069cddc9aa8d1cb9033cfa77518e96f324d413')
 })
 
@@ -370,6 +419,192 @@ test('Actual Own wrappers reject selectors, duplicate queries, acting context an
   assert.equal(failure.status, 500)
   assert.doesNotMatch(JSON.stringify(await failure.json()), /SYNTHETIC_PRIVATE|GRAPH|DATABASE_ERROR/)
   assert.match(failure.headers.get('cache-control') || '', /no-store/)
+})
+
+test('Own acting contract is exact GET and retains closed queries', () => {
+  const contract = Contract as typeof Contract & { draxtonActingReadCode(path: string): string | null }
+  const pages = ['/empleado', '/peticiones', '/empleado/gastos']
+  for (const path of pages) {
+    assert.equal(contract.draxtonActingReadAllows(path, 'GET', new URLSearchParams()), true)
+    assert.equal(contract.draxtonActingReadAllows(path, 'GET', new URLSearchParams('_rsc=synthetic-1')), true)
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
+      assert.equal(contract.draxtonActingReadAllows(path, method, new URLSearchParams()), false)
+    for (const query of ['as=x', 'page=1', '_rsc=x&_rsc=x', 'revisor=1', 'censo=1'])
+      assert.equal(contract.draxtonActingReadAllows(path, 'GET', new URLSearchParams(query)), false)
+  }
+  assert.equal(contract.draxtonActingReadAllows('/api/peticiones', 'GET', new URLSearchParams('resumen=validacion')), true)
+  assert.equal(contract.draxtonActingReadAllows('/api/empleado/gastos', 'GET', new URLSearchParams('page=2&limit=20')), true)
+  for (const path of ['/empleado/', '/peticiones/', '/peticiones/1', '/empleado/gastos/1', '/empleado/nominas', '/api/empleado/gastos/clientes', '/api/empleado/usuarios', '/api/admin/permisos', '/admin/finanzas']) {
+    assert.equal(contract.draxtonActingReadAllows(path, 'GET', new URLSearchParams()), false)
+    assert.equal(contract.draxtonActingReadCode(path), null)
+  }
+  for (const path of ['/api/peticiones', '/api/empleado/gastos']) {
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'])
+      assert.equal(contract.draxtonActingReadAllows(path, method, new URLSearchParams()), false)
+  }
+  for (const query of ['as=x', 'resumen=validacion&resumen=validacion', 'usuarioId=41', 'id=1', '_rsc=x'])
+    assert.equal(contract.draxtonActingReadAllows('/api/peticiones', 'GET', new URLSearchParams(query)), false)
+  for (const query of ['empleado=x', 'limit=101', 'page=0', 'page=1&page=2', 'limit=01', '_rsc=x'])
+    assert.equal(contract.draxtonActingReadAllows('/api/empleado/gastos', 'GET', new URLSearchParams(query)), false)
+  for (const surface of DRAXTON_PAGE_SURFACES) {
+    assert.equal(contract.draxtonActingReadCode(surface.path), surface.code)
+    assert.equal(contract.draxtonActingReadCode(surface.api), surface.code)
+    assert.equal(contract.draxtonActingReadAllows(surface.api, 'GET', new URLSearchParams('page=1')), false)
+  }
+})
+
+function signedOwn(path: string, method = 'GET', body?: unknown) {
+  const req = request(path, method, body)
+  req.headers.set('x-io-impersonation-context', 'synthetic-valid:' + req.nextUrl.pathname)
+  return req
+}
+
+test('Own acting GET is tx-live-self with peticiones flag true and gastos readonly', async () => {
+  for (const path of ['/api/peticiones', '/api/peticiones?resumen=validacion', '/api/empleado/gastos', '/api/empleado/gastos?page=2&limit=20']) {
+    const rig = serviceRig({ acting: true })
+    const kind = path.startsWith('/api/peticiones') ? 'peticiones' : 'gastos'
+    const response = await rig.op.handleDraxtonOwnRequest(rig.db, signedOwn(path), kind)
+    assert.equal(response.status, 200, path)
+    const body = await response.json()
+    if (kind === 'peticiones') {
+      assert.equal(body.isImpersonating, true)
+      assert.equal(body.usuarioEmail, scope.email)
+    } else {
+      assert.equal(body.verTodos, false)
+      assert.equal(body.readonly, true)
+      if (path.includes('page=2')) assert.equal(body.page, 2)
+    }
+    assert.ok(rig.events.includes('scope:tx'))
+    assert.ok(rig.events.includes('mac:tx'))
+    assert.ok(rig.events.includes('ledger:tx'))
+    assert.equal(rig.counts().writes, 0)
+    assert.doesNotMatch(JSON.stringify(body), /DO_NOT_RETURN|notasAdmin|resueltaPor|autorEmail|oneDriveItemId|datosOcrRaw/)
+  }
+})
+
+test('Own acting MAC and ledger reject before business readers', async () => {
+  const cases = [
+    { options: { acting: true }, header: null },
+    { options: { acting: true }, header: 'synthetic-invalid-mac' },
+    { options: { acting: false }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, contextPatch: { path: '/api/empleado/gastos' } }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, contextPatch: { method: 'POST' } }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, contextPatch: { action: 'comentario' } }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, contextPatch: { actorId: 32 } }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, contextPatch: { targetId: 42 } }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, contextPatch: { sessionId: '00000000-0000-4000-8000-000000000002' } }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, noToken: true }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, ledgerPatch: { actor: { id: 32 } } }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, ledgerPatch: { target: { id: 42 } } }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, ledgerPatch: { active: { sessionId: 'other' } } }, header: 'synthetic-valid:/api/peticiones' },
+    { options: { acting: true, revoked: true }, header: 'synthetic-valid:/api/peticiones' },
+  ]
+  for (const entry of cases) {
+    const rig = serviceRig(entry.options)
+    const req = rig.trackBody(request('/api/peticiones'))
+    if (entry.header !== null) req.headers.set('x-io-impersonation-context', entry.header)
+    const response = await rig.op.handleDraxtonOwnRequest(rig.db, req, 'peticiones')
+    assert.ok([403, 500].includes(response.status))
+    assert.equal(rig.counts().transactions, 0)
+    assert.equal(rig.counts().writes, 0)
+    assert.equal(rig.events.some(event => event.startsWith('own:') || event.startsWith('gastos:') || event === 'employee:self'), false)
+    assert.equal(rig.counts().legacy, 0)
+    assert.equal(rig.counts().bodyReads, 0)
+    assert.equal(rig.counts().businessReads, 0)
+    assert.doesNotMatch(JSON.stringify(await response.json()), /SYNTHETIC_REVOKED|ledger|sessionId|targetId/)
+  }
+})
+
+test('Own acting writes are E0 before body/transaction/upload', async () => {
+  for (const kind of ['peticiones', 'gastos'] as const) {
+    const path = kind === 'peticiones' ? '/api/peticiones' : '/api/empleado/gastos'
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const rig = serviceRig({ acting: true })
+      const req = signedOwn(method === 'DELETE' && kind === 'peticiones' ? path + '?id=101' : path, method, method === 'DELETE' ? undefined : { titulo: 'Prueba', descripcion: 'Sintética' })
+      let reads = 0
+      req.json = async () => { reads++; throw new Error('BODY_MUST_NOT_BE_READ') }
+      req.formData = async () => { reads++; throw new Error('UPLOAD_MUST_NOT_BE_READ') }
+      rig.trackBody(req)
+      const response = await rig.op.handleDraxtonOwnRequest(rig.db, req, kind)
+      assert.equal(response.status, 403, kind + ':' + method)
+      assert.equal(reads, 0)
+      assert.equal(rig.counts().legacy, 0)
+      assert.equal(rig.counts().bodyReads, 0)
+      assert.equal(rig.counts().businessReads, 0)
+      assert.equal(rig.counts().transactions, 0)
+      assert.equal(rig.counts().writes, 0)
+    }
+  }
+  const rig = serviceRig({ acting: true })
+  const req = signedOwn('/api/peticiones')
+  req.headers.set('x-io-acting-session', id)
+  assert.equal((await rig.op.handleDraxtonOwnRequest(rig.db, req, 'peticiones')).status, 403)
+  assert.equal(rig.counts().transactions, 0)
+})
+
+test('Own acting tx revalidation rejects scope and identity drift', async () => {
+  for (const drift of [null, { ...scope, valid: false }, { ...scope, userId: 42 }, { ...scope, revision: 'b'.repeat(64) }, { ...scope, email: 'changed@example.invalid' }, { ...scope, grants: [] }]) {
+    const rig = serviceRig({ acting: true, scopes: [scope, drift] })
+    const response = await rig.op.handleDraxtonOwnRequest(rig.db, signedOwn('/api/peticiones'), 'peticiones')
+    assert.equal(response.status, 403)
+    assert.equal(rig.counts().writes, 0)
+    assert.equal(rig.events.includes('own:list'), false)
+  }
+  const ambiguous = serviceRig({ acting: true })
+  ambiguous.ambiguous()
+  assert.equal((await ambiguous.op.handleDraxtonOwnRequest(ambiguous.db, signedOwn('/api/empleado/gastos'), 'gastos')).status, 403)
+  assert.equal(ambiguous.events.includes('gastos:self'), false)
+})
+
+test('Scoped employee layout retains native context checks and does not mount legacy', () => {
+  const layout = source('app/empleado/layout.tsx')
+  const branch = layout.slice(layout.indexOf('  // Live scope/identity'), layout.indexOf('  const canAccessAdmin ='))
+  assert.match(branch, /trustedImpersonationContextResolutionFromRequest/)
+  assert.ok(branch.indexOf('const context =') < branch.indexOf('nativeSession = await getServerSession'))
+  assert.ok(branch.indexOf('const context =') < branch.indexOf('if (scope !== null)'))
+  assert.match(branch, /scope === null && \(identifiableActing \|\| session\.impersonation\)/)
+  assert.match(branch, /context\.status === 'invalid'/)
+  assert.match(branch, /context\.context\.method === 'GET'/)
+  assert.match(branch, /context\.context\.action === null/)
+  assert.match(branch, /\['\/empleado', '\/empleado\/gastos'\]\.includes/)
+  assert.match(branch, /context\.context\.actorId === configuredArea4OwnerId\(\)/)
+  assert.match(branch, /context\.context\.targetId === scope\.userId/)
+  assert.match(branch, /context\.context\.sessionId === nativeActing\.sessionId/)
+  assert.match(branch, /DraxtonPageScopeProvider restricted=\{true\}/)
+  assert.doesNotMatch(branch, /<ImpersonationProvider|<ImpersonationBannerWrapper|<ActuationProvider|<ImpersonationBanner\s|canAccessAdminPanel\(/)
+})
+
+test('Root Own has one native banner and exact peticiones recovery, not legacy selectors', () => {
+  assert.match(source('app/layout.js'), /<RootRuntimeSurface/)
+  assert.match(source('components/RootRuntimeSurface.tsx'), /if \(admin\) return/)
+  const root = source('components/PublicRuntimeProviders.tsx')
+  assert.equal((root.match(/<ActuationProvider>/g) || []).length, 1)
+  assert.equal((root.match(/<ImpersonationBanner \/>/g) || []).length, 1)
+  assert.doesNotMatch(root, /empleado\/ImpersonationContext|empleados-lista|[?&]as=/)
+  const provider = source('components/impersonation/ActuationProvider.tsx')
+  assert.match(provider, /window\.location\.pathname !== '\/peticiones'/)
+  assert.doesNotMatch(provider, /empleados-lista|ImpersonationContext/)
+  const ui = source('components/impersonation/ImpersonationBannerUi.tsx')
+  assert.match(ui, /headers: await actuationControlHeaders\(\)/)
+  assert.match(ui, /action: 'salir', idempotencyKey: attempt\.idempotencyKey/)
+  assert.match(ui, /body\?\.ok !== true/)
+  assert.match(ui, /safeInternalRedirect\(body\.redirectTo, '\/admin'\)/)
+})
+
+test('Proxy keeps native ledger, durable audit, overwrite and both boundaries', () => {
+  const proxy = source('proxy.js')
+  const boundary = proxy.slice(proxy.indexOf('async function impersonationBoundary('), proxy.indexOf('const ALWAYS_BLOCKED_AUTOMATIC_RECONCILIATION_POSTS'))
+  assert.match(boundary, /headers\.delete\(IMPERSONATION_HEADER\)/)
+  assert.match(boundary, /resolveLiveImpersonation\(token\)/)
+  assert.match(boundary, /draxtonActingReadCode\(path\)/)
+  assert.match(boundary, /draxtonActingReadAllows\(path, request\.method, request\.nextUrl\.searchParams\)/)
+  assert.match(boundary, /draxtonScopeCapability\(draxtonScope, scopedCode, 'lectura'\)/)
+  assert.match(boundary, /draxtonScope !== null && !scopedRead/)
+  assert.ok(boundary.lastIndexOf('await acting.appendImpersonationAudit(') < boundary.indexOf('headers.set(IMPERSONATION_HEADER'))
+  const dispatch = proxy.slice(proxy.indexOf('export async function proxy('))
+  assert.ok(dispatch.indexOf('impersonationBoundary(request)') < dispatch.indexOf('draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope)'))
+  assert.ok(dispatch.indexOf('draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope)') < dispatch.indexOf('area4RegisteredAdminApiBoundary(request)'))
+  assert.doesNotMatch(dispatch.slice(0, dispatch.indexOf('const trustedHeaders =')), /return continueRequest\(/)
 })
 
 // Real reader/authorization/wrappers; replace only database, session and configuration IO.
@@ -406,11 +641,17 @@ function scopeHistoryRig(userId: number, marker: string | null, adopted: boolean
   const reader = load('lib/area4/draxton-page-server.ts', {
     './policy': { configuredArea4OwnerId: () => 31 },
     './draxton-page-contract': { ...Contract, draxtonProductionEnvironment: () => true },
+    '@/lib/impersonation-context': { resolveSignedImpersonationContext: () => ({ status: 'absent' }) },
+    'next-auth/jwt': { getToken: async () => ({ id: String(userId), userType: 'admin' }) },
+    '@/lib/impersonation': { nextAuthSessionCookieName: () => 'next-auth.session-token', resolveLiveImpersonation: async () => { throw new Error('Ordinary must not reach acting ledger') } },
     'next-auth': { getServerSession: async () => nativeSession }, '@/lib/auth': { authOptions: {} },
   })
   const op = load('lib/area4/draxton-operational.ts', {
     './draxton-page-server': reader,
     './draxton-page-contract': { ...Contract, draxtonProductionEnvironment: () => true },
+    '@/lib/impersonation-context': { resolveSignedImpersonationContext: () => ({ status: 'absent' }) },
+    'next-auth/jwt': { getToken: async () => ({ id: String(userId), userType: 'admin' }) },
+    '@/lib/impersonation': { nextAuthSessionCookieName: () => 'next-auth.session-token', resolveLiveImpersonation: async () => { throw new Error('Ordinary must not reach acting ledger') } },
     'next-auth': { getServerSession: async () => nativeSession }, '@/lib/auth': { authOptions: {} },
   })
   const route = (path: string) => load(path, {
@@ -512,4 +753,279 @@ test('Identifiable Source target with configured owner drift is INVALID before d
     assert.equal(rig.counts().destinationReads, 0)
     await assertReaderWrappersDeny(rig)
   }
+})
+
+// Priority regression: initial auth/scope failures must never return null into MAIN.
+test('Own initial missingSession/scopeNULL/wrongType identifiable context is 403 with zero legacy/body/business', async () => {
+  const cases: Array<{ options: ServiceRigOptions; header: string | null; stale?: boolean }> = [
+    { options: { initialMissingSession: true }, header: 'synthetic-invalid-mac' },
+    { options: { initialMissingSession: true }, header: 'synthetic-valid:' },
+    { options: { wrongType: true }, header: 'synthetic-invalid-mac' },
+    { options: { wrongType: true }, header: 'synthetic-valid:' },
+    { options: { initialScopeNull: true, wrongType: true }, header: 'synthetic-invalid-mac' },
+    { options: { initialScopeNull: true, wrongType: true }, header: 'synthetic-valid:' },
+    { options: { acting: true, initialScopeNull: true, wrongType: true }, header: null },
+    { options: { acting: true, wrongType: true }, header: null },
+    { options: { initialScopeNull: true }, header: 'synthetic-invalid-mac' },
+    { options: { initialScopeNull: true }, header: 'synthetic-valid:' },
+    { options: { acting: true, initialScopeNull: true }, header: null },
+    { options: { acting: true, initialScopeNull: true }, header: 'synthetic-valid:' },
+    { options: { initialMissingSession: true }, header: null, stale: true },
+  ]
+  for (const kind of ['gastos', 'peticiones'] as const) {
+    const path = kind === 'gastos' ? '/api/empleado/gastos' : '/api/peticiones'
+    const routePath = kind === 'gastos' ? 'app/api/empleado/gastos/route.ts' : 'app/api/peticiones/route.ts'
+    for (const entry of cases) {
+      for (const method of ['GET', 'POST'] as const) {
+        const rig = serviceRig(entry.options)
+        const req = request(path, method, method === 'POST' ? { titulo: 'Prueba', descripcion: 'Sintética' } : undefined)
+        if (entry.header !== null) req.headers.set('x-io-impersonation-context', entry.header === 'synthetic-valid:' ? entry.header + path : entry.header)
+        if (entry.stale) req.headers.set('x-io-acting-session', id)
+        req.json = async () => { throw new Error('BODY_MUST_NOT_BE_READ') }
+        req.formData = async () => { throw new Error('UPLOAD_MUST_NOT_BE_READ') }
+        rig.trackBody(req)
+        const response = await rig.route(routePath)[method](req)
+        assert.equal(response.status, 403, JSON.stringify({ kind, method, entry }))
+        assert.equal(rig.counts().legacy, 0)
+        assert.equal(rig.counts().bodyReads, 0)
+        assert.equal(rig.counts().businessReads, 0)
+        assert.equal(rig.counts().transactions, 0)
+        assert.equal(rig.counts().writes, 0)
+        assert.ok(rig.events.includes('mac:outside'))
+      }
+    }
+  }
+})
+
+test('Own null fallback remains exclusively ordinary without acting or signed context', async () => {
+  for (const options of [{ initialMissingSession: true }, { wrongType: true }, { initialScopeNull: true }] satisfies ServiceRigOptions[]) {
+    const rig = serviceRig(options)
+    assert.equal(await rig.op.handleDraxtonOwnRequest(rig.db, rig.trackBody(request('/api/peticiones')), 'peticiones'), null)
+    assert.equal(rig.counts().legacy, 0, 'direct wrapper has not dispatched MAIN')
+    assert.equal(rig.counts().bodyReads, 0)
+    assert.equal(rig.counts().businessReads, 0)
+    assert.equal(rig.counts().transactions, 0)
+  }
+})
+
+test('Own MAC stays bound to projected actor/target and effective session identity', async () => {
+  for (const sessionPatch of [
+    { impersonation: { ...actingSession.impersonation, actorId: '32' } },
+    { impersonation: { ...actingSession.impersonation, targetId: '42' } },
+    { user: { ...session.user, id: '42' } },
+  ]) {
+    const rig = serviceRig({ acting: true, sessionPatch })
+    assert.equal((await rig.route('app/api/peticiones/route.ts').GET(rig.trackBody(signedOwn('/api/peticiones')))).status, 403)
+    assert.equal(rig.counts().legacy, 0)
+    assert.equal(rig.counts().bodyReads, 0)
+    assert.equal(rig.counts().businessReads, 0)
+    assert.equal(rig.counts().transactions, 0)
+    assert.equal(rig.counts().writes, 0)
+  }
+})
+
+// shellRequireAuth is a test seam for the existing lib/middleware/auth.requireAuth,
+// not a product API. It mimics the current missing/wrong-type redirect boundary.
+function employeeLayoutRig(options: { missingSession?: boolean; scopeNull?: boolean; acting?: boolean; wrongType?: boolean; invalidScope?: boolean; context?: Record<string, any>; sessionPatch?: Record<string, unknown>; tokenActingEarly?: boolean; noToken?: boolean; tokenThrows?: boolean; chunks?: boolean; revoked?: boolean; stale?: boolean; tokenPatch?: Record<string, unknown> } = {}) {
+  const events: string[] = []
+  let legacy = 0, businessReads = 0, bodyReads = 0, requireAuthCalls = 0, legacyMounts = 0, nativeSessionReads = 0
+  const native = options.missingSession ? null : {
+    ...(options.acting ? actingSession : session),
+    user: { ...session.user, userType: options.wrongType ? 'cliente' : 'admin' }, ...options.sessionPatch,
+  }
+  const shellRequireAuth = async (type: string) => {
+    requireAuthCalls++
+    events.push('requireAuth:legacy')
+    if (!native) throw new Error('SYNTHETIC_REDIRECT_LOGIN')
+    if (native.user.userType !== type) throw new Error('SYNTHETIC_REDIRECT_WRONG_TYPE')
+    return native
+  }
+  const passthrough = ({ children }: { children: React.ReactNode }) => <>{children}</>
+  const legacyProvider = ({ children }: { children: React.ReactNode }) => { legacyMounts++; return <>{children}</> }
+  const layout = load('app/empleado/layout.tsx', {
+    '@/components/admin/DraxtonPageScope': { DraxtonPageScopeProvider: passthrough },
+    '@/lib/area4/draxton-page-server': {
+      readDraxtonPageScope: async () => { events.push('scope'); return options.scopeNull ? null : { ...scope, valid: !options.invalidScope } },
+      draxtonScopeCapability: (s: DraxtonPageScope, code: string, cap: 'lectura' | 'escritura') => s.valid && s.grants.some(g => g.codigo === code && g.lectura && g[cap]),
+    },
+    '@/lib/area4/draxton-page-contract': Contract,
+    '@/lib/impersonation-context': { trustedImpersonationContextResolutionFromRequest: async () => { events.push('context'); return options.context ?? { status: 'absent' } } },
+    '@/lib/area4/policy': { configuredArea4OwnerId: () => 31 },
+    'next-auth': { getServerSession: async () => { nativeSessionReads++; events.push('session:native'); return native } },
+    'next/headers': {
+      headers: async () => new Headers(options.stale ? { 'x-io-acting-session': id } : {}),
+      cookies: async () => ({ getAll: () => options.chunks ? [{ name: '__Secure-next-auth.session-token.0', value: 'SYNTHETIC-NOT-JWT-A' }, { name: '__Secure-next-auth.session-token.1', value: 'SYNTHETIC-NOT-JWT-B' }] : [] }),
+    },
+    'next-auth/jwt': { getToken: async (input: any) => {
+      events.push('token:native'); assert.equal(input.cookieName, '__Secure-next-auth.session-token')
+      if (options.chunks) assert.deepEqual(Object.keys(input.req.cookies), ['__Secure-next-auth.session-token.0', '__Secure-next-auth.session-token.1'])
+      if (options.tokenThrows) throw new Error('SYNTHETIC_DECODE_ERROR')
+      return options.noToken ? null : { id: '41', userType: 'admin', ...((options.acting || options.tokenActingEarly) ? { impersonation: actingSession.impersonation } : {}), ...options.tokenPatch }
+    } },
+    '@/lib/impersonation': { nextAuthSessionCookieName: () => '__Secure-next-auth.session-token', resolveLiveImpersonation: async () => {
+      events.push('ledger:native'); if (options.revoked) throw new Error('SYNTHETIC_REVOKED')
+      return { actor: { id: 31 }, target: { id: 41 }, active: { sessionId: id } }
+    } },
+    '@/lib/auth': { authOptions: {} },
+    '../../lib/middleware/auth': { requireAuth: shellRequireAuth },
+    '../../components/empleado/EmpleadoSidebar': { default: () => <aside />, __esModule: true },
+    '../../components/SessionProvider': { default: passthrough, __esModule: true },
+    '../../components/empleado/ImpersonationContext': { ImpersonationProvider: legacyProvider },
+    '../../components/empleado/ImpersonationBannerWrapper': { default: () => { legacyMounts++; return <aside /> }, __esModule: true },
+    '../../lib/prisma': { default: { permisoUsuario: { count: async () => { businessReads++; return 0 } } }, __esModule: true },
+    '../../lib/admin-panel-access': { canAccessAdminPanel: async () => { legacy++; return false } },
+    'react/jsx-runtime': requireLocal('react/jsx-runtime'),
+  })
+  return { layout, events, counts: () => ({ legacy, businessReads, bodyReads, requireAuthCalls, legacyMounts, nativeSessionReads }) }
+}
+function shellContext(patch: Record<string, unknown> = {}) {
+  return { status: 'valid', context: { v: 'v1', sessionId: id, actorId: 31, targetId: 41, method: 'GET', path: '/empleado', action: null, reason: null, ip: null, ipSource: 'untrusted_proxy', ...patch } }
+}
+
+test('Employee shell initial missingSession/scopeNULL/wrongType context or acting DENY before requireAuth/legacy', async () => {
+  const cases = [
+    { missingSession: true, context: { status: 'invalid' } },
+    { missingSession: true, context: shellContext() },
+    { missingSession: true, acting: true, context: shellContext() },
+    { wrongType: true, context: { status: 'invalid' } },
+    { wrongType: true, context: shellContext() },
+    { wrongType: true, scopeNull: true, context: { status: 'invalid' } },
+    { wrongType: true, scopeNull: true, context: shellContext() },
+    { wrongType: true, scopeNull: true, acting: true },
+    { wrongType: true, acting: true },
+    { scopeNull: true, context: { status: 'invalid' } },
+    { scopeNull: true, context: shellContext() },
+    { scopeNull: true, acting: true },
+    { scopeNull: true, acting: true, context: shellContext() },
+    { acting: true },
+    { acting: true, invalidScope: true, context: shellContext() },
+    { acting: true, context: shellContext({ actorId: 32 }) },
+    { acting: true, context: shellContext({ targetId: 42 }) },
+    { acting: true, context: shellContext({ sessionId: 'other' }) },
+    { acting: true, context: shellContext({ method: 'POST' }) },
+    { acting: true, context: shellContext({ action: 'comentario' }) },
+    { acting: true, context: shellContext({ path: '/peticiones' }) },
+    { acting: true, context: shellContext({ path: '/empleado/gastos/otra' }) },
+    { acting: true, context: shellContext(), sessionPatch: { user: { ...session.user, id: '42' } } },
+    { acting: true, context: shellContext(), sessionPatch: { impersonation: { ...actingSession.impersonation, actorId: '32' } } },
+    { acting: true, context: shellContext(), sessionPatch: { impersonation: { ...actingSession.impersonation, targetId: '42' } } },
+  ]
+  for (const entry of cases) {
+    const rig = employeeLayoutRig(entry)
+    const html = renderToStaticMarkup(await rig.layout.default({ children: <p>BUSINESS_CHILD_MUST_NOT_MOUNT</p> }))
+    assert.match(html, /role="alert"/)
+    assert.match(html, /No tienes acceso a esta página/)
+    assert.doesNotMatch(html, /BUSINESS_CHILD_MUST_NOT_MOUNT/)
+    assert.equal(rig.counts().legacy, 0)
+    assert.equal(rig.counts().legacyMounts, 0)
+    assert.equal(rig.counts().bodyReads, 0, 'server layout has no body reader')
+    assert.equal(rig.counts().businessReads, 0)
+    assert.equal(rig.counts().requireAuthCalls, 0)
+    assert.equal(rig.events[0], 'context')
+  }
+})
+
+test('Employee shell scoped native GET mounts no legacy and ordinary branch keeps requireAuth redirects', async () => {
+  for (const path of ['/empleado', '/empleado/gastos']) {
+    const rig = employeeLayoutRig({ acting: true, context: shellContext({ path }) })
+    const html = renderToStaticMarkup(await rig.layout.default({ children: <p>SCOPED_CHILD</p> }))
+    assert.match(html, /SCOPED_CHILD/)
+    assert.doesNotMatch(html, /role="alert"/)
+    assert.equal(rig.counts().legacy, 0)
+    assert.equal(rig.counts().legacyMounts, 0)
+    assert.equal(rig.counts().requireAuthCalls, 0)
+    assert.equal(rig.counts().businessReads, 0)
+  }
+  const scopedOrdinary = employeeLayoutRig()
+  renderToStaticMarkup(await scopedOrdinary.layout.default({ children: <p>SCOPED_ORDINARY</p> }))
+  assert.equal(scopedOrdinary.counts().requireAuthCalls, 1)
+  assert.equal(scopedOrdinary.counts().legacyMounts, 0)
+  const ordinary = employeeLayoutRig({ scopeNull: true })
+  renderToStaticMarkup(await ordinary.layout.default({ children: <p>ORDINARY</p> }))
+  assert.equal(ordinary.counts().requireAuthCalls, 1)
+  assert.equal(ordinary.counts().legacy, 1)
+  assert.equal(ordinary.counts().legacyMounts, 2)
+  for (const entry of [{ missingSession: true }, { wrongType: true }]) {
+    const rig = employeeLayoutRig(entry)
+    await assert.rejects(rig.layout.default({ children: null }), /SYNTHETIC_REDIRECT/)
+    assert.equal(rig.counts().requireAuthCalls, 1)
+    assert.equal(rig.counts().legacy, 0)
+    assert.equal(rig.counts().legacyMounts, 0)
+    assert.equal(rig.counts().businessReads, 0)
+  }
+})
+
+// Native-token preflight regressions. Synthetic token/scope IO seams are not
+// acceptance by readDraxtonPageScope, OAuth, MAC crypto or a Production identity.
+test('Own native token acting is identified before missing/wrong-type/null-scope legacy fallback', async () => {
+  const cases: ServiceRigOptions[] = [
+    { tokenActingEarly: true, initialMissingSession: true },
+    { tokenActingEarly: true, wrongType: true },
+    { tokenActingEarly: true, initialScopeNull: true },
+    { tokenActingEarly: true },
+    { acting: true, tokenPatch: { userType: 'cliente' } },
+    { acting: true, tokenPatch: { id: '42' } },
+    { acting: true, revoked: true },
+  ]
+  for (const kind of ['peticiones', 'gastos'] as const) for (const options of cases) {
+    const rig = serviceRig(options), path = kind === 'peticiones' ? '/api/peticiones' : '/api/empleado/gastos'
+    const req = rig.trackBody(options.acting ? signedOwn(path) : request(path))
+    const result = await rig.op.handleDraxtonOwnRequest(rig.db, req, kind)
+    assert.equal(result.status, 403, JSON.stringify({ kind, options }))
+    assert.equal(rig.counts().legacy, 0); assert.equal(rig.counts().bodyReads, 0)
+    assert.equal(rig.counts().businessReads, 0); assert.equal(rig.counts().transactions, 0); assert.equal(rig.counts().writes, 0)
+    assert.ok(rig.events.indexOf('mac:outside') < rig.events.indexOf('token:outside'))
+    assert.doesNotMatch(JSON.stringify(await result.json()), /SYNTHETIC_DECODE|SYNTHETIC_REVOKED|sessionId/)
+  }
+})
+
+test('Own presented native cookies including secure chunks and Bearer cannot reopen legacy on decode NULL/throw', async () => {
+  for (const cookieName of ['next-auth.session-token', '__Secure-next-auth.session-token']) {
+    for (const credential of ['whole', 'chunks', 'bearer'] as const) for (const decode of ['NULL', 'throw'] as const) {
+      const rig = serviceRig({ cookieName, noToken: decode === 'NULL', tokenThrows: decode === 'throw', initialMissingSession: true })
+      const req = request('/api/peticiones', 'POST', { titulo: 'Prueba', descripcion: 'Sintética' })
+      if (credential === 'bearer') req.headers.set('authorization', 'Bearer SYNTHETIC-NOT-JWT')
+      else if (credential === 'whole') req.cookies.set(cookieName, 'SYNTHETIC-NOT-JWT')
+      else { req.cookies.set(`${cookieName}.0`, 'SYNTHETIC-NOT-JWT-A'); req.cookies.set(`${cookieName}.1`, 'SYNTHETIC-NOT-JWT-B') }
+      assert.deepEqual(req.cookies.getAll().map(({ name, value }) => ({ name, value })), credential === 'bearer' ? [] : credential === 'whole' ? [{ name: cookieName, value: 'SYNTHETIC-NOT-JWT' }] : [{ name: `${cookieName}.0`, value: 'SYNTHETIC-NOT-JWT-A' }, { name: `${cookieName}.1`, value: 'SYNTHETIC-NOT-JWT-B' }])
+      const res = await rig.route('app/api/peticiones/route.ts').POST(rig.trackBody(req))
+      assert.equal(res.status, 403, `${cookieName}:${credential}:${decode}`)
+      assert.equal(rig.counts().legacy, 0); assert.equal(rig.counts().bodyReads, 0)
+      assert.equal(rig.counts().businessReads, 0); assert.equal(rig.counts().transactions, 0); assert.equal(rig.counts().writes, 0)
+    }
+  }
+  const ordinary = serviceRig({ noToken: true, initialScopeNull: true })
+  assert.equal(await ordinary.op.handleDraxtonOwnRequest(ordinary.db, request('/api/peticiones'), 'peticiones'), null, 'No credential or acting evidence retains ordinary legacy fallback')
+})
+
+test('Own secure chunked acting cookie retains exact GET and a fresh ledger check, not business write authority', async () => {
+  const expectedCookies = [{ name: '__Secure-next-auth.session-token.0', value: 'SYNTHETIC-NOT-JWT-A' }, { name: '__Secure-next-auth.session-token.1', value: 'SYNTHETIC-NOT-JWT-B' }]
+  const rig = serviceRig({ acting: true, cookieName: '__Secure-next-auth.session-token', expectedCookies })
+  const req = signedOwn('/api/peticiones')
+  for (const { name, value } of expectedCookies) req.cookies.set(name, value)
+  assert.deepEqual(req.cookies.getAll().map(({ name, value }) => ({ name, value })), expectedCookies)
+  const res = await rig.op.handleDraxtonOwnRequest(rig.db, req, 'peticiones')
+  assert.equal(res.status, 200); assert.equal((await res.json()).isImpersonating, true)
+  assert.ok(rig.events.includes('ledger:outside')); assert.ok(rig.events.includes('ledger:tx'))
+  assert.equal(rig.counts().writes, 0)
+})
+
+test('Employee native RSC chunks/decode/early acting/ledger regressions deny before requireAuth or children', async () => {
+  for (const options of [
+    { chunks: true, noToken: true }, { chunks: true, tokenThrows: true }, { stale: true },
+    { tokenActingEarly: true, missingSession: true }, { tokenActingEarly: true, wrongType: true },
+    { tokenActingEarly: true, scopeNull: true }, { tokenActingEarly: true },
+    { acting: true, chunks: true, context: shellContext(), revoked: true },
+    { acting: true, context: shellContext(), tokenPatch: { userType: 'cliente' } },
+  ]) {
+    const rig = employeeLayoutRig(options)
+    const html = renderToStaticMarkup(await rig.layout.default({ children: <p>NATIVE_CHILD_MUST_NOT_MOUNT</p> }))
+    assert.match(html, /role="alert"/); assert.doesNotMatch(html, /NATIVE_CHILD_MUST_NOT_MOUNT/)
+    assert.equal(rig.counts().requireAuthCalls, 0); assert.equal(rig.counts().legacy, 0)
+    assert.equal(rig.counts().legacyMounts, 0); assert.equal(rig.counts().businessReads, 0)
+  }
+  const rig = employeeLayoutRig({ acting: true, chunks: true, context: shellContext() })
+  assert.match(renderToStaticMarkup(await rig.layout.default({ children: <p>NATIVE_SCOPED_CHILD</p> })), /NATIVE_SCOPED_CHILD/)
+  assert.ok(rig.events.indexOf('token:native') < rig.events.indexOf('session:native'))
+  assert.ok(rig.events.includes('ledger:native')); assert.equal(rig.counts().requireAuthCalls, 0)
 })

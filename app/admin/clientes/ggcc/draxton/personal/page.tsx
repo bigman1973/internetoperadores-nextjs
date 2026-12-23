@@ -241,29 +241,68 @@ function LegacyDraxtonPersonalPage() {
   )
 }
 
+type ReadonlyPersonalAssignment = Readonly<Omit<Asignacion, 'contrato' | 'empleado'> & {
+  contrato: Readonly<Asignacion['contrato']>
+  empleado: Readonly<Asignacion['empleado']>
+}>
+
+/** Parser de la proyección readonly Main; no pide campos económicos ni modalidad. */
+function parseReadonlyPersonal(raw: unknown): ReadonlyPersonalAssignment[] {
+  return readOperationalList(raw).map(value => {
+    const row = readOperationalObject(value)
+    const empleado = readOperationalObject(row.empleado)
+    const contrato = readOperationalObject(row.contrato)
+    if (typeof row.activo !== 'boolean' || typeof row.porcentajeDedicacion !== 'number'
+      || !Number.isFinite(row.porcentajeDedicacion)
+      || (row.nivelTecnico != null && (typeof row.nivelTecnico !== 'number' || !Number.isFinite(row.nivelTecnico)))) {
+      throw new Error('El servicio ha devuelto una asignación de personal no válida.')
+    }
+    return {
+      id: readOperationalText(row.id, true)!, contratoDraxtonId: readOperationalText(row.contratoDraxtonId, true)!,
+      contrato: { id: readOperationalText(contrato.id, true)!, titulo: readOperationalText(contrato.titulo, true)!, tipo: readOperationalText(contrato.tipo, true)! },
+      empleadoId: readOperationalText(row.empleadoId, true)!,
+      empleado: { id: readOperationalText(empleado.id, true)!, nombreCompleto: readOperationalText(empleado.nombreCompleto, true)!,
+        categoria: readOperationalText(empleado.categoria), departamento: readOperationalText(empleado.departamento), estado: readOperationalText(empleado.estado) },
+      porcentajeDedicacion: row.porcentajeDedicacion, nivelTecnico: row.nivelTecnico == null ? null : row.nivelTecnico as number,
+      rol: readOperationalText(row.rol), funciones: readOperationalText(row.funciones),
+      fechaInicio: readOperationalText(row.fechaInicio), fechaFin: readOperationalText(row.fechaFin),
+      activo: row.activo, notas: readOperationalText(row.notas),
+    }
+  })
+}
+
 function ReadonlyPersonal() {
-  const [rows, setRows] = useState<Array<{ id: string; nombre: string; rol: string | null; detalle: string | null; funciones: string | null }>>([])
+  const [rows, setRows] = useState<readonly ReadonlyPersonalAssignment[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
     const controller = new AbortController()
     void requestOperational('/api/admin/clientes/ggcc/draxton/personal-contrato', undefined, controller.signal).then(data => {
       if (data.operational !== true) throw new Error('Vista no disponible.')
-      const parsed = readOperationalList(data.asignaciones).map(value => {
-        const row = readOperationalObject(value)
-        const empleado = readOperationalObject(row.empleado); const contrato = readOperationalObject(row.contrato)
-          return { id: readOperationalText(row.id, true)!, nombre: readOperationalText(empleado.nombreCompleto, true)!, rol: readOperationalText(row.rol), detalle: readOperationalText(contrato.titulo, true)!, funciones: readOperationalText(row.funciones) }
-      })
+      const parsed = parseReadonlyPersonal(data.asignaciones)
       if (!controller.signal.aborted) setRows(parsed)
     }).catch(() => { if (!controller.signal.aborted) { setRows([]); setError('No se pudo consultar la información.') } })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
   }, [])
-  return <main className="mx-auto max-w-6xl space-y-4 p-6">
+  const contracts = new Map<string, { contrato: ReadonlyPersonalAssignment['contrato']; personas: ReadonlyPersonalAssignment[] }>()
+  for (const row of rows) {
+    if (!row.activo) continue
+    const group = contracts.get(row.contratoDraxtonId) || { contrato: row.contrato, personas: [] }
+    group.personas.push(row)
+    contracts.set(row.contratoDraxtonId, group)
+  }
+  return <main className="mx-auto max-w-6xl space-y-4 p-4 sm:p-6">
     <h1 className="text-2xl font-bold">Personal · vista de consulta</h1>
+    <p role="note" className="rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm">Contratos y personas asignadas: nivel técnico, dedicación y funciones. Sólo consulta.</p>
     {loading && <p role="status">Cargando…</p>}{error && <p role="alert">{error}</p>}
-    {!loading && !error && <ul className="grid gap-4 sm:grid-cols-2">{rows.map(row => <li key={row.id} className="rounded-xl border bg-white p-4">
-      <h2 className="font-semibold">{row.nombre}</h2>{row.rol && <p>{row.rol}</p>}{row.detalle && <p>{row.detalle}</p>}{row.funciones && <p className="whitespace-pre-wrap">{row.funciones}</p>}
-    </li>)}</ul>}
+    {!loading && !error && (contracts.size ? [...contracts.entries()].map(([id, group]) => <section key={id} className="rounded-xl border bg-white p-4">
+      <h2 className="text-lg font-semibold">{group.contrato.titulo}</h2><p className="text-sm text-gray-500">{group.contrato.tipo}</p>
+      <ul className="mt-4 grid gap-4 sm:grid-cols-2">{group.personas.map(row => <li key={row.id} className="min-w-0 rounded-lg border p-4">
+        <h3 className="font-semibold">{row.empleado.nombreCompleto}</h3>{row.rol && <p>{row.rol}</p>}
+        <p>Nivel técnico: {row.nivelTecnico === null ? '—' : `N${row.nivelTecnico}`}</p><p>Dedicación: {row.porcentajeDedicacion}%</p>
+        {row.funciones && <p className="whitespace-pre-wrap">{row.funciones}</p>}
+      </li>)}</ul>
+    </section>) : <p>No hay personal asignado a contratos activos.</p>)}
   </main>
 }

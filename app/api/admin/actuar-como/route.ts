@@ -28,12 +28,14 @@ import { strictSameOrigin, validIdempotencyKey } from '@/lib/impersonation-polic
 import { trustedRequestOrigin } from '@/lib/impersonation-context'
 import prisma from '@/lib/prisma'
 import { requireArea4Owner } from '@/lib/area4/live-admin'
-import { readDraxtonPageScope } from '@/lib/area4/draxton-page-server'
+import { readDraxtonPageScope, draxtonScopeCapability } from '@/lib/area4/draxton-page-server'
+import { DRAXTON_PAGE_SURFACES } from '@/lib/area4/draxton-page-contract'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 const MAX_JSON_BYTES = 2 * 1024
+const ACTING_START_SCOPE_READ_DEADLINE_MS = 1000
 
 function json(body: unknown, status = 200): NextResponse {
   return NextResponse.json(body, { status, headers: privateJsonHeaders() })
@@ -214,6 +216,28 @@ export async function GET(req: NextRequest) {
   } catch (error) { return errorResponse(error) }
 }
 
+/** Presentation only, after durable START/replay; never a target identity grant. */
+async function actingStartDestination(targetId: number): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const scope = await Promise.race([
+      readDraxtonPageScope(prisma, targetId),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Acting destination scope read timed out')), ACTING_START_SCOPE_READ_DEADLINE_MS)
+      }),
+    ])
+    if (scope === null) return EASY_ONLY_HOME
+    if (!scope.valid) return '/admin'
+    return DRAXTON_PAGE_SURFACES.find(surface => draxtonScopeCapability(scope, surface.code, 'lectura'))?.path ?? '/admin'
+  } catch {
+    // The underlying read is not cancelled; race attaches late resolve/reject handlers.
+    // The subsequent request keeps native scope denial and exit recovery intact.
+    return '/admin'
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /** Start or exit; GET never mutates. */
 export async function POST(req: NextRequest) {
   const denied = rejectBearer(req)
@@ -244,10 +268,7 @@ export async function POST(req: NextRequest) {
             ip: origin.ip,
           })
         })()
-      // Only identifiable Draxton targets use the validated document HOME.
-      // Other targets retain their original destination; this is not a grant.
-      const scope = await readDraxtonPageScope(prisma, Number(result.token.id))
-      const redirectTo = scope === null ? EASY_ONLY_HOME : '/admin'
+      const redirectTo = await actingStartDestination(Number(result.token.id))
       const cookie = await issueEffectiveSessionCookieToken(result.token)
       const response = jsonWithCsrf({ ok: true, redirectTo, active: result.active }, result.token)
       // The ledger, not browser cookie expiry, enforces the 60 minute acting

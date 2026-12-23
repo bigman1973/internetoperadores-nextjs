@@ -21,6 +21,7 @@ interface AdminSidebarMenuProps {
   easyOnly?: boolean
   financeEnvironment?: FinanceEnvironment
   conciliarEnabled?: boolean
+  restricted?: boolean
   orderedEnabled?: boolean
   pathname?: string
   search?: string
@@ -80,6 +81,7 @@ export default function AdminSidebarMenu({
   easyOnly = false,
   financeEnvironment = null,
   conciliarEnabled = false,
+  restricted = false,
   orderedEnabled = false,
   pathname = '/admin',
   search = '',
@@ -91,12 +93,14 @@ export default function AdminSidebarMenu({
   return (
     <div data-admin-sidebar-ssr className="flex grow flex-col gap-y-5 overflow-y-auto bg-white px-6 pb-4">
       <div className="flex h-16 shrink-0 items-center">
-        <a href={easyOnly ? easyHome : homePath || '/admin'} className="flex items-center">
+        {restricted && !homePath ? <span className="text-2xl font-bold">
+          <span className="text-black">internet</span><span className="text-orange-500">operadores</span>
+        </span> : <a href={easyOnly ? easyHome : homePath || '/admin'} className="flex items-center">
           <span className="text-2xl font-bold">
             <span className="text-black">internet</span>
             <span className="text-orange-500">operadores</span>
           </span>
-        </a>
+        </a>}
       </div>
 
       <nav className="flex flex-1 flex-col" aria-label="Navegación administrativa">

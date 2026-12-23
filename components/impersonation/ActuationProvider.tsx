@@ -62,10 +62,10 @@ export function ActuationProvider({ children }: { children: React.ReactNode }) {
     }
 
     // Anonymous visitors of the public website never have anything to show:
-    // skip the control request there. Inside /admin and /empleado it still
+    // skip the control request there. Inside /admin, /empleado and exact /peticiones it still
     // runs, because an expired acting cookie also projects as unauthenticated
     // and needs the metadata-only recovery state to offer the exit.
-    if (status === 'unauthenticated' && !latestSeedRef.current && !/^\/(?:admin|empleado)(?:\/|$)/.test(window.location.pathname)) {
+    if (status === 'unauthenticated' && !latestSeedRef.current && !/^\/(?:admin|empleado)(?:\/|$)/.test(window.location.pathname) && window.location.pathname !== '/peticiones') {
       setState(null)
       setLoading(false)
       return

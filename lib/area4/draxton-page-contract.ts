@@ -91,10 +91,29 @@ export function draxtonApiCapability(path: string, method: string): DraxtonApiCa
   if (path === '/api/empleado/gastos' && method === 'GET') return { code: 'empleado.portal', capability: 'lectura' }
   return null
 }
+export function draxtonOwnQueryAllowed(kind: 'gastos' | 'peticiones', method: string, query: URLSearchParams): boolean {
+  const keys = [...query.keys()]
+  if (new Set(keys).size !== keys.length) return false
+  if (kind === 'gastos') return method === 'GET' && keys.every(key => ['page', 'limit'].includes(key))
+    && keys.every(key => /^[1-9]\d{0,5}$/.test(query.get(key) || '')) && Number(query.get('limit') || 50) <= 100
+  if (method === 'GET') return query.size === 0 || query.size === 1 && query.get('resumen') === 'validacion'
+  if (method === 'DELETE') return query.size === 1 && /^[1-9]\d{0,9}$/.test(query.get('id') || '') && Number.isSafeInteger(Number(query.get('id')))
+  return ['POST', 'PUT'].includes(method) && query.size === 0
+}
+/** Exact leaves only; returns an existing code, never a new grant. */
+export function draxtonActingReadCode(path: string): string | null {
+  const surface = DRAXTON_PAGE_SURFACES.find(s => s.path === path || s.api === path)
+  if (surface) return surface.code
+  if (path === '/peticiones' || path === '/api/peticiones') return 'empleado.peticiones'
+  if (path === '/empleado' || path === '/empleado/gastos' || path === '/api/empleado/gastos') return 'empleado.portal'
+  return null
+}
 export function draxtonActingReadAllows(path: string, method: string, query: URLSearchParams): boolean {
   if (method !== 'GET') return false
+  if (path === '/api/peticiones') return draxtonOwnQueryAllowed('peticiones', method, query)
+  if (path === '/api/empleado/gastos') return draxtonOwnQueryAllowed('gastos', method, query)
   if (DRAXTON_PAGE_SURFACES.some(s => s.api === path)) return query.size === 0
-  return DRAXTON_PAGE_SURFACES.some(s => s.path === path)
+  return (DRAXTON_PAGE_SURFACES.some(s => s.path === path) || DRAXTON_OWN_PAGES.some(s => s.path === path))
     && (query.size === 0 || query.size === 1 && /^[A-Za-z0-9_-]{1,100}$/.test(query.get('_rsc') || ''))
 }
 export function draxtonOwnPermissionsRead(path: string, method: string, query: URLSearchParams, userId: number): boolean {

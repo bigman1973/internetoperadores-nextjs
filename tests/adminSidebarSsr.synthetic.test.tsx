@@ -605,7 +605,7 @@ const personalOrdered = sidebarNavigation.filterDraxtonSidebarNavigation(filterA
 assert.deepEqual(links(personalOrdered), personalExpected, 'Production scope conserva sólo cuatro páginas + tres Own después de ACL')
 const orderedSsr = renderToStaticMarkup(createElement(AdminSidebarMenu, { navigation: personalOrdered,
   user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment: null, orderedEnabled: true,
-  pathname: DRAXTON_PAGE_SURFACES[0].path, homePath: DRAXTON_PAGE_SURFACES[0].path }))
+  pathname: DRAXTON_PAGE_SURFACES[0].path, restricted: true, homePath: DRAXTON_PAGE_SURFACES[0].path }))
 assert.match(orderedSsr, /data-admin-sidebar-group="Clientes" open=""/)
 assert.doesNotMatch(orderedSsr, /href="\/admin"|href="\/admin\/clientes\/ggcc\/draxton"|prefetch/)
 for (const path of personalExpected) {
@@ -623,5 +623,14 @@ const personalSurfaceRevoked = clientRender('agrupado', productionPersonalAccess
 assert.doesNotMatch(personalSurfaceRevoked.html, /href="\/admin\/clientes\/ggcc\/draxton\/actualizaciones"/)
 const personalActing = clientRender('agrupado', productionPersonalAccess, true, DRAXTON_PAGE_SURFACES[0].path,
   { financeEnvironment: null, conciliarEnabled: false, orderedEnabled: true, restricted: true, isViewingAs: true })
-assert.doesNotMatch(personalActing.html, /href="\/empleado(?:\/gastos)?"|href="\/peticiones"/)
-console.log('Production ordered SSR/lazy and REAL Scope exact seven/post-surface revocation/acting four: synthetic only')
+assert.deepEqual([...new Set([...personalActing.html.matchAll(/href="([^"]+)"/g)].map(match => match[1]))].sort(), personalExpected, 'Main11 acting conserva Own autorizado después de ACL, no el árbol anterior')
+assert.doesNotMatch(personalActing.html, /href="\/admin"|href="\/admin\/clientes\/ggcc\/draxton"/, 'acting sigue sin root ni contenedor enlazado')
+console.log('Production ordered SSR/lazy and REAL Scope exact seven/post-surface revocation/acting seven: synthetic only')
+
+// Causal logo oracle: no allowed leaf means no invented /admin link in either renderer.
+const noLeafSsr = renderToStaticMarkup(createElement(AdminSidebarMenu, { navigation: [],
+  user: { name: 'Sintético', email: 'sintetico@example.test' }, orderedEnabled: true, restricted: true }))
+assert.doesNotMatch(noLeafSsr, /href=/)
+const noLeafClient = clientRender('agrupado', () => false, true, '/admin',
+  { financeEnvironment: null, conciliarEnabled: false, orderedEnabled: true, restricted: true })
+assert.doesNotMatch(noLeafClient.html, /href=/)

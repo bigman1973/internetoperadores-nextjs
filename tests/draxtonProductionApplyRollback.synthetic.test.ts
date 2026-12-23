@@ -270,7 +270,8 @@ async function main() {
     assert.equal(contract.draxtonActingReadAllows(surface.api, 'POST', new URLSearchParams()), false)
     assert.equal(contract.draxtonActingReadAllows(surface.api, 'GET', new URLSearchParams('as=9101')), false)
   }
-  assert.equal(contract.draxtonActingReadAllows('/empleado', 'GET', new URLSearchParams()), false)
+  assert.equal(contract.draxtonActingReadAllows('/empleado', 'GET', new URLSearchParams()), true)
+  assert.equal(contract.draxtonActingReadAllows('/admin', 'GET', new URLSearchParams()), false)
   assert.equal(contract.draxtonProductionEnvironment(fixtureEnv), true)
   for (const env of [ { VERCEL_ENV: 'preview' }, { FINANCE_STAGING_SANDBOX: '1' }, { IO_PRODUCTION_READ_ONLY: '1' },
     { DATABASE_URL: 'postgresql://postgres:synthetic@foreign.example.test:34880/railway' },

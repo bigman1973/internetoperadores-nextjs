@@ -342,29 +342,41 @@ export async function authorizeDraxtonOperationalRequest(database: DraxtonPageDa
   const deny = (): Exclude<DraxtonOperationalAuthorization, null | { ok: true }> => ({ ok: false, response: NextResponse.json({ error: DRAXTON_PAGE_DENIED },
     { status: 403, headers: { 'Cache-Control': 'private, no-store' } }) })
   try {
+    // Native token and MAC must precede every ordinary early-null/session/scope path.
+    const { resolveSignedImpersonationContext } = await import('@/lib/impersonation-context')
+    const context = resolveSignedImpersonationContext(request.headers.get('x-io-impersonation-context'))
+    if (context.status === 'invalid' || request.headers.has('x-io-acting-session')) return deny()
+    const [{ getToken }, { resolveLiveImpersonation, nextAuthSessionCookieName }] = await Promise.all([
+      import('next-auth/jwt'), import('@/lib/impersonation'),
+    ])
+    const cookieName = nextAuthSessionCookieName()
+    const decodedToken = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET, cookieName })
+    const nativeCredential = request.cookies.getAll().some(cookie => cookie.name === cookieName || cookie.name.startsWith(`${cookieName}.`))
+      || /^Bearer\s/i.test(request.headers.get('authorization') || '')
+    if (!decodedToken && nativeCredential) return deny()
     const [{ getServerSession }, { authOptions }] = await Promise.all([import('next-auth'), import('@/lib/auth')])
     const session = await getServerSession(authOptions)
-    if (!session?.user || session.user.userType !== 'admin') return null
+    const identifiableActing = Boolean(decodedToken?.impersonation) || Boolean(session?.impersonation) || context.status !== 'absent'
+    if (!session?.user || session.user.userType !== 'admin') return identifiableActing ? deny() : null
     const scope = await readDraxtonPageScope(database, Number(session.user.id))
-    if (scope === null) return null
-    if (!scope.valid || request.nextUrl.origin !== DRAXTON_PRODUCTION_ORIGIN || !draxtonProductionEnvironment()
+    if (scope === null) return identifiableActing ? deny() : null
+    if (!scope.valid || scope.userId !== Number(session.user.id) || request.headers.has('next-action')
+      || request.nextUrl.origin !== DRAXTON_PRODUCTION_ORIGIN || !draxtonProductionEnvironment()
       || draxtonHasIdentitySelector(request.nextUrl.searchParams)) return deny()
     const path = request.nextUrl.pathname
     const match = DRAXTON_PAGE_SURFACES.find(s => s.api === path)
     const needed = draxtonApiCapability(path, request.method)
     if (!match || !needed || request.nextUrl.searchParams.size !== 0 || (capability && needed.capability !== capability)
       || !draxtonScopeCapability(scope, needed.code, needed.capability)) return deny()
-    const { resolveSignedImpersonationContext } = await import('@/lib/impersonation-context')
-    const context = resolveSignedImpersonationContext(request.headers.get('x-io-impersonation-context'))
-    if (context.status === 'invalid') return deny()
-    if (session.impersonation || context.status === 'valid') {
-      if (!session.impersonation || context.status !== 'valid' || !draxtonActingReadAllows(path, request.method, request.nextUrl.searchParams)
-        || context.context.path !== path || context.context.method !== request.method || context.context.targetId !== scope.userId
-        || context.context.actorId !== configuredArea4OwnerId() || context.context.sessionId !== session.impersonation.sessionId) return deny()
-      const [{ getToken }, { resolveLiveImpersonation }] = await Promise.all([import('next-auth/jwt'), import('@/lib/impersonation')])
-      const token = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET })
-      if (!token) return deny()
-      const live = await resolveLiveImpersonation(token)
+    if (identifiableActing) {
+      if (!decodedToken?.impersonation || decodedToken.userType !== 'admin' || Number(decodedToken.id) !== scope.userId
+        || !session.impersonation || context.status !== 'valid' || !draxtonActingReadAllows(path, request.method, request.nextUrl.searchParams)
+        || context.context.path !== path || context.context.method !== request.method || context.context.action !== null
+        || context.context.targetId !== scope.userId || context.context.actorId !== configuredArea4OwnerId()
+        || context.context.actorId !== Number(session.impersonation.actorId) || context.context.targetId !== Number(session.impersonation.targetId)
+        || context.context.sessionId !== session.impersonation.sessionId) return deny()
+      // Fresh global ledger/fingerprint and both identities, even during tx revalidation.
+      const live = await resolveLiveImpersonation(decodedToken)
       if (Number(live.target.id) !== scope.userId || Number(live.actor.id) !== context.context.actorId || live.active.sessionId !== context.context.sessionId) return deny()
       // The signed context is emitted only after the existing proxy's durable audit boundary.
     }

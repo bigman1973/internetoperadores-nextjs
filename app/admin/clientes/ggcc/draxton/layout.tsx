@@ -3,6 +3,7 @@
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import { useRole } from '@/components/admin/RoleContext'
+import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
 import {
   BanknotesIcon,
   DocumentDuplicateIcon,
@@ -34,10 +35,11 @@ const tabs = [
 
 export default function DraxtonLayout({ children }: { children: React.ReactNode }) {
   const pathname = usePathname()
-  const { hasAreaAccess, isSuperAdmin, isViewingAs } = useRole()
+  const restricted = useDraxtonPageScope()
+  const { hasAreaAccess, hasSurfaceAccess, isSuperAdmin, isViewingAs } = useRole()
 
   // Filtrar tabs según permisos granulares
-  const visibleTabs = tabs.filter(tab => hasAreaAccess(tab.area, 'lectura'))
+  const visibleTabs = tabs.filter(tab => hasAreaAccess(tab.area, 'lectura') && (!restricted || hasSurfaceAccess(tab.href)))
 
   return (
     <div className="space-y-6">
@@ -56,15 +58,16 @@ export default function DraxtonLayout({ children }: { children: React.ReactNode 
       </div>
 
       {/* Tabs de navegación */}
-      <div className="border-b border-gray-200">
-        <nav className="-mb-px flex space-x-1 overflow-x-auto" aria-label="Tabs">
+      <div className={restricted ? undefined : "border-b border-gray-200"}>
+        <nav className={restricted ? "flex flex-wrap gap-2" : "-mb-px flex space-x-1 overflow-x-auto"} aria-label={restricted ? "Apartados Draxton" : "Tabs"}>
           {visibleTabs.map((tab) => {
             const isActive = pathname === tab.href || pathname.startsWith(tab.href + '/')
             return (
               <Link
                 key={tab.name}
                 href={tab.href}
-                className={`
+                prefetch={restricted ? false : undefined}
+                className={restricted ? `inline-flex min-h-11 items-center gap-2 rounded-lg border border-[#FF5300] px-4 py-2 text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FF5300] focus-visible:ring-offset-2 ${isActive ? 'bg-[#FF5300] text-white' : 'text-[#FF5300] hover:bg-orange-50'}` : `
                   flex items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 text-sm font-medium transition-colors
                   ${isActive
                     ? 'border-indigo-600 text-indigo-600'
@@ -72,7 +75,7 @@ export default function DraxtonLayout({ children }: { children: React.ReactNode 
                   }
                 `}
               >
-                <tab.icon className={`w-4 h-4 ${isActive ? 'text-indigo-600' : 'text-gray-400'}`} />
+                <tab.icon className={`w-4 h-4 ${restricted ? isActive ? 'text-white' : 'text-[#FF5300]' : isActive ? 'text-indigo-600' : 'text-gray-400'}`} />
                 {tab.name}
               </Link>
             )
