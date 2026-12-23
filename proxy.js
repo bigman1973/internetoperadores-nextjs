@@ -551,7 +551,7 @@ async function hasPublicAltaContractAccess(request, prisma) {
   return hasAltaContractCapability(alta?.token, suppliedToken);
 }
 
-async function highRiskApiBoundary(request) {
+async function highRiskApiBoundary(request, permissionDatabase) {
   const requirement = highRiskApiRequirement(request.nextUrl.pathname, request.method);
   if (!requirement) return null;
   try {
@@ -567,18 +567,18 @@ async function highRiskApiBoundary(request) {
     const userId = Number(token.id);
     if (!Number.isSafeInteger(userId) || userId <= 0) return privateBoundary({ error: 'No autorizado' }, 401);
 
-    const admin = await prisma.usuarioAdmin.findUnique({
+    const admin = await (permissionDatabase ?? prisma).usuarioAdmin.findUnique({
       where: { id: userId },
       select: { id: true, activo: true, rol: true, roles: true },
     });
     if (!admin?.activo) return privateBoundary({ error: 'No autorizado' }, 401);
 
-    const permission = await verificarPermisoServer(admin.id, requirement.area, admin.rol);
+    const permission = await verificarPermisoServer(admin.id, requirement.area, admin.rol, permissionDatabase);
     if (permission[requirement.action]) return null;
 
     // La compatibilidad temporal conserva el alcance legacy sólo para personas
     // sin ACL granular. La decisión usa la fila persistida, nunca el JWT.
-    const granularPermissions = await prisma.permisoUsuario.count({
+    const granularPermissions = await (permissionDatabase ?? prisma).permisoUsuario.count({
       where: { usuarioId: admin.id, OR: [{ lectura: true }, { escritura: true }] },
     });
     const persistedRoles = [admin.rol, ...(admin.roles || [])];
@@ -595,7 +595,7 @@ async function highRiskApiBoundary(request) {
  * Unadopted accounts retain their historical ACL; adoption is persisted and a
  * zero-grant adopted account never falls back to a role/JWT privilege.
  */
-async function area4RegisteredAdminApiBoundary(request) {
+async function area4RegisteredAdminApiBoundary(request, permissionDatabase) {
   const pathname = request.nextUrl.pathname;
   const isAdminPage = pathname === '/admin' || pathname.startsWith('/admin/');
   const isAdminApi = pathname.startsWith('/api/admin/');
@@ -621,7 +621,7 @@ async function area4RegisteredAdminApiBoundary(request) {
     if (!Number.isSafeInteger(userId) || userId <= 0) return privateBoundary({ error: 'No autorizado' }, 401);
     // Minimal projection remains readable before migration; absence of the new
     // schema is NOT allowed to bypass identity administration or a marked ACL.
-    const principal = await prisma.usuarioAdmin.findUnique({ where: { id: userId }, select: { id: true, activo: true, rol: true, roles: true } });
+    const principal = await (permissionDatabase ?? prisma).usuarioAdmin.findUnique({ where: { id: userId }, select: { id: true, activo: true, rol: true, roles: true } });
     if (!principal?.activo) return privateBoundary({ error: 'No autorizado' }, 401);
     const query = request.nextUrl.searchParams;
     const ownAcl = requestPolicy.area4CanReadOwnPermissionSnapshot({ path: pathname, method: request.method,
@@ -859,14 +859,14 @@ async function area4RegisteredAdminApiBoundary(request) {
     }
     let marker;
     try {
-      marker = await prisma.usuarioAdmin.findUnique({ where: { id: userId }, select: { permisosArea4Vivos: true } });
+      marker = await (permissionDatabase ?? prisma).usuarioAdmin.findUnique({ where: { id: userId }, select: { permisosArea4Vivos: true } });
     } catch (error) {
       // Only the exact absent adoption column permits historical compatibility.
       if (policy.isArea4MissingAdoptionColumn(error)) return surfaceMatch.baseline ? null : privateBoundary({ error: 'Apartado nuevo sin adopción verificable' }, 403);
       throw error;
     }
     if (!marker?.permisosArea4Vivos) return surfaceMatch.baseline ? null : privateBoundary({ error: 'Apartado nuevo sin adopción verificable' }, 403);
-    const user = surfaceUser || await prisma.usuarioAdmin.findUnique({ where: { id: userId }, select: {
+    const user = surfaceUser || await (permissionDatabase ?? prisma).usuarioAdmin.findUnique({ where: { id: userId }, select: {
       id: true, activo: true, rol: true, roles: true, permisosArea4Vivos: true,
       permisos: { where: { area: { activo: true } }, select: { lectura: true, escritura: true, confirmar: true, exportar: true, area: { select: { codigo: true } } } },
     } });
@@ -1183,10 +1183,39 @@ export async function proxy(request) {
   // Rutas internas de alto riesgo fuera de Finanzas: una única verificación
   // viva antes de cualquier Route Handler. OPTIONS queda fuera como preflight
   // sin cuerpo ni datos; GET/HEAD y todas las escrituras se comprueban.
-  const area4RegisteredDenied = await area4RegisteredAdminApiBoundary(request);
+  // Exact Stage acting four-GET cut only; profile/audit/personal gates finished above.
+  let permissionDatabase;
+  if (process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'staging'
+    && request.nextUrl.origin === 'https://staging.internetoperadores.com'
+    && request.method === 'GET' && request.nextUrl.searchParams.size === 0
+    && !request.headers.has('next-action')
+    && actingBoundary.draxtonScope?.valid === true
+    && [
+      '/api/admin/clientes/ggcc/draxton/actualizaciones',
+      '/api/admin/clientes/ggcc/draxton/guardias',
+      '/api/admin/clientes/ggcc/draxton/organigrama',
+      '/api/admin/clientes/ggcc/draxton/personal-contrato',
+    ].includes(path)) {
+    try {
+      const [{ getToken }, { default: prisma }, snapshot] = await Promise.all([
+        import('next-auth/jwt'), import('@/lib/prisma'), import('@/lib/area4/draxton-proxy-permission-snapshot'),
+      ]);
+      const token = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET, cookieName: configuredSessionCookieName() });
+      const context = snapshot.draxtonProxyPermissionContext(request, actingBoundary.draxtonScope, token);
+      if (!context) return privateBoundary({ error: 'No se pudo verificar tu acceso', codigo: 'AREA4_DRAXTON_FAIL_CLOSED' }, 403);
+      permissionDatabase = await snapshot.readDraxtonProxyPermissionDatabase(prisma, context);
+      // A valid prior personal scope proves adoption. Marker removal cannot reopen legacy.
+      // A missing column remains P2022 and is caught as failure, NEVER converted to false.
+      const adoption = await permissionDatabase.usuarioAdmin.findUnique({ where: { id: context.userId }, select: { permisosArea4Vivos: true } });
+      if (adoption && adoption.permisosArea4Vivos !== true) return privateBoundary({ error: 'No tienes acceso a esta página', codigo: 'AREA4_DRAXTON_PAGE_DENIED' }, 403);
+    } catch {
+      return privateBoundary({ error: 'No se pudo verificar tu acceso', codigo: 'AREA4_DRAXTON_FAIL_CLOSED' }, 503);
+    }
+  }
+  const area4RegisteredDenied = await area4RegisteredAdminApiBoundary(request, permissionDatabase);
   if (area4RegisteredDenied) return area4RegisteredDenied;
 
-  const highRiskDenied = await highRiskApiBoundary(request);
+  const highRiskDenied = await highRiskApiBoundary(request, permissionDatabase);
   if (highRiskDenied) return highRiskDenied;
 
   // Las APIs financieras heredadas se comprueban aquí mientras se llevan

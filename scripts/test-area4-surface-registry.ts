@@ -149,7 +149,7 @@ test('la API de estimación de instalaciones conserva el contrato Stage de imput
 
 test('la guardia global de páginas/APIs usa el registro y evalúa V/E/C/X antes de high-risk', () => {
   const middleware = readFileSync(join(root, 'proxy.js'), 'utf8')
-  const start = middleware.indexOf('async function area4RegisteredAdminApiBoundary(request)')
+  const start = middleware.indexOf('async function area4RegisteredAdminApiBoundary(request, permissionDatabase)')
   const end = middleware.indexOf('export async function proxy(request)')
   assert.ok(start >= 0 && end > start, 'la guardia global debe existir')
   const boundary = middleware.slice(start, end)
@@ -175,8 +175,8 @@ test('la guardia global de páginas/APIs usa el registro y evalúa V/E/C/X antes
   assert.match(boundary, /if \(pathname === '\/api\/admin\/actuar-como'\) return null/)
   assert.doesNotMatch(boundary, /pathname\.startsWith\('\/api\/admin\/finanzas/)
   const dispatch = middleware.slice(end)
-  const area4Call = dispatch.indexOf('await area4RegisteredAdminApiBoundary(request)')
-  const highRiskCall = dispatch.indexOf('await highRiskApiBoundary(request)')
+  const area4Call = dispatch.indexOf('await area4RegisteredAdminApiBoundary(request, permissionDatabase)')
+  const highRiskCall = dispatch.indexOf('await highRiskApiBoundary(request, permissionDatabase)')
   assert.ok(area4Call >= 0 && highRiskCall > area4Call, 'Área 4 debe evaluarse antes de high-risk')
   assert.match(dispatch, /if \(area4RegisteredDenied\) return area4RegisteredDenied/)
 })
