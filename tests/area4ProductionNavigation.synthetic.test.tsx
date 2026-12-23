@@ -706,9 +706,17 @@ nativeA4Test('SYNTHETIC real proxy Server Action before body clone, and revoked/
 // positive scope or native receipt validation is replaced with valid=true.
 function nativeA4OperationalRig(options: { tokenActing?: boolean; missingSession?: boolean; wrongType?: boolean; decodeNull?: boolean; decodeThrow?: boolean; invalidMac?: boolean; validMac?: boolean; contextPatch?: any } = {}) {
   const events: string[] = []; let business = 0, transactions = 0, legacy = 0, body = 0
-  const db = { usuarioAdmin: { findUnique: async () => { events.push('identity'); return { id: NATIVE_A4_TARGET, activo: true, email: 'ordinary@example.invalid', perfilAsignado: null, permisosArea4Vivos: false } } },
+  const db = { usuarioAdmin: { findUnique: async () => { events.push('identity'); return { id: NATIVE_A4_TARGET, nombre: 'Cuenta sintética', activo: true, rol: 'VISOR', roles: [], email: 'ordinary@example.invalid', perfilAsignado: null, permisosArea4Vivos: false } } },
     auditoriaPermisosArea4: { findMany: async () => [] }, $transaction: async () => { transactions++; throw new Error('TX_MUST_NOT_RUN') },
     permisoUsuario: new Proxy({}, { get() { business++; throw new Error('BUSINESS_MUST_NOT_RUN') } }),
+    $queryRaw: async (sql: any): Promise<any[]> => {
+      nativeA4Assert.match(sql.sql, /ORDER BY h\."createdAt" DESC, h\.id DESC/)
+      nativeA4Assert.doesNotMatch(sql.sql, /LIMIT|OFFSET|jsonb_agg/i)
+      const hints = nativeA4Contract.DRAXTON_PRODUCTION_TARGET_BINDING_HINTS.map(t => t.id)
+      nativeA4Assert.deepEqual(sql.values, [NATIVE_A4_TARGET, NATIVE_A4_ACTOR, ...hints, ...hints, NATIVE_A4_TARGET, ...hints])
+      return [{ users: [await db.usuarioAdmin.findUnique()], permissions: [], catalog: [],
+        history: await db.auditoriaPermisosArea4.findMany() }]
+    },
   }
   const actual = nativeA4Load('lib/area4/draxton-page-server.ts', {
     'node:crypto': nativeA4Require('node:crypto'), '@prisma/client': nativeA4Require('@prisma/client'),

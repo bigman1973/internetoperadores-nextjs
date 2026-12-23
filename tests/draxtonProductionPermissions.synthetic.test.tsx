@@ -24,6 +24,7 @@ import {
   readDraxtonPageScope, type DraxtonPageScope,
 } from '../lib/area4/draxton-page-server'
 import * as Contract from '../lib/area4/draxton-page-contract'
+import { configuredArea4OwnerId } from '../lib/area4/policy'
 
 // Synthetic records only; no SQL, PrismaClient construction, private files, OAuth,
 // browser or live-person assertions. Service tests inject session/scope reads at
@@ -177,6 +178,26 @@ test('Production binding is canonical, exact-two, owner-bound and not synthetic 
   assert.equal(draxtonParseReceipt({ schema: 'area4.production.draxton-pages.receipt.v1', binding, bindingHash: expected }, 31), null)
 })
 
+// Adapt only the old delegate fixture to the reader's new raw projection.
+// No permission, receipt or positive scope is invented by this transport adapter.
+function oldScopeFixtureRaw(db: any, userId: number) {
+  return async (sql: any) => {
+    if (/SELECT current_database\(\)/.test(sql.sql)) return [{ database_name: 'railway', database_user: 'postgres' }]
+    const hints = Contract.DRAXTON_PRODUCTION_TARGET_BINDING_HINTS.map(t => t.id)
+    assert.deepEqual(sql.values, [userId, configuredArea4OwnerId(), ...hints, ...hints, userId, ...hints])
+    assert.match(sql.sql, /ORDER BY h\."createdAt" DESC, h\.id DESC/)
+    assert.doesNotMatch(sql.sql, /LIMIT|OFFSET|jsonb_agg/i)
+    const user = await db.usuarioAdmin.findUnique({ where: { id: userId } })
+    const history = await db.auditoriaPermisosArea4.findMany({
+      where: { objetivoUsuarioId: { in: [userId] } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 100, skip: 0,
+    })
+    return [{ users: user ? [{ nombre: 'Cuenta sintética', email: '', activo: true, rol: 'VISOR', roles: [],
+      permisosArea4Vivos: false, ...user }] : [], permissions: [], catalog: [],
+      history: history.map((a: any) => ({ ...a, createdAt: a.createdAt.toISOString() })) }]
+  }
+}
+
 test('Identifiable invalid marker/removed marker with receipt never returns null, including Own', async () => {
   for (const marker of [DRAXTON_PAGE_PROFILE, 'area4:production:draxton-pages:unknown', null]) {
     const db: any = { usuarioAdmin: { findUnique: async () => ({ id: 41, perfilAsignado: marker, email: scope.email }) }, auditoriaPermisosArea4: {
@@ -184,10 +205,12 @@ test('Identifiable invalid marker/removed marker with receipt never returns null
       findMany: async ({ take, skip }: any) => (marker === null ? [{ id: 'removed-marker-bad', actorId: 31, objetivoUsuarioId: 41,
         operacion: 'PERMISO_CAMBIO', origen: 'area4/production/draxton-pages/v1', antes: null, despues: { invalid: true }, createdAt: new Date('2026-12-21') }] : []).slice(skip, skip + take),
     } }
+    db.$queryRaw = oldScopeFixtureRaw(db, 41)
     const result = await readDraxtonPageScope(db, 41)
     assert.notEqual(result, null); assert.equal(result?.valid, false)
   }
   const noScope: any = { usuarioAdmin: { findUnique: async () => ({ id: 41, perfilAsignado: null }) }, auditoriaPermisosArea4: { findFirst: async () => null, findMany: async () => [] } }
+  noScope.$queryRaw = oldScopeFixtureRaw(noScope, 41)
   assert.equal(await readDraxtonPageScope(noScope, 41), null)
   assert.equal(hasDraxtonPageMarker('area4:draxton-pages:v1'), true)
 })
@@ -633,7 +656,35 @@ function scopeHistoryRig(userId: number, marker: string | null, adopted: boolean
           b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0)).slice(skip, skip + take)
       },
     },
-    $queryRaw: async () => { destinationReads++; return [{ database_name: 'railway', database_user: 'postgres' }] },
+    $queryRaw: async (sql: any) => {
+      if (/SELECT current_database\(\)/.test(sql.sql)) {
+        destinationReads++; return [{ database_name: 'railway', database_user: 'postgres' }]
+      }
+      assert.match(sql.sql, /ORDER BY h\."createdAt" DESC, h\.id DESC/)
+      assert.doesNotMatch(sql.sql, /LIMIT|OFFSET|jsonb_agg/i)
+      const hints = Contract.DRAXTON_PRODUCTION_TARGET_BINDING_HINTS.map(t => t.id)
+      // The isolated module selects fixture owner 31; the imported real module
+      // selects its actual local configuration (including null). Validate both
+      // exact call contracts, without changing that configuration or any grants.
+      const expectedOwner = sql.values[1] === 31 ? 31 : configuredArea4OwnerId()
+      assert.deepEqual(sql.values, [userId, expectedOwner, ...hints, ...hints, userId, ...hints])
+      // These old delegate fixtures describe logical pages within this one
+      // synthetic raw response, not new runtime delegate calls/roundtrips.
+      const ownHistory: any[] = []
+      for (let skip = 0; ; skip += 100) {
+        const page = await db.auditoriaPermisosArea4.findMany({
+          where: { objetivoUsuarioId: { in: [userId] } },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          select: { antes: true, despues: true, origen: true }, take: 100, skip,
+        })
+        ownHistory.push(...page)
+        if (page.length < 100) break
+      }
+      const combined = [...ownHistory, ...history.filter(a => a.objetivoUsuarioId !== userId && hints.includes(a.objetivoUsuarioId))]
+        .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0))
+      return [{ users: [await db.usuarioAdmin.findUnique({ where: { id: userId } })],
+        permissions: [], catalog: [], history: combined.map(a => ({ ...a, createdAt: a.createdAt.toISOString() })) }]
+    },
     $transaction: async () => { transactions++; throw new Error('Unexpected transaction') },
     peticionInterna: forbiddenBusiness, actualizacionPlanificada: forbiddenBusiness,
     permisoUsuario: forbiddenBusiness, permisoArea: forbiddenBusiness,

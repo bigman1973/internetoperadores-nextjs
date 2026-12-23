@@ -65,7 +65,10 @@ const syntheticBindingHash = productionServer.draxtonBindingHash(binding)
 assert.notEqual(syntheticBindingHash, productionContract.DRAXTON_PRODUCTION_BINDING_HASH)
 assert.equal(productionServer.draxtonBindingValid(binding, binding.ownerId), false)
 assert.equal(productionServer.draxtonBindingValid(binding, binding.ownerId, syntheticBindingHash), true)
-const contract = Object.freeze({ ...productionContract, DRAXTON_PRODUCTION_BINDING_HASH: syntheticBindingHash })
+// Both imported binding constants belong to this exact synthetic fixture. The
+// real current Production contract above still rejects it without an override.
+const contract = Object.freeze({ ...productionContract, DRAXTON_PRODUCTION_BINDING_HASH: syntheticBindingHash,
+  DRAXTON_PRODUCTION_TARGET_BINDING_HINTS: binding.targets })
 const server: typeof import('../lib/area4/draxton-page-server') = moduleSource('lib/area4/draxton-page-server.ts', serverDependencies(contract))
 const engine: typeof import('../lib/area4/draxton-production-apply') = moduleSource('lib/area4/draxton-production-apply.ts', {
   'node:crypto': crypto, 'node:path': path, '@prisma/client': prismaInfrastructure, './policy': policy,
@@ -167,6 +170,18 @@ class SyntheticTransactionAdapter {
     }
     return {
       $queryRaw: async (sql: any) => {
+        if (!/SELECT current_database\(\)/.test(sql.sql)) {
+          assert.match(sql.sql, /ORDER BY h\."createdAt" DESC, h\.id DESC/)
+          assert.doesNotMatch(sql.sql, /LIMIT|OFFSET|jsonb_agg/i)
+          const requestedId = sql.values[0]
+          assert.deepEqual(sql.values, [requestedId, binding.ownerId, ...targets, ...targets, requestedId, ...targets])
+          const historyIds = new Set([requestedId, ...targets])
+          return [{ users: clone(get().users.filter(u => historyIds.has(u.id) || u.id === binding.ownerId)),
+            permissions: sorted(get().rows.filter(r => targets.includes(r.usuarioId)), { id: 'asc' }).map(permissionView),
+            catalog: clone(sorted(get().catalog, { id: 'asc' })),
+            history: sorted(get().audits.filter(a => historyIds.has(a.objetivoUsuarioId)), [{ createdAt: 'desc' }, { id: 'desc' }])
+              .map(a => ({ ...clone(a), createdAt: a.createdAt.toISOString() })) }]
+        }
         assert.match(sql.sql, /SELECT current_database\(\).*current_user.*LIMIT 1/s)
         assert.equal(sql.values.length, 0)
         return [{ database_name: outer.liveDatabase, database_user: 'postgres' }]
