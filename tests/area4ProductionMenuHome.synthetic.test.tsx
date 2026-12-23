@@ -61,7 +61,7 @@ test('Scope sparse Core real: cuatro Draxton y tres Own sólo después de ACL/su
   assert.ok(!navigation.sidebarAuthorizedHomeItems(revoked).some(item => item.href === target))
   assert.deepEqual(navigation.filterDraxtonSidebarNavigation(navigation.filterAuthorizedSidebarNavigation(null, () => false, false, 'ordenado', () => true, false, { orderedEnabled: true }), true), [])
   const acting = navigation.filterDraxtonSidebarNavigation(authorized, true, true)
-  assert.deepEqual(navigation.sidebarAuthorizedHomeItems(acting).map(item => item.href).sort(), core.DRAXTON_PAGE_SURFACES.map(surface => surface.path).sort())
+  assert.deepEqual(navigation.sidebarAuthorizedHomeItems(acting).map(item => item.href).sort(), expected)
 })
 
 test('HOME puro: sin admin/root no hay Dashboard, invalidación jamás legacy, firstleaf real', () => {

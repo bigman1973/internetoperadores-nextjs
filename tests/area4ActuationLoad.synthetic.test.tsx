@@ -15,6 +15,7 @@ import * as seedContract from '../lib/admin-permissions-ssr-contract'
 import * as surfaceContract from '../lib/area4/surface-access-contract'
 import * as sidebarPolicy from '../components/admin/sidebar-access-evaluator'
 import * as draxtonContract from '../lib/area4/draxton-page-contract'
+import { draxtonScopeCapability } from '../lib/area4/draxton-page-server'
 import * as loginReturn from '../lib/area4/login-return'
 import * as impersonationPolicy from '../lib/impersonation-policy'
 import * as guardiasValidation from '../lib/draxton-guardias-validation'
@@ -125,6 +126,7 @@ function response(status: number, body: unknown, reads: { count: number } = { co
 
 // POST executes the ACTUAL export. None of the IO stubs implement redirect logic.
 function postRig(options: { replay: boolean; scope: any; csrf?: boolean }) {
+  const timers = new FakeTimers()
   const events: string[] = []
   const scopeIds: number[] = []
   const starts: any[] = [], replays: any[] = [], csrfInputs: any[] = []
@@ -170,15 +172,16 @@ function postRig(options: { replay: boolean; scope: any; csrf?: boolean }) {
     if (name === '@/lib/impersonation-policy') return impersonationPolicy
     if (name === '@/lib/impersonation-context') return { trustedRequestOrigin: () => ({ ip: null, source: 'untrusted_proxy' }) }
     if (name === '@/lib/finanzas/easy-access-core') return { EASY_ONLY_HOME }
+    if (name === '@/lib/area4/draxton-page-contract') return draxtonContract
     if (name === '@/lib/prisma') return { __esModule: true, default: db }
     if (name === '@/lib/area4/live-admin') return { requireArea4Owner: async (prisma: any) => { assert.equal(prisma, db); events.push('owner'); return { ok: true } } }
     if (name === '@/lib/area4/draxton-page-server') return { readDraxtonPageScope: async (prisma: any, userId: number) => {
       assert.equal(prisma, db); assert.equal(typeof userId, 'number')
       events.push('scope'); scopeIds.push(userId)
       return options.scope
-    } }
+    }, draxtonScopeCapability }
     return failDependency(name)
-  }, { process: { env: { NEXTAUTH_URL: ORIGIN } } })
+  }, { process: { env: { NEXTAUTH_URL: ORIGIN } }, ...timers.globals() })
   const request = () => new NextRequest(`${ORIGIN}/api/admin/actuar-como`, {
     method: 'POST', headers: {
       'content-type': 'application/json', origin: ORIGIN, 'sec-fetch-site': 'same-origin',
@@ -186,7 +189,7 @@ function postRig(options: { replay: boolean; scope: any; csrf?: boolean }) {
       ...(options.csrf === false ? {} : { 'x-synthetic-actuation-csrf': 'synthetic-source-csrf' }),
     }, body: JSON.stringify({ action: 'iniciar', targetId: TARGET, motivo: 'Prueba sintética', idempotencyKey: KEY }),
   })
-  return { actual, request, events, scopeIds, starts, replays, csrfInputs, sourceToken, effectiveToken, active }
+  return { actual, request, events, scopeIds, starts, replays, csrfInputs, sourceToken, effectiveToken, active, timers }
 }
 for (const replay of [false, true]) {
   for (const [label, scope] of [
@@ -201,7 +204,7 @@ for (const replay of [false, true]) {
       const res = await rig.actual.POST(rig.request())
       assert.equal(res.status, 200)
       const body = await res.json()
-      assert.equal(body.redirectTo, scope === null ? EASY_ONLY_HOME : '/admin')
+      assert.equal(body.redirectTo, scope === null ? EASY_ONLY_HOME : scope.valid ? draxtonContract.DRAXTON_PAGE_SURFACES[0].path : '/admin')
       assert.equal(body.ok, true); assert.deepEqual(body.active, rig.active)
       assert.deepEqual(rig.scopeIds, [TARGET]); assert.notEqual(rig.scopeIds[0], ACTOR)
       assert.equal(body.csrfToken, 'synthetic-effective-csrf')
@@ -222,6 +225,7 @@ for (const replay of [false, true]) {
       assert.equal(rig.csrfInputs[0].cookie, 'synthetic-source-csrf'); assert.equal(rig.csrfInputs[0].header, 'synthetic-source-csrf')
       assert.ok(rig.events.indexOf('scope') > rig.events.indexOf(replay ? 'replay' : 'start'), 'V1 reads the resulting effective target after the native ledger result')
       assert.ok(rig.events.indexOf('cookie-issuer') > rig.events.indexOf('scope'))
+      assert.deepEqual(rig.timers.delays, [1000]); assert.equal(rig.timers.tasks.size, 0)
       if (replay) {
         assert.equal(rig.starts.length, 0); assert.equal(rig.replays.length, 1)
         assert.equal(rig.replays[0][0], rig.sourceToken)
@@ -244,6 +248,7 @@ test('SYNTHETIC actual POST preserves CSRF rejection before ledger/scope/cookie 
   assert.equal(res.status, 403); assert.equal((await res.json()).codigo, 'CSRF_INVALID')
   assert.equal(rig.starts.length, 0); assert.equal(rig.scopeIds.length, 0)
   assert.equal(res.cookies.get('__Secure-next-auth.session-token'), undefined)
+  assert.deepEqual(rig.timers.delays, []); assert.equal(rig.timers.tasks.size, 0)
 })
 
 for (const replay of [false, true]) {
@@ -258,6 +263,7 @@ for (const replay of [false, true]) {
     assert.equal(rig.scopeIds.length, 0); assert.equal(rig.starts.length, 0); assert.equal(rig.replays.length, 0)
     assert.ok(!rig.events.includes('owner')); assert.ok(!rig.events.includes('live-actor'))
     assert.equal(res.cookies.get('__Secure-next-auth.session-token'), undefined)
+    assert.deepEqual(rig.timers.delays, []); assert.equal(rig.timers.tasks.size, 0)
   })
 }
 
@@ -1412,7 +1418,7 @@ for (const acting of [true, false]) {
     }
     for (const overrides of [{ permissionsAdopted: false }, { initialSurfacePermissions: [] }]) {
       role.hooks.update({ ...baseRoleProps, actingUser: acting ? target : undefined, ...overrides })
-      assert.deepEqual([...menuLeafPaths(authorizedMenu(role.value()))].sort(), [...draxtonContract.DRAXTON_OWN_PAGES.map(s => s.path)].sort(), 'Surface/adoption evaluator still closes all four nonbaseline Draxton pages')
+      assert.deepEqual([...menuLeafPaths(authorizedMenu(role.value()))].sort(), [...SEVEN_MENU_PATHS].sort(), 'Baseline Draxton and Own pages retain explicit ACL access without new-surface consent')
     }
     for (const path of ['/empleado/nominas', '/empleado/gastos/aprobar', '/admin/finanzas', '/admin/proyectos', '/admin/estadisticas']) {
       assert.equal(role.value().hasSurfaceAccess(path), false, 'Draxton whitelist remains exact')
