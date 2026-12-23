@@ -288,6 +288,9 @@ function productionProxyRig(options: { acting?: boolean; invalid?: boolean; audi
   const exports: Record<string, any> = {}
   runInNewContext(output, { exports, Headers, URL, URLSearchParams, Response, TextDecoder, console,
     process: { env: proxyEnv }, require: (name: string) => {
+      // Observational dependency only; all original IO and policy assertions remain unchanged.
+      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
+
       if (!(name in dependencies)) throw new Error(`Dependencia REAL proxy no declarada: ${name}`)
       return dependencies[name]
     } })

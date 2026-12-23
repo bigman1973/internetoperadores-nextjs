@@ -478,7 +478,7 @@ function nativeA4Load(path: string, modules: Record<string, unknown>, globals: R
   } }).outputText
   const module = { exports: {} as any }
   nativeA4Vm.runInNewContext(code, {
-    module, exports: module.exports, require: (name: string) => name in modules ? modules[name] : nativeA4Unexpected(name),
+    module, exports: module.exports, require: (name: string) => ['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name) ? { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} } : name in modules ? modules[name] : nativeA4Unexpected(name),
     Error, TypeError, SyntaxError, Object, Array, JSON, Promise, Date, Number, Set, Map,
     URL, URLSearchParams, Headers, Request, Response, TextDecoder, TextEncoder, Buffer,
     AbortController, AbortSignal, console, process: { env: {} },

@@ -37,6 +37,9 @@ const mod: any = { exports: {} }
 vm.runInNewContext(code, {
   module: mod, exports: mod.exports, process: { env: process.env }, console: { error() {} }, Headers, URL, performance, TextDecoder, JSON,
   require(name: string) {
+      // Observational dependency only; all original IO and policy assertions remain unchanged.
+      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
+
     if (name === 'next/server') return { NextResponse }
     if (name === './lib/admin-render-surface') return {}
     if (name === './lib/finanzas/conciliar-runtime') return {}

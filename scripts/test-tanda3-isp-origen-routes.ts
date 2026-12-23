@@ -127,6 +127,9 @@ function load(path: string): any {
   }
   runInNewContext(ts.transpileModule(readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
     { module, exports: module.exports, Error, Date: FixedDate, Buffer, URL, URLSearchParams, console: { ...console, error: () => {} }, process: { env }, globalThis: {}, require: (name: string) => {
+      // Observational dependency only; all original IO and policy assertions remain unchanged.
+      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
+
       if (name in mocks) return mocks[name]
       if (name.startsWith('@/')) return load(name.slice(2) + '.ts')
       if (name.startsWith('.')) return load(resolve(file, '..', name + '.ts'))

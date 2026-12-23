@@ -120,6 +120,9 @@ function harness(fixture: any) {
       module, exports: module.exports, Date, Intl, URL, URLSearchParams, AbortController, console,
       globalThis: globalScope, process: { env: {} }, fetch: deny, setTimeout: deny, clearTimeout: deny,
       require(id: string) {
+      // Observational dependency only; all original IO and policy assertions remain unchanged.
+      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(id)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
+
         if (Object.hasOwn(mocks, id)) return mocks[id]
         const target = id.startsWith('@/') ? resolve(root, id.slice(2)) : id.startsWith('.') ? resolve(dirname(filename), id) : ''
         assert.ok(target.startsWith(`${root}/`), `Import no autorizado: ${id}`)

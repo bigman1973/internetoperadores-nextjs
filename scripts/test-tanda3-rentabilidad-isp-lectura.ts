@@ -200,6 +200,9 @@ function harness(options: { env?: Record<string, string>; verified?: boolean; co
     }).outputText
     const factory = runInContext(`(function(module,exports,require){${code}\n})`, context, { filename: `${relative}:offline-synthetic`, timeout: 5000 })
     factory(module, module.exports, (id: string) => {
+      // Observational dependency only; all original IO and policy assertions remain unchanged.
+      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(id)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
+
       if (Object.hasOwn(mocks, id)) return mocks[id]
       if (['node:crypto', 'node:path', 'zod', 'xlsx'].includes(id)) return local(id)
       const target = id.startsWith('@/') ? resolve(root, id.slice(2)) : id.startsWith('.') ? resolve(dirname(filename), id) : ''
