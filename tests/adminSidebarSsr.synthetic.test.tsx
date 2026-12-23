@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import './adminSidebarMount.synthetic.test'
 import './adminSidebarPrefetch.synthetic.test'
+import { draxtonPageAllows } from '../lib/area4/draxton-page-contract'
 import * as payroll from '../lib/area4/payroll-access'
 import { AREA4_DRAXTON_TECHNICAL_MENU, area4SectionByKey } from '../lib/area4/section-registry'
 import * as sidebarNavigation from '../components/admin/sidebar-navigation'
@@ -18,6 +19,7 @@ import {
 } from '../components/admin/sidebar-access-evaluator'
 import {
   filterAuthorizedSidebarNavigation,
+  filterDraxtonSidebarNavigation,
   getEasyOnlySidebarNavigation,
   isSidebarNavigationGroup,
   getSidebarNavigation,
@@ -342,6 +344,7 @@ const pureLayoutText = layoutText.slice(layoutText.indexOf('function getSidebarI
 const pureExports: Record<string, any> = {}
 runInNewContext(ts.transpileModule(pureLayoutText + '\nexports.initial = getSidebarInitialModel', { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText,
   { exports: pureExports, hasAccess: () => true, filterAuthorizedSidebarNavigation, getEasyOnlySidebarNavigation, permissionSignature,
+    filterDraxtonSidebarNavigation, draxtonPageAllows,
     area4PayrollSurface: payroll.area4PayrollSurface, area4SurfaceSeedAllows: () => true,
     area4SurfacePermissionSignature: () => '', importacionesCrmCerradas: () => false })
 for (const presentation of ['historico', 'agrupado'] as const) {
@@ -583,9 +586,11 @@ assert.ok(orderedEvaluatedSections.includes('empleado.portal'), 'Mis gastos util
 assert.equal(orderedEvaluatedSurfaces.filter(href => href === orderedOwnExpense).length, 1, 'Mis gastos entra en el callback original de superficie exactamente una vez')
 const orderedActingSurfaces: string[] = []
 const orderedActingRaw = getSidebarNavigation('staging', true, 'ordenado', { isActing: true })
-assert.deepEqual(links(orderedActingRaw), orderedExpectedOccurrences(orderedReferenceCatalog, false), 'raw actuando: mismo catálogo deduplicado, sin insertar Mis gastos')
-assert.ok(!links(orderedNavigation(() => true, href => { orderedActingSurfaces.push(href); return true }, { isActing: true })).includes(orderedOwnExpense))
-assert.ok(!orderedActingSurfaces.includes(orderedOwnExpense), 'isActing omite la página propia ANTES de los callbacks, no después de autorizarla')
+assert.deepEqual(links(orderedActingRaw), orderedExpectedOccurrences(orderedReferenceCatalog), 'raw actuando: mismo catálogo deduplicado más Mis gastos baseline; la ocurrencia no concede acceso')
+assert.ok(links(orderedNavigation(() => true, href => { orderedActingSurfaces.push(href); return true }, { isActing: true })).includes(orderedOwnExpense))
+assert.equal(orderedActingSurfaces.filter(href => href === orderedOwnExpense).length, 1, 'acting evalúa Mis gastos exactamente una vez con el callback original, sin bypass Own')
+assert.ok(!links(orderedNavigation(section => section !== 'empleado.portal', () => true, { isActing: true })).includes(orderedOwnExpense), 'acting no abre Mis gastos cuando su sección está denegada')
+assert.ok(!links(orderedNavigation(() => true, href => href !== orderedOwnExpense, { isActing: true })).includes(orderedOwnExpense), 'acting no abre Mis gastos cuando su superficie está denegada')
 for (const presentation of ['historico', 'agrupado'] as const) {
   assert.ok(!links(getSidebarNavigation('staging', true, presentation)).includes(orderedOwnExpense), `${presentation}: no se añade la nueva aparición propia`)
 }
@@ -813,6 +818,7 @@ function orderedLayout(canRead: (section: string) => boolean, surface: (href: st
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
   }).outputText, { exports, hasAccess: ({ section }: { section: string }) => canRead(section),
     filterAuthorizedSidebarNavigation, getEasyOnlySidebarNavigation, permissionSignature,
+    filterDraxtonSidebarNavigation, draxtonPageAllows,
     area4PayrollSurface: payroll.area4PayrollSurface, area4SurfaceSeedAllows: (_seed: unknown, href: string) => surface(href),
     area4SurfacePermissionSignature: () => '', importacionesCrmCerradas: () => false })
   return exports.initial({ userRole: 'VISOR', userRoles: ['VISOR'], easyOnly: false, financeEnvironment: 'staging',
@@ -846,9 +852,9 @@ for (const viewing of [false, true]) {
     const html = orderedClient(() => true, { allOpen: true, hasSurfaceAccess: surface, isViewingAs: viewing }).render(false)
     assert.deepEqual(orderedHtmlLinks(html), links(ssr.navigation), 'layout SSR puro y cliente real coinciden también al actuar/previsualizar')
     assert.deepEqual(orderedHtmlLinks(ssrHtml(ssr.navigation)), links(ssr.navigation))
-    assert.equal(links(ssr.navigation).includes(orderedOwnExpense), !viewing, 'Mis gastos baseline solo existe fuera de actuación, aunque ambos callbacks permitan todo')
-    assert.equal(orderedHtmlLinks(html).includes(orderedOwnExpense), !viewing)
-    if (surface === orderedOwnSurface) assert.deepEqual(links(ssr.navigation), viewing ? [] : [orderedOwnExpense])
+    assert.equal(links(ssr.navigation).includes(orderedOwnExpense), true, 'Mis gastos baseline permanece en ambos modos únicamente cuando los callbacks originales lo permiten')
+    assert.equal(orderedHtmlLinks(html).includes(orderedOwnExpense), true)
+    if (surface === orderedOwnSurface) assert.deepEqual(links(ssr.navigation), [orderedOwnExpense])
   }
 }
 const orderedManagerTickets = orderedNavigation(section => hasAccess({ ...noPreview, section, effectiveRole: 'GERENTE',

@@ -86,12 +86,24 @@ export default function ProtectedRoute({ children, stagingHomeEnabled = false, s
     hasSurfaceAccess,
     isArea4Owner,
     isViewingAs, 
-    permisosLoaded 
+    permisosLoaded,
+    permisosError,
+    permissionsSnapshotPending = false,
   } = useRole()
   
   const areaCode = pathToAreaCode(pathname)
   const homePath = stagingHomeEnabled ? '/admin' : undefined
   
+  // Sólo una transición de foto bloquea también el retorno al propietario.
+  // El owner inicial estable conserva su bypass, aun sin loaded inicial.
+  if (permissionsSnapshotPending) {
+    return (
+      <div className="flex items-center justify-center min-h-[40vh]">
+        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-500"></div>
+      </div>
+    )
+  }
+
   // Víctor sin simulación: acceso total.
   if (isArea4Owner && !isViewingAs) {
     return <>{children}</>
@@ -107,6 +119,12 @@ export default function ProtectedRoute({ children, stagingHomeEnabled = false, s
   if (baselineHome && (!stagingHomeEnabled || hasAreaAccess('admin', 'lectura'))) {
     return <>{children}</>
   }
+
+  // Un fallo terminal no es una carga pendiente ni concede acceso.
+  if (permisosError) return <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+    <p>{permisosError}</p>
+    <button type="button" className="mt-2 underline" onClick={() => window.location.reload()}>Volver a cargar</button>
+  </div>
 
   // Si los permisos aún no se han cargado, mostrar loading
   if (!permisosLoaded) {

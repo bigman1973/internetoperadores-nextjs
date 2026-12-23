@@ -2,6 +2,7 @@ import {
   AREA4_GROUPED_MENU, AREA4_HISTORICAL_MENU, AREA4_MENU_GROUP_METADATA,
   area4EasyMenu, area4RegisteredSurface, area4SectionByKey, type Area4MenuItem,
 } from '@/lib/area4/section-registry'
+import { DRAXTON_PAGE_SURFACES, DRAXTON_OWN_PAGES } from '@/lib/area4/draxton-page-contract'
 
 export { resolveSidebarActiveLink, resolveSidebarActiveNavigation, sidebarItemContainsActivePath } from './sidebar-active'
 
@@ -100,10 +101,9 @@ const ORDERED_TOP_LEVEL: Readonly<Record<string, readonly string[]>> = {
 }
 
 /** Add only the already-registered own-expense page BEFORE the original ACL callbacks.
- * This is a menu occurrence, not a new surface, grant or action. Acting stays closed.
+ * This is a menu occurrence, not a new surface, grant or action.
  */
 function orderedMenuSources(entries: readonly SidebarNavigationEntry[], gates: SidebarGates): SidebarNavigationEntry[] {
-  if (gates.isActing) return [...entries]
   const expense = area4RegisteredSurface('/empleado/gastos', 'page')
   if (!expense?.baseline || expense.section.areaCode !== 'empleado.portal') return [...entries]
   return [...entries, { name: 'Mis gastos', href: expense.surface.path, icon: 'receiptPercent',
@@ -296,4 +296,38 @@ export function filterAuthorizedSidebarNavigation(
       return children.length > 0 ? [{ ...entry, children }] : []
     })
   return ordered ? reorderSidebarNavigation(filtered) : filtered
+}
+
+/** Exact personal leaves, applied AFTER the original ACL and surface evaluators. */
+export function filterDraxtonSidebarNavigation(entries: readonly SidebarNavigationEntry[], restricted: boolean, isActing = false): SidebarNavigationEntry[] {
+  if (!restricted) return [...entries]
+  const allowed = new Set<string>([
+    ...DRAXTON_PAGE_SURFACES.map(surface => surface.path),
+    ...DRAXTON_OWN_PAGES.map(surface => surface.path),
+  ])
+  const visit = (item: SidebarNavigationItem): SidebarNavigationItem[] => {
+    const subitems = item.subitems?.flatMap(visit)
+    if (!allowed.has(item.href)) return subitems?.length ? [{ ...item, containerOnly: true, subitems }] : []
+    return item.containerOnly ? [] : [{ ...item, subitems }]
+  }
+  return entries.flatMap((entry): SidebarNavigationEntry[] => {
+    if (!isSidebarNavigationGroup(entry)) return visit(entry)
+    const children = entry.children.flatMap(visit)
+    return children.length ? [{ ...entry, children }] : []
+  })
+}
+
+/** No root/container aliases in the home or restricted logo destination. */
+export function sidebarAuthorizedHomeItems(entries: readonly SidebarNavigationEntry[]): { name: string; href: string }[] {
+  const result: { name: string; href: string }[] = []
+  const seen = new Set<string>()
+  const visit = (item: SidebarNavigationItem) => {
+    if (!item.containerOnly && item.href.split('?')[0] !== '/admin' && item.href.startsWith('/')
+      && !item.href.startsWith('//') && !seen.has(item.href)) {
+      seen.add(item.href); result.push({ name: item.name, href: item.href })
+    }
+    item.subitems?.forEach(visit)
+  }
+  entries.forEach(entry => isSidebarNavigationGroup(entry) ? entry.children.forEach(visit) : visit(entry))
+  return result
 }

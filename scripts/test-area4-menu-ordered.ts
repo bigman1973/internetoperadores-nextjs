@@ -314,7 +314,7 @@ test('callbacks autorizan la fuente original más own antes de reordenar y nunca
   assertOrderedMatchesOriginal(ordered, STAGING, true)
 })
 
-test('acting omite own antes de los callbacks y los modos antiguos, producción y null no lo añaden', () => {
+test('acting Own exact evalúa ACL/surface; modos antiguos, producción y null no lo añaden', () => {
   const cases = [
     { environment: 'staging', presentation: 'ordenado', gates: { isActing: true } },
     { environment: 'staging', presentation: 'agrupado', gates: {} },
@@ -328,13 +328,22 @@ test('acting omite own antes de los callbacks y los modos antiguos, producción 
       surfacesVisited.push(href)
       return true
     }, gates)
-    assert.equal(findHref(ordered, OWN_EXPENSE.href), undefined)
-    assert.equal(surfacesVisited.includes(OWN_EXPENSE.href), false, 'own omitido en la fuente, no ocultado tras ACL')
+    const actingOwnRead = environment === 'staging' && presentation === 'ordenado' && 'isActing' in gates && gates.isActing
+    if (actingOwnRead) {
+      assert.equal(findHref(ordered, OWN_EXPENSE.href)?.href, OWN_EXPENSE.href)
+      assert.equal(surfacesVisited.filter(href => href === OWN_EXPENSE.href).length, 1, 'Own exact evalúa la superficie original una vez, no concede por actuación')
+      assert.equal(findHref(getSidebarNavigation(environment, true, presentation, gates), OWN_EXPENSE.href)?.href, OWN_EXPENSE.href)
+      assert.equal(findHref(filterAuthorizedSidebarNavigation(environment, section => section !== 'empleado.portal', true, presentation, () => true, gates), OWN_EXPENSE.href), undefined)
+      assert.equal(findHref(filterAuthorizedSidebarNavigation(environment, () => true, true, presentation, href => href !== OWN_EXPENSE.href, gates), OWN_EXPENSE.href), undefined)
+    } else {
+      assert.equal(findHref(ordered, OWN_EXPENSE.href), undefined)
+      assert.equal(surfacesVisited.includes(OWN_EXPENSE.href), false, 'own omitido en la fuente, no ocultado tras ACL')
+      assert.equal(findHref(getSidebarNavigation(environment, true, presentation, gates), OWN_EXPENSE.href), undefined)
+    }
     assert.equal(surfacesVisited.some(href => href.startsWith('#menu-')), false)
-    assert.equal(findHref(getSidebarNavigation(environment, true, presentation, gates), OWN_EXPENSE.href), undefined)
     if (environment === 'staging' && presentation === 'ordenado') {
       const original = filterAuthorizedSidebarNavigation(environment, () => true, true, 'agrupado', () => true, gates)
-      assertOrderedMatchesOriginal(ordered, original)
+      assertOrderedMatchesOriginal(ordered, original, actingOwnRead)
     }
   }
 })

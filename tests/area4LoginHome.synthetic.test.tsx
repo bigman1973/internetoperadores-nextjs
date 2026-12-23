@@ -208,7 +208,7 @@ test('SYNTHETIC HOME01 · scope se deriva de readDraxtonPageScope/perfil/revisi�
   }
   assert.equal(proxyModule(rig.database, {}).draxtonHomeDestination(request('/admin', { origin: 'https://other-stage.invalid' }), scope, Contract, Server), null)
 })
-test('SYNTHETIC HOME02 · frontera nativa REAL: sin cookie cerrada, root válido redirect, acting jamás rescatado', async () => {
+test('SYNTHETIC HOME02 · frontera nativa REAL: sin cookie cerrada, root válido redirect, acting sin rescate de admin ni writes', async () => {
   const rig = scopeRig(); const native = proxyModule(rig.database, { id: '5', userType: 'admin' })
   const noCookie = await native.draxtonPersonalPageBoundary(request())
   assert.equal(noCookie.response, undefined); assert.equal(noCookie.nativeMutationAllowed, false)
@@ -224,7 +224,13 @@ test('SYNTHETIC HOME02 · frontera nativa REAL: sin cookie cerrada, root válido
     assert.equal(denied.response.status, 403); assert.equal(denied.nativeMutationAllowed, false); noHome(denied.response)
   }
   const acting = proxyModule(rig.database, { id: '5', userType: 'admin', name: 'Cuenta sintética', impersonation: { synthetic: true } })
-  for (const req of [request('/admin'), request('/empleado'), request(first, { method: 'POST' })]) {
+  // This sub-boundary receives a REAL valid Stage122 scope; synthetic token is NOT live MAC/ledger acceptance.
+  const own = request('/empleado', { cookie: `${sessionCookie}=SYNTHETIC-UNUSABLE` })
+  const ownRead = await acting.draxtonPersonalPageBoundary(own, await rig.scope())
+  assert.equal(ownRead.response, undefined); assert.equal(ownRead.nativeMutationAllowed, false)
+  for (const req of [request('/admin'), request(first, { method: 'POST' }), request('/admin/finanzas'),
+    request('/admin/rrhh/nominas'), request('/empleado/detalle'), request('/empleado?as=5'),
+    request('/empleado', { method: 'POST' }), request('/empleado/gastos', { method: 'HEAD' })]) {
     req.cookies.set(sessionCookie, 'SYNTHETIC-UNUSABLE')
     const denied = await acting.draxtonPersonalPageBoundary(req, await rig.scope())
     assert.equal(denied.response.status, 403); assert.equal(denied.nativeMutationAllowed, false); noHome(denied.response)
@@ -261,7 +267,10 @@ test('SYNTHETIC HOME03 · orden fuente REAL: acting live/scope y ATTEMPT durable
   assert.ok(caller.indexOf('if (actingBoundary.response)') < caller.indexOf('await draxtonPersonalPageBoundary('))
   assert.equal(Contract.draxtonPageAllows('/admin'), false)
   assert.equal(Contract.draxtonActingReadAllows('/admin', 'GET', new URLSearchParams()), false)
-  assert.equal(Contract.draxtonActingReadAllows('/empleado', 'GET', new URLSearchParams()), false)
+  assert.equal(Contract.draxtonActingReadAllows('/empleado', 'GET', new URLSearchParams()), true, 'Own3 exact GET is a route contract, not an acting identity grant')
+  assert.equal(Contract.draxtonActingReadAllows('/empleado', 'HEAD', new URLSearchParams()), false)
+  assert.equal(Contract.draxtonActingReadAllows('/empleado/detalle', 'GET', new URLSearchParams()), false)
+  assert.equal(Contract.draxtonActingReadAllows('/empleado', 'GET', new URLSearchParams('as=5')), false)
 })
 
 function rootRig(grants: any[] = [], patch: Record<string, any> = {}) {
@@ -388,6 +397,7 @@ function realMenuSeed(permissions: any[]) {
   const names = ['getSidebarInitialModel', 'stagingHomeItems']
   const helpers = moduleVm(`${functions('app/admin/layout.tsx', names)}\nexport { ${names.join(',')} };`, {}, {
     filterAuthorizedSidebarNavigation: Navigation.filterAuthorizedSidebarNavigation,
+    filterDraxtonSidebarNavigation: Navigation.filterDraxtonSidebarNavigation,
     getEasyOnlySidebarNavigation: Navigation.getEasyOnlySidebarNavigation,
     hasAccess: SidebarAccess.hasAccess, permissionSignature: SidebarAccess.permissionSignature,
     area4PayrollSurface: Payroll.area4PayrollSurface, area4SurfaceSeedAllows: SurfaceContract.area4SurfaceSeedAllows,
@@ -465,19 +475,23 @@ test('SYNTHETIC HEADER01 · Header BYTEINTACTO/providers reales: owner controles
   const preview = headerHtml('SUPER_ADMIN', { preview: true, canStart: false }); assert.match(preview, /Previsualizar rol/); assert.match(preview, /value="VISOR" selected/); assert.doesNotMatch(preview, /Actuar como/)
   assert.equal(fetches, 0, 'only parsed synthetic display-state injection; not live HTTP/OAuth/400px/mobile')
 })
-test('SYNTHETIC SOURCE01 · Header/policy/registry/contracts/providers permanecen byteidénticos; wiring limitado', () => {
+test('SYNTHETIC SOURCE01 · Header/policy/registry byteidénticos; tres finales runtime autorizados y wiring limitado', () => {
+  // Final authorized deltas: exact Own GET contract, verified SSR seed/terminal ACL, exact /peticiones recovery.
+  // These three hashes pin the reviewed final sources; they do NOT assert byteidentity with Stage93.
   const hashes: Record<string, string> = {
     'components/admin/AdminHeader.tsx': '8f69a22488e604b392e454bc51cde1c1c6654df92d51ddde48a842bd9b01e2fd',
     'lib/area4/policy.ts': 'ff063456dc58d25575e54baf0b70ea97dae4c92f491e4c07625a2e600a3e7149',
-    'lib/area4/draxton-page-contract.ts': '16a0bb2bed09f3c8bb36155468786fc2c79e65e8984bbea8f37c8513d5894a75',
+    'lib/area4/draxton-page-contract.ts': '1e99aea882a3363b5aee7d22f43e52f85ebe0b2da132bd7cfe8dd3879e3eb429',
     'lib/area4/section-registry.ts': '265057e4dad992f8a13609ad9876d5b08b8b69c472ac38b4aff5843e57847d60',
-    'components/admin/RoleContext.tsx': 'dc1f6640acc45a2d7f0bdadf2242ef0923692cd28b14a0a85545504c1b3835ab',
-    'components/impersonation/ActuationProvider.tsx': 'd232c0adbb67da0448192091dc1dcec392a6812eed0ffdf5e1b3534eff6f7e6c',
+    'components/admin/RoleContext.tsx': 'f10c70b794241e538572f92d583717b26c08264838bdbb5e9e86ba00a6c44763',
+    'components/impersonation/ActuationProvider.tsx': 'aed4b657afdd2ef2ff5138305559bda715495970fd7b0c4ac50c6b4e4afb59b7',
   }
   for (const [path, hash] of Object.entries(hashes)) assert.equal(createHash('sha256').update(source(path)).digest('hex'), hash, path)
   assert.match(source('app/api/auth/[...nextauth]/route.ts'), /preserveStagingLoginReturn\(request, response\)/)
   assert.match(source('app/login/page.tsx'), /callbackUrl:\s*stagingLoginReturn\(/)
   const layout = source('app/admin/layout.tsx')
   assert.match(layout, /stagingHomeEnabled=/); assert.match(layout, /stagingHomeItems=/); assert.match(layout, /stagingHomeName=/)
+  assert.match(layout, /const initialMenu = initialSidebar \? \(/, 'the restricted eligible model is no longer discarded')
+  assert.match(layout, /initialMenuMode=\{initialSidebar\?\.mode \?\? 'unavailable'\}/, 'restricted seed uses the real model mode, not a forced unavailable placeholder')
   assert.doesNotMatch(source('lib/area4/staging-login-return.ts'), /from ['"](?:next-auth|@prisma|.*prisma|node:)/)
 })

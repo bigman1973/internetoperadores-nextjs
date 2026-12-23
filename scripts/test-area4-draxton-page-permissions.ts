@@ -109,7 +109,7 @@ test('02 · cuatro GET DTO, sólo dos POST V/E, contratos propios y selectores c
   }
 })
 
-test('03 · actuación sólo cuatro páginas y cuatro GET sin queries; Mi espacio, HEAD y toda escritura fuera', () => {
+test('03 · actuación siete páginas y GET propios exactos; vecinos, HEAD y toda escritura fuera', () => {
   for (const surface of DRAXTON_PAGE_SURFACES) {
     assert.equal(draxtonActingReadAllows(surface.path, 'GET', new URLSearchParams()), true)
     assert.equal(draxtonActingReadAllows(surface.path, 'GET', new URLSearchParams('_rsc=synthetic-1')), true)
@@ -122,7 +122,13 @@ test('03 · actuación sólo cuatro páginas y cuatro GET sin queries; Mi espaci
     }
     assert.equal(draxtonActingReadAllows(surface.path + '/extra', 'GET', new URLSearchParams()), false)
   }
-  for (const path of [...DRAXTON_OWN_PAGES.map(p => p.path), '/api/peticiones', '/api/empleado/gastos', '/api/empleado/alertas', '/admin/clientes/ggcc/draxton/informes']) {
+  for (const path of [...DRAXTON_OWN_PAGES.map(p => p.path), '/api/peticiones', '/api/empleado/gastos']) {
+    assert.equal(draxtonActingReadAllows(path, 'GET', new URLSearchParams()), true)
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']) assert.equal(draxtonActingReadAllows(path, method, new URLSearchParams()), false)
+    assert.equal(draxtonActingReadAllows(path + '/extra', 'GET', new URLSearchParams()), false)
+    assert.equal(draxtonActingReadAllows(path, 'GET', new URLSearchParams('as=5')), false)
+  }
+  for (const path of ['/api/empleado/alertas', '/admin/clientes/ggcc/draxton/informes']) {
     assert.equal(draxtonActingReadAllows(path, 'GET', new URLSearchParams()), false)
   }
 })
@@ -318,9 +324,10 @@ test('10 · GET Personal sólo select laboral; nóminas/costes lanzan si se inte
 
 test('11 · seguridad estructural: scope inválido cerrado, POST nativo exacto antes de Stage y matriz global inmutable', () => {
   const server = source('lib/area4/draxton-page-server.ts')
-  assert.match(server, /if \(!scope\.valid \|\| draxtonHasIdentitySelector/)
-  assert.match(server, /session\.impersonation && !draxtonActingReadAllows/)
-  assert.match(server, /request\.method === 'GET' && request\.nextUrl\.searchParams\.size !== 0/)
+  assert.match(server, /if \(!scope\.valid \|\| scope\.userId !== Number\(session\.user\.id\) \|\| draxtonHasIdentitySelector/)
+  assert.match(server, /if \(identifiableActing\)/)
+  assert.match(server, /!session\.impersonation \|\| context\.status !== 'valid' \|\| !draxtonActingReadAllows/)
+  assert.match(server, /request\.method === 'GET' && query\.size !== 0/)
   assert.doesNotMatch(server, /request\.(?:headers|nextUrl\.searchParams)\.get\(['"](?:scope|restricted|role|userId)/)
   const proxy = source('proxy.js')
   const boundary = proxy.slice(proxy.indexOf('async function draxtonPersonalPageBoundary'), proxy.indexOf('/** Document navigations'))

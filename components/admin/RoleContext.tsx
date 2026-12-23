@@ -59,6 +59,11 @@ interface RoleContextType {
   effectiveUserId: number | null
   tienePermisosGranulares: boolean
   permisosLoaded: boolean
+  permisosError: string | null
+  /** Señal de presentación de la semilla SSR estricta existente; no autoridad. */
+  hasVerifiedActingSeed: boolean
+  /** Sólo presentación: la foto anterior no pertenece al scope del render actual. */
+  permissionsSnapshotPending?: boolean
 }
 
 const RoleContext = createContext<RoleContextType>({
@@ -81,6 +86,9 @@ const RoleContext = createContext<RoleContextType>({
   effectiveUserId: null,
   tienePermisosGranulares: false,
   permisosLoaded: false,
+  permisosError: null,
+  hasVerifiedActingSeed: false,
+  permissionsSnapshotPending: false,
 })
 
 export function RoleProvider({
@@ -95,6 +103,7 @@ export function RoleProvider({
   permissionsAdopted,
   actingUser,
   initialSurfacePermissions,
+  initialActingSeedVerified = false,
 }: {
   children: React.ReactNode
   userRole: string
@@ -113,6 +122,8 @@ export function RoleProvider({
   actingUser?: UsuarioSimulado
   /** Solo superficies nuevas con consentimiento vivo del actor efectivo. */
   initialSurfacePermissions?: readonly Area4SurfacePermissionSeed[]
+  /** Sólo presentación: el layout cotejó la foto con el scope vivo de esta respuesta. */
+  initialActingSeedVerified?: boolean
 }) {
   const draxtonRestricted = useDraxtonPageScope()
   const [viewAsRole, setViewAsRoleState] = useState<RolId | null>(null)
@@ -127,7 +138,10 @@ export function RoleProvider({
   // restaurar una ACL serializada al hidratar: incluso al volver al actor inicial
   // se consulta de nuevo la API, que vuelve a validar la sesión.
   const [initialSeedInvalidated, setInitialSeedInvalidated] = useState(false)
+  const [permisosError, setPermisosError] = useState<string | null>(null)
 
+  // Se añade después del estado existente para no cambiar sus posiciones.
+  const [permissionGeneration, setPermissionGeneration] = useState(0)
   const isSuperAdmin = userRole === 'SUPER_ADMIN'
   const effectiveViewingUser = actingUser || (isArea4Owner ? viewingUser : null)
   const isViewingAsUser = effectiveViewingUser !== null
@@ -141,13 +155,33 @@ export function RoleProvider({
   // Gerente necesita leer su ACL: también puede tener denegaciones explícitas.
   const isPrivilegedRealRole = !isViewingAs && isArea4Owner
 
+  // Incluye la foto SSR: otro scope del mismo UID tampoco reutiliza su ACL.
+  const permissionSnapshotKey = JSON.stringify([
+    userId, effectiveUserId, userRole, userRoles, isArea4Owner, viewAsRole,
+    effectiveViewingUser && [effectiveViewingUser.id, effectiveViewingUser.rol, effectiveViewingUser.roles],
+    Boolean(actingUser), initialPermissionsLoaded, permissionsAdopted, skipPermissionLoad,
+    initialActingSeedVerified, draxtonRestricted, initialSeedInvalidated, permissionGeneration,
+    (initialPermissions || []).map(p => [p.codigo, p.lectura, p.escritura, p.confirmar, p.exportar]),
+    (initialSurfacePermissions || []).map(p => [p.id, p.descriptor, p.actions]),
+  ])
+
   // Una ACL negativa o adoptada vacía sigue siendo una política explícita.
   const tienePermisosGranulares = adopted || permisosGranulares.length > 0
+  // The layout validated the real acting target for this same SSR response.
+  // Local previews still invalidate it; this seed never authorizes an API.
+  const reusableDraxtonActingSeed = initialActingSeedVerified && draxtonRestricted && Boolean(actingUser)
+    && userId === effectiveUserId && initialPermissionsLoaded === true
+    && !initialSeedInvalidated
+  const [permissionSnapshot, setPermissionSnapshot] = useState<string | null>(() =>
+    !isViewingAs || reusableDraxtonActingSeed ? permissionSnapshotKey : null,
+  )
+  const permissionsSnapshotCurrent = permissionSnapshot === permissionSnapshotKey
 
   // Cargar permisos granulares del usuario efectivo. La foto SSR sólo evita el
   // GET inicial del mismo actor, no concede permisos a una API ni sobrevive a
   // una previsualización local.
   useEffect(() => {
+    const snapshotKey = permissionSnapshotKey
     const mode = decideAdminPermissionSeedLoad({
       // userId ya existía en el contrato del provider; identifica al actor
       // inicial de esta respuesta sin exponer un identificador adicional.
@@ -156,17 +190,25 @@ export function RoleProvider({
       initialPermissionsLoaded,
       skipPermissionLoad,
       isPrivilegedRealRole,
-      isViewingAs,
+      isViewingAs: isViewingAs && !reusableDraxtonActingSeed,
       initialSeedInvalidated,
     })
 
-    if (mode === 'idle') return
+    if (mode === 'idle') {
+      setPermisosGranulares([]); setSurfacePermissions([])
+      setPermisosLoaded(false)
+      setPermisosError('No se pudo verificar tu acceso. Vuelve a cargar la página.')
+      setPermissionSnapshot(snapshotKey)
+      return
+    }
 
     if (mode === 'seed' || mode === 'skip' || mode === 'privileged') {
+      setPermisosError(null)
       if (permissionsAdopted !== undefined) setAdopted(permissionsAdopted)
       setPermisosGranulares(mode === 'seed' ? (initialPermissions || []).map(permission => ({ ...permission })) : [])
       setSurfacePermissions(mode === 'seed' ? initialSurfacePermissions || [] : [])
       setPermisosLoaded(true)
+      setPermissionSnapshot(snapshotKey)
       return
     }
 
@@ -174,50 +216,79 @@ export function RoleProvider({
     if (!uid) return
     const controller = new AbortController()
     let current = true
+    let timer: ReturnType<typeof setTimeout> | undefined
+    setPermisosError(null)
     setPermisosGranulares([])
     setSurfacePermissions([])
     setAdopted(false)
     setPermisosLoaded(false)
-    fetch(`/api/admin/permisos?action=usuario&usuarioId=${uid}`, { signal: controller.signal, cache: 'no-store' })
+    const pending = fetch(`/api/admin/permisos?action=usuario&usuarioId=${uid}`, { signal: controller.signal, cache: 'no-store' })
       .then(res => {
         if (!res.ok) throw new Error('No se pudo verificar tu acceso')
         return res.json()
       })
+    Promise.race([
+      pending,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('No se pudo verificar tu acceso'))
+          controller.abort()
+        }, 15_000)
+      }),
+    ])
       .then(data => {
         if (!current) return
-        if (Array.isArray(data.permisos)) {
-          setAdopted(data.permisosArea4Vivos === true)
-          setSurfacePermissions(Array.isArray(data.surfacePermissions) ? data.surfacePermissions : [])
-          setPermisosGranulares(data.permisos.map((p: any) => ({
-            areaId: p.areaId,
-            codigo: p.area.codigo,
-            lectura: p.lectura,
-            escritura: p.escritura,
-            confirmar: p.confirmar === true,
-            exportar: p.exportar === true,
-          })))
-        } else {
+        const isObject = (value: unknown) => value !== null && typeof value === 'object'
+          && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype
+        const validPermission = (value: any) => isObject(value)
+          && typeof value.areaId === 'string' && value.areaId.trim().length > 0
+          && isObject(value.area) && typeof value.area.codigo === 'string' && value.area.codigo.trim().length > 0
+          && ['lectura', 'escritura', 'confirmar', 'exportar'].every(key => typeof value[key] === 'boolean')
+        const validSurface = (value: any) => isObject(value)
+          && typeof value.id === 'string' && typeof value.descriptor === 'string' && typeof value.actions === 'string'
+        // A missing/invalid adoption marker is never evidence of legacy access.
+        // Validate the complete response before changing any permission state.
+        if (!isObject(data) || !Array.isArray(data.permisos) || typeof data.permisosArea4Vivos !== 'boolean'
+          || !Array.isArray(data.surfacePermissions) || !data.permisos.every(validPermission)
+          || !data.surfacePermissions.every(validSurface)) {
           throw new Error('La respuesta no incluye permisos verificables')
         }
+        setAdopted(data.permisosArea4Vivos)
+        setSurfacePermissions(data.surfacePermissions)
+        setPermisosGranulares(data.permisos.map((p: any) => ({
+          areaId: p.areaId,
+          codigo: p.area.codigo,
+          lectura: p.lectura,
+          escritura: p.escritura,
+          confirmar: p.confirmar,
+          exportar: p.exportar,
+        })))
         setPermisosLoaded(true)
+        setPermissionSnapshot(snapshotKey)
       })
-      .catch(err => {
-        if (!current || controller.signal.aborted) return
-        console.error('Error cargando permisos granulares:', err)
+      .catch(() => {
+        if (!current) return
+        setPermisosGranulares([]); setSurfacePermissions([])
         setPermisosLoaded(false)
+        setPermisosError('No se pudo verificar tu acceso. Vuelve a cargar la página.')
+        setPermissionSnapshot(snapshotKey)
       })
+      .finally(() => { if (timer !== undefined) clearTimeout(timer) })
     return () => {
       current = false
+      if (timer !== undefined) clearTimeout(timer)
       controller.abort()
     }
-  }, [effectiveUserId, initialPermissions, initialPermissionsLoaded, initialSeedInvalidated, isPrivilegedRealRole, isViewingAs, skipPermissionLoad, userId, permissionsAdopted, initialSurfacePermissions])
+  }, [effectiveUserId, initialPermissions, initialPermissionsLoaded, initialSeedInvalidated, isPrivilegedRealRole, isViewingAs, skipPermissionLoad, userId, permissionsAdopted, initialSurfacePermissions, reusableDraxtonActingSeed, permissionSnapshotKey])
 
   const setViewAsRole = useCallback((role: RolId | null) => {
+    setPermissionGeneration(generation => generation + 1)
     if (role !== null) setInitialSeedInvalidated(true)
     setViewAsRoleState(role)
   }, [])
 
   const setViewAsUser = useCallback((user: UsuarioSimulado | null) => {
+    setPermissionGeneration(generation => generation + 1)
     if (user) setInitialSeedInvalidated(true)
     setViewingUser(user)
     if (user) {
@@ -225,7 +296,7 @@ export function RoleProvider({
     }
   }, [])
 
-  const hasAccess = useCallback((section: string) => (permisosLoaded || (isArea4Owner && !isViewingAs)) && evaluateSidebarAccess({
+  const hasAccess = useCallback((section: string) => permissionsSnapshotCurrent && (permisosLoaded || (isArea4Owner && !isViewingAs)) && evaluateSidebarAccess({
     section,
     effectiveRole,
     isSuperAdmin,
@@ -239,9 +310,10 @@ export function RoleProvider({
     tienePermisosGranulares,
     permissionsAdopted: adopted,
     surfacePermissions,
-  }), [effectiveRole, isSuperAdmin, isArea4Owner, isViewingAs, isViewingAsUser, viewAsRole, userRoles, effectiveViewingUser, permisosGranulares, tienePermisosGranulares, permisosLoaded, adopted, surfacePermissions])
+  }), [permissionsSnapshotCurrent, effectiveRole, isSuperAdmin, isArea4Owner, isViewingAs, isViewingAsUser, viewAsRole, userRoles, effectiveViewingUser, permisosGranulares, tienePermisosGranulares, permisosLoaded, adopted, surfacePermissions])
 
   const hasSurfaceAccess = useCallback((href: string) => {
+    if (!permissionsSnapshotCurrent) return false
     if (draxtonRestricted && !draxtonPageAllows(href)) return false
     const match = area4RegisteredSurface(href.split('?')[0], 'page')
     if (!match) return false
@@ -250,10 +322,11 @@ export function RoleProvider({
     if (!permisosLoaded || !adopted || (viewAsRole !== null && !isViewingAsUser)) return false
     return area4SurfaceSeedAllows(surfacePermissions, href)
       && permisosGranulares.some(p => p.codigo === match.section.areaCode && p.lectura)
-  }, [draxtonRestricted, isArea4Owner, isViewingAs, permisosLoaded, adopted, viewAsRole, isViewingAsUser, surfacePermissions, permisosGranulares])
+  }, [permissionsSnapshotCurrent, isArea4Owner, isViewingAs, permisosLoaded, adopted, viewAsRole, isViewingAsUser, surfacePermissions, permisosGranulares, draxtonRestricted])
 
   // Verificación granular por código de área
   const hasAreaAccess = useCallback((codigoArea: string, tipo: Area4Capability = 'lectura') => {
+    if (!permissionsSnapshotCurrent) return false
     const moduleRoles = isViewingAsUser ? effectiveViewingUser?.roles || [] : isViewingAs ? [] : userRoles
     if (!area4FinanceModuleAllows({ principal: { id: effectiveUserId || 0, activo: true, rol: effectiveRole, roles: moduleRoles },
       codigoArea, capability: tipo, isImpersonating: isViewingAs })) return false
@@ -271,7 +344,7 @@ export function RoleProvider({
     if (effectiveRole === 'GERENTE' && !adopted && matches.length === 0) return true
     // Un hijo sólo abre su enlace; nunca concede datos ni edición del padre.
     return grantAllowsArea4Capability(permisosGranulares, codigoArea, tipo)
-  }, [isArea4Owner, isViewingAs, effectiveRole, permisosLoaded, permisosGranulares, hasAccess, isViewingAsUser, effectiveViewingUser, userRoles, effectiveUserId, adopted, surfacePermissions, viewAsRole])
+  }, [permissionsSnapshotCurrent, isArea4Owner, isViewingAs, effectiveRole, permisosLoaded, permisosGranulares, hasAccess, isViewingAsUser, effectiveViewingUser, userRoles, effectiveUserId, adopted, surfacePermissions, viewAsRole])
 
   return (
     <RoleContext.Provider value={{
@@ -289,11 +362,14 @@ export function RoleProvider({
       hasSurfaceAccess,
       hasAreaAccess,
       effectiveRole,
-      permisosGranulares,
-      surfacePermissions,
+      permisosGranulares: permissionsSnapshotCurrent ? permisosGranulares : [],
+      surfacePermissions: permissionsSnapshotCurrent ? surfacePermissions : [],
       effectiveUserId,
-      tienePermisosGranulares,
-      permisosLoaded,
+      tienePermisosGranulares: permissionsSnapshotCurrent && tienePermisosGranulares,
+      permisosLoaded: permissionsSnapshotCurrent && permisosLoaded,
+      permisosError: permissionsSnapshotCurrent ? permisosError : null,
+      hasVerifiedActingSeed: permissionsSnapshotCurrent && reusableDraxtonActingSeed,
+      permissionsSnapshotPending: !permissionsSnapshotCurrent,
     }}>
       {children}
     </RoleContext.Provider>

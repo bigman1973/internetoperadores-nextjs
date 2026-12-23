@@ -84,12 +84,18 @@ async function draxtonPersonalPageBoundary(request, verifiedActingScope) {
   if (home) return { response: draxtonHomeRedirectResponse(request, home), nativeMutationAllowed: false };
   if (!path.startsWith('/api/')) {
     if (request.method !== 'GET' || !contract.draxtonPageAllows(path)) return deny();
+    if (contract.DRAXTON_OWN_PAGES.some(s => s.path === path)
+      && !contract.draxtonActingReadAllows(path, request.method, query)) return deny();
     const surface = contract.DRAXTON_PAGE_SURFACES.find(s => s.path === path);
     const code = surface?.code ?? (path === '/peticiones' ? 'empleado.peticiones' : 'empleado.portal');
     return scoped.draxtonScopeCapability(scope, code, 'lectura') ? { nativeMutationAllowed: false } : deny();
   }
   const requirement = contract.draxtonApiCapability(path, request.method);
   if (!requirement || !scoped.draxtonScopeCapability(scope, requirement.code, requirement.capability)) return deny();
+  // Scoped ordinary Own writes are already closed by Stage; deny before body too.
+  if (['/api/peticiones', '/api/empleado/gastos'].includes(path) && request.method !== 'GET') return deny();
+  if (path === '/api/peticiones' && !contract.draxtonOwnQueryAllowed('peticiones', request.method, query)) return deny();
+  if (path === '/api/empleado/gastos' && !contract.draxtonOwnQueryAllowed('gastos', request.method, query)) return deny();
   return { nativeMutationAllowed: !acting && request.method === 'POST'
     && ['/api/admin/clientes/ggcc/draxton/guardias', '/api/admin/clientes/ggcc/draxton/actualizaciones'].includes(path) };
 }
@@ -307,7 +313,10 @@ async function impersonationBoundary(request) {
     }
     if (path === '/api/auth/signout' && request.method === 'POST') return { headers };
 
-    const action = await impersonationAction(request);
+    // E0: Own writes/Server Actions never inspect a body clone. Control parsers stay native.
+    const ownBodyDenied = request.method !== 'GET'
+      && ['/empleado', '/empleado/gastos', '/peticiones', '/api/empleado/gastos', '/api/peticiones'].includes(path);
+    const action = ownBodyDenied ? null : await impersonationAction(request);
     if (request.headers.has('next-action')) {
       return { response: privateBoundary({ error: 'Las Server Actions no están disponibles durante una actuación.', codigo: 'IMPERSONATION_SERVER_ACTION_DENIED' }) };
     }
@@ -371,11 +380,20 @@ async function impersonationBoundary(request) {
       });
       return { response: draxtonHomeRedirectResponse(request, draxtonHome) };
     }
-    const draxtonReadAllowed = draxtonScope !== null && draxtonScope.valid
+    const ownRead = draxtonContract.DRAXTON_OWN_PAGES.some(s => s.path === path)
+      || ['/api/empleado/gastos', '/api/peticiones'].includes(path);
+    const ownStage = !ownRead || (
+      process.env.VERCEL_ENV === 'preview'
+      && process.env.VERCEL_GIT_COMMIT_REF === 'staging'
+      && request.nextUrl.origin === 'https://staging.internetoperadores.com'
+      && draxtonContract.draxtonStageEnvironment(process.env)
+      && live.actor.id === (await import('@/lib/area4/policy')).configuredArea4OwnerId()
+    );
+    const draxtonReadAllowed = draxtonScope !== null && draxtonScope.valid && ownStage
       && draxtonContract.draxtonActingReadAllows(path, request.method, request.nextUrl.searchParams);
-    const scopedSurface = draxtonContract.DRAXTON_PAGE_SURFACES.find(s => s.path === path || s.api === path);
-    const scopedRead = draxtonReadAllowed && scopedSurface
-      && draxtonServer.draxtonScopeCapability(draxtonScope, scopedSurface.code, 'lectura');
+    const scopedCode = draxtonContract.draxtonActingReadCode(path);
+    const scopedRead = draxtonReadAllowed && scopedCode
+      && draxtonServer.draxtonScopeCapability(draxtonScope, scopedCode, 'lectura');
     const route = scopedRead ? { allowed: true, permission: null, purpose: 'AREA4_DRAXTON_OPERATIONAL_READ' }
       : policy.impersonationRouteDecision(path, request.method, request.nextUrl.searchParams, live.target.id, action);
     const nativeControlRead = route.allowed && ['auth.control', 'permissions.self'].includes(route.purpose);

@@ -1,5 +1,6 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
-import { NextResponse } from 'next/server'
+import { NextResponse, type NextRequest } from 'next/server'
+import { authorizeDraxtonOwnRequest, type DraxtonPageScope } from './draxton-page-server'
 
 /** Only call this service after authorizeDraxtonOperationalRequest succeeds. */
 export type DraxtonOperationalDatabase = PrismaClient | Prisma.TransactionClient
@@ -493,4 +494,71 @@ export async function mutateDraxtonOperational(database: DraxtonOperationalDatab
     return { operational: true as const, success: true as const, planificacion: projectActualizacionPlan(planificacion) }
   }
   throw new DraxtonOperationalError(403)
+}
+
+/** Approved positive projections: no attachment URL, admin notes or message author email. */
+export const draxtonOwnGastoSelect = {
+  id: true, concepto: true, importe: true, fecha: true, estado: true, motivoRechazo: true,
+  clienteNombre: true, proyecto: true, metodoPago: true,
+} as const satisfies Prisma.GastoSelect
+export const draxtonOwnPeticionSelect = {
+  id: true, tipo: true, seccion: true, titulo: true, descripcion: true, captura: true, estado: true, prioridad: true,
+  createdAt: true, updatedAt: true, fechaResolucion: true, feedbackSatisfecho: true, fechaFeedback: true, fechaCierre: true,
+  mensajes: { select: { id: true, autorNombre: true, autorTipo: true, tipo: true, mensaje: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
+} as const satisfies Prisma.PeticionInternaSelect
+
+export function draxtonCanonicalOwnEmail(value: string): string {
+  const email = value.trim().toLowerCase()
+  if (!email || email.length > 320 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new DraxtonOperationalError(403)
+  return email
+}
+
+async function revalidateDraxtonOwnScope(database: DraxtonOperationalDatabase, request: NextRequest, initial: DraxtonPageScope, kind: 'gastos' | 'peticiones'): Promise<DraxtonPageScope> {
+  // Scope uses tx; the native acting ledger verifier remains a fresh GLOBAL read.
+  const current = await authorizeDraxtonOwnRequest(database, request, kind)
+  if (!current || current.ok === false || !current.scope.valid || current.scope.userId !== initial.userId
+    || current.scope.revision !== initial.revision || current.scope.email !== initial.email) throw new DraxtonOperationalError(403)
+  return current.scope
+}
+
+/** null only for ordinary/no-scope: no identifiable acting request can reach legacy. */
+export async function handleDraxtonOwnRequest(database: PrismaClient, request: NextRequest, kind: 'gastos' | 'peticiones'): Promise<NextResponse | null> {
+  try {
+    const initial = await authorizeDraxtonOwnRequest(database, request, kind)
+    if (initial === null) return null
+    if (initial.ok === false) return initial.response
+    // E0 for all scoped Own writes, including ordinary: never body/clone/upload/OCR/Graph.
+    if (request.method !== 'GET') throw new DraxtonOperationalError(403)
+    const result = await database.$transaction(async tx => {
+      const guard = async () => draxtonCanonicalOwnEmail((await revalidateDraxtonOwnScope(tx, request, initial.scope, kind)).email)
+      const email = await guard()
+      const flags = { isImpersonating: Boolean(initial.session.impersonation), usuarioEmail: email }
+      if (kind === 'gastos') {
+        const matches = await tx.empleado.findMany({ where: { email: { equals: email, mode: 'insensitive' } },
+          select: { id: true, email: true, estado: true }, take: 2 })
+        if (matches.length !== 1 || matches[0].estado !== 'ACTIVO'
+          || draxtonCanonicalOwnEmail(matches[0].email || '') !== email) throw new DraxtonOperationalError(403)
+        await guard()
+        const page = Number(request.nextUrl.searchParams.get('page') || 1)
+        const limit = Number(request.nextUrl.searchParams.get('limit') || 50)
+        const where = { empleadoId: { equals: email, mode: 'insensitive' as const } }
+        const gastos = await tx.gasto.findMany({ where, select: draxtonOwnGastoSelect,
+          orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], take: limit, skip: (page - 1) * limit })
+        await guard()
+        const total = await tx.gasto.count({ where })
+        return { gastos, total, page, totalPages: Math.ceil(total / limit), verTodos: false, readonly: true, ...flags }
+      }
+      const ownerWhere = { usuarioEmail: { equals: email, mode: 'insensitive' as const } }
+      await guard()
+      if (request.nextUrl.searchParams.get('resumen') === 'validacion') {
+        const peticiones = await tx.peticionInterna.findMany({ where: { ...ownerWhere, estado: 'pendiente_validacion' },
+          select: { id: true, titulo: true, fechaResolucion: true }, orderBy: { fechaResolucion: 'asc' } })
+        return { peticiones, total: peticiones.length, ...flags }
+      }
+      const peticiones = await tx.peticionInterna.findMany({ where: ownerWhere, select: draxtonOwnPeticionSelect,
+        orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] })
+      return { peticiones, ...flags }
+    }, { isolationLevel: 'Serializable' })
+    return NextResponse.json(result, { headers: draxtonOperationalHeaders })
+  } catch (error) { return draxtonOperationalErrorResponse(error) }
 }

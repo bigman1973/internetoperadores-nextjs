@@ -37,8 +37,8 @@ let checks = 0
 const base = { userRole: 'VISOR', userRoles: [], userId: 100, isArea4Owner: false, initialPermissionsLoaded: true, permissionsAdopted: true }
 const deniedFinance = [{ codigo: 'admin.finanzas', lectura: false, escritura: false, confirmar: false, exportar: false }]
 const readFinance = [{ codigo: 'admin.finanzas', lectura: true, escritura: false, confirmar: false, exportar: false }]
-function Probe() {
-  const context = useRole()
+function Probe() { return probe(useRole()) }
+function probe(context: ReturnType<typeof useRole>) {
   return createElement('output', null, JSON.stringify({ acting: context.isViewingAsUser, adoptedPolicy: context.tienePermisosGranulares,
     financeV: context.hasAreaAccess('admin.finanzas.conciliacion'), financeE: context.hasAreaAccess('admin.finanzas.conciliacion', 'escritura'),
     financeC: context.hasAreaAccess('admin.finanzas.conciliacion', 'confirmar'), financeX: context.hasAreaAccess('admin.finanzas.conciliacion', 'exportar'),
@@ -47,10 +47,10 @@ function Probe() {
     budgetC: context.hasAreaAccess('admin.finanzas.presupuesto', 'confirmar'),
     subida: context.hasAccess('subida-precios'), usuarios: context.hasAccess('usuarios') }))
 }
-function html(path: string, props: Record<string, unknown>) {
+function html(path: string, props: Record<string, unknown>, child = createElement('strong', null, 'SYNTHETIC_PROTECTED_CONTENT')) {
   currentPath = path
   return renderToStaticMarkup(createElement(RoleProvider, { ...base, ...props, children:
-    createElement('div', null, createElement(Probe), createElement(ProtectedRoute, null, createElement('strong', null, 'SYNTHETIC_PROTECTED_CONTENT'))) } as any))
+    createElement('div', null, createElement(Probe), createElement(ProtectedRoute, null, child)) } as any))
 }
 function denied(path: string, props: Record<string, unknown>) {
   const markup = html(path, props)
@@ -82,13 +82,7 @@ assert.match(vOnly, /financeV&quot;:true/)
 for (const capability of ['financeE', 'financeC', 'financeX']) assert.match(vOnly, new RegExp(`${capability}&quot;:false`))
 checks += 4
 const effectiveUser = { id: 100, nombre: 'Area4 Test', email: 'area4@example.test', rol: 'GERENTE', roles: [] }
-const acting = allowed('/admin/finanzas/conciliar', { userRole: 'GERENTE', actingUser: effectiveUser, initialPermissions: readFinance })
-assert.match(acting, /acting&quot;:true/)
-assert.match(acting, /subida&quot;:false/)
-checks += 2
-denied('/admin/subida-precios', { userRole: 'GERENTE', actingUser: effectiveUser, initialPermissions: [] })
-denied('/admin/sistemas', { userRole: 'GERENTE', actingUser: effectiveUser, initialPermissions: [] })
-denied('/admin/finanzas/conciliar', { userRole: 'GERENTE', actingUser: effectiveUser, initialPermissions: deniedFinance })
+// Acting cases below keep their final ACL expectations, after the real GET parser.
 const unknown = html('/admin/finanzas/conciliar', { userRole: 'GERENTE', initialPermissionsLoaded: false, initialPermissions: [] })
 assert.doesNotMatch(unknown, /SYNTHETIC_PROTECTED_CONTENT/)
 assert.match(unknown, /subida&quot;:false/)
@@ -110,17 +104,12 @@ assert.match(budget, /budgetC&quot;:false/); checks++
 denied('/admin/finanzas/impuestos', { userRole: 'GERENTE', initialPermissions: [] })
 allowed('/admin/finanzas/impuestos', { userRole: 'GERENTE', initialPermissions: [], permissionsAdopted: false })
 denied('/admin/finanzas/presupuesto', { userRole: 'GERENTE', initialPermissions: [...fullFinance, { codigo: 'admin.finanzas.presupuesto', lectura: false, escritura: false }] })
-for (const role of ['GERENTE', 'CONTABILIDAD']) {
-  const target = { ...effectiveUser, rol: role }
-  denied('/admin/finanzas/impuestos', { userRole: role, actingUser: target, initialPermissions: fullFinance })
-  denied('/admin/finanzas/presupuesto', { userRole: role, actingUser: target, initialPermissions: fullFinance })
-}
 const ownerBudget = allowed('/admin/finanzas/presupuesto', { userRole: 'SUPER_ADMIN', userId: 3, isArea4Owner: true, initialPermissions: [] })
 assert.match(ownerBudget, /budgetC&quot;:true/); checks++
 denied('/admin/finanzas/impuestos', { userRole: 'SUPER_ADMIN', initialPermissions: fullFinance })
 
-// Execute the actual provider across successive SSR seeds. Only React hooks are
-// synthetic; this is not browser/HTTP evidence and never issues a permissions GET.
+// Execute the actual provider across successive SSR seeds and acting GET responses.
+// React hooks and GET transport are synthetic; no browser or actual HTTP request.
 const state: any[] = []
 let stateIndex = 0; let effectIndex = 0
 const effectDependencies: any[][] = []
@@ -137,8 +126,14 @@ const scopeHookCode = ts.transpileModule(readFileSync('components/admin/DraxtonP
 }).outputText
 function providerRequire(name: string): any {
   if (name === 'react/jsx-runtime') return jsxRuntime
+  if (name === 'next/navigation') return { usePathname: () => currentPath }
   if (name === 'react') return {
-    createContext: (value: any) => ({ Provider: 'synthetic-provider', value }), useContext: (context: any) => context.value,
+    createContext: (value: any) => {
+      const context: any = { value }
+      context.Provider = Object.assign(function SyntheticProvider() { return null }, { context })
+      return context
+    },
+    useContext: (context: any) => context.value,
     useCallback: (callback: any) => callback,
     useState: (initial: any) => {
       const index = stateIndex++
@@ -167,9 +162,13 @@ function providerRequire(name: string): any {
   }
   throw new Error(`Unexpected provider module ${name}`)
 }
+const unexpectedPermissionFetch = (): Promise<any> => { throw new Error('Unexpected real permission fetch in synthetic SSR seed test') }
+let permissionFetch: (url: unknown, options: any) => Promise<any> = unexpectedPermissionFetch
 vm.runInNewContext(providerCode, {
   module: hookModule, exports: hookModule.exports, require: providerRequire,
-  fetch: () => { throw new Error('Unexpected real permission fetch in synthetic SSR seed test') },
+  // JSON fixtures share this realm's Object prototype; the source parser stays strict.
+  Object, AbortController, setTimeout, clearTimeout,
+  fetch: (url: unknown, options: any) => permissionFetch(url, options),
 })
 function seeded(props: Record<string, unknown>) {
   let tree: any
@@ -189,28 +188,161 @@ assert.equal(adoptedSeed.tienePermisosGranulares, true); checks++
 assert.equal(adoptedSeed.hasAccess('finanzas.impuestos'), false); checks++
 const missingMarkerSeed = seeded({ initialPermissions: [], permissionsAdopted: undefined })
 assert.equal(missingMarkerSeed.tienePermisosGranulares, true); checks++
-// Only an in-memory metadata mutation of an existing real page. No handler,
-// account, HTTP request or permanent registry entry is created by these cases.
-const contactPage = registry.area4RegisteredSurface('/admin/crm/contactos', 'page')!
-const pageActions = contactPage.surface.actions as string[]
-pageActions.push('E')
-try {
-  const changedPage = registry.area4RegisteredSurface('/admin/crm/contactos', 'page')!
-  assert.equal(changedPage.baseline, false); checks++
-  const consent = { id: changedPage.id, descriptor: changedPage.descriptor, actions: 'V' }
-  const props = { initialPermissions: contacts, initialSurfacePermissions: [consent] }
-  denied('/admin/crm/contactos', { initialPermissions: contacts })
-  denied('/admin/crm/contactos', { ...props, permissionsAdopted: false, userRole: 'GERENTE' })
-  denied('/admin/crm/contactos', { ...props, initialPermissions: [{ codigo: 'admin.crm', lectura: true, escritura: true }] })
-  denied('/admin/crm/contactos', { ...props, initialSurfacePermissions: [{ ...consent, descriptor: 'stale' }] })
-  denied('/admin/crm/contactos', { ...props, initialSurfacePermissions: [{ ...consent, actions: 'E' }] })
-  denied('/admin/crm/contactos', { ...props, initialPermissionsLoaded: true, initialPermissions: [{ ...contacts[0], lectura: false }] })
-  allowed('/admin/crm/contactos', props)
-  allowed('/admin/crm/contactos', { userRole: 'SUPER_ADMIN', userId: 3, isArea4Owner: true, initialPermissions: [] })
-  denied('/admin/crm/contactos', { userRole: 'SUPER_ADMIN', userId: 3, isArea4Owner: true, actingUser: effectiveUser, initialPermissions: contacts })
-  const before = seeded(props)
-  assert.equal(before.hasSurfaceAccess('/admin/crm/contactos'), true); checks++
-  const revoked = seeded({ ...props, initialSurfacePermissions: [] })
-  assert.equal(revoked.hasSurfaceAccess('/admin/crm/contactos'), false); checks++
-} finally { pageActions.pop() }
-console.log(JSON.stringify({ ok: true, checks, evidence: 'REAL_CLIENT_COMPONENTS_SYNTHETIC_SSR', browser: false, httpAcceptance: false, databaseWrites: false }))
+
+const hookProtected: any = { exports: {} }
+vm.runInNewContext(code, {
+  module: hookProtected, exports: hookProtected.exports,
+  require: (name: string) => name === './RoleContext' ? hookModule.exports : providerRequire(name),
+})
+let protectedChildRenders = 0
+function ProtectedChild() {
+  protectedChildRenders++
+  return createElement('strong', null, 'SYNTHETIC_PROTECTED_CONTENT')
+}
+function HookProbe() { return probe(hookModule.exports.useRole()) }
+function validPermissionResponse(props: Record<string, unknown>) {
+  return {
+    permisosArea4Vivos: props.permissionsAdopted === true,
+    permisos: ((props.initialPermissions || []) as typeof readFinance).map(permission => ({
+      areaId: `SYNTHETIC_AREA:${permission.codigo}`, area: { codigo: permission.codigo },
+      lectura: permission.lectura, escritura: permission.escritura,
+      confirmar: permission.confirmar, exportar: permission.exportar,
+    })),
+    surfacePermissions: props.initialSurfacePermissions || [],
+  }
+}
+function pendingMarkup(markup: string) {
+  assert.match(markup, /animate-spin/)
+  assert.doesNotMatch(markup, /Acceso denegado|SYNTHETIC_PROTECTED_CONTENT/)
+  assert.equal(protectedChildRenders, 0)
+  checks++
+}
+function pendingContext(context: ReturnType<typeof useRole>, path: string) {
+  assert.equal(context.permissionsSnapshotPending, true)
+  assert.equal(context.permisosLoaded, false)
+  assert.equal(context.permisosError, null)
+  assert.equal(context.tienePermisosGranulares, false)
+  assert.equal(context.permisosGranulares.length, 0)
+  assert.equal(context.surfacePermissions.length, 0)
+  assert.equal(context.hasAccess('subida-precios'), false)
+  assert.equal(context.hasAreaAccess('admin.finanzas.conciliacion'), false)
+  assert.equal(context.hasSurfaceAccess(path), false)
+  checks++
+}
+async function actingHtml(path: string, props: Record<string, unknown>) {
+  state.length = 0; effectDependencies.length = 0
+  protectedChildRenders = 0
+  const merged = { ...base, ...props }
+  const cleanups: Array<() => void> = []
+  let resolveResponse!: (value: any) => void
+  const response = new Promise<any>(resolve => { resolveResponse = resolve })
+  let fetches = 0
+  permissionFetch = (url, options) => {
+    fetches++
+    assert.equal(url, `/api/admin/permisos?action=usuario&usuarioId=${(merged.actingUser as typeof effectiveUser).id}`)
+    assert.equal(options.cache, 'no-store')
+    return response
+  }
+  function render() {
+    stateIndex = 0; effectIndex = 0; effects = []
+    const tree = hookModule.exports.RoleProvider({ ...merged, children: null })
+    // Publish only the context returned by the actual provider, never a fabricated ACL.
+    tree.type.context.value = tree.props.value
+    const markup = renderToStaticMarkup(createElement('div', null, createElement(HookProbe),
+      createElement(hookProtected.exports.default, null, createElement(ProtectedChild))))
+    return { context: tree.props.value as ReturnType<typeof useRole>, markup }
+  }
+  try {
+    pendingMarkup(html(path, props, createElement(ProtectedChild)))
+    const first = render()
+    pendingContext(first.context, path); pendingMarkup(first.markup)
+    assert.equal(fetches, 0); checks++
+    const firstEffects = effects
+    for (const effect of firstEffects) {
+      const cleanup = effect()
+      if (typeof cleanup === 'function') cleanups.push(cleanup as () => void)
+    }
+    const pending = render()
+    pendingContext(pending.context, path); pendingMarkup(pending.markup)
+    assert.equal(fetches, 1); checks++
+    // Same case's grants, including false and empty ACLs; source validates every field.
+    resolveResponse({ ok: true, json: async () => validPermissionResponse(merged) })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    const live = render()
+    assert.equal(fetches, 1)
+    assert.equal(live.context.isViewingAsUser, true)
+    assert.equal(live.context.permissionsSnapshotPending, false)
+    assert.equal(live.context.permisosLoaded, true)
+    assert.equal(live.context.permisosError, null)
+    assert.equal(live.context.hasVerifiedActingSeed, false)
+    assert.doesNotMatch(live.markup, /animate-spin/)
+    checks++
+    return { ...live, childRenders: protectedChildRenders }
+  } finally {
+    for (const cleanup of cleanups) cleanup()
+    permissionFetch = unexpectedPermissionFetch
+    state.length = 0; effectDependencies.length = 0; effects = []
+  }
+}
+async function actingAllowed(path: string, props: Record<string, unknown>) {
+  const { markup, context, childRenders } = await actingHtml(path, props)
+  assert.match(markup, /SYNTHETIC_PROTECTED_CONTENT/)
+  assert.doesNotMatch(markup, /Acceso denegado/)
+  assert.equal(context.hasAreaAccess(mod.exports.pathToAreaCode(path)), true)
+  assert.equal(context.hasSurfaceAccess(path), true)
+  assert.equal(childRenders, 1)
+  checks++
+  return markup
+}
+async function actingDenied(path: string, props: Record<string, unknown>, denial: 'area' | 'surface' = 'area') {
+  const { markup, context, childRenders } = await actingHtml(path, props)
+  assert.match(markup, /Acceso denegado/)
+  assert.doesNotMatch(markup, /SYNTHETIC_PROTECTED_CONTENT/)
+  assert.equal(context.hasAreaAccess(mod.exports.pathToAreaCode(path)), denial === 'surface')
+  if (denial === 'surface') assert.equal(context.hasSurfaceAccess(path), false)
+  assert.equal(childRenders, 0)
+  checks++
+}
+async function verifyActingAndSurfaces() {
+  const acting = await actingAllowed('/admin/finanzas/conciliar', { userRole: 'GERENTE', actingUser: effectiveUser, initialPermissions: readFinance })
+  assert.match(acting, /acting&quot;:true/)
+  assert.match(acting, /subida&quot;:false/)
+  checks += 2
+  assert.match(acting, /financeV&quot;:true/)
+  for (const capability of ['financeE', 'financeC', 'financeX']) assert.match(acting, new RegExp(`${capability}&quot;:false`))
+  checks += 4
+  await actingDenied('/admin/subida-precios', { userRole: 'GERENTE', actingUser: effectiveUser, initialPermissions: [] })
+  await actingDenied('/admin/sistemas', { userRole: 'GERENTE', actingUser: effectiveUser, initialPermissions: [] })
+  await actingDenied('/admin/finanzas/conciliar', { userRole: 'GERENTE', actingUser: effectiveUser, initialPermissions: deniedFinance })
+  for (const role of ['GERENTE', 'CONTABILIDAD']) {
+    const target = { ...effectiveUser, rol: role }
+    await actingDenied('/admin/finanzas/impuestos', { userRole: role, actingUser: target, initialPermissions: fullFinance })
+    await actingDenied('/admin/finanzas/presupuesto', { userRole: role, actingUser: target, initialPermissions: fullFinance })
+  }
+  // Only an in-memory metadata mutation of an existing real page. No handler,
+  // account, HTTP request or permanent registry entry is created by these cases.
+  const contactPage = registry.area4RegisteredSurface('/admin/crm/contactos', 'page')!
+  const pageActions = contactPage.surface.actions as string[]
+  pageActions.push('E')
+  try {
+    const changedPage = registry.area4RegisteredSurface('/admin/crm/contactos', 'page')!
+    assert.equal(changedPage.baseline, false); checks++
+    const consent = { id: changedPage.id, descriptor: changedPage.descriptor, actions: 'V' }
+    const props = { initialPermissions: contacts, initialSurfacePermissions: [consent] }
+    denied('/admin/crm/contactos', { initialPermissions: contacts })
+    denied('/admin/crm/contactos', { ...props, permissionsAdopted: false, userRole: 'GERENTE' })
+    denied('/admin/crm/contactos', { ...props, initialPermissions: [{ codigo: 'admin.crm', lectura: true, escritura: true }] })
+    denied('/admin/crm/contactos', { ...props, initialSurfacePermissions: [{ ...consent, descriptor: 'stale' }] })
+    denied('/admin/crm/contactos', { ...props, initialSurfacePermissions: [{ ...consent, actions: 'E' }] })
+    denied('/admin/crm/contactos', { ...props, initialPermissionsLoaded: true, initialPermissions: [{ ...contacts[0], lectura: false }] })
+    allowed('/admin/crm/contactos', props)
+    allowed('/admin/crm/contactos', { userRole: 'SUPER_ADMIN', userId: 3, isArea4Owner: true, initialPermissions: [] })
+    await actingDenied('/admin/crm/contactos', { userRole: 'SUPER_ADMIN', userId: 3, isArea4Owner: true, actingUser: effectiveUser, initialPermissions: contacts }, 'surface')
+    const before = seeded(props)
+    assert.equal(before.hasSurfaceAccess('/admin/crm/contactos'), true); checks++
+    const revoked = seeded({ ...props, initialSurfacePermissions: [] })
+    assert.equal(revoked.hasSurfaceAccess('/admin/crm/contactos'), false); checks++
+  } finally { pageActions.pop() }
+  console.log(JSON.stringify({ ok: true, checks, evidence: 'REAL_CLIENT_COMPONENTS_SYNTHETIC_SSR_AND_GET_TRANSPORT', browser: false, httpAcceptance: false, databaseWrites: false }))
+}
+verifyActingAndSurfaces().catch(error => { console.error(error); process.exitCode = 1 })

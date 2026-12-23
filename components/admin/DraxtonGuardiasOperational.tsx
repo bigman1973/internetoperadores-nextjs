@@ -34,19 +34,44 @@ export function assertNoFinancialFields(value: unknown): void {
 }
 
 export async function requestOperational(endpoint: string, payload?: Record<string, unknown>, signal?: AbortSignal): Promise<Record<string, unknown>> {
-  const res = await fetch(endpoint, payload ? {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), cache: 'no-store', signal,
-  } : { cache: 'no-store', signal })
-  const raw: unknown = await res.json().catch(() => null)
-  if (!res.ok) {
-    const error = raw && typeof raw === 'object' && 'error' in raw ? (raw as { error: unknown }).error : null
-    throw new Error(typeof error === 'string' && error.trim() ? error : `No se pudo completar la solicitud (${res.status}).`)
+  const controller = new AbortController()
+  let rejectStopped!: (error: Error) => void
+  const stopped = new Promise<never>((_, reject) => { rejectStopped = reject })
+  const cancel = () => {
+    rejectStopped(new Error('La solicitud se ha cancelado.'))
+    controller.abort()
   }
-  const data = readOperationalObject(raw)
-  assertNoFinancialFields(data)
-  if (data.success === false) throw new Error(typeof data.error === 'string' ? data.error : 'El servicio no ha confirmado los cambios.')
-  if (payload && (data.operational !== true || data.success !== true)) throw new Error('El servicio no ha confirmado que los cambios se hayan guardado.')
-  return data
+  signal?.addEventListener('abort', cancel, { once: true })
+  if (signal?.aborted) cancel()
+  const timer = setTimeout(() => {
+    rejectStopped(new Error('El servicio no respondió a tiempo. Vuelve a cargar la página.'))
+    controller.abort()
+  }, 15_000)
+  try {
+    const pending = (async () => {
+      if (controller.signal.aborted) throw new Error('La solicitud se ha cancelado.')
+      const res = await fetch(endpoint, payload ? {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload), cache: 'no-store', signal: controller.signal,
+      } : { cache: 'no-store', signal: controller.signal }).catch(() => {
+        throw new Error('No se pudo conectar con el servicio. Vuelve a cargar la página.')
+      })
+      // Never consume or display the body of a denied response.
+      if (!res.ok) throw new Error(res.status === 401 || res.status === 403
+        ? 'No se pudo autorizar esta consulta. Vuelve a cargar la página.'
+        : `No se pudo completar la solicitud (${res.status}).`)
+      const raw: unknown = await res.json().catch(() => null)
+      const data = readOperationalObject(raw)
+      assertNoFinancialFields(data)
+      if (data.success === false) throw new Error('El servicio no ha confirmado los cambios.')
+      if (payload && (data.operational !== true || data.success !== true)) throw new Error('El servicio no ha confirmado que los cambios se hayan guardado.')
+      return data
+    })()
+    return await Promise.race([pending, stopped])
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+    controller.abort()
+  }
 }
 
 interface Tecnico { id: string; nombre: string }

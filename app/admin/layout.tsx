@@ -20,6 +20,8 @@ import { getConciliarRuntimeContext } from '@/lib/finanzas/conciliar-runtime'
 import { hasAccess, permissionSignature, type AdminSidebarPreviewUser } from '@/components/admin/sidebar-access-evaluator'
 import {
   filterAuthorizedSidebarNavigation,
+  filterDraxtonSidebarNavigation,
+  sidebarAuthorizedHomeItems,
   getEasyOnlySidebarNavigation,
   type FinanceEnvironment,
   type SidebarPresentation,
@@ -35,7 +37,7 @@ import { readArea4MenuConfiguration, resolveArea4MenuPresentation } from '@/lib/
 import { readArea4SurfacePermissionSeedWithFallback } from '@/lib/area4/surface-access'
 import { area4SurfacePermissionSignature, area4SurfaceSeedAllows, type Area4SurfacePermissionSeed } from '@/lib/area4/surface-access-contract'
 import { area4CanManagePayroll, area4PayrollSurface } from '@/lib/area4/payroll-access'
-import { readDraxtonPageScope } from '@/lib/area4/draxton-page-server'
+import { readDraxtonPageScope, type DraxtonPageScope } from '@/lib/area4/draxton-page-server'
 import { draxtonPageAllows, DRAXTON_PAGE_DENIED } from '@/lib/area4/draxton-page-contract'
 import { DraxtonPageScopeProvider } from '@/components/admin/DraxtonPageScope'
 
@@ -44,6 +46,28 @@ type SidebarInitialModel = Readonly<{
   navigation: ReturnType<typeof filterAuthorizedSidebarNavigation> | ReturnType<typeof getEasyOnlySidebarNavigation>
   permissionSignature: string
 }>
+
+/** Cotejo de presentación de esta respuesta; no reconstruye grants ni autoriza APIs.
+ * El scope ya validó entorno Stage, marcador, auditoría, ACL exacta y áreas positivas.
+ * La foto sólo contiene áreas activas: puede omitir denegaciones inactivas, nunca positivos.
+ */
+function draxtonPermissionSeedMatches(
+  scope: DraxtonPageScope | null,
+  actorId: number,
+  permissions: Awaited<ReturnType<typeof readAdminPermissionsSsrWithFallback>>,
+  adopted: boolean,
+): boolean {
+  if (!scope?.valid || scope.userId !== actorId || adopted !== true || !Array.isArray(permissions)) return false
+  const grants = new Map(scope.grants.map(grant => [grant.codigo, grant]))
+  const seen = new Set<string>()
+  return permissions.every(permission => {
+    if (typeof permission.codigo !== 'string' || !permission.codigo || seen.has(permission.codigo)) return false
+    seen.add(permission.codigo)
+    const expected = grants.get(permission.codigo)
+    return Boolean(expected && (['lectura', 'escritura', 'confirmar', 'exportar'] as const)
+      .every(capability => typeof permission[capability] === 'boolean' && permission[capability] === expected[capability]))
+  }) && scope.grants.every(grant => !grant.lectura || seen.has(grant.codigo))
+}
 
 /**
  * Forma un árbol de presentación sólo a partir de datos ya leídos para esta
@@ -118,8 +142,8 @@ function getSidebarInitialModel({
     { crmImportacionesCerradas: importacionesCrmCerradas(), isActing: isViewingAsUser && !draxtonRestricted })
 
   return {
-    mode: isPrivilegedRealRole ? 'privileged' : 'seed',
-    navigation,
+    mode: draxtonRestricted ? 'seed' : isPrivilegedRealRole ? 'privileged' : 'seed',
+    navigation: filterDraxtonSidebarNavigation(navigation, draxtonRestricted, isViewingAsUser),
     permissionSignature: `${permissionSignature(permissions)}::${area4SurfacePermissionSignature(surfacePermissions)}`,
   }
 }
@@ -196,6 +220,10 @@ export default async function AdminLayout({
     readLiveArea4Adoption(prisma, effectiveUserId),
     isOwner ? Promise.resolve([]) : readArea4SurfacePermissionSeedWithFallback(prisma, effectiveUserId),
   ])
+  const verifiedDraxtonPermissionSeed = draxtonPermissionSeedMatches(draxtonScope, effectiveUserId, initialPermissions, permissionsAdopted)
+  if (draxtonRestricted && !verifiedDraxtonPermissionSeed) return <main role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+    No se pudo verificar tu acceso. Vuelve a cargar la página.
+  </main>
   trace('environment-and-access')
   const easyOnly = !draxtonRestricted && profileEnvironment !== null && await isEasyOnlyFinanceUser(Number(session.user.id))
   trace('profile')
@@ -223,15 +251,17 @@ export default async function AdminLayout({
     payrollAllowed,
     draxtonRestricted,
   })
-  // The legacy SSR logo points at /admin. Limited profiles mount the original
-  // live filtered menu instead, without adding another SSR renderer or root link.
-  const initialMenu = initialSidebar && !draxtonRestricted ? (
+  // El logo restringido sólo apunta a una hoja de este árbol ya autorizado.
+  const restrictedHomePath = draxtonRestricted ? sidebarAuthorizedHomeItems(initialSidebar?.navigation ?? [])[0]?.href : undefined
+  const initialMenu = initialSidebar ? (
     <AdminSidebarMenu
       navigation={initialSidebar.navigation}
       user={session.user}
       easyOnly={easyOnly}
       financeEnvironment={financeEnvironment}
       conciliarEnabled={conciliarEnabled}
+      restricted={draxtonRestricted}
+      homePath={restrictedHomePath}
     />
   ) : <AdminSidebarPlaceholder />
   const stagingHomeEnabled = process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'staging'
@@ -253,6 +283,7 @@ export default async function AdminLayout({
         permissionsAdopted={permissionsAdopted}
         actingUser={viewingUser ?? undefined}
         initialSurfacePermissions={surfacePermissions}
+        initialActingSeedVerified={verifiedDraxtonPermissionSeed && isViewingAsUser}
       >
         <SidebarProvider>
           <div data-admin-shell className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
@@ -263,7 +294,7 @@ export default async function AdminLayout({
               conciliarEnabled={conciliarEnabled}
               crmImportacionesCerradas={importacionesCrmCerradas()}
               initialMenu={initialMenu}
-              initialMenuMode={draxtonRestricted ? 'unavailable' : initialSidebar?.mode ?? 'unavailable'}
+              initialMenuMode={initialSidebar?.mode ?? 'unavailable'}
               initialPermissionSignature={initialSidebar?.permissionSignature}
               menuPresentation={menuPresentation}
               payrollAllowed={payrollAllowed}

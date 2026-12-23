@@ -5,6 +5,7 @@ import prisma from '@/lib/prisma';
 import { uploadTicketToOneDrive } from '@/lib/finanzas/onedrive-tickets';
 import { readDraxtonPageScope } from '@/lib/area4/draxton-page-server';
 import { DRAXTON_PAGE_DENIED, draxtonHasIdentitySelector } from '@/lib/area4/draxton-page-contract';
+import { handleDraxtonOwnRequest } from '@/lib/area4/draxton-operational';
 
 export const maxDuration = 60;
 
@@ -26,6 +27,8 @@ function esSupervisor(email: string, role: string): boolean {
  * Listar gastos: SUPER_ADMIN/aprobadores ven todos, empleados solo los suyos
  */
 export async function GET(req: NextRequest) {
+  const operational = await handleDraxtonOwnRequest(prisma, req, 'gastos');
+  if (operational !== null) return operational;
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.email) {
@@ -100,6 +103,8 @@ export async function GET(req: NextRequest) {
  * El archivo se sube a OneDrive/SharePoint en la carpeta del trimestre correspondiente
  */
 export async function POST(req: NextRequest) {
+  const operational = await handleDraxtonOwnRequest(prisma, req, 'gastos');
+  if (operational !== null) return operational;
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user?.email) {

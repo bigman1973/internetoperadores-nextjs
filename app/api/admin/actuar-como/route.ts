@@ -28,11 +28,14 @@ import { strictSameOrigin, validIdempotencyKey } from '@/lib/impersonation-polic
 import { trustedRequestOrigin } from '@/lib/impersonation-context'
 import prisma from '@/lib/prisma'
 import { requireArea4Owner } from '@/lib/area4/live-admin'
+import { readDraxtonPageScope, draxtonScopeCapability } from '@/lib/area4/draxton-page-server'
+import { DRAXTON_PAGE_SURFACES } from '@/lib/area4/draxton-page-contract'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
 
 const MAX_JSON_BYTES = 2 * 1024
+const ACTING_START_SCOPE_READ_DEADLINE_MS = 1_000
 
 function json(body: unknown, status = 200): NextResponse {
   return NextResponse.json(body, { status, headers: privateJsonHeaders() })
@@ -213,6 +216,29 @@ export async function GET(req: NextRequest) {
   } catch (error) { return errorResponse(error) }
 }
 
+/** Presentation destination only; a failed read never interrupts the durable START. */
+async function actingStartDestination(targetId: number): Promise<string> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const scope = await Promise.race([
+      readDraxtonPageScope(prisma, targetId),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Acting destination scope read timed out')), ACTING_START_SCOPE_READ_DEADLINE_MS)
+      }),
+    ])
+    if (scope === null) return EASY_ONLY_HOME
+    if (!scope.valid) return '/admin'
+    return DRAXTON_PAGE_SURFACES.find(surface =>
+      draxtonScopeCapability(scope, surface.code, 'lectura'))?.path ?? '/admin'
+  } catch {
+    // The next request retains the native fail-closed scope and exit recovery.
+    // This bounds presentation only; the underlying database read is not cancelled.
+    return '/admin'
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+  }
+}
+
 /** Start or exit; GET never mutates. */
 export async function POST(req: NextRequest) {
   const denied = rejectBearer(req)
@@ -243,8 +269,9 @@ export async function POST(req: NextRequest) {
             ip: origin.ip,
           })
         })()
+      const redirectTo = await actingStartDestination(Number(result.token.id))
       const cookie = await issueEffectiveSessionCookieToken(result.token)
-      const response = jsonWithCsrf({ ok: true, redirectTo: EASY_ONLY_HOME, active: result.active }, result.token)
+      const response = jsonWithCsrf({ ok: true, redirectTo, active: result.active }, result.token)
       // The ledger, not browser cookie expiry, enforces the 60 minute acting
       // limit. Retain the encrypted original proof until its real session ends
       // so an expired foreground can still submit its safe exit recovery.

@@ -7,6 +7,8 @@ import { useRole } from '../RoleContext'
 import { AdminSidebarChevron, AdminSidebarIcon } from '../presentation/AdminSidebarIcon'
 import {
   filterAuthorizedSidebarNavigation,
+  filterDraxtonSidebarNavigation,
+  sidebarAuthorizedHomeItems,
   getEasyOnlySidebarNavigation,
   isSidebarNavigationGroup,
   resolveSidebarActiveNavigation,
@@ -50,27 +52,28 @@ export default function InteractiveAdminSidebarMenu({
   const visibleNavigation = useMemo(() => (
     easyOnly
       ? []
-      : filterAuthorizedSidebarNavigation(financeEnvironment, hasAccess, conciliarEnabled, menuPresentation,
-        href => (!area4PayrollSurface(href) || payrollAllowed && !isViewingAs) && hasSurfaceAccess(href), { crmImportacionesCerradas, isActing: isViewingAs && !draxtonRestricted })
+      : filterDraxtonSidebarNavigation(filterAuthorizedSidebarNavigation(financeEnvironment, hasAccess, conciliarEnabled, menuPresentation,
+        href => (!area4PayrollSurface(href) || payrollAllowed && !isViewingAs) && hasSurfaceAccess(href), { crmImportacionesCerradas, isActing: isViewingAs && !draxtonRestricted }), draxtonRestricted, isViewingAs)
   ), [easyOnly, financeEnvironment, conciliarEnabled, crmImportacionesCerradas, menuPresentation, hasAccess, hasSurfaceAccess, payrollAllowed, isViewingAs, draxtonRestricted])
 
   const easyNavigation = useMemo(() => getEasyOnlySidebarNavigation(financeEnvironment, conciliarEnabled),
     [financeEnvironment, conciliarEnabled])
   const navigation = easyOnly ? easyNavigation : visibleNavigation
+  const restrictedHomePath = draxtonRestricted ? sidebarAuthorizedHomeItems(navigation)[0]?.href : undefined
   const activeNavigation = useMemo(() => resolveSidebarActiveNavigation(navigation, pathname, search),
     [navigation, pathname, search])
 
   // Auto-abrir solo los contenedores del enlace más específico del árbol visible.
   useEffect(() => {
     const activeGroups = activeNavigation.openGroups
-    if (menuPresentation === 'ordenado') {
+    if (menuPresentation === 'ordenado' && !draxtonRestricted) {
       setOpenGroups(activeGroups)
       return
     }
     setOpenGroups(prev => activeGroups.some(name => !prev.includes(name))
       ? [...new Set([...prev, ...activeGroups])] : prev)
     // A manual collapse stays closed until the route or authorized tree changes.
-  }, [activeNavigation, menuPresentation])
+  }, [activeNavigation, menuPresentation, draxtonRestricted])
 
   const toggleGroup = (name: string) => {
     setOpenGroups(prev => (
@@ -131,12 +134,14 @@ export default function InteractiveAdminSidebarMenu({
   return (
     <div className="flex grow flex-col gap-y-5 overflow-y-auto bg-white px-6 pb-4">
       <div className="flex h-16 shrink-0 items-center">
-        <Link href={draxtonRestricted ? '/admin/clientes/ggcc/draxton/actualizaciones' : easyOnly ? easyHome : '/admin'} prefetch={false} className="flex items-center" onClick={onNavigate}>
+        {draxtonRestricted && !restrictedHomePath ? <span className="text-2xl font-bold">
+          <span className="text-black">internet</span><span className="text-orange-500">operadores</span>
+        </span> : <Link href={easyOnly ? easyHome : restrictedHomePath || '/admin'} prefetch={false} className="flex items-center" onClick={onNavigate}>
           <span className="text-2xl font-bold">
             <span className="text-black">internet</span>
             <span className="text-orange-500">operadores</span>
           </span>
-        </Link>
+        </Link>}
       </div>
 
       {isViewingAs && (

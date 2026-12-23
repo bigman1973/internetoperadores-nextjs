@@ -8,18 +8,67 @@ import prisma from '../../lib/prisma'
 import { canAccessAdminPanel } from '../../lib/admin-panel-access'
 import { DraxtonPageScopeProvider } from '../../components/admin/DraxtonPageScope'
 import { DRAXTON_PAGE_DENIED } from '../../lib/area4/draxton-page-contract'
-import { readDraxtonPageScope } from '../../lib/area4/draxton-page-server'
+import { readDraxtonPageScope, draxtonScopeCapability } from '../../lib/area4/draxton-page-server'
 
 export default async function EmpleadoLayout({
   children,
 }: {
   children: React.ReactNode
 }) {
-  const session = await requireAuth('admin') // Todos los de Azure AD son 'admin' userType
+  const denied = () => <main className="p-6" role="alert"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+  const { trustedImpersonationContextResolutionFromRequest } = await import('@/lib/impersonation-context')
+  const context = await trustedImpersonationContextResolutionFromRequest()
+  if (context.status === 'invalid') return denied()
+  // Auth's native session projection revalidates the ledger and both live identities.
+  let nativeSession: import('next-auth').Session | null
+  let decodedToken: import('next-auth/jwt').JWT | null
+  try {
+    const [{ getToken }, { nextAuthSessionCookieName }, { headers, cookies }] = await Promise.all([
+      import('next-auth/jwt'), import('@/lib/impersonation'), import('next/headers'),
+    ])
+    const nativeHeaders = await headers()
+    if (nativeHeaders.has('x-io-acting-session')) return denied()
+    const nativeCookies = (await cookies()).getAll()
+    const cookieName = nextAuthSessionCookieName()
+    // Same headers/cookies reconstruction as NextAuth's native RSC getServerSession.
+    const nativeRequest = { headers: Object.fromEntries(nativeHeaders),
+      cookies: Object.fromEntries(nativeCookies.map(cookie => [cookie.name, cookie.value])) } as Parameters<typeof getToken>[0]['req']
+    decodedToken = await getToken({ req: nativeRequest, secret: process.env.NEXTAUTH_SECRET, cookieName })
+    if (!decodedToken && (nativeCookies.some(cookie => cookie.name === cookieName || cookie.name.startsWith(`${cookieName}.`))
+      || nativeHeaders.get('authorization')?.startsWith('Bearer '))) return denied()
+    const [{ getServerSession }, { authOptions }] = await Promise.all([import('next-auth'), import('@/lib/auth')])
+    nativeSession = await getServerSession(authOptions)
+  } catch { return denied() }
+  const identifiableActing = Boolean(decodedToken?.impersonation) || Boolean(nativeSession?.impersonation) || context.status !== 'absent'
+  const session = identifiableActing ? nativeSession : await requireAuth('admin') // Todos los de Azure AD son 'admin' userType
+  if (!session?.user || session.user.userType !== 'admin') return denied()
   // El servidor revalida el marcador y la identidad efectiva; no se infiere del rol.
-  const pageScope = await readDraxtonPageScope(prisma, Number(session.user.id))
-  if (pageScope !== null && pageScope.valid !== true) {
-    return <main className="p-6" role="alert"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+  let pageScope
+  try { pageScope = await readDraxtonPageScope(prisma, Number(session.user.id)) } catch { return denied() }
+  if (pageScope === null && identifiableActing) return denied()
+  if (pageScope !== null) {
+    const { configuredArea4OwnerId } = await import('@/lib/area4/policy')
+    const nativeActing = session.impersonation
+    const actingAllowed = nativeActing && context.status === 'valid'
+      && context.context.method === 'GET' && context.context.action === null
+      && ['/empleado', '/empleado/gastos'].includes(context.context.path)
+      && context.context.actorId === configuredArea4OwnerId()
+      && context.context.actorId === Number(nativeActing.actorId)
+      && context.context.targetId === pageScope.userId
+      && context.context.targetId === Number(nativeActing.targetId)
+      && context.context.sessionId === nativeActing.sessionId
+    if (!pageScope.valid || pageScope.userId !== Number(session.user.id)
+      || (identifiableActing ? !actingAllowed : context.status !== 'absent')
+      || !draxtonScopeCapability(pageScope, 'empleado.portal', 'lectura')) return denied()
+    if (identifiableActing) {
+      if (!decodedToken || context.status !== 'valid') return denied()
+      try {
+        const { resolveLiveImpersonation } = await import('@/lib/impersonation')
+        const live = await resolveLiveImpersonation(decodedToken)
+        if (live.target.id !== pageScope.userId || live.actor.id !== context.context.actorId
+          || live.active.sessionId !== context.context.sessionId) return denied()
+      } catch { return denied() }
+    }
   }
   const restricted = pageScope?.valid === true
   const canAccessAdmin = restricted ? false : await canAccessAdminPanel(session.user, usuarioId =>

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { UserGroupIcon } from '@heroicons/react/24/outline'
 import { useDraxtonPageScope } from '@/components/admin/DraxtonPageScope'
 import { readOperationalList, readOperationalObject, readOperationalText, requestOperational } from '@/components/admin/DraxtonGuardiasOperational'
@@ -87,18 +87,23 @@ export default function DraxtonPersonalPage() {
   const [asignaciones, setAsignaciones] = useState<Asignacion[]>([])
   const [loading, setLoading] = useState(true)
   const [dataError, setDataError] = useState<string | null>(null)
+  const generation = useRef(0)
 
   useEffect(() => {
-    fetchPersonal()
+    if (!restricted) { fetchPersonal(); return }
+    const controller = new AbortController()
+    void fetchPersonal(controller.signal)
+    return () => { controller.abort(); generation.current++ }
   }, [restricted])
 
-  const fetchPersonal = async () => {
+  const fetchPersonal = async (signal?: AbortSignal) => {
+    const current = restricted ? ++generation.current : 0
     if (restricted) { setLoading(true); setAsignaciones([]); setDataError(null) }
     try {
       if (restricted) {
-        const data = await requestOperational('/api/admin/clientes/ggcc/draxton/personal-contrato')
+        const data = await requestOperational('/api/admin/clientes/ggcc/draxton/personal-contrato', undefined, signal)
         if (data.operational !== true) throw new Error('El servicio no ha confirmado la vista de consulta. No se han mostrado los datos.')
-        setAsignaciones(parseReadonlyPersonal(data.asignaciones))
+        if (!signal?.aborted && current === generation.current) setAsignaciones(parseReadonlyPersonal(data.asignaciones))
         return
       }
       const res = await fetch('/api/admin/clientes/ggcc/draxton/personal-contrato')
@@ -107,10 +112,10 @@ export default function DraxtonPersonalPage() {
         setAsignaciones(data.asignaciones || [])
       }
     } catch (error) {
-      if (restricted) { setAsignaciones([]); setDataError(error instanceof Error ? error.message : 'No se pudo cargar el personal asignado.') }
+      if (restricted) { if (!signal?.aborted && current === generation.current) { setAsignaciones([]); setDataError(error instanceof Error ? error.message : 'No se pudo cargar el personal asignado.') } }
       else console.error('Error cargando personal:', error)
     } finally {
-      setLoading(false)
+      if (!restricted || !signal?.aborted && current === generation.current) setLoading(false)
     }
   }
 
@@ -151,7 +156,7 @@ export default function DraxtonPersonalPage() {
   return (
     <div className="space-y-6">
       {restricted && <p role="note" className="rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-[#2D2A26]">Personal de consulta. No se permite editar ni imprimir asignaciones.</p>}
-      {restricted && dataError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{dataError} <button type="button" disabled={loading} className="ml-2 underline" onClick={fetchPersonal}>Volver a cargar</button></div>}
+      {restricted && dataError && <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-800">{dataError} <button type="button" disabled={loading} className="ml-2 underline" onClick={() => fetchPersonal()}>Volver a cargar</button></div>}
       {/* Cabecera */}
       <div className="bg-white rounded-xl border border-gray-200 p-6">
         <div className="flex items-center gap-3">

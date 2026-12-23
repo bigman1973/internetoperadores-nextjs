@@ -7,7 +7,7 @@ import {
   DRAXTON_PAGE_PROFILE, DRAXTON_PAGE_DENIED, DRAXTON_PAGE_SURFACES,
   draxtonStageEnvironment, hasDraxtonPageMarker, isDraxtonPageTarget,
   draxtonExactAcl, draxtonApiCapability, draxtonHasIdentitySelector,
-  draxtonActingReadAllows,
+  draxtonActingReadAllows, draxtonOwnQueryAllowed,
 } from './draxton-page-contract'
 
 export const DRAXTON_PAGE_AUDIT_ORIGIN = 'area4/staging/draxton-pages/v1'
@@ -68,18 +68,72 @@ export type DraxtonOperationalAuthorization = null | Readonly<{ ok: false; respo
 
 /** Only the effective server session is consulted; client booleans and actor selectors are never authority. */
 export async function authorizeDraxtonOperationalRequest(database: DraxtonPageDatabase, request: NextRequest, capability?: 'lectura' | 'escritura'): Promise<DraxtonOperationalAuthorization> {
-  const [{ getServerSession }, { authOptions }] = await Promise.all([import('next-auth'), import('@/lib/auth')])
-  const session = await getServerSession(authOptions)
-  if (!session?.user || session.user.userType !== 'admin') return null
-  const scope = await readDraxtonPageScope(database, Number(session.user.id))
-  if (scope === null) return null
-  const deny = () => ({ ok: false as const, response: NextResponse.json({ error: DRAXTON_PAGE_DENIED }, { status: 403, headers: { 'Cache-Control': 'private, no-store' } }) })
-  if (!scope.valid || draxtonHasIdentitySelector(request.nextUrl.searchParams)) return deny()
-  const path = request.nextUrl.pathname
-  const match = DRAXTON_PAGE_SURFACES.find(s => s.api === path)
-  const needed = draxtonApiCapability(path, request.method)
-  if (!match || !needed || request.method === 'GET' && request.nextUrl.searchParams.size !== 0 || (capability && needed.capability !== capability)
-    || !draxtonScopeCapability(scope, needed.code, needed.capability)) return deny()
-  if (session.impersonation && !draxtonActingReadAllows(path, request.method, request.nextUrl.searchParams)) return deny()
-  return { ok: true, scope, session }
+  return authorizeDraxtonRequest(database, request, capability)
+}
+
+/** Exact Stage alias and configuration, not an arbitrary preview host or Production binding. */
+export function draxtonOwnStageRequest(request: NextRequest): boolean {
+  return process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'staging'
+    && request.nextUrl.origin === 'https://staging.internetoperadores.com'
+    && draxtonStageEnvironment(process.env)
+}
+
+export async function authorizeDraxtonOwnRequest(database: DraxtonPageDatabase, request: NextRequest, kind: 'gastos' | 'peticiones'): Promise<DraxtonOperationalAuthorization> {
+  return authorizeDraxtonRequest(database, request, 'lectura', kind)
+}
+
+/** null is reserved to ordinary/no-scope. Any identifiable acting failure stays closed. */
+async function authorizeDraxtonRequest(database: DraxtonPageDatabase, request: NextRequest, capability?: 'lectura' | 'escritura', ownKind?: 'gastos' | 'peticiones'): Promise<DraxtonOperationalAuthorization> {
+  const deny = () => ({ ok: false as const, response: NextResponse.json({ error: DRAXTON_PAGE_DENIED }, { status: 403, headers: { 'Cache-Control': 'private, no-store', Vary: 'Cookie' } }) })
+  try {
+    // MAC comes before getServerSession, missing-session checks and all legacy early-null paths.
+    const { resolveSignedImpersonationContext } = await import('@/lib/impersonation-context')
+    const context = resolveSignedImpersonationContext(request.headers.get('x-io-impersonation-context'))
+    if (context.status === 'invalid' || request.headers.has('x-io-acting-session')) return deny()
+    const [{ getToken }, { resolveLiveImpersonation, nextAuthSessionCookieName }] = await Promise.all([
+      import('next-auth/jwt'), import('@/lib/impersonation'),
+    ])
+    const cookieName = nextAuthSessionCookieName()
+    const decodedToken = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET, cookieName })
+    // getToken returns null for failed decoding too; a presented native credential cannot reopen legacy.
+    const nativeCredential = request.cookies.getAll().some(cookie => cookie.name === cookieName || cookie.name.startsWith(`${cookieName}.`))
+      || request.headers.get('authorization')?.startsWith('Bearer ')
+    if (!decodedToken && nativeCredential) return deny()
+    const [{ getServerSession }, { authOptions }] = await Promise.all([import('next-auth'), import('@/lib/auth')])
+    const session = await getServerSession(authOptions)
+    const identifiableActing = Boolean(decodedToken?.impersonation) || Boolean(session?.impersonation) || context.status !== 'absent'
+    if (!session?.user || session.user.userType !== 'admin') return identifiableActing ? deny() : null
+    const scope = await readDraxtonPageScope(database, Number(session.user.id))
+    if (scope === null) return identifiableActing ? deny() : null
+    const path = request.nextUrl.pathname
+    const query = request.nextUrl.searchParams
+    if (!scope.valid || scope.userId !== Number(session.user.id) || draxtonHasIdentitySelector(query)
+      || request.headers.has('next-action')) return deny()
+    if (ownKind) {
+      const ownPath = ownKind === 'gastos' ? '/api/empleado/gastos' : '/api/peticiones'
+      // E0 for adopted ordinary and acting alike, before body or any transaction.
+      if (request.method !== 'GET' || path !== ownPath || !draxtonOwnStageRequest(request)
+        || !draxtonOwnQueryAllowed(ownKind, request.method, query)
+        || !draxtonScopeCapability(scope, ownKind === 'gastos' ? 'empleado.portal' : 'empleado.peticiones', 'lectura')) return deny()
+    } else {
+      const match = DRAXTON_PAGE_SURFACES.find(s => s.api === path)
+      const needed = draxtonApiCapability(path, request.method)
+      if (!match || !needed || request.method === 'GET' && query.size !== 0 || (capability && needed.capability !== capability)
+        || !draxtonScopeCapability(scope, needed.code, needed.capability)) return deny()
+    }
+    if (identifiableActing) {
+      const { configuredArea4OwnerId } = await import('@/lib/area4/policy')
+      if (!session.impersonation || context.status !== 'valid' || !draxtonActingReadAllows(path, request.method, query)
+        || context.context.path !== path || context.context.method !== request.method || context.context.action !== null
+        || context.context.targetId !== scope.userId || context.context.actorId !== configuredArea4OwnerId()
+        || context.context.actorId !== Number(session.impersonation.actorId) || context.context.targetId !== Number(session.impersonation.targetId)
+        || context.context.sessionId !== session.impersonation.sessionId) return deny()
+      if (!decodedToken) return deny()
+      // This native verifier reads the global ledger/fingerprint/current identities, not a tx snapshot.
+      const live = await resolveLiveImpersonation(decodedToken)
+      if (live.target.id !== scope.userId || live.actor.id !== context.context.actorId
+        || live.active.sessionId !== context.context.sessionId) return deny()
+    }
+    return { ok: true, scope, session }
+  } catch { return deny() }
 }
