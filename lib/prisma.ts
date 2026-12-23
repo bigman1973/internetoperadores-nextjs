@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { Prisma, PrismaClient } from '@prisma/client'
+import { installDraxtonPerformancePrisma } from './area4/draxton-performance-telemetry'
 import {
   trustedImpersonationContextResolutionFromRequest,
   type SignedImpersonationContextResolution,
@@ -782,6 +783,7 @@ export function installImpersonationPrismaGuard(
  * Independently, ordinary traffic must pass the ISP ownership boundary, without
  * inheriting an exception from missing acting headers or internal auditScope.
  */
+installDraxtonPerformancePrisma(prisma)
 installImpersonationPrismaGuard(prisma)
 
 export default prisma

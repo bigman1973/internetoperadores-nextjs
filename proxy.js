@@ -4,6 +4,7 @@ import { conciliarRuntimeConfigured } from './lib/finanzas/conciliar-runtime';
 import { highRiskApiRequirement } from './lib/high-risk-api-policy';
 import { hasAltaContractCapability } from './lib/altas/contrato-access';
 import { isM365LegacyLocalActivity, m365LegacyLocalSandboxEnabled, m365LegacyMailRouteFromPath, m365LegacyPendingBody } from './lib/m365-legacy-policy';
+import { runDraxtonPerformanceRoot, withDraxtonPerformancePhase } from './lib/area4/draxton-performance-telemetry';
 
 const SAFE_API_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const IMPERSONATION_HEADER = 'x-io-impersonation-context';
@@ -922,16 +923,17 @@ async function area4RegisteredAdminApiBoundary(request) {
 }
 
 export async function proxy(request) {
+  return runDraxtonPerformanceRoot(request, 'proxy', async () => {
   const timingStart = performance.now();
   const traceTiming = phase => {
     if (process.env.FINANCE_STAGING_SANDBOX === '1' && ['/admin/finanzas/conciliar', '/api/admin/finanzas/conciliar'].includes(request.nextUrl.pathname)) {
       console.info('conciliar-boundary-timing', { phase, elapsedMs: Math.round(performance.now() - timingStart) });
     }
   };
-  const actingBoundary = await impersonationBoundary(request);
+  const actingBoundary = await withDraxtonPerformancePhase('acting', () => impersonationBoundary(request));
   traceTiming('acting');
   if (actingBoundary.response) return actingBoundary.response;
-  const personalBoundary = await draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope);
+  const personalBoundary = await withDraxtonPerformancePhase('personal_boundary', () => draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope));
   if (personalBoundary.response) return personalBoundary.response;
   // No early return: the profile and financial middleware below must evaluate
   // every acting request with its effective target JWT.
@@ -1123,10 +1125,10 @@ export async function proxy(request) {
   // Rutas internas de alto riesgo fuera de Finanzas: una única verificación
   // viva antes de cualquier Route Handler. OPTIONS queda fuera como preflight
   // sin cuerpo ni datos; GET/HEAD y todas las escrituras se comprueban.
-  const area4RegisteredDenied = await area4RegisteredAdminApiBoundary(request);
+  const area4RegisteredDenied = await withDraxtonPerformancePhase('registry', () => area4RegisteredAdminApiBoundary(request));
   if (area4RegisteredDenied) return area4RegisteredDenied;
 
-  const highRiskDenied = await highRiskApiBoundary(request);
+  const highRiskDenied = await withDraxtonPerformancePhase('high_risk', () => highRiskApiBoundary(request));
   if (highRiskDenied) return highRiskDenied;
 
   // Las APIs financieras heredadas se comprueban aquí mientras se llevan
@@ -1250,6 +1252,7 @@ export async function proxy(request) {
     return response;
   }
   return new NextResponse('Acceso restringido al entorno de staging.', { status: 401, headers: { 'Cache-Control': 'private, no-store' } });
+  });
 }
 
 // Configurar qué rutas proteger

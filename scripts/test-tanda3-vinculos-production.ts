@@ -144,7 +144,10 @@ const shared: Record<string, any> = {
   '@/lib/brevo-config': { getBrevoApiKey: forbiddenIo },
   '@/lib/brevo-fetch': { brevoFetch: forbiddenIo },
 }
-function resolve(name: string) { if (!(name in shared)) throw new Error(`UNEXPECTED_DEPENDENCY ${name}`); return shared[name] }
+function resolve(name: string) {
+      // Observational dependency only; all original IO and policy assertions remain unchanged.
+      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
+ if (!(name in shared)) throw new Error(`UNEXPECTED_DEPENDENCY ${name}`); return shared[name] }
 shared['./isp-origen-policy'] = shared['@/lib/isp-origen-policy'] = load('lib/isp-origen-policy.ts')
 const sourceCore = shared['@/lib/isp-origen-server'] = load('lib/isp-origen-server.ts')
 const transaction = database.$transaction

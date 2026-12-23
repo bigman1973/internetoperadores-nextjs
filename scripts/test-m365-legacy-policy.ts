@@ -79,6 +79,9 @@ function fixture(overrides: Record<string,string|undefined>={}) {
     TextDecoder,TextEncoder,Request,Response,ReadableStream,Buffer,Uint8Array,ArrayBuffer,JSON,atob,
     fetch(){calls++;throw Error('NETWORK_FORBIDDEN')},
     require(name:string){
+      // Observational dependency only; all original IO and policy assertions remain unchanged.
+      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
+
       if(name==='next/server')return {NextRequest,NextResponse}
       if(name==='./lib/admin-render-surface')return renderSurface
       if(name==='./lib/finanzas/conciliar-runtime')return {conciliarRuntimeConfigured:()=>null}
