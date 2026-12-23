@@ -4,7 +4,7 @@ import { redirect } from 'next/navigation'
 import AdminSidebar from '../../components/admin/AdminSidebar'
 import { headers } from 'next/headers'
 import { DraxtonPageScopeProvider } from '@/components/admin/DraxtonPageScope'
-import { readDraxtonPageScope } from '@/lib/area4/draxton-page-server'
+import { readDraxtonPageScope, type DraxtonPageScope } from '@/lib/area4/draxton-page-server'
 import { DRAXTON_PAGE_DENIED } from '@/lib/area4/draxton-page-contract'
 import { productionPresentationEnabled, productionPresentationOrigin } from '@/lib/area4/production-presentation'
 import { SidebarProvider } from '../../components/admin/AdminSidebarContext'
@@ -47,6 +47,30 @@ type SidebarInitialModel = Readonly<{
   navigation: ReturnType<typeof filterAuthorizedSidebarNavigation> | ReturnType<typeof getEasyOnlySidebarNavigation>
   permissionSignature: string
 }>
+
+/** Cotejo de presentación de ESTA respuesta con el scope nativo Main ya validado.
+ * No valida identidades, reconstruye grants ni autoriza APIs. La foto de áreas
+ * activas puede omitir denegaciones inactivas, nunca un permiso positivo.
+ */
+function draxtonPermissionSeedMatches(
+  scope: DraxtonPageScope | null,
+  actorId: number,
+  permissions: Awaited<ReturnType<typeof readAdminPermissionsSsrWithFallback>>,
+  adopted: boolean,
+): boolean {
+  if (scope?.valid !== true || scope.userId !== actorId || adopted !== true || !Array.isArray(permissions)) return false
+  const capabilities = ['lectura', 'escritura', 'confirmar', 'exportar'] as const
+  const grants = new Map(scope.grants.map(grant => [grant.codigo, grant]))
+  if (grants.size !== scope.grants.length) return false
+  const seen = new Set<string>()
+  return permissions.every(permission => {
+    if (typeof permission.codigo !== 'string' || !permission.codigo || seen.has(permission.codigo)) return false
+    seen.add(permission.codigo)
+    const expected = grants.get(permission.codigo)
+    return Boolean(expected && capabilities.every(capability =>
+      typeof permission[capability] === 'boolean' && permission[capability] === expected[capability]))
+  }) && scope.grants.every(grant => !capabilities.some(capability => grant[capability] === true) || seen.has(grant.codigo))
+}
 
 /**
  * Forma un árbol de presentación sólo a partir de datos ya leídos para esta
@@ -123,7 +147,7 @@ function getSidebarInitialModel({
     { crmImportacionesCerradas: importacionesCrmCerradas(), orderedEnabled, isActing: isViewingAsUser })
 
   return {
-    mode: isPrivilegedRealRole ? 'privileged' : 'seed',
+    mode: draxtonRestricted ? 'seed' : isPrivilegedRealRole ? 'privileged' : 'seed',
     navigation: filterDraxtonSidebarNavigation(navigation, draxtonRestricted, isViewingAsUser),
     permissionSignature: `${permissionSignature(permissions)}::${area4SurfacePermissionSignature(surfacePermissions)}`,
   }
@@ -148,6 +172,7 @@ export default async function AdminLayout({
   // Identifiable invalid scope never reaches legacy/menu/Dashboard readers.
   const draxtonScope = await readDraxtonPageScope(prisma, effectiveUserId)
   if (draxtonScope && !draxtonScope.valid) return <section role="alert">{DRAXTON_PAGE_DENIED}</section>
+  const draxtonRestricted = draxtonScope?.valid === true
   const requestHeaders = await headers()
   const orderedEnabled = productionPresentationEnabled(productionPresentationOrigin(requestHeaders))
   const userRole = livePrincipal.rol
@@ -183,8 +208,12 @@ export default async function AdminLayout({
     readLiveArea4Adoption(prisma, effectiveUserId),
     isOwner ? Promise.resolve([]) : readArea4SurfacePermissionSeedWithFallback(prisma, effectiveUserId),
   ])
+  const verifiedDraxtonPermissionSeed = draxtonPermissionSeedMatches(draxtonScope, effectiveUserId, initialPermissions, permissionsAdopted)
+  if (draxtonRestricted && !verifiedDraxtonPermissionSeed) return <section role="alert" className="rounded-lg border border-red-200 bg-red-50 p-4 text-sm text-red-800">
+    No se pudo verificar tu acceso. Vuelve a cargar la página.
+  </section>
   trace('environment-and-access')
-  const easyOnly = profileEnvironment !== null && await isEasyOnlyFinanceUser(Number(session.user.id))
+  const easyOnly = !draxtonRestricted && profileEnvironment !== null && await isEasyOnlyFinanceUser(Number(session.user.id))
   trace('profile')
   if (!canAccessAdmin && !easyOnly) {
     redirect('/empleado')
@@ -211,10 +240,10 @@ export default async function AdminLayout({
     permissionsAdopted,
     surfacePermissions,
     orderedEnabled,
-    draxtonRestricted: draxtonScope !== null,
+    draxtonRestricted,
   })
   const productionHomeItems = initialSidebar ? sidebarAuthorizedHomeItems(initialSidebar.navigation) : []
-  const homePath = draxtonScope ? productionHomeItems[0]?.href : orderedEnabled ? '/admin' : undefined
+  const homePath = draxtonRestricted ? productionHomeItems[0]?.href : orderedEnabled ? '/admin' : undefined
   const initialMenu = initialSidebar ? (
     <AdminSidebarMenu
       navigation={initialSidebar.navigation}
@@ -223,6 +252,7 @@ export default async function AdminLayout({
       financeEnvironment={financeEnvironment}
       conciliarEnabled={conciliarEnabled}
       orderedEnabled={orderedEnabled}
+      restricted={draxtonRestricted}
       homePath={homePath}
       pathname={requestHeaders.get('x-invoke-path') || '/admin'}
     />
@@ -232,7 +262,7 @@ export default async function AdminLayout({
     <SessionProvider session={session}>
       <ActuationProvider>
         <ImpersonationBanner />
-      <DraxtonPageScopeProvider restricted={draxtonScope !== null}>
+      <DraxtonPageScopeProvider restricted={draxtonRestricted}>
       <RoleProvider
         key={`effective-actor:${session.user.id}`}
         userRole={userRole}
@@ -245,6 +275,7 @@ export default async function AdminLayout({
         permissionsAdopted={permissionsAdopted}
         actingUser={viewingUser ?? undefined}
         initialSurfacePermissions={surfacePermissions}
+        initialActingSeedVerified={isViewingAsUser && verifiedDraxtonPermissionSeed}
       >
         <SidebarProvider>
           <div data-admin-shell className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
@@ -265,10 +296,6 @@ export default async function AdminLayout({
             <div className="min-w-0 lg:pl-64">
               <AdminHeader />
               <main className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
-                {draxtonScope && <nav aria-label="Apartados Draxton" className="mb-5 flex flex-wrap gap-2">
-                  {productionHomeItems.filter(item => item.href.startsWith('/admin/clientes/ggcc/draxton/')).map(item =>
-                    <a key={item.href} href={item.href} className="inline-flex min-h-11 items-center rounded-lg border border-orange-500 px-4 py-2 text-sm font-medium text-orange-600">{item.name}</a>)}
-                </nav>}
                 {easyOnly ? children : <ProtectedRoute productionHomeEnabled={orderedEnabled}
                   productionHomeItems={productionHomeItems} productionHomeName={session.user.name || undefined} homePath={homePath}>
                   {process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}

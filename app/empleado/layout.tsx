@@ -15,12 +15,66 @@ export default async function EmpleadoLayout({
 }: {
   children: React.ReactNode
 }) {
-  const session = await requireAuth('admin') // Todos los de Azure AD son 'admin' userType
   // Live scope/identity before any general portal reader or impersonation provider.
-  const scope = await readDraxtonPageScope(prisma, Number(session.user.id))
-  if (scope !== null) {
-    if (!scope.valid || session.impersonation || !draxtonScopeCapability(scope, 'empleado.portal', 'lectura'))
+  const { trustedImpersonationContextResolutionFromRequest } = await import('@/lib/impersonation-context')
+  const context = await trustedImpersonationContextResolutionFromRequest()
+  if (context.status === 'invalid')
+    return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+  // requireAuth redirects missing/wrong-type sessions: identifiable acting must deny first.
+  let nativeSession: import('next-auth').Session | null
+  let decodedToken: import('next-auth/jwt').JWT | null
+  try {
+    const [{ getToken }, { nextAuthSessionCookieName }, { headers, cookies }] = await Promise.all([
+      import('next-auth/jwt'), import('@/lib/impersonation'), import('next/headers'),
+    ])
+    const nativeHeaders = await headers()
+    if (nativeHeaders.has('x-io-acting-session'))
       return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+    const nativeCookies = (await cookies()).getAll()
+    const cookieName = nextAuthSessionCookieName()
+    // Native NextAuth RSC request shape; preserve chunked cookies without inventing credentials.
+    const nativeRequest = { headers: Object.fromEntries(nativeHeaders),
+      cookies: Object.fromEntries(nativeCookies.map(cookie => [cookie.name, cookie.value])) } as Parameters<typeof getToken>[0]['req']
+    decodedToken = await getToken({ req: nativeRequest, secret: process.env.NEXTAUTH_SECRET, cookieName })
+    if (!decodedToken && (nativeCookies.some(cookie => cookie.name === cookieName || cookie.name.startsWith(`${cookieName}.`))
+      || /^Bearer\s/i.test(nativeHeaders.get('authorization') || '')))
+      return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+    const [{ getServerSession }, { authOptions }] = await Promise.all([import('next-auth'), import('@/lib/auth')])
+    nativeSession = await getServerSession(authOptions)
+  } catch { return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main> }
+  const identifiableActing = Boolean(decodedToken?.impersonation) || Boolean(nativeSession?.impersonation) || context.status !== 'absent'
+  const session = identifiableActing ? nativeSession : await requireAuth('admin') // Todos los de Azure AD son 'admin' userType
+  if (!session?.user || session.user.userType !== 'admin')
+    return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+  const scope = await readDraxtonPageScope(prisma, Number(session.user.id))
+  if (scope === null && (identifiableActing || session.impersonation))
+    return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+  if (scope !== null) {
+    const { configuredArea4OwnerId } = await import('@/lib/area4/policy')
+    const nativeActing = session.impersonation
+    const actingAllowed = nativeActing && context.status === 'valid'
+      && context.context.method === 'GET' && context.context.action === null
+      && ['/empleado', '/empleado/gastos'].includes(context.context.path)
+      && context.context.actorId === configuredArea4OwnerId()
+      && context.context.actorId === Number(nativeActing.actorId)
+      && context.context.targetId === scope.userId
+      && context.context.targetId === Number(nativeActing.targetId)
+      && context.context.sessionId === nativeActing.sessionId
+    if (!scope.valid || scope.userId !== Number(session.user.id)
+      || (identifiableActing ? !actingAllowed : context.status !== 'absent')
+      || !draxtonScopeCapability(scope, 'empleado.portal', 'lectura'))
+      return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+    if (identifiableActing) {
+      if (!decodedToken?.impersonation || decodedToken.userType !== 'admin' || Number(decodedToken.id) !== scope.userId || context.status !== 'valid')
+        return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+      try {
+        const { resolveLiveImpersonation } = await import('@/lib/impersonation')
+        const live = await resolveLiveImpersonation(decodedToken)
+        if (Number(live.target.id) !== scope.userId || Number(live.actor.id) !== context.context.actorId
+          || live.active.sessionId !== context.context.sessionId)
+          return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main>
+      } catch { return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main> }
+    }
     return <DraxtonPageScopeProvider restricted={true}><SessionProvider session={session}>
       <div className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
         <EmpleadoSidebar user={session.user} canAccessAdmin={false} />

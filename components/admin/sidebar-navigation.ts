@@ -98,10 +98,9 @@ const ORDERED_TOP_LEVEL: Readonly<Record<string, readonly string[]>> = {
 }
 
 /** Add only the already-registered own-expense page BEFORE the original ACL callbacks.
- * This is a menu occurrence, not a new surface, grant or action. Acting stays closed.
+ * This is a menu occurrence, not a new surface, grant or action.
  */
 function orderedMenuSources(entries: readonly SidebarNavigationEntry[], gates: SidebarGates): SidebarNavigationEntry[] {
-  if (gates.isActing) return [...entries]
   const expense = area4RegisteredSurface('/empleado/gastos', 'page')
   if (!expense?.baseline || expense.section.areaCode !== 'empleado.portal') return [...entries]
   return [...entries, { name: 'Mis gastos', href: expense.surface.path, icon: 'receiptPercent',
@@ -310,7 +309,7 @@ export function filterDraxtonSidebarNavigation(entries: readonly SidebarNavigati
   if (!restricted) return [...entries]
   const allowed = new Set<string>([
     ...DRAXTON_PAGE_SURFACES.map(surface => surface.path),
-    ...(!isActing ? DRAXTON_OWN_PAGES.map(surface => surface.path) : []),
+    ...DRAXTON_OWN_PAGES.map(surface => surface.path),
   ])
   const visit = (item: SidebarNavigationItem): SidebarNavigationItem[] => {
     const subitems = item.subitems?.flatMap(visit)

@@ -89,7 +89,8 @@ export default function ProtectedRoute({ children, productionHomeEnabled = false
     isArea4Owner,
     isViewingAs, 
     permisosLoaded,
-    permisosError
+    permisosError,
+    permissionsSnapshotPending = false,
   } = useRole()
   
   const areaCode = pathToAreaCode(pathname)
@@ -97,6 +98,14 @@ export default function ProtectedRoute({ children, productionHomeEnabled = false
   const terminalHome = homePath && safeLoginReturn(homePath) === homePath && homePath.split('?')[0] !== pathname
     ? homePath : undefined
   
+  // Una transición de foto también bloquea el retorno al owner antes de effects.
+  // El owner inicial estable conserva el bypass histórico.
+  if (permissionsSnapshotPending) return (
+    <div className="flex items-center justify-center min-h-[40vh]">
+      <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-orange-500"></div>
+    </div>
+  )
+
   // Víctor sin simulación: acceso total.
   if (isArea4Owner && !isViewingAs) {
     return <>{children}</>

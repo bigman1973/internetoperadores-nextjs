@@ -1,7 +1,8 @@
 import type { Prisma, PrismaClient } from '@prisma/client'
 import { NextResponse, type NextRequest } from 'next/server'
 import { authorizeDraxtonOperationalRequest, readDraxtonPageScope, draxtonScopeCapability, type DraxtonPageScope, type DraxtonOperationalAuthorization } from './draxton-page-server'
-import { draxtonProductionEnvironment, DRAXTON_PRODUCTION_ORIGIN } from './draxton-page-contract'
+import { draxtonProductionEnvironment, DRAXTON_PRODUCTION_ORIGIN, draxtonOwnQueryAllowed, draxtonActingReadAllows } from './draxton-page-contract'
+export { draxtonOwnQueryAllowed } from './draxton-page-contract'
 
 /** Only call this service after authorizeDraxtonOperationalRequest succeeds. */
 export type DraxtonOperationalDatabase = PrismaClient | Prisma.TransactionClient
@@ -497,15 +498,6 @@ export function draxtonCanonicalOwnEmail(value: unknown): string {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) throw new DraxtonOperationalError(403)
   return email
 }
-export function draxtonOwnQueryAllowed(kind: 'gastos' | 'peticiones', method: string, query: URLSearchParams): boolean {
-  const keys = [...query.keys()]
-  if (new Set(keys).size !== keys.length) return false
-  if (kind === 'gastos') return method === 'GET' && keys.every(key => ['page', 'limit'].includes(key))
-    && keys.every(key => /^[1-9]\d{0,5}$/.test(query.get(key) || '')) && Number(query.get('limit') || 50) <= 100
-  if (method === 'GET') return query.size === 0 || query.size === 1 && query.get('resumen') === 'validacion'
-  if (method === 'DELETE') return query.size === 1 && /^[1-9]\d{0,9}$/.test(query.get('id') || '') && Number.isSafeInteger(Number(query.get('id')))
-  return ['POST', 'PUT'].includes(method) && query.size === 0
-}
 const positiveId: Validator = value => Number.isSafeInteger(value) && Number(value) > 0
 const capture: Validator = value => value === null || value === '' || typeof value === 'string'
   && value.length <= 4000000 && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value)
@@ -553,23 +545,50 @@ export const draxtonOwnPeticionSelect = {
   createdAt: true, updatedAt: true, fechaResolucion: true, feedbackSatisfecho: true, fechaFeedback: true, fechaCierre: true,
   mensajes: { select: { id: true, autorNombre: true, autorTipo: true, tipo: true, mensaje: true, createdAt: true }, orderBy: { createdAt: 'asc' } },
 } as const satisfies Prisma.PeticionInternaSelect
-/** Four admin GETs use Core's acting boundary. Own is native-only and has a
- * separate exact query/method contract, but shares the identical live scope. */
+/** Own acting GETs require the proxy MAC and native ledger; writes stay denied. */
 export async function authorizeDraxtonOwnRequest(database: DraxtonOperationalDatabase, request: NextRequest, kind: 'gastos' | 'peticiones'): Promise<DraxtonOperationalAuthorization> {
+  const deny = (): Exclude<DraxtonOperationalAuthorization, null | { ok: true }> => ({ ok: false, response: draxtonOperationalErrorResponse(new DraxtonOperationalError(403)) })
+  try {
+  // Resolve the signed context before any ordinary/legacy fallback.
+  const { resolveSignedImpersonationContext } = await import('@/lib/impersonation-context')
+  const context = resolveSignedImpersonationContext(request.headers.get('x-io-impersonation-context'))
+  if (context.status === 'invalid' || request.headers.has('x-io-acting-session')) return deny()
+  const [{ getToken }, { resolveLiveImpersonation, nextAuthSessionCookieName }] = await Promise.all([
+    import('next-auth/jwt'), import('@/lib/impersonation'),
+  ])
+  const cookieName = nextAuthSessionCookieName()
+  const decodedToken = await getToken({ req: request, secret: process.env.NEXTAUTH_SECRET, cookieName })
+  const nativeCredential = request.cookies.getAll().some(cookie => cookie.name === cookieName || cookie.name.startsWith(`${cookieName}.`))
+    || /^Bearer\s/i.test(request.headers.get('authorization') || '')
+  if (!decodedToken && nativeCredential) return deny()
   const [{ getServerSession }, { authOptions }] = await Promise.all([import('next-auth'), import('@/lib/auth')])
   const session = await getServerSession(authOptions)
-  if (!session?.user || session.user.userType !== 'admin') return null
+  const identifiableActing = Boolean(decodedToken?.impersonation) || Boolean(session?.impersonation) || context.status !== 'absent'
+  if (!session?.user || session.user.userType !== 'admin') return identifiableActing ? deny() : null
   const scope = await readDraxtonPageScope(database, Number(session.user.id))
-  if (scope === null) return null
+  if (scope === null) return identifiableActing ? deny() : null
   const path = kind === 'gastos' ? '/api/empleado/gastos' : '/api/peticiones'
   const capability = request.method === 'GET' ? 'lectura' : 'escritura'
-  if (!scope.valid || request.nextUrl.pathname !== path || request.nextUrl.origin !== DRAXTON_PRODUCTION_ORIGIN
-    || !draxtonProductionEnvironment() || session.impersonation || request.headers.has('x-io-acting-session')
-    || request.headers.has('x-io-impersonation-context') || request.headers.has('next-action')
+  if (!scope.valid || scope.userId !== Number(session.user.id) || request.nextUrl.pathname !== path || request.nextUrl.origin !== DRAXTON_PRODUCTION_ORIGIN
+    || !draxtonProductionEnvironment() || request.headers.has('next-action')
     || !draxtonOwnQueryAllowed(kind, request.method, request.nextUrl.searchParams)
     || !draxtonScopeCapability(scope, kind === 'gastos' ? 'empleado.portal' : 'empleado.peticiones', capability))
-    return { ok: false, response: draxtonOperationalErrorResponse(new DraxtonOperationalError(403)) }
+    return deny()
+  if (identifiableActing) {
+    const { configuredArea4OwnerId } = await import('@/lib/area4/policy')
+    if (!decodedToken?.impersonation || decodedToken.userType !== 'admin' || Number(decodedToken.id) !== scope.userId
+      || !session.impersonation || context.status !== 'valid' || !draxtonActingReadAllows(path, request.method, request.nextUrl.searchParams)
+      || context.context.path !== path || context.context.method !== request.method || context.context.action !== null
+      || context.context.targetId !== scope.userId || context.context.actorId !== configuredArea4OwnerId()
+      || context.context.actorId !== Number(session.impersonation.actorId) || context.context.targetId !== Number(session.impersonation.targetId)
+      || context.context.sessionId !== session.impersonation.sessionId) return deny()
+    // The native verifier uses the current global ledger, not the caller's tx snapshot.
+    const live = await resolveLiveImpersonation(decodedToken)
+    if (Number(live.target.id) !== scope.userId || Number(live.actor.id) !== context.context.actorId
+      || live.active.sessionId !== context.context.sessionId) return deny()
+  }
   return { ok: true, scope, session }
+  } catch { return deny() }
 }
 /** Own uses freshly read canonical email, never role/supervisor/reviewer/selector logic. */
 export async function handleDraxtonOwnRequest(database: PrismaClient, request: NextRequest, kind: 'gastos' | 'peticiones'): Promise<NextResponse | null> {
@@ -578,7 +597,7 @@ export async function handleDraxtonOwnRequest(database: PrismaClient, request: N
     const initial = await authorizeDraxtonOwnRequest(database, request, kind)
     if (initial === null) return null
     if (initial.ok === false) return initial.response
-    if (initial.session.impersonation || request.headers.has('x-io-acting-session') || !draxtonOwnQueryAllowed(kind, request.method, request.nextUrl.searchParams)) throw new DraxtonOperationalError(403)
+    if (initial.session.impersonation && request.method !== 'GET' || request.headers.has('x-io-acting-session') || !draxtonOwnQueryAllowed(kind, request.method, request.nextUrl.searchParams)) throw new DraxtonOperationalError(403)
     // E0 before formData, uploads, Graph/OCR or any business reader.
     if (kind === 'gastos' && request.method !== 'GET') throw new DraxtonOperationalError(403)
     let body: DraxtonOwnPeticionCommand | undefined
@@ -603,10 +622,10 @@ export async function handleDraxtonOwnRequest(database: PrismaClient, request: N
       if (request.method === 'GET') {
         if (request.nextUrl.searchParams.get('resumen') === 'validacion') {
           const peticiones = await tx.peticionInterna.findMany({ where: { ...ownerWhere, estado: 'pendiente_validacion' }, select: { id: true, titulo: true, fechaResolucion: true }, orderBy: { fechaResolucion: 'asc' } })
-          return { peticiones, total: peticiones.length, isImpersonating: false, usuarioEmail: email }
+          return { peticiones, total: peticiones.length, isImpersonating: Boolean(initial.session.impersonation), usuarioEmail: email }
         }
         const peticiones = await tx.peticionInterna.findMany({ where: ownerWhere, select: draxtonOwnPeticionSelect, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }] })
-        return { peticiones, isImpersonating: false, usuarioEmail: email }
+        return { peticiones, isImpersonating: Boolean(initial.session.impersonation), usuarioEmail: email }
       }
       const id = request.method === 'DELETE' ? Number(request.nextUrl.searchParams.get('id')) : body?.id
       if (request.method === 'POST' && body?.action !== 'comentario') {
