@@ -80,7 +80,7 @@ export async function cargarAgendaOutlook(input: { userId: number; email: string
   if (!estado.connected) return { estado: 'sin_conexion', motivo: 'Conecta tu Outlook para ver aquí tus reuniones de hoy y mañana.' }
   let token: Awaited<ReturnType<typeof getOutlookUserAccessToken>>
   try {
-    token = await getOutlookUserAccessToken(input.userId, input.email, 'calendario')
+    token = await getOutlookUserAccessToken(input.userId, input.email, 'calendario-lectura')
   } catch (e) {
     const msg = e instanceof Error ? e.message : ''
     return /permiso|scope/i.test(msg)

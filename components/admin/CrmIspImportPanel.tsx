@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 type Resumen = Record<string, any>
 type Vinculo = {
@@ -14,6 +14,19 @@ const TIPO_LABEL: Record<string, string> = {
 }
 const MARKETING_LABEL: Record<string, string> = { APTO: 'Con consentimiento', BAJA: 'Baja (prevalece)', SIN_CONSENTIMIENTO: 'Sin consentimiento', SIN_EMAIL: 'Sin email' }
 const n = (v: unknown) => Number(v || 0).toLocaleString('es-ES')
+
+// Sólo el resumen íntegro permite mostrar cifras o preparar una confirmación.
+function bloqueCompleto(b: any): boolean {
+  return b !== null && typeof b === 'object' && b.truncado === false
+    && b.prerrequisito !== 'SIN_MAESTRO' && typeof b.hash === 'string' && /^[a-f0-9]{64}$/.test(b.hash)
+    && b.fichasNuevas === 0 && b.excluidos !== null && typeof b.excluidos === 'object'
+    && [b.vinculos, b.empresas, b.enlacesClienteWeb, b.contratos,
+      ...['total', 'NIF_DISTINTO', 'NIF_AUSENTE', 'NOMBRE_DISTINTO', 'EMPRESA_COMPARTIDA', 'EMPRESA_INACTIVA', 'CLIENTE_YA_CON_EMPRESA'].map(k => b.excluidos[k])]
+      .every(v => Number.isSafeInteger(v) && v >= 0)
+    && Array.isArray(b.ejemplos) && b.ejemplos.every((e: any) => e !== null && typeof e === 'object'
+      && typeof e.codigoIsp === 'string' && typeof e.nif === 'string' && Number.isSafeInteger(e.contratos)
+      && e.contratos >= 0 && typeof e.conClienteWeb === 'boolean')
+}
 
 function Tabla({ titulo, filas }: { titulo: string; filas: Array<[string, unknown]> }) {
   return (
@@ -53,6 +66,9 @@ export default function CrmIspImportPanel() {
   const [error, setError] = useState('')
   const [filtro, setFiltro] = useState({ tipo: '', confianza: '', motivo: '', estado: 'PENDIENTE', pagina: 1 })
   const [bloque, setBloque] = useState<any | null>(null)
+  const revisionBloque = useRef<any | null>(null)
+  const operacionBloque = useRef(false)
+  const revisionCompleta = bloqueCompleto(bloque)
   const [lista, setLista] = useState<{ total: number; porTipo: any[]; vinculos: Vinculo[]; aviso?: string } | null>(null)
   const [seleccion, setSeleccion] = useState<Set<string>>(new Set())
   const [mensaje, setMensaje] = useState('')
@@ -90,24 +106,42 @@ export default function CrmIspImportPanel() {
     cargarLista()
   }
 
-  // Bloque: NIF + nombre igual + empresa no compartida. Simular es solo lectura; confirmar exige la huella simulada.
+  // Bloque: revisión íntegra y explícita; un intento consume su huella, también si se pierde la respuesta.
   const simularBloque = async () => {
-    setCargando(true); setMensaje(''); setError('')
-    const r = await fetch('/api/admin/crm/isp/vinculos/bloque', { cache: 'no-store' })
-    const j = await r.json().catch(() => ({}))
-    setCargando(false)
-    if (!r.ok) return setError(j.error || 'No se pudo simular el bloque.')
-    setBloque(j)
+    if (cargando || operacionBloque.current) return
+    operacionBloque.current = true; revisionBloque.current = null
+    setBloque(null); setCargando(true); setMensaje(''); setError('')
+    try {
+      const r = await fetch('/api/admin/crm/isp/vinculos/bloque', { cache: 'no-store' })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok) throw new Error('No se pudo revisar el bloque. Vuelve a revisar antes de continuar.')
+      if (j?.truncado === true) { setBloque({ truncado: true }); return }
+      if (j?.prerrequisito === 'SIN_MAESTRO') { setBloque({ prerrequisito: 'SIN_MAESTRO' }); return }
+      if (!bloqueCompleto(j)) throw new Error('No se pudo comprobar la revisión completa. Vuelve a revisar antes de continuar.')
+      revisionBloque.current = j; setBloque(j)
+    } catch {
+      setError('No se pudo comprobar la revisión completa. Vuelve a revisar antes de continuar.')
+    } finally { operacionBloque.current = false; setCargando(false) }
   }
   const confirmarBloque = async () => {
-    if (!bloque?.hash || !window.confirm(`Vas a vincular ${bloque.vinculos} clientes ISP con su empresa del CRM (coinciden NIF y nombre). No se crean fichas nuevas. ¿Confirmar el bloque?`)) return
-    setCargando(true); setMensaje(''); setError('')
-    const r = await fetch('/api/admin/crm/isp/vinculos/bloque', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmacion: 'CONFIRMAR_BLOQUE', hashEsperado: bloque.hash }) })
-    const j = await r.json().catch(() => ({}))
-    setCargando(false); setBloque(null)
-    if (!r.ok) return setError(j.error || 'No se pudo confirmar el bloque.')
-    setMensaje(`Bloque confirmado: ${n(j.vinculos)} vínculos con empresa, ${n(j.enlacesClienteWeb)} enlaces con su cliente web. Recibo de auditoría registrado.`)
-    cargarLista()
+    const revisado = revisionBloque.current
+    if (cargando || operacionBloque.current || !bloqueCompleto(revisado) || revisado.vinculos === 0) return
+    if (!window.confirm(`Vas a vincular ${revisado.vinculos} clientes ISP con su empresa del CRM (coinciden NIF y nombre). No se crean fichas nuevas. ¿Confirmar el bloque?`)) return
+    const hashEsperado = revisado.hash
+    operacionBloque.current = true; revisionBloque.current = null
+    setBloque(null); setCargando(true); setMensaje(''); setError('')
+    try {
+      const r = await fetch('/api/admin/crm/isp/vinculos/bloque', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ confirmacion: 'CONFIRMAR_BLOQUE', hashEsperado }) })
+      const j = await r.json().catch(() => ({}))
+      if (!r.ok || j.ok !== true || j.hash !== hashEsperado
+        || ![j.vinculos, j.enlacesClienteWeb, j.obsoletas].every(v => Number.isSafeInteger(v) && v >= 0)) {
+        throw new Error('RESULTADO_NO_VERIFICADO')
+      }
+      setMensaje(`Bloque confirmado: ${n(j.vinculos)} vínculos con empresa, ${n(j.enlacesClienteWeb)} enlaces con su cliente web. Recibo de auditoría registrado.`)
+      void cargarLista()
+    } catch {
+      setError('No se pudo comprobar el resultado. Vuelve a revisar antes de continuar; no repitas la confirmación.')
+    } finally { operacionBloque.current = false; setCargando(false) }
   }
   return (
     <div className="space-y-8">
@@ -115,10 +149,12 @@ export default function CrmIspImportPanel() {
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="mr-auto text-lg font-bold text-gray-900">Confirmación en bloque · empresas por NIF y nombre igual</h2>
           <button type="button" disabled={cargando} onClick={simularBloque} className="rounded-md bg-slate-800 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Simular bloque</button>
-          <button type="button" disabled={!bloque?.vinculos || cargando} onClick={confirmarBloque} className="rounded-md bg-green-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Confirmar bloque{bloque ? ` (${n(bloque.vinculos)})` : ''}</button>
+          <button type="button" disabled={!revisionCompleta || !bloque?.vinculos || cargando} onClick={confirmarBloque} className="rounded-md bg-green-700 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Confirmar bloque{revisionCompleta ? ` (${n(bloque.vinculos)})` : ''}</button>
         </div>
         <p className="text-xs text-gray-500">Solo propuestas «Empresa del CRM» de confianza alta por NIF, con el mismo nombre y sin otra cuenta ISP hacia la misma empresa. No crea fichas. Si las propuestas cambian después de simular, no se confirma nada.</p>
-        {bloque && <div className="space-y-2 text-sm text-gray-800">
+        {bloque?.truncado === true && <p role="alert" className="text-sm text-amber-900">Hay más de 2.000 propuestas. No se muestran cifras parciales ni se puede confirmar. Pide una revisión acotada.</p>}
+        {bloque?.prerrequisito === 'SIN_MAESTRO' && <p role="status" className="text-sm text-amber-900">Faltan los datos de cuentas. No se puede confirmar; pide su preparación al responsable.</p>}
+        {revisionCompleta && <div className="space-y-2 text-sm text-gray-800">
           <p>Simulación (no se ha guardado nada): vincularía <b>{n(bloque.vinculos)}</b> clientes ISP a <b>{n(bloque.empresas)}</b> empresas, crearía <b>{n(bloque.enlacesClienteWeb)}</b> enlaces con su cliente web ({n(bloque.contratos)} contratos). Fichas nuevas: 0. Quedan para revisión manual: {n(bloque.excluidos.total)} (nombre distinto {n(bloque.excluidos.NOMBRE_DISTINTO)}, empresa compartida {n(bloque.excluidos.EMPRESA_COMPARTIDA)}).</p>
           <table className="text-xs"><thead><tr className="text-left text-gray-500"><th className="pr-4">Código ISP</th><th className="pr-4">NIF</th><th className="pr-4">Contratos</th><th>Cliente web</th></tr></thead>
             <tbody>{bloque.ejemplos.map((e: any) => <tr key={e.codigoIsp}><td className="pr-4">{e.codigoIsp}</td><td className="pr-4">{e.nif}</td><td className="pr-4">{e.contratos}</td><td>{e.conClienteWeb ? 'sí' : 'no'}</td></tr>)}</tbody></table>

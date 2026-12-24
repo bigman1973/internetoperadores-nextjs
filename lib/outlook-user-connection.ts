@@ -1,12 +1,11 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import prisma from '@/lib/prisma'
 import { m365LegacyEnabled } from '@/lib/m365-legacy-policy'
-import { M365_SCOPES_CALENDARIO, M365_SCOPES_TODOS, m365Habilitado, scopesParaRenovar, tienePermiso, type M365Necesidad } from '@/lib/area1-m365'
+import { M365_SCOPES_LECTURA, m365Habilitado, m365LecturaHabilitada, m365SoloLecturaConfigurado, scopesConcedidos, scopesParaRenovar, tienePermiso, type M365Necesidad } from '@/lib/area1-m365'
 
-// Área 1 · M365: se piden calendario + correo (delegados). Las conexiones antiguas (solo calendario)
-// siguen renovándose con sus scopes; para correo se pide «Conceder permiso de correo» (reconexión).
-// Tanda 1 de producción: con M365 apagado solo se piden los permisos de calendario que ya existían.
-function scopesSolicitados(): readonly string[] { return m365Habilitado() ? M365_SCOPES_TODOS : M365_SCOPES_CALENDARIO }
+// Decisión de Víctor (24/12): conectar Outlook sólo pide lectura propia delegada.
+// Ningún interruptor amplía el consentimiento; los writers heredados no cambian.
+function scopesSolicitados(): readonly string[] { return M365_SCOPES_LECTURA }
 const GRAPH_ROOT = 'https://graph.microsoft.com/v1.0'
 const ALLOWED_DOMAINS = ['internetoperadores.com', 'lfgd.es', 'farmsplanet.es', 'elypseadvisory.com']
 const ALLOWED_PUBLIC_HOSTS = new Set(['www.internetoperadores.com', 'staging.internetoperadores.com'])
@@ -40,6 +39,10 @@ export type OutlookConnectionStatus = {
   m365: boolean
   /** Puerta CRM en cualquier entorno: sólo M365_LEGACY_CRM_EXTERNAL_ENABLED=1 la reabre. */
   envios: boolean
+  /** Puerta propia explícita; no concede permisos ni abre los controles de envío. */
+  lectura: boolean
+  mailRead: boolean
+  calendarRead: boolean
 }
 
 export function isOutlookUserIntegrationEnabled() {
@@ -110,11 +113,15 @@ export async function exchangeOutlookAuthorizationCode(code: string, verifier: s
   })
   const token = await response.json() as TokenResponse
   if (!response.ok || !token.access_token || !token.refresh_token) throw new Error(normalizeTokenError(token))
-  const grantedScopes = new Set((token.scope || '').split(/\s+/).filter(Boolean).map((scope) => scope.toLowerCase()))
-  if (!grantedScopes.has('user.read') || !grantedScopes.has('calendars.readwrite')) {
-    throw new Error('Microsoft no ha concedido todos los permisos necesarios para la agenda.')
+  const grantedScopes = scopesConcedidos(token.scope)
+  if (!['user.read', 'mail.read', 'calendars.read'].every(scope => grantedScopes.has(scope))) {
+    throw new Error('Microsoft no ha concedido todos los permisos de sólo lectura para correo y calendario.')
   }
-  return { accessToken: token.access_token, refreshToken: token.refresh_token, scopes: token.scope || scopesSolicitados().join(' ') }
+  const allowedScopes = scopesConcedidos(scopesSolicitados().join(' '))
+  if ([...grantedScopes].some(scope => !allowedScopes.has(scope))) {
+    throw new Error('Microsoft ha devuelto permisos distintos de la lectura solicitada. Revisa el consentimiento con Víctor.')
+  }
+  return { accessToken: token.access_token, refreshToken: token.refresh_token, scopes: token.scope! }
 }
 
 export async function getMicrosoftUserIdentity(accessToken: string) {
@@ -180,10 +187,14 @@ export async function getOutlookConnectionStatus(userId: number): Promise<Outloo
     mail: m365Habilitado() && Boolean(connection && !connection.revocadoAt && tienePermiso(connection.scopes, 'correo')),
     m365: m365Habilitado(),
     envios: m365LegacyEnabled('crm') && process.env.VERCEL_ENV !== 'production',
+    lectura: m365SoloLecturaConfigurado(),
+    mailRead: m365LecturaHabilitada() && Boolean(connection && !connection.revocadoAt && tienePermiso(connection.scopes, 'correo-lectura')),
+    calendarRead: Boolean(connection && !connection.revocadoAt && tienePermiso(connection.scopes, 'calendario-lectura')),
   }
 }
 
 export async function getOutlookUserAccessToken(userId: number, expectedEmail: string, necesidad: M365Necesidad = 'calendario') {
+  if (necesidad === 'correo-lectura' || necesidad === 'calendario-lectura') return getOutlookUserReadAccessToken(userId, expectedEmail, necesidad)
   const connection = await prisma.outlookConexion.findUnique({ where: { usuarioId: userId } })
   if (!connection || connection.revocadoAt) throw new Error(necesidad === 'correo' ? 'Conecta tu cuenta de Outlook antes de enviar desde tu buzón.' : 'Conecta tu cuenta de Outlook antes de crear la reunión.')
   if (connection.email !== expectedEmail.trim().toLowerCase()) throw new Error('La conexión de Outlook no corresponde al usuario autenticado.')
@@ -233,6 +244,91 @@ export async function getOutlookUserAccessToken(userId: number, expectedEmail: s
     },
   })
   return { accessToken: token.access_token, mailbox: connection.email }
+}
+
+/** Lectura propia: no abre CRM ni consentimiento y no cambia los writers heredados. */
+async function getOutlookUserReadAccessToken(userId: number, expectedEmail: string, necesidad: 'correo-lectura' | 'calendario-lectura') {
+  if (!isOutlookUserIntegrationEnabled()) throw new Error('La lectura de Outlook no está activa en este entorno.')
+  const connection = await prisma.outlookConexion.findUnique({
+    where: { usuarioId: userId },
+    include: { usuario: { select: { email: true, activo: true } } },
+  })
+  if (!connection || connection.revocadoAt) throw new Error('Conecta tu cuenta de Outlook para consultar tu buzón y calendario.')
+  // La sesión/JWT y el email guardado no sustituyen la identidad administrativa viva.
+  const liveEmail = connection.usuario?.email.trim().toLowerCase()
+  if (!connection.usuario?.activo || !liveEmail || liveEmail !== expectedEmail.trim().toLowerCase() || liveEmail !== connection.email.trim().toLowerCase()) {
+    throw new Error('La conexión de Outlook no corresponde al usuario autenticado activo.')
+  }
+  if (!tienePermiso(connection.scopes, necesidad)) {
+    throw new Error(necesidad === 'correo-lectura' ? 'Tu Outlook no tiene concedido Mail.Read para leer el correo.' : 'Tu Outlook no tiene concedido Calendars.Read para leer reuniones.')
+  }
+
+  // Cada escritura y la entrega del token quedan ligadas a esta generación y usuario vivo.
+  // Si se reconecta/desconecta o cambia la identidad durante el refresh, no hay token ni overwrite.
+  const where = {
+    usuarioId: userId,
+    refreshTokenCifrado: connection.refreshTokenCifrado,
+    conectadoAt: connection.conectadoAt,
+    revocadoAt: null,
+    scopes: connection.scopes,
+    email: connection.email,
+    usuario: { is: { id: userId, email: connection.usuario.email, activo: true } },
+  }
+  const changedMessage = 'La conexión o el usuario de Outlook ha cambiado. Vuelve a consultar con tu conexión actual.'
+  let refreshToken: string
+  try {
+    refreshToken = decrypt(connection.refreshTokenCifrado)
+  } catch {
+    const result = await prisma.outlookConexion.updateMany({
+      where,
+      data: { revocadoAt: new Date(), refreshTokenCifrado: encrypt(randomBytes(48).toString('base64url')), ultimoError: 'No se pudo descifrar la conexión. Vuelve a conectar Outlook.' },
+    })
+    if (result.count !== 1) throw new Error(changedMessage)
+    throw new Error('La conexión de Outlook debe renovarse.')
+  }
+
+  const response = await fetch(`${authorityRoot()}/oauth2/v2.0/token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: clientId(),
+      client_secret: clientSecret(),
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      scope: scopesParaRenovar(connection.scopes, necesidad),
+    }),
+    cache: 'no-store',
+    signal: AbortSignal.timeout(15_000),
+  })
+  const token = await response.json() as TokenResponse
+  if (!response.ok || !token.access_token) {
+    const revoked = token.error === 'invalid_grant' || token.error === 'interaction_required'
+    const message = revoked
+      ? 'La autorización de Outlook ha caducado o se ha revocado. Vuelve a conectar la cuenta.'
+      : 'Microsoft no ha podido renovar la conexión de Outlook. Inténtalo de nuevo.'
+    const result = await prisma.outlookConexion.updateMany({
+      where,
+      data: {
+        ...(revoked ? { revocadoAt: new Date(), refreshTokenCifrado: encrypt(randomBytes(48).toString('base64url')) } : {}),
+        ultimoError: message,
+      },
+    })
+    if (result.count !== 1) throw new Error(changedMessage)
+    throw new Error(message)
+  }
+  // Validar la concesión efectiva antes de metadata/Graph, sin inferirla de la petición.
+  if (!tienePermiso(token.scope, necesidad)) throw new Error('Microsoft no ha devuelto el permiso de lectura solicitado. Revisa la conexión con Víctor.')
+  const result = await prisma.outlookConexion.updateMany({
+    where,
+    data: {
+      ...(token.refresh_token ? { refreshTokenCifrado: encrypt(token.refresh_token) } : {}),
+      // Omitir scopes: un token reducido no reemplaza el inventario de concesiones.
+      ultimoUsoAt: new Date(),
+      ultimoError: null,
+    },
+  })
+  if (result.count !== 1) throw new Error(changedMessage)
+  return { accessToken: token.access_token, mailbox: liveEmail }
 }
 
 export async function disconnectOutlookUser(userId: number) {

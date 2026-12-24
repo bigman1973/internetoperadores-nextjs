@@ -24,6 +24,33 @@ export function m365Habilitado(env: Record<string, string | undefined> = process
   return (env.AREA1_M365_PRODUCCION || '').trim() === '1'
 }
 
+/** Misma puerta literal en staging y Production; no abre correo, IA ni creación. */
+export function m365SoloLecturaConfigurado(env: Env = process.env): boolean {
+  return env.AREA1_M365_SOLO_LECTURA === '1'
+}
+export function m365LecturaHabilitada(env: Env = process.env): boolean {
+  return m365SoloLecturaConfigurado(env) || m365Habilitado(env)
+}
+
+export function tipoConsultaOutlookFicha(url: URL): 'correo' | 'reuniones' | null {
+  const tipos = url.searchParams.getAll('tipo')
+  if (url.hash || [...url.searchParams.keys()].some(k => k !== 'tipo') || tipos.length > 1) return null
+  return tipos.length === 0 ? 'correo' : tipos[0] === 'correo' || tipos[0] === 'reuniones' ? tipos[0] : null
+}
+/** Propuesta para el dueño del proxy: sólo este GET, nunca vecinos, escrituras ni actuación. */
+export function m365FichaLecturaRequestAllowed(request: Request, env: Env = process.env): boolean {
+  if (!m365SoloLecturaConfigurado(env) || request.method !== 'GET' || request.body !== null || request.headers.has('next-action')) return false
+  try {
+    const url = new URL(request.url)
+    const rawPath = request.url.replace(/^https?:\/\/[^/]+/, '').split(/[?#]/)[0]
+    if (url.protocol !== 'https:' || !['www.internetoperadores.com', 'staging.internetoperadores.com'].includes(url.host)
+      || rawPath !== url.pathname || !/^\/api\/admin\/crm\/empresas\/[A-Za-z0-9_-]+\/correos-recibidos$/.test(url.pathname)
+      || tipoConsultaOutlookFicha(url) === null || request.headers.get('sec-fetch-site') !== 'same-origin') return false
+    const origin = request.headers.get('origin')
+    return origin === null || origin === url.origin
+  } catch { return false }
+}
+
 const EMAIL_OK = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const DOMINIOS_CORPORATIVOS = ['internetoperadores.com', 'lfgd.es', 'farmsplanet.es', 'elypseadvisory.com']
 
@@ -102,7 +129,8 @@ export const M365_SCOPES_CALENDARIO = ['offline_access', 'User.Read', 'Calendars
 export const M365_SCOPES_CORREO = ['Mail.Send', 'Mail.ReadWrite'] as const
 export const M365_SCOPES_TODOS = [...M365_SCOPES_CALENDARIO, ...M365_SCOPES_CORREO] as const
 
-export type M365Necesidad = 'calendario' | 'correo'
+export const M365_SCOPES_LECTURA = ['offline_access', 'User.Read', 'Mail.Read', 'Calendars.Read'] as const
+export type M365Necesidad = 'calendario' | 'correo' | 'calendario-lectura' | 'correo-lectura'
 
 export function scopesConcedidos(scopes: string | null | undefined): Set<string> {
   return new Set((scopes || '').split(/\s+/).filter(Boolean).map((s) => s.replace(/^https:\/\/graph\.microsoft\.com\//i, '').toLowerCase()))
@@ -110,14 +138,22 @@ export function scopesConcedidos(scopes: string | null | undefined): Set<string>
 
 export function tienePermiso(scopes: string | null | undefined, necesidad: M365Necesidad): boolean {
   const s = scopesConcedidos(scopes)
+  if (necesidad === 'calendario-lectura') return s.has('calendars.read') || s.has('calendars.readwrite')
+  if (necesidad === 'correo-lectura') return s.has('mail.read') || s.has('mail.readwrite')
   if (necesidad === 'calendario') return s.has('calendars.readwrite')
   return s.has('mail.send') && s.has('mail.readwrite')
 }
 
 /** Scopes a pedir al renovar: solo los ya concedidos (las conexiones antiguas siguen funcionando). */
-export function scopesParaRenovar(scopes: string | null | undefined): string {
+export function scopesParaRenovar(scopes: string | null | undefined, necesidad?: M365Necesidad): string {
   const s = scopesConcedidos(scopes)
   const pedir: string[] = ['offline_access', 'User.Read']
+  if (necesidad === 'correo-lectura' || necesidad === 'calendario-lectura') {
+    const opciones = necesidad === 'correo-lectura' ? ['Mail.Read', 'Mail.ReadWrite'] : ['Calendars.Read', 'Calendars.ReadWrite']
+    const concedido = opciones.find(sc => s.has(sc.toLowerCase()))
+    if (concedido) pedir.push(concedido)
+    return pedir.join(' ')
+  }
   for (const sc of [...M365_SCOPES_CALENDARIO, ...M365_SCOPES_CORREO]) {
     if (sc === 'offline_access' || sc === 'User.Read') continue
     if (s.has(sc.toLowerCase())) pedir.push(sc)

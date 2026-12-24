@@ -38,7 +38,7 @@ export default async function CrmCompanyDetailPage({ params, searchParams }: { p
     const nivel = nivelDe(yo?.rol || relatedUser.role || null, yo?.roles)
     const [ficha, conexion, permisoEmpresa, permisoContacto] = await Promise.all([
       cargarFichaCliente(id, nivel),
-      getOutlookConnectionStatus(userId),
+      session.impersonation ? Promise.resolve({ enabled: false, connected: false, email: null, mail: false, m365: false, envios: false, lectura: false, mailRead: false, calendarRead: false }) : getOutlookConnectionStatus(userId),
       verificarPermisoServer(userId, 'admin.crm.empresas', yo?.rol || relatedUser.role),
       verificarPermisoServer(userId, 'admin.crm.contactos', yo?.rol || relatedUser.role),
     ])

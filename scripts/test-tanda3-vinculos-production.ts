@@ -20,7 +20,9 @@ import * as highRisk from '../lib/high-risk-api-policy'
 import * as alta from '../lib/altas/contrato-access'
 import * as easyCore from '../lib/finanzas/easy-access-core'
 import * as m365 from '../lib/m365-legacy-policy'
+import * as area1M365 from '../lib/area1-m365'
 import * as importCore from '../lib/crm-isp-import-core'
+import * as ispMandaGate from '../lib/area4/crm-isp-manda'
 
 // All actual proxy/handler/native helpers execute in a VM with memory-only I/O.
 // Synthetic Railway password: NEVER connect. No process env changes; VM env only.
@@ -52,7 +54,7 @@ function seed() {
   const rows: any[] = [], clients: any[] = [], companies: any[] = []
   for (let i = 1; i <= 3; i++) {
     clients.push({ id: `r${i}`, ispClienteId: String(20 + i), codigo: `C${i}`, nombre: `Synthetic ${i} SL`, docNormalizado: 'B00000001', crmEmpresaId: null, crmContactoId: null, clienteWebId: 100 + i, contracts: 2 })
-    companies.push({ id: `e${i}`, nombre: i === 3 ? 'Different SL' : `SYNTHETIC ${i}, S.L.`, activo: true })
+    companies.push({ id: `e${i}`, nombre: i === 3 ? 'Different SL' : `SYNTHETIC ${i}, S.L.`, activo: true, nif: 'B00000001' })
     rows.push({ id: `v${i}`, ispClienteRowId: `r${i}`, destinoId: `e${i}`, tipo: 'CRM_EMPRESA', confianza: 'ALTA', motivo: 'NIF', estado: 'PENDIENTE' })
   }
   return { rows, clients, companies, links: [] }
@@ -91,7 +93,9 @@ const database: any = {
     findFirst: async () => null,
   },
   crmEmpresa: {
-    findMany: async ({ where }: any) => { businessReads++; return state.companies.filter((r: any) => where.id.in.includes(r.id)) },
+    findMany: async ({ where }: any) => { businessReads++; return state.companies.filter((r: any) => where.id.in.includes(r.id)).map((r: any) => ({ ...r,
+      ispClientesArea1: state.clients.filter((c: any) => c.crmEmpresaId === r.id).sort((a: any, b: any) => a.id.localeCompare(b.id)).slice(0, 2).map((c: any) => ({ id: c.id })),
+    })) },
     findFirst: async ({ where }: any) => state.companies.find((r: any) => match(r, where)) || null,
     create: () => { throw new Error('CREATE_FICHA_FORBIDDEN') },
   },
@@ -134,6 +138,7 @@ const shared: Record<string, any> = {
   '@/lib/area1-puertas-produccion': { ...gates, importacionesCrmCerradas: () => gates.importacionesCrmCerradas(env) },
   './lib/admin-render-surface': renderSurface, './lib/high-risk-api-policy': highRisk,
   './lib/altas/contrato-access': alta, './lib/m365-legacy-policy': m365,
+  './lib/area1-m365': area1M365,
   './lib/finanzas/conciliar-runtime': { conciliarRuntimeConfigured: () => null },
   '@/lib/impersonation': { readImpersonationClaims: () => null },
   '@/lib/area1-m365': { bloqueoActuacion: (s: any) => s?.impersonation != null ? 'No disponible durante actuación' : null },
@@ -186,11 +191,14 @@ shared['next/navigation'] = { notFound: () => { throw new Error('SYNTHETIC_NOT_F
 shared['@heroicons/react/24/outline'] = { ArrowLeftIcon: 'span' }
 shared['@/lib/middleware/auth'] = { requireAuth: forbiddenProvider }
 shared['@/components/admin/CrmIspImportPanel'] = { default: forbiddenProvider }
+shared['@/components/admin/CrmIspMandaPanel'] = { default: forbiddenProvider }
+shared['@/lib/area4/crm-isp-manda'] = { ...ispMandaGate, ispMandaEnabled: () => ispMandaGate.ispMandaEnabled(env) }
+shared['@/components/io-ui/kit'] = { IoShell: 'main' }
 shared['@/components/admin/CrmIspVinculosBloquePanel'] = { default: 'section' }
 const dedicatedPage = load('app/admin/crm/isp/vinculos-bloque/page.tsx')
 const oldPage = load('app/admin/crm/isp/page.tsx')
 let hookValues: any[] = [], hookIndex = 0
-shared['react'] = { useState: (initial: any) => [hookValues[hookIndex++] ?? initial, () => undefined] }
+shared['react'] = { useState: (initial: any) => [hookValues[hookIndex++] ?? initial, () => undefined], useRef: (initial: any) => ({ current: initial }) }
 const panel = load('components/admin/CrmIspVinculosBloquePanel.tsx')
 
 beforeEach(() => {
@@ -476,11 +484,11 @@ test('dedicated page gate/owner and old page Production404; UI isolated zero gua
   continued(await boundary(req(PAGE))); assert.equal(businessReads, 0); assert.equal(entries.length, 0)
   env.AREA1_VINCULOS_BLOQUE_PRODUCCION = undefined; denied(await boundary(req(PAGE)), 403)
   assert.equal(gates.importacionesCrmCerradas(env), true)
-  assert.match(readFileSync('app/admin/crm/isp/page.tsx', 'utf8'), /if \(importacionesCrmCerradas\(\)\) notFound\(\)/)
+  assert.match(readFileSync('app/admin/crm/isp/page.tsx', 'utf8'), /if \(cargaCerrada && !manda\) notFound\(\)/)
 })
 
 test('actual SSR pages: new owner only, defaultoff/readonly/noacting; old import still404 before auth', async () => {
-  const element = await dedicatedPage.default(); assert.match(renderToStaticMarkup(element), /Simular Production/)
+  const element = await dedicatedPage.default(); assert.match(renderToStaticMarkup(element), /Revisar vínculos de clientes/)
   await assert.rejects(oldPage.default(), /SYNTHETIC_NOT_FOUND/)
   for (const change of [{ AREA1_VINCULOS_BLOQUE_PRODUCCION: undefined }, { IO_PRODUCTION_READ_ONLY: '1' }, { FINANCE_DEPLOYMENT_READ_ONLY: '1' }]) {
     env = { ...PROD, ...change }; await assert.rejects(dedicatedPage.default(), /SYNTHETIC_NOT_FOUND/)
@@ -493,11 +501,15 @@ test('actual SSR pages: new owner only, defaultoff/readonly/noacting; old import
 
 test('actual component SSR: SIN_MAESTRO or zero disable confirmation even with checked review and literal phrase', () => {
   for (const simulation of [{ hash: HASH, vinculos: 0, prerrequisito: 'SIN_MAESTRO' }, { hash: HASH, vinculos: 0, prerrequisito: null }, { hash: HASH, vinculos: 2, prerrequisito: 'SIN_MAESTRO' }]) {
-    hookIndex = 0; hookValues = [{ empresas: 0, enlacesClienteWeb: 0, contratos: 0, fichasNuevas: 0,
-      excluidos: { total: 0, NOMBRE_DISTINTO: 0, EMPRESA_COMPARTIDA: 0, EMPRESA_INACTIVA: 0, CLIENTE_YA_CON_EMPRESA: 0 }, ...simulation }, null, false, true, 'CONFIRMAR_BLOQUE', '']
-    const html = renderToStaticMarkup(panel.default({ production: true }))
-    assert.match(html, /<button[^>]*disabled=""[^>]*>Víctor: confirmar bloque revisado<\/button>/)
-    if (simulation.prerrequisito === 'SIN_MAESTRO') assert.match(html, /SIN_MAESTRO/)
-    if (simulation.vinculos === 0) assert.match(html, /BLOQUE_VACIO/)
+    hookIndex = 0; hookValues = [{ truncado: false, empresas: 0, enlacesClienteWeb: 0, contratos: 0, fichasNuevas: 0, ejemplos: [],
+      excluidos: { total: 0, NIF_DISTINTO: 0, NIF_AUSENTE: 0, NOMBRE_DISTINTO: 0, EMPRESA_COMPARTIDA: 0, EMPRESA_INACTIVA: 0, CLIENTE_YA_CON_EMPRESA: 0 }, ...simulation }, null, false, true, '']
+    const html = renderToStaticMarkup(panel.default({ production: true, puedeConfirmar: true }))
+    if (simulation.prerrequisito === 'SIN_MAESTRO') {
+      assert.match(html, /Faltan los datos de cuentas/)
+      assert.doesNotMatch(html, /Confirmar empresas coincidentes|<dl|<table/)
+    } else {
+      assert.match(html, /<button[^>]*disabled=""[^>]*>Confirmar empresas coincidentes<\/button>/)
+      assert.match(html, /No hay empresas coincidentes que confirmar/)
+    }
   }
 })
