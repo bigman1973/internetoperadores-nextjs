@@ -5,6 +5,7 @@ import { createRequire } from 'node:module'
 import { runInNewContext } from 'node:vm'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { DocumentTextIcon } from '@heroicons/react/24/outline'
 import * as Auth from 'next-auth/react'
 import { SessionProvider } from 'next-auth/react'
 import type { Session } from 'next-auth'
@@ -116,6 +117,14 @@ function Providers({ children, acting = false, restricted = true, verifiedDraxto
 const render = (element: React.ReactNode, options: RenderOptions = {}) =>
   renderToStaticMarkup(<Providers {...options}>{element}</Providers>)
 const hrefs = (html: string) => [...html.matchAll(/href="([^"]+)"/g)].map(match => match[1].replaceAll('&amp;', '&')).sort()
+function withoutExactOwnPayrollMenuLink(html: string): string {
+  // Only this full, exact own-menu anchor is exempt; no prefixes or nested routes.
+  const exactOwnLink = /<a\b[^>]*\bhref="\/empleado\/nominas"[^>]*>[\s\S]*?<\/a>/g
+  const links = [...html.matchAll(exactOwnLink)]
+  assert.equal(links.length, 1)
+  assert.equal(links[0][0].replace(/<[^>]*>/g, '').trim(), 'Mis nóminas')
+  return html.replace(exactOwnLink, '')
+}
 const forbiddenDisplay = /€|EUR|coste|importe|tarifa|nómina|salario|saldo|horas (?:facturables|equiv)|imputaciones/i
 const economicLinks = /href="[^\"]*(?:\/finanzas|\/nominas|\/imputaciones|\/facturacion)/
 const guardiasDisplay = {
@@ -228,13 +237,15 @@ test('SSR03 · wrappers actuales Personal/Organigrama de consulta sin CRUD/impre
   assert.equal(calls, 0)
 })
 
-test('SSR04 · portal real limitado sólo siete destinos propios/Draxton, sin hermanos ni avisos y cero llamadas', t => {
+test('SSR04 · portal real limitado sólo ocho destinos propios/Draxton, sin hermanos ni avisos y cero llamadas', t => {
   let calls = 0
   t.mock.method(globalThis, 'fetch', async () => { calls++; throw new Error('limited portal must not fetch') })
   const html = render(<EmpleadoPage />)
+  assert.equal(expectedPages.length, 8)
   assert.deepEqual(hrefs(html), expectedPages)
-  assert.doesNotMatch(html, /Avisos|Proyectos|Imputaciones|Nóminas|Censos|CRM|0,00|0\.00|€|Cargando avisos/i)
-  assert.doesNotMatch(html, economicLinks)
+  const nonOwnPayroll = withoutExactOwnPayrollMenuLink(html)
+  assert.doesNotMatch(nonOwnPayroll, /Avisos|Proyectos|Imputaciones|Nóminas|Censos|CRM|0,00|0\.00|€|Cargando avisos/i)
+  assert.doesNotMatch(nonOwnPayroll, economicLinks)
   assert.equal(calls, 0)
   // A display seed controls presentation only; server tests separately bind identity and ACL.
   assert.match(source('components/admin/DraxtonPageScope.tsx'), /Every route\/API resolves the live marker and ACL again/)
@@ -245,7 +256,7 @@ test('SSR05 · menú interactivo real colapsado: grupos autorizados y marca perm
   t.mock.method(globalThis, 'fetch', async () => { calls++; throw new Error('menu SSR must not fetch') })
   const menu = <InteractiveAdminSidebarMenu user={{ name: 'Cuenta de prueba', email: '', role: 'VISOR' }} financeEnvironment="staging" conciliarEnabled menuPresentation="ordenado" />
   const html = render(menu, { verifiedDraxtonSeed: true })
-  assert.deepEqual(hrefs(html), [DRAXTON_PAGE_SURFACES[0].path], 'los grupos empiezan colapsados, no hay prueba de siete links visibles aquí')
+  assert.deepEqual(hrefs(html), [DRAXTON_PAGE_SURFACES[0].path], 'los grupos empiezan colapsados, no hay prueba de ocho links visibles aquí')
   assert.match(html, /Clientes/)
   assert.match(html, /Mi espacio/)
   assert.doesNotMatch(html, /Dinero|Herramientas|Dashboard|href="\/admin"|href="\/admin\/crm"/)
@@ -258,19 +269,27 @@ test('SSR05 · menú interactivo real colapsado: grupos autorizados y marca perm
   assert.equal(calls, 0)
 })
 
-test('SSR06 · menú de empleado limitado: siete hojas exactas, sin padres ni hermanos y página activa', t => {
+test('SSR06 · menú de empleado limitado: ocho hojas exactas, sin padres ni hermanos y página activa', t => {
   let calls = 0
   t.mock.method(globalThis, 'fetch', async () => { calls++; throw new Error('limited employee menu must not fetch') })
   const menu = <EmpleadoSidebar canAccessAdmin={false} user={{ name: 'Cuenta de prueba', email: '', role: 'VISOR' }} />
   const html = render(menu)
   assert.deepEqual(hrefs(html), expectedPages)
-  assert.doesNotMatch(html, economicLinks)
-  assert.doesNotMatch(html, /href="(?:\/admin|\/admin\/clientes|\/admin\/clientes\/ggcc\/draxton)"|Revisar gastos|Avisos|Nóminas|Imputaciones/)
+  const nonOwnPayroll = withoutExactOwnPayrollMenuLink(html)
+  assert.doesNotMatch(nonOwnPayroll, economicLinks)
+  assert.doesNotMatch(nonOwnPayroll, /href="(?:\/admin|\/admin\/clientes|\/admin\/clientes\/ggcc\/draxton)"|Revisar gastos|Avisos|Nóminas|Imputaciones/)
   const activePath = DRAXTON_PAGE_SURFACES[1].path
   const activeHtml = render(<PathnameContext.Provider value={activePath}>{menu}</PathnameContext.Provider>)
   const activeLink = [...activeHtml.matchAll(/<a\b[^>]*>/g)].map(match => match[0]).find(tag => tag.includes(`href="${activePath}"`))
   assert.ok(activeLink)
   assert.match(activeLink, /aria-current="page"/)
+  const payrollHtml = render(<PathnameContext.Provider value="/empleado/nominas">{menu}</PathnameContext.Provider>)
+  const payrollLink = [...payrollHtml.matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/g)]
+    .map(match => match[0]).find(tag => /\bhref="\/empleado\/nominas"/.test(tag))
+  assert.ok(payrollLink)
+  assert.match(payrollLink, /^<a\b[^>]*\baria-current="page"/)
+  assert.ok(payrollLink.includes(renderToStaticMarkup(<DocumentTextIcon className="h-5 w-5 text-orange-600" />)), 'la cuarta hoja propia conserva su icono DocumentText activo')
+  assert.equal(withoutExactOwnPayrollMenuLink(payrollHtml).includes('aria-current="page"'), false)
   assert.equal(calls, 0)
 })
 
@@ -555,7 +574,7 @@ function ownSourceModule(path: string, io: Record<string, unknown>, env: Record<
 }
 const ownContract = ownSourceModule('lib/area4/draxton-page-contract.ts', {})
 const ownPolicy = ownSourceModule('lib/area4/policy.ts', {})
-const ownActingPolicy = ownSourceModule('lib/impersonation-policy.ts', {})
+const ownActingPolicy = ownSourceModule('lib/impersonation-policy.ts', { './area4/draxton-page-contract': ownContract })
 const ownCounters = () => ({ session: 0, token: 0, scope: 0, nativeLedger: 0, nativeEnd: 0,
   nativeAudit: 0, tx: 0, employee: 0, business: 0, body: 0, clone: 0, legacySession: 0, legacyBusiness: 0, upload: 0, ocr: 0, graph: 0 })
 type OwnRigOptions = {
@@ -747,6 +766,54 @@ test('OWN01 · contrato real: tres páginas exactas/dos APIs GET, query cerrada 
   assert.equal(ownPolicy.configuredArea4OwnerId(), 3)
 })
 
+test('OWN01P · cuarta página propia baseline y payroll GET-only: Portal V existente, RSC nativo y APIs de query exacta', () => {
+  assert.equal(DRAXTON_OWN_PAGES.length, 4)
+  assert.deepEqual(DRAXTON_OWN_PAGES[3], { name: 'Mis nóminas', path: '/empleado/nominas' })
+  const registered = area4RegisteredSurface('/empleado/nominas', 'page')
+  assert.ok(registered?.baseline)
+  assert.equal(registered.surface.path, '/empleado/nominas')
+  assert.equal(registered.section.areaCode, 'empleado.portal')
+  assert.deepEqual(registered.surface.actions, ['V'])
+  const acl = syntheticGrants()
+  assert.equal(ownContract.draxtonExactAcl(acl), true)
+  assert.deepEqual([acl.length, acl.filter(grant => grant.lectura).length, acl.filter(grant => grant.escritura).length], [122, 6, 3])
+  const payrollPaths = ['/empleado/nominas', '/api/empleado/nominas', '/api/empleado/nominas/documento/FileID_1']
+  for (const path of payrollPaths) {
+    assert.equal(ownContract.draxtonActingReadCode(path), 'empleado.portal')
+    assert.equal(ownContract.draxtonActingReadAllows(path, 'GET', new URLSearchParams()), true)
+    const decision = ownActingPolicy.impersonationRouteDecision(path, 'GET', new URLSearchParams(), 5)
+    assert.equal(decision.allowed, true); assert.equal(decision.targetOnly, true)
+    assert.deepEqual(clone(decision.permission), { areas: ['empleado.portal'], required: 'lectura' })
+    for (const method of ['HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']) {
+      assert.equal(ownContract.draxtonActingReadAllows(path, method, new URLSearchParams()), false)
+      assert.equal(ownActingPolicy.impersonationRequestAllowed(path, method, new URLSearchParams(), 5), false)
+    }
+    for (const suffix of ['/', '/extra']) assert.equal(ownContract.draxtonActingReadAllows(path + suffix, 'GET', new URLSearchParams()), false)
+  }
+  assert.equal(ownContract.draxtonActingReadAllows('/empleado/nominas', 'GET', new URLSearchParams('_rsc=A_1-z')), true)
+  assert.equal(ownActingPolicy.impersonationRequestAllowed('/empleado/nominas', 'GET', new URLSearchParams('_rsc=A_1-z'), 5), true)
+  for (const query of ['_rsc=', '_rsc=a&_rsc=b', 'as=x', 'offset=0', '_rsc=' + 'a'.repeat(101), '_rsc=a.b']) {
+    assert.equal(ownContract.draxtonActingReadAllows('/empleado/nominas', 'GET', new URLSearchParams(query)), false)
+    assert.equal(ownActingPolicy.impersonationRequestAllowed('/empleado/nominas', 'GET', new URLSearchParams(query), 5), false)
+  }
+  for (const query of ['', 'offset=0', 'offset=1', 'offset=100000']) {
+    assert.equal(ownContract.draxtonOwnPayrollRequestAllowed('/api/empleado/nominas', 'GET', new URLSearchParams(query)), true)
+    assert.equal(ownActingPolicy.impersonationRequestAllowed('/api/empleado/nominas', 'GET', new URLSearchParams(query), 5), true)
+  }
+  for (const query of ['offset=', 'offset=01', 'offset=-1', 'offset=100001', 'offset=1.0', 'offset=1e2', 'offset=0&offset=1', 'as=x', 'empleadoId=x', 'offset=0&as=x', '_rsc=a']) {
+    assert.equal(ownContract.draxtonOwnPayrollRequestAllowed('/api/empleado/nominas', 'GET', new URLSearchParams(query)), false)
+    assert.equal(ownActingPolicy.impersonationRequestAllowed('/api/empleado/nominas', 'GET', new URLSearchParams(query), 5), false)
+  }
+  for (const query of ['offset=0', '_rsc=a', 'as=x', 'download=1']) {
+    assert.equal(ownContract.draxtonOwnPayrollRequestAllowed(payrollPaths[2], 'GET', new URLSearchParams(query)), false)
+    assert.equal(ownActingPolicy.impersonationRequestAllowed(payrollPaths[2], 'GET', new URLSearchParams(query), 5), false)
+  }
+  for (const path of ['/empleado/nominas/', '/empleado/nominas/extra', '/empleado/nominas-extra', '/admin/nominas', '/admin/empleados/nominas', '/api/admin/nominas', '/api/admin/nominas/descargar', '/api/empleado/nominas/documento', '/api/empleado/nominas/documento/FileID_1/extra']) {
+    assert.equal(ownContract.draxtonActingReadAllows(path, 'GET', new URLSearchParams()), false, path)
+    assert.equal(ownActingPolicy.impersonationRequestAllowed(path, 'GET', new URLSearchParams(), 5), false, path)
+  }
+})
+
 test('OWN02 · fuentes reales S1/O1: MAC válido, ledger nativo, selects propios y Serializable en ambas APIs', async () => {
   for (const kind of ['gastos', 'peticiones'] as const) for (const ordinary of [false, true]) {
     const rig = ownRig({ ordinary })
@@ -926,6 +993,41 @@ test('OWN10 · proxy real GET de tres páginas y dos APIs: MAC firmado vivo, nin
   }
 })
 
+test('OWN10P · proxy real de payroll propio: página con RSC nativo, lista/documento exactos y vecinos/query denegados', async () => {
+  for (const path of ['/empleado/nominas', '/empleado/nominas?_rsc=A_1-z', '/api/empleado/nominas', '/api/empleado/nominas?offset=100000', '/api/empleado/nominas/documento/FileID_1']) {
+    const rig = ownRig(); const proxy = ownProxy(rig); const req = rig.request(path)
+    const acting = await proxy.impersonationBoundary(req)
+    assert.equal(acting.response, undefined, path)
+    assert.equal(acting.draxtonScope.valid, true)
+    const signed = rig.context.resolveSignedImpersonationContext(acting.headers.get('x-io-impersonation-context'))
+    assert.equal(signed.status, 'valid'); assert.equal(signed.context.path, req.nextUrl.pathname)
+    const personal = await proxy.draxtonPersonalPageBoundary(req, acting.draxtonScope)
+    assert.equal(personal.response, undefined); assert.equal(personal.nativeMutationAllowed, false)
+    assert.ok(rig.counts.nativeAudit > 0); ownNoDispatch(rig)
+  }
+  for (const path of ['/empleado/nominas/', '/empleado/nominas/extra', '/empleado/nominas-extra', '/empleado/nominas?as=third', '/empleado/nominas?_rsc=a&_rsc=b', '/api/empleado/nominas?offset=01', '/api/empleado/nominas?offset=100001', '/api/empleado/nominas?as=third', '/api/empleado/nominas?offset=0&offset=1', '/api/empleado/nominas/documento/FileID_1?download=1', '/api/empleado/nominas/documento/FileID_1/extra', '/admin/empleados/nominas', '/api/admin/nominas/descargar']) {
+    const rig = ownRig(); const proxy = ownProxy(rig)
+    assert.ok([400, 403].includes((await proxy.impersonationBoundary(rig.request(path))).response.status), path)
+    ownNoDispatch(rig)
+  }
+})
+
+test('OWN11P · payroll propio HEAD/OPTIONS/writes y Server Actions denegados antes de payload, clone o business', async () => {
+  for (const path of ['/empleado/nominas', '/api/empleado/nominas', '/api/empleado/nominas/documento/FileID_1']) {
+    for (const method of ['HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE']) for (const contentType of ['application/json', 'multipart/form-data; boundary=synthetic']) {
+      const rig = ownRig(); const proxy = ownProxy(rig)
+      const req = rig.request(path, method, {}, { 'content-type': contentType })
+      assert.equal(req.headers.has('x-io-acting-session'), false)
+      assert.equal((await proxy.impersonationBoundary(req)).response.status, 403)
+      assert.equal(rig.counts.clone, 0, `${method} ${path} (${contentType}): payload clone must remain unread before denial`)
+      ownNoDispatch(rig)
+    }
+    const rig = ownRig(); const proxy = ownProxy(rig)
+    assert.equal((await proxy.impersonationBoundary(rig.request(path, 'POST', {}, { 'next-action': 'synthetic', 'content-type': 'application/json' }))).response.status, 403)
+    ownNoDispatch(rig)
+  }
+})
+
 test('OWN11 · proxy E0 acting writes/Server Actions y scoped ordinary writes: body/clone lanzan pero quedan cero', async () => {
   for (const path of ['/empleado', '/empleado/gastos', '/peticiones', '/api/empleado/gastos', '/api/peticiones']) {
     for (const method of ['POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']) {
@@ -974,7 +1076,7 @@ test('OWN12 · layout empleado real: MAC antes de requireAuth, identidad/session
     const rig = ownRig(); rig.request('/empleado', 'GET', signed)
     assert.equal((await ownLayout(rig)({ children: 'synthetic child' })).props.role, 'alert'); ownNoDispatch(rig)
   }
-  for (const path of ['/empleado', '/empleado/gastos']) {
+  for (const path of ['/empleado', '/empleado/gastos', '/empleado/nominas']) {
     const rig = ownRig(); rig.request(path)
     const tree = await ownLayout(rig)({ children: 'synthetic child' })
     assert.equal(tree.props.restricted, true)
@@ -1064,7 +1166,7 @@ test('OWN14B1 · JWT nativo acting + MAC ausente: missing-session/wrong-type/sco
 })
 
 test('OWN14B2 · shell consulta JWT nativo antes de requireAuth/scope-null y no fabrica una identidad acting', async () => {
-  for (const options of ownB1NativeActingFailures) for (const path of ['/empleado', '/empleado/gastos']) {
+  for (const options of ownB1NativeActingFailures) for (const path of ['/empleado', '/empleado/gastos', '/empleado/nominas']) {
     const rig = ownRig(options); rig.request(path, 'GET', null)
     const tree = await ownLayout(rig)({ children: 'synthetic child' })
     assert.equal(tree.props.role, 'alert')
@@ -1125,7 +1227,7 @@ test('OWN14B4 · ordinary/no-scope y token realmente ausente conservan null/lega
 })
 
 test('OWN14B5 · shell acting válido reusa un solo decodedToken y exige ledger nativo vivo', async () => {
-  for (const path of ['/empleado', '/empleado/gastos']) {
+  for (const path of ['/empleado', '/empleado/gastos', '/empleado/nominas']) {
     const rig = ownRig(); rig.request(path)
     assert.equal((await ownLayout(rig)({ children: 'synthetic child' })).props.restricted, true)
     assert.equal(rig.counts.token, 1); assert.equal(rig.counts.nativeLedger, 1); ownNoDispatch(rig)

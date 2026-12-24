@@ -44,19 +44,24 @@ function findHref(tree: readonly SidebarNavigationEntry[], href: string): Sideba
 const OWN_EXPENSE: SidebarNavigationItem = {
   name: 'Mis gastos', href: '/empleado/gastos', icon: 'receiptPercent', section: 'empleado.portal', exact: true,
 }
+const OWN_PAYROLL: SidebarNavigationItem = {
+  name: 'Mis nóminas', href: '/empleado/nominas', icon: 'documentText', section: 'empleado.portal', exact: true,
+}
 const APPROVED_ALIASES = ['/admin/clientes', '/admin/leads-soluciones'] as const
 
 // Independent oracle: retain every original occurrence except the approved Clientes
 // child alias and Leads parent alias. Personal/finance/other duplicates are NOT deduped.
-// The registered own page is an explicit source addition, never invented by reorder.
-function expectedOrderedItems(original: readonly SidebarNavigationEntry[], ownAllowed = false): SidebarNavigationItem[] {
+// Each registered own page is an independent source addition, never invented by reorder.
+function expectedOrderedItems(original: readonly SidebarNavigationEntry[], ownExpenseAllowed = false, ownPayrollAllowed = false): SidebarNavigationItem[] {
   const source = clickable(original)
   assert.equal(source.some(item => item.href === OWN_EXPENSE.href), false, 'own no forma parte del menú original')
+  assert.equal(source.some(item => item.href === OWN_PAYROLL.href), false, 'payroll own no forma parte del menú original')
   const aliases = APPROVED_ALIASES.map(href => source.filter(item => item.href === href))
   for (const occurrences of aliases) assert.ok(occurrences.length <= 2, 'solo están aprobados los dos aliases originales')
   const removed = new Set([aliases[0].length === 2 ? aliases[0][1] : undefined,
     aliases[1].length === 2 ? aliases[1][0] : undefined])
-  return [...source.filter(item => !removed.has(item)), ...(ownAllowed ? [OWN_EXPENSE] : [])]
+  return [...source.filter(item => !removed.has(item)),
+    ...(ownExpenseAllowed ? [OWN_EXPENSE] : []), ...(ownPayrollAllowed ? [OWN_PAYROLL] : [])]
 }
 
 function signature(source: readonly SidebarNavigationItem[]): string[] {
@@ -64,12 +69,12 @@ function signature(source: readonly SidebarNavigationItem[]): string[] {
 }
 
 function assertOrderedMatchesOriginal(
-  ordered: readonly SidebarNavigationEntry[], original: readonly SidebarNavigationEntry[], ownAllowed = false,
+  ordered: readonly SidebarNavigationEntry[], original: readonly SidebarNavigationEntry[], ownExpenseAllowed = false, ownPayrollAllowed = false,
 ) {
   const originalHrefs = hrefs(original)
   const actualHrefs = hrefs(ordered)
-  const expected = expectedOrderedItems(original, ownAllowed)
-  assertSameHrefs(actualHrefs, [...originalHrefs, ...(ownAllowed ? [OWN_EXPENSE.href] : [])],
+  const expected = expectedOrderedItems(original, ownExpenseAllowed, ownPayrollAllowed)
+  assertSameHrefs(actualHrefs, [...originalHrefs, ...(ownExpenseAllowed ? [OWN_EXPENSE.href] : []), ...(ownPayrollAllowed ? [OWN_PAYROLL.href] : [])],
     'ninguna URL original, query incluida, se pierde; solo se puede añadir own autorizado')
   assertSameMultiset(actualHrefs, expected.map(item => item.href), 'solo se eliminan los dos aliases aprobados')
   assert.deepEqual(signature(clickable(ordered)), signature(expected), 'cada aparición restante conserva sección y exact')
@@ -79,7 +84,8 @@ function assertOrderedMatchesOriginal(
     const approvedRemoval = APPROVED_ALIASES.some(alias => alias === href) && count === 2 ? 1 : 0
     assert.equal(after.get(href), count - approvedRemoval, `apariciones originales de ${href}`)
   }
-  assert.equal(after.get(OWN_EXPENSE.href) ?? 0, ownAllowed ? 1 : 0)
+  assert.equal(after.get(OWN_EXPENSE.href) ?? 0, ownExpenseAllowed ? 1 : 0)
+  assert.equal(after.get(OWN_PAYROLL.href) ?? 0, ownPayrollAllowed ? 1 : 0)
   assert.ok(actualHrefs.every(href => !href.startsWith('#menu-')), 'ningún contenedor sintético es un enlace')
 }
 
@@ -113,15 +119,15 @@ test('el staging agrupado conserva 93 apariciones y 90 URLs, y el histórico es 
   for (const href of new Set(historical)) assert.ok(grouped.includes(href), href)
 })
 
-test('ordenado conserva URLs y solo cambia los dos aliases aprobados más own: 92 apariciones y 91 URLs', () => {
+test('ordenado conserva URLs y solo cambia los dos aliases aprobados más own: 93 apariciones y 92 URLs', () => {
   for (const href of APPROVED_ALIASES) {
     assert.equal(hrefs(STAGING).filter(value => value === href).length, 2, href)
     assert.equal(hrefs(ORDERED).filter(value => value === href).length, 1, href)
   }
-  assertOrderedMatchesOriginal(ORDERED, STAGING, true)
-  // Source contract: 93 - 1 Clientes alias - 1 Leads alias + 1 registered own.
-  assert.equal(hrefs(ORDERED).length, 92)
-  assert.equal(new Set(hrefs(ORDERED)).size, 91)
+  assertOrderedMatchesOriginal(ORDERED, STAGING, true, true)
+  // Source contract: 93 - 1 Clientes alias - 1 Leads alias + 2 registered own.
+  assert.equal(hrefs(ORDERED).length, 93)
+  assert.equal(new Set(hrefs(ORDERED)).size, 92)
   assert.deepEqual(ORDERED.map(entry => entry.name), [
     'Inicio', 'Clientes', 'Dinero', 'Proyectos', 'Equipo', 'Mi espacio', 'Herramientas',
   ])
@@ -199,7 +205,7 @@ test('admin.crm denegado mantiene ISP cerrado aunque se presente en Herramientas
   const sectionAccess = (section: string) => section !== 'admin.crm'
   const original = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'agrupado', () => true)
   const ordered = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'ordenado', () => true)
-  assertOrderedMatchesOriginal(ordered, original, true)
+  assertOrderedMatchesOriginal(ordered, original, true, true)
   assert.equal(findHref(ordered, '/admin/crm/isp'), undefined, 'Herramientas no concede admin.crm')
   assert.equal(findHref(groupChildren(ordered, 'Herramientas'), '/admin/crm/isp'), undefined)
   assert.equal(findHref(ordered, '/admin/crm'), undefined, 'la sección CRM continúa denegada')
@@ -209,7 +215,7 @@ test('la superficie ISP denegada sigue cerrada con admin.crm autorizado y grupo 
   const surfaceAccess = (href: string) => href !== '/admin/crm/isp'
   const original = filterAuthorizedSidebarNavigation('staging', () => true, true, 'agrupado', surfaceAccess)
   const ordered = filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado', surfaceAccess)
-  assertOrderedMatchesOriginal(ordered, original, true)
+  assertOrderedMatchesOriginal(ordered, original, true, true)
   assert.equal(findHref(ordered, '/admin/crm/isp'), undefined, 'Herramientas no concede la superficie ISP')
   assert.equal(findHref(groupChildren(ordered, 'Herramientas'), '/admin/crm/isp'), undefined)
   assert.ok(findHref(ordered, '/admin/crm'), 'denegar ISP no deniega la superficie CRM autorizada')
@@ -235,7 +241,8 @@ test('reorderSidebarNavigation es pura: dedup aprobada sin añadir own, que se r
   const reordered = reorderSidebarNavigation(STAGING)
   assertOrderedMatchesOriginal(reordered, STAGING)
   assert.equal(findHref(reordered, OWN_EXPENSE.href), undefined, 'reorder no registra páginas')
-  assert.deepEqual(reorderSidebarNavigation([...STAGING, OWN_EXPENSE]), ORDERED, 'own es una adición externa a la función pura')
+  assert.equal(findHref(reordered, OWN_PAYROLL.href), undefined, 'reorder tampoco registra payroll')
+  assert.deepEqual(reorderSidebarNavigation([...STAGING, OWN_EXPENSE, OWN_PAYROLL]), ORDERED, 'own son adiciones externas a la función pura')
   assert.equal(JSON.stringify(STAGING), before)
 
   const allowed = filterAuthorizedSidebarNavigation('staging', section => section === 'admin', true, 'agrupado')
@@ -252,8 +259,9 @@ test('las 90 páginas aisladas y 32 combinaciones de revocación conservan URLs,
   const compare = (sectionAccess: (section: string) => boolean, surfaceAccess: (href: string) => boolean) => {
     const original = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'agrupado', surfaceAccess)
     const ordered = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'ordenado', surfaceAccess)
-    const ownAllowed = surfaceAccess(OWN_EXPENSE.href) && sectionAccess('empleado.portal')
-    assertOrderedMatchesOriginal(ordered, original, ownAllowed)
+    const ownExpenseAllowed = surfaceAccess(OWN_EXPENSE.href) && sectionAccess('empleado.portal')
+    const ownPayrollAllowed = surfaceAccess(OWN_PAYROLL.href) && sectionAccess('empleado.portal')
+    assertOrderedMatchesOriginal(ordered, original, ownExpenseAllowed, ownPayrollAllowed)
     const historical = hrefs(filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'historico', surfaceAccess))
     for (const href of historical) assert.ok(hrefs(ordered).includes(href), `histórico perdido: ${href}`)
   }
@@ -297,6 +305,45 @@ test('Mis gastos es baseline registrado, exact y aislable solo si sección y sup
   }
 })
 
+test('Mis nóminas es baseline exact independiente de gastos y requiere sección y superficie propias', () => {
+  const registered = area4RegisteredSurface(OWN_PAYROLL.href, 'page')
+  assert.ok(registered)
+  assert.equal(registered.baseline, true, 'nóminas reutiliza Portal, no un grant NEW')
+  assert.equal(registered.section.areaCode, 'empleado.portal')
+  assert.equal(registered.surface.path, OWN_PAYROLL.href)
+  for (const sectionAllowed of [false, true]) {
+    for (const surfaceAllowed of [false, true]) {
+      const sectionsVisited: string[] = []
+      const surfacesVisited: string[] = []
+      const ordered = filterAuthorizedSidebarNavigation('staging', section => {
+        sectionsVisited.push(section)
+        return sectionAllowed && section === 'empleado.portal'
+      }, true, 'ordenado', href => {
+        surfacesVisited.push(href)
+        return surfaceAllowed && href === OWN_PAYROLL.href
+      })
+      assert.deepEqual(hrefs(ordered), sectionAllowed && surfaceAllowed ? [OWN_PAYROLL.href] : [])
+      assert.equal(surfacesVisited.filter(href => href === OWN_PAYROLL.href).length, 1)
+      assert.equal(sectionsVisited.filter(section => section === 'empleado.portal').length, surfaceAllowed ? 1 : 0)
+      assert.equal(findHref(ordered, OWN_EXPENSE.href), undefined, 'nóminas no concede gastos')
+      assert.ok(surfacesVisited.every(href => !href.startsWith('#menu-')))
+      if (sectionAllowed && surfaceAllowed) {
+        assert.deepEqual(signature(clickable(ordered)), signature([OWN_PAYROLL]))
+        assert.equal(findHref(ordered, OWN_PAYROLL.href)?.icon, 'documentText')
+        assert.deepEqual(groupChildren(ordered, 'Mi espacio').map(item => [item.name, item.href]), [['Mis nóminas', OWN_PAYROLL.href]])
+        assert.equal(findHref(ordered, '/empleado'), undefined, 'nóminas no concede el padre')
+      }
+    }
+  }
+  for (const expenseAllowed of [false, true]) {
+    for (const payrollAllowed of [false, true]) {
+      const ordered = filterAuthorizedSidebarNavigation('staging', section => section === 'empleado.portal', true, 'ordenado',
+        href => expenseAllowed && href === OWN_EXPENSE.href || payrollAllowed && href === OWN_PAYROLL.href)
+      assertOrderedMatchesOriginal(ordered, [], expenseAllowed, payrollAllowed)
+    }
+  }
+})
+
 test('callbacks autorizan la fuente original más own antes de reordenar y nunca ven contenedores sintéticos', () => {
   const surfacesVisited: string[] = []
   const sectionsVisited: string[] = []
@@ -307,11 +354,11 @@ test('callbacks autorizan la fuente original más own antes de reordenar y nunca
     surfacesVisited.push(href)
     return true
   })
-  assertSameMultiset(surfacesVisited, [...items(STAGING).map(item => item.href), OWN_EXPENSE.href], 'fuente real antes de dedup')
-  assertSameMultiset(sectionsVisited, [...items(STAGING).flatMap(item => item.section ? [item.section] : []), 'empleado.portal'],
+  assertSameMultiset(surfacesVisited, [...items(STAGING).map(item => item.href), OWN_EXPENSE.href, OWN_PAYROLL.href], 'fuente real antes de dedup')
+  assertSameMultiset(sectionsVisited, [...items(STAGING).flatMap(item => item.section ? [item.section] : []), 'empleado.portal', 'empleado.portal'],
     'secciones originales más own, sin grant de grupo')
   assert.ok(surfacesVisited.every(href => !href.startsWith('#menu-')))
-  assertOrderedMatchesOriginal(ordered, STAGING, true)
+  assertOrderedMatchesOriginal(ordered, STAGING, true, true)
 })
 
 test('acting Own exact evalúa ACL/surface; modos antiguos, producción y null no lo añaden', () => {
@@ -331,19 +378,27 @@ test('acting Own exact evalúa ACL/surface; modos antiguos, producción y null n
     const actingOwnRead = environment === 'staging' && presentation === 'ordenado' && 'isActing' in gates && gates.isActing
     if (actingOwnRead) {
       assert.equal(findHref(ordered, OWN_EXPENSE.href)?.href, OWN_EXPENSE.href)
+      assert.equal(findHref(ordered, OWN_PAYROLL.href)?.href, OWN_PAYROLL.href)
       assert.equal(surfacesVisited.filter(href => href === OWN_EXPENSE.href).length, 1, 'Own exact evalúa la superficie original una vez, no concede por actuación')
+      assert.equal(surfacesVisited.filter(href => href === OWN_PAYROLL.href).length, 1)
       assert.equal(findHref(getSidebarNavigation(environment, true, presentation, gates), OWN_EXPENSE.href)?.href, OWN_EXPENSE.href)
+      assert.equal(findHref(getSidebarNavigation(environment, true, presentation, gates), OWN_PAYROLL.href)?.href, OWN_PAYROLL.href)
       assert.equal(findHref(filterAuthorizedSidebarNavigation(environment, section => section !== 'empleado.portal', true, presentation, () => true, gates), OWN_EXPENSE.href), undefined)
+      assert.equal(findHref(filterAuthorizedSidebarNavigation(environment, section => section !== 'empleado.portal', true, presentation, () => true, gates), OWN_PAYROLL.href), undefined)
       assert.equal(findHref(filterAuthorizedSidebarNavigation(environment, () => true, true, presentation, href => href !== OWN_EXPENSE.href, gates), OWN_EXPENSE.href), undefined)
+      assert.equal(findHref(filterAuthorizedSidebarNavigation(environment, () => true, true, presentation, href => href !== OWN_PAYROLL.href, gates), OWN_PAYROLL.href), undefined)
     } else {
       assert.equal(findHref(ordered, OWN_EXPENSE.href), undefined)
+      assert.equal(findHref(ordered, OWN_PAYROLL.href), undefined)
       assert.equal(surfacesVisited.includes(OWN_EXPENSE.href), false, 'own omitido en la fuente, no ocultado tras ACL')
+      assert.equal(surfacesVisited.includes(OWN_PAYROLL.href), false)
       assert.equal(findHref(getSidebarNavigation(environment, true, presentation, gates), OWN_EXPENSE.href), undefined)
+      assert.equal(findHref(getSidebarNavigation(environment, true, presentation, gates), OWN_PAYROLL.href), undefined)
     }
     assert.equal(surfacesVisited.some(href => href.startsWith('#menu-')), false)
     if (environment === 'staging' && presentation === 'ordenado') {
       const original = filterAuthorizedSidebarNavigation(environment, () => true, true, 'agrupado', () => true, gates)
-      assertOrderedMatchesOriginal(ordered, original, actingOwnRead)
+      assertOrderedMatchesOriginal(ordered, original, actingOwnRead, actingOwnRead)
     }
   }
 })
@@ -373,11 +428,16 @@ test('los descriptores NEW permanecen cerrados por defecto; own baseline requier
   assert.equal(raw.includes(OWN_EXPENSE.href), true)
   assert.equal(broad.includes(OWN_EXPENSE.href), true)
   assert.equal(findHref(tree, OWN_EXPENSE.href)?.exact, true)
+  assert.equal(raw.includes(OWN_PAYROLL.href), true)
+  assert.equal(broad.includes(OWN_PAYROLL.href), true)
+  assert.equal(findHref(tree, OWN_PAYROLL.href)?.exact, true)
   const portalOnly = filterAuthorizedSidebarNavigation('staging', section => section === 'empleado.portal', true, 'ordenado')
   assert.equal(findHref(portalOnly, OWN_EXPENSE.href)?.section, 'empleado.portal')
+  assert.equal(findHref(portalOnly, OWN_PAYROLL.href)?.section, 'empleado.portal')
   for (const href of newHrefs) assert.equal(hrefs(portalOnly).includes(href), false, href)
   const portalDenied = filterAuthorizedSidebarNavigation('staging', section => section !== 'empleado.portal', true, 'ordenado')
   assert.equal(findHref(portalDenied, OWN_EXPENSE.href), undefined)
+  assert.equal(findHref(portalDenied, OWN_PAYROLL.href), undefined)
 })
 
 test('las denegaciones de grupo y de superficie son independientes', () => {
@@ -430,7 +490,7 @@ test('disponibilidad respeta conciliar, entorno nulo, producción y gates', () =
   for (const enabled of [false, true]) {
     for (const gates of [{}, { crmImportacionesCerradas: true }]) {
       assertOrderedMatchesOriginal(getSidebarNavigation('staging', enabled, 'ordenado', gates),
-        getSidebarNavigation('staging', enabled, 'agrupado', gates), true)
+        getSidebarNavigation('staging', enabled, 'agrupado', gates), true, true)
     }
   }
 })
@@ -448,6 +508,7 @@ test('producción y entorno nulo conservan íntegra la proyección histórica y 
         for (const presentation of ['historico', 'agrupado'] as const) {
           const original = getSidebarNavigation(environment, enabled, presentation, gates)
           assert.equal(findHref(original, OWN_EXPENSE.href), undefined)
+          assert.equal(findHref(original, OWN_PAYROLL.href), undefined)
           const authorized = filterAuthorizedSidebarNavigation(environment, () => true, enabled, presentation, () => true, gates)
           assert.deepEqual(signature(clickable(authorized)), signature(clickable(original)), 'no cambia ninguna página original')
         }
@@ -469,7 +530,7 @@ test('active resolver distingue query, mantiene un solo modelo aria-current y no
   assert.equal(JSON.stringify(tree), before)
 })
 
-test('tickets y las dos finanzas Draxton conservan identidad y URLs exactas; Mis gastos se añade solo autorizado', () => {
+test('tickets y las dos finanzas Draxton conservan identidad y URLs exactas; gastos y nóminas se añaden solo autorizados', () => {
   const original = filterAuthorizedSidebarNavigation('staging', () => true, true, 'agrupado', () => true)
   const ordered = filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado', () => true)
   const ticketHrefs = hrefs(original).filter(href => hrefref(href))
@@ -481,12 +542,18 @@ test('tickets y las dos finanzas Draxton conservan identidad y URLs exactas; Mis
     assert.deepEqual(signature(clickable(ordered).filter(item => item.href === href)),
       signature(clickable(original).filter(item => item.href === href)), href)
   }
-  assertOrderedMatchesOriginal(ordered, original, true)
+  assertOrderedMatchesOriginal(ordered, original, true, true)
   assert.equal(hrefs(original).includes(OWN_EXPENSE.href), false)
   assert.equal(hrefs(ordered).filter(href => href === OWN_EXPENSE.href).length, 1)
   assert.equal(findHref(ordered, OWN_EXPENSE.href)?.exact, true)
+  assert.equal(hrefs(original).includes(OWN_PAYROLL.href), false)
+  assert.equal(hrefs(ordered).filter(href => href === OWN_PAYROLL.href).length, 1)
+  assert.equal(findHref(ordered, OWN_PAYROLL.href)?.exact, true)
+  assert.equal(findHref(ordered, OWN_PAYROLL.href)?.icon, 'documentText')
   const ownDenied = filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado', href => href !== OWN_EXPENSE.href)
-  assertOrderedMatchesOriginal(ownDenied, original)
+  assertOrderedMatchesOriginal(ownDenied, original, false, true)
+  const payrollDenied = filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado', href => href !== OWN_PAYROLL.href)
+  assertOrderedMatchesOriginal(payrollDenied, original, true, false)
   const extras = findHref(ordered, '/admin/gastos-extras')
   assert.ok(extras)
   assert.equal(extras?.section, 'admin.empleados')

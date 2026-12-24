@@ -3,6 +3,10 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import vm from 'node:vm'
+import ts from 'typescript'
+import * as payrollContract from '../lib/area4/draxton-page-contract'
+import * as actingPolicy from '../lib/impersonation-policy'
 import {
   DRAXTON_PAGE_ACL_ROWS, DRAXTON_PAGE_GRANTS, DRAXTON_PAGE_PROFILE, DRAXTON_PAGE_SURFACES,
   DRAXTON_OWN_PAGES, draxtonPageAllows, draxtonPagePath, draxtonApiCapability,
@@ -73,13 +77,15 @@ function leaves(tree: readonly SidebarNavigationEntry[]): string[] {
     .filter(node => !node.containerOnly).map(node => node.href).sort()
 }
 
-test('01 · siete páginas exactas; Finanzas, CRM, Dashboard, vecinos, herramientas y alias A5 denegados', () => {
-  assert.equal(pages.length, 7)
+test('01 · ocho páginas exactas; Finanzas, CRM, Dashboard, vecinos, herramientas y alias A5 denegados', () => {
+  assert.equal(pages.length, 8)
   pages.forEach(path => assert.equal(draxtonPageAllows(path), true))
+  assert.equal(draxtonPageAllows('/empleado/nominas'), true)
   const denied = ['/admin', '/admin/clientes', '/admin/crm', '/admin/finanzas/clientes/ggcc-draxton',
     '/admin/clientes/ggcc/draxton/finanzas', '/admin/clientes/ggcc/draxton', '/admin/clientes/ggcc/draxton/informes',
     '/admin/clientes/ggcc/draxton/kpis', '/admin/clientes/ggcc/draxton/proyectos', '/admin/clientes/ggcc/draxton/seguimiento',
-    '/admin/sistemas', '/admin/configuracion', '/empleado/tickets', '/empleado/nominas', '/admin/gastos-extras']
+    '/admin/sistemas', '/admin/configuracion', '/empleado/tickets', '/empleado/nominas/', '/empleado/nominas/extra',
+    '/empleado/Nominas', '/empleado/%6eominas', '/admin/empleados/nominas', '/admin/gastos-extras']
   for (const path of denied) assert.equal(draxtonPageAllows(path), false, path)
   for (const path of [pages[0] + '/extra', pages[0] + '-extra', pages[0] + '/', '/%61dmin/clientes/ggcc/draxton/personal',
     '//admin/clientes/ggcc/draxton/personal', '/admin/../admin/clientes/ggcc/draxton/personal', '/empleado\\gastos', '/empleado#x']) {
@@ -109,7 +115,7 @@ test('02 · cuatro GET DTO, sólo dos POST V/E, contratos propios y selectores c
   }
 })
 
-test('03 · actuación siete páginas y GET propios exactos; vecinos, HEAD y toda escritura fuera', () => {
+test('03 · actuación ocho páginas y GET propios exactos; vecinos, HEAD y toda escritura fuera', () => {
   for (const surface of DRAXTON_PAGE_SURFACES) {
     assert.equal(draxtonActingReadAllows(surface.path, 'GET', new URLSearchParams()), true)
     assert.equal(draxtonActingReadAllows(surface.path, 'GET', new URLSearchParams('_rsc=synthetic-1')), true)
@@ -130,6 +136,42 @@ test('03 · actuación siete páginas y GET propios exactos; vecinos, HEAD y tod
   }
   for (const path of ['/api/empleado/alertas', '/admin/clientes/ggcc/draxton/informes']) {
     assert.equal(draxtonActingReadAllows(path, 'GET', new URLSearchParams()), false)
+  }
+  // Payroll is independent of the pre-existing own expense/petition query contracts.
+  const page = '/empleado/nominas'
+  const list = '/api/empleado/nominas'
+  const document = `${list}/documento/ABcd!_.~-`
+  assert.equal(draxtonActingReadAllows(page, 'GET', new URLSearchParams('_rsc=synthetic-1')), true)
+  for (const query of ['_rsc=', '_rsc=a&_rsc=b', '_rsc=a&as=5', '_rsc=a/b', 'offset=0', 'page=1']) {
+    assert.equal(draxtonActingReadAllows(page, 'GET', new URLSearchParams(query)), false, query)
+  }
+  for (const query of ['', 'offset=0', 'offset=1', 'offset=99999', 'offset=100000']) {
+    assert.equal(draxtonActingReadAllows(list, 'GET', new URLSearchParams(query)), true, query)
+  }
+  for (const query of ['offset=', 'offset=00', 'offset=01', 'offset=-1', 'offset=100001', 'offset=1.0', 'offset=1e2',
+    'offset=%2B1', 'offset=+1', 'offset=0%0A', 'offset=0&offset=0', 'Offset=0', 'page=1', 'limit=50', '_rsc=a',
+    'as=5', 'empleadoId=5', 'targetId=5', 'offset=0&x=']) {
+    assert.equal(draxtonActingReadAllows(list, 'GET', new URLSearchParams(query)), false, query)
+  }
+  for (const id of ['ABcd', 'Ab09!_.~-', 'a'.repeat(4), 'a'.repeat(220)]) {
+    assert.equal(draxtonActingReadAllows(`${list}/documento/${id}`, 'GET', new URLSearchParams()), true, id)
+  }
+  for (const query of ['offset=0', '_rsc=a', 'as=5', 'usuarioId=5', 'download=1', 'x=']) {
+    assert.equal(draxtonActingReadAllows(document, 'GET', new URLSearchParams(query)), false, query)
+  }
+  for (const path of [list, document]) {
+    assert.deepEqual(draxtonApiCapability(path, 'GET'), { code: 'empleado.portal', capability: 'lectura' })
+    for (const method of ['HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'get']) {
+      assert.equal(draxtonApiCapability(path, method), null, `${method} ${path}`)
+      assert.equal(draxtonActingReadAllows(path, method, new URLSearchParams()), false, `${method} ${path}`)
+    }
+  }
+  for (const path of [list + '/', list + '/extra', list + '/Documento/ABcd', '/api/empleado/Nominas',
+    '/api/empleado/%6eominas', '/api/empleado//nominas', '/api/admin/nominas/download/ABcd',
+    list + '/download/ABcd', ...['', 'abc', 'a'.repeat(221), 'abcé', 'abc ', 'abc+', '%41Bcd', 'ABcd/extra', 'ABcd/', 'ABcd\n']
+      .map(id => `${list}/documento/${id}`)]) {
+    assert.equal(draxtonApiCapability(path, 'GET'), null, path)
+    assert.equal(draxtonActingReadAllows(path, 'GET', new URLSearchParams()), false, path)
   }
 })
 
@@ -231,7 +273,7 @@ test('05 · revisión canónica e invariante; lector scope usa ids/select mínim
   await assert.rejects(readDraxtonPageScope(failedRead, 5), /SYNTHETIC_READ_FAILURE/)
 })
 
-test('06 · filtro posterior a ACL original, siete enlaces sin padre; callback denegado y otros perfiles intactos', () => {
+test('06 · filtro posterior a ACL original, ocho enlaces sin padre; callback denegado y otros perfiles intactos', () => {
   const access = (section: string) => hasAccess({ section, effectiveRole: 'VISOR', isSuperAdmin: false, isArea4Owner: false,
     isViewingAs: false, isViewingAsUser: false, viewAsRole: null, userRoles: ['VISOR'], viewingUser: null,
     permisosGranulares: grants(), tienePermisosGranulares: true, permissionsAdopted: true })
@@ -337,7 +379,7 @@ test('10 · GET Personal sólo select laboral; nóminas/costes lanzan si se inte
   assert.ok(route.indexOf("readDraxtonOperational(prisma, 'personal')") < route.indexOf('costeHoraActual: true'))
 })
 
-test('11 · seguridad estructural: scope inválido cerrado, POST nativo exacto antes de Stage y matriz global inmutable', () => {
+test('11 · seguridad estructural: scope inválido cerrado, POST nativo exacto antes de Stage y matriz no-payroll inmutable', () => {
   const server = source('lib/area4/draxton-page-server.ts')
   assert.match(server, /if \(!scope\.valid \|\| scope\.userId !== Number\(session\.user\.id\) \|\| draxtonHasIdentitySelector/)
   assert.match(server, /if \(identifiableActing\)/)
@@ -371,7 +413,51 @@ test('11 · seguridad estructural: scope inválido cerrado, POST nativo exacto a
   assert.ok(personalPost.indexOf('new DraxtonOperationalError(403)') < personalPost.indexOf('getServerSession(authOptions)'))
   // Read-only local git comparison; no checkout, commit, network or GitHub operations.
   const baseline = execFileSync('git', ['show', '2bc12097be0ea879e446c6e76fa126558006ccf7:lib/impersonation-policy.ts'], { cwd: root, encoding: 'utf8' })
-  assert.equal(source('lib/impersonation-policy.ts') === baseline, true, 'matriz global byteidéntica')
+  const current = source('lib/impersonation-policy.ts')
+  const module = { exports: {} as typeof actingPolicy }
+  vm.runInNewContext(ts.transpileModule(baseline, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+  } }).outputText, {
+    module, exports: module.exports, URL, URLSearchParams, Date,
+    require: (name: string) => {
+      if (name === './area4/draxton-page-contract') return payrollContract
+      throw new Error(`Uninjected dependency: ${name}`)
+    },
+  }, { filename: 'baseline-impersonation-policy.ts' })
+  const original = module.exports
+  const plain = (value: unknown) => JSON.parse(JSON.stringify(value))
+  const ruleSignature = (rules: typeof actingPolicy.IMPERSONATION_ROUTE_MATRIX) => Array.from(rules, row => ({ ...plain(row), path: String(row.path) }))
+  assert.deepEqual(ruleSignature(actingPolicy.IMPERSONATION_ROUTE_MATRIX.filter(row => !row.id.startsWith('employee-payroll-'))),
+    ruleSignature(original.IMPERSONATION_ROUTE_MATRIX), 'todas las reglas no-payroll permanecen idénticas')
+  assert.deepEqual(ruleSignature(actingPolicy.IMPERSONATION_ROUTE_MATRIX.filter(row => row.id.startsWith('employee-payroll-'))), [
+    { id: 'employee-payroll-page', purpose: 'employee.self.payroll', path: '/empleado/nominas', methods: ['GET'], targetOnly: true, permission: { areas: ['empleado.portal'], required: 'lectura' } },
+    { id: 'employee-payroll-list', purpose: 'employee.self.payroll', path: '/api/empleado/nominas', methods: ['GET'], targetOnly: true, permission: { areas: ['empleado.portal'], required: 'lectura' } },
+    { id: 'employee-payroll-document', purpose: 'employee.self.payroll-document', path: String(/^\/api\/empleado\/nominas\/documento\/[A-Za-z0-9!_.~-]{4,220}$/), methods: ['GET'], targetOnly: true, permission: { areas: ['empleado.portal'], required: 'lectura' } },
+  ], 'sólo las tres reglas propias exactas GET-only Portal V')
+  const declaration = (input: string, name: string) => {
+    const ast = ts.createSourceFile('impersonation-policy.ts', input, ts.ScriptTarget.Latest, true)
+    const node = ast.statements.find(statement => ts.isFunctionDeclaration(statement) && statement.name?.text === name
+      || ts.isVariableStatement(statement) && statement.declarationList.declarations.some(row => row.name.getText(ast) === name))
+    assert.ok(node, name)
+    return node.getText(ast)
+  }
+  for (const name of ['evaluateLiveImpersonation', 'targetHasLiveRoutePermission', 'manualMutationAllowed',
+    'controlEndpointAllowed', 'ownPermissionReadAllowed', 'nextAuthAllowedDuringImpersonation', 'MANUAL_BODY_ACTIONS']) {
+    assert.equal(declaration(current, name), declaration(baseline, name), `${name} permanece byteidéntico`)
+  }
+  for (const path of ['/api/admin/nominas/sync', '/api/admin/nominas/download/ABcd', '/api/admin/graph', '/api/empleado/mail', '/api/empleado/nominas/sync']) {
+    assert.equal(actingPolicy.isSensitiveImpersonationPath(path), original.isSensitiveImpersonationPath(path), path)
+  }
+  for (const [path, method, query, action] of [
+    ['/api/admin/finanzas/modo-facil', 'GET', '', null],
+    ['/api/admin/finanzas/conciliar', 'POST', '', 'confirmar_traspasos_propios_manual'],
+    ['/api/admin/finanzas/conciliar', 'POST', '', 'automatico'],
+    ['/api/admin/actuar-como', 'POST', '', 'salir'], ['/api/empleado/alertas', 'HEAD', '', null],
+    ['/api/admin/permisos', 'GET', 'action=usuario&usuarioId=5', null],
+  ] as const) {
+    assert.deepEqual(plain(actingPolicy.impersonationRouteDecision(path, method, new URLSearchParams(query), 5, action)),
+      plain(original.impersonationRouteDecision(path, method, new URLSearchParams(query), 5, action)))
+  }
   assert.match(source('components/admin/DraxtonPageScope.tsx'), /Presentation seed only/)
   assert.match(source('lib/area4/draxton-page-apply.ts'), /Prisma\.sql`SELECT[^`]+LIMIT 1`/)
 })

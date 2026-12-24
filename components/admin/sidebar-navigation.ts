@@ -97,17 +97,23 @@ const ORDERED_TOP_LEVEL: Readonly<Record<string, readonly string[]>> = {
   Dinero: ['Resumen financiero', 'Facturación', 'Cobros pendientes', 'Gastos del equipo',
     'Facturas de proveedores', 'Banco', 'Rentabilidad', 'Presupuesto', 'Costes',
     'Reparto por cliente', 'Analítica por cliente', 'Centros de coste', 'Impuestos y A3'],
-  'Mi espacio': ['Mi portal', 'Mis peticiones', 'Mis gastos'],
+  'Mi espacio': ['Mi portal', 'Mis peticiones', 'Mis gastos', 'Mis nóminas'],
 }
 
-/** Add only the already-registered own-expense page BEFORE the original ACL callbacks.
- * This is a menu occurrence, not a new surface, grant or action.
+/** Add only already-registered personal pages BEFORE the original ACL callbacks.
+ * These are menu occurrences, not new surfaces, grants or actions.
  */
 function orderedMenuSources(entries: readonly SidebarNavigationEntry[], gates: SidebarGates): SidebarNavigationEntry[] {
-  const expense = area4RegisteredSurface('/empleado/gastos', 'page')
-  if (!expense?.baseline || expense.section.areaCode !== 'empleado.portal') return [...entries]
-  return [...entries, { name: 'Mis gastos', href: expense.surface.path, icon: 'receiptPercent',
-    section: expense.section.areaCode, exact: true }]
+  const ownPages = [
+    { name: 'Mis gastos', path: '/empleado/gastos', icon: 'receiptPercent' },
+    { name: 'Mis nóminas', path: '/empleado/nominas', icon: 'documentText' },
+  ] as const
+  return [...entries, ...ownPages.flatMap(page => {
+    const match = area4RegisteredSurface(page.path, 'page')
+    if (!match?.baseline || match.surface.path !== page.path || match.section.areaCode !== 'empleado.portal') return []
+    return [{ name: page.name, href: match.surface.path, icon: page.icon,
+      section: match.section.areaCode, exact: true }]
+  })]
 }
 
 /** Pure presentation of an ALREADY authorized tree. No lookup, grants or filtering here.

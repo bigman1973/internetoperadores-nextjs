@@ -51,7 +51,7 @@ export default async function EmpleadoLayout({
     const nativeActing = session.impersonation
     const actingAllowed = nativeActing && context.status === 'valid'
       && context.context.method === 'GET' && context.context.action === null
-      && ['/empleado', '/empleado/gastos'].includes(context.context.path)
+      && ['/empleado', '/empleado/gastos', '/empleado/nominas'].includes(context.context.path)
       && context.context.actorId === configuredArea4OwnerId()
       && context.context.actorId === Number(nativeActing.actorId)
       && context.context.targetId === pageScope.userId

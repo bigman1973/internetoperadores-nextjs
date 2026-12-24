@@ -101,10 +101,47 @@ test('F3: reviewed safe employee routes are target-only and identity selector al
     assert.equal(decision.allowed, true, path)
     if (decision.allowed) assert.equal(decision.targetOnly, true, path)
   }
-  assert.equal(impersonationRouteDecision('/empleado/nominas', 'GET').allowed, false, 'unreviewed employee payroll page')
-  assert.equal(impersonationRouteDecision('/api/empleado/nominas', 'GET').allowed, false, 'unreviewed employee payroll API')
+  for (const [path, query] of [
+    ['/empleado/nominas', ''], ['/empleado/nominas', '_rsc=synthetic-1'],
+    ['/api/empleado/nominas', ''], ...['0', '1', '99999', '100000'].map(offset => ['/api/empleado/nominas', `offset=${offset}`]),
+    ['/api/empleado/nominas/documento/ABcd!_.~-', ''],
+    ['/api/empleado/nominas/documento/' + 'a'.repeat(220), ''],
+  ]) {
+    const decision = impersonationRouteDecision(path, 'GET', new URLSearchParams(query))
+    assert.equal(decision.allowed, true, `${path}?${query}`)
+    if (!decision.allowed) throw Error('expected reviewed own payroll read')
+    assert.equal(decision.targetOnly, true)
+    assert.deepEqual(decision.permission, { areas: ['empleado.portal'], required: 'lectura' })
+    assert.equal(livePermission(target(), decision.permission), false, 'no implicit Portal grant')
+    assert.equal(livePermission(target({ permisos: [{ area: 'empleado.portal', lectura: true, escritura: false }] }), decision.permission), true)
+    assert.equal(livePermission(target({ permisos: [{ area: 'empleado.portal', lectura: false, escritura: true }] }), decision.permission), false)
+    assert.equal(livePermission(target({ rol: 'CONTABILIDAD' }), decision.permission), false, 'no legacy finance bridge for payroll')
+    assert.equal(livePermission(target({ permisos: [{ area: 'empleado.portal', lectura: true, escritura: false }] }), decision.permission, []), false, 'Portal must remain active')
+  }
   assert.equal(impersonationRouteDecision('/api/empleado/nominas', 'GET', new URLSearchParams('as=other@example.test')).allowed, false)
   assert.equal(impersonationRouteDecision('/api/empleado/imputaciones', 'POST').allowed, false)
+  for (const path of ['/empleado/nominas', '/api/empleado/nominas', '/api/empleado/nominas/documento/ABcd']) {
+    for (const method of ['HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE', 'get']) {
+      assert.equal(impersonationRouteDecision(path, method).allowed, false, `${method} ${path}`)
+    }
+    for (const query of ['as=5', 'empleadoId=5', 'usuarioId=5', 'actorId=5', 'targetId=5']) {
+      assert.equal(impersonationRouteDecision(path, 'GET', new URLSearchParams(query)).allowed, false, `${path}?${query}`)
+    }
+  }
+  for (const [path, queries] of [
+    ['/empleado/nominas', ['_rsc=', '_rsc=a&_rsc=b', '_rsc=a/b', '_rsc=a&x=', 'offset=0', 'page=1']],
+    ['/api/empleado/nominas', ['offset=', 'offset=00', 'offset=01', 'offset=-1', 'offset=100001', 'offset=1e2', 'offset=1.0',
+      'offset=%2B1', 'offset=+1', 'offset=0%0A', 'offset=0&offset=0', 'Offset=0', 'offset=0&x=', '_rsc=a', 'page=1', 'limit=50']],
+    ['/api/empleado/nominas/documento/ABcd', ['offset=0', '_rsc=a', 'download=1', 'fileId=ABcd', 'x=']],
+  ] as const) {
+    for (const query of queries) assert.equal(impersonationRouteDecision(path, 'GET', new URLSearchParams(query)).allowed, false, `${path}?${query}`)
+  }
+  for (const path of ['/api/admin/nominas/download/ABcd', '/api/admin/nominas/sync', '/admin/empleados/nominas', '/admin/nominas',
+    '/empleado/nominas/', '/empleado/nominas/extra', '/api/empleado/nominas/', '/api/empleado/nominas/extra',
+    '/api/empleado/nominas/download/ABcd', '/api/empleado/nominas/documento/ABcd/extra',
+    ...['', 'abc', 'a'.repeat(221), 'abcé', 'abc+', 'ABcd\n'].map(id => '/api/empleado/nominas/documento/' + id)]) {
+    assert.equal(impersonationRouteDecision(path, 'GET').allowed, false, path)
+  }
 })
 
 test('F4: raw URL path is captured before URL normalization and ambiguity is denied', () => {
@@ -125,4 +162,24 @@ test('F4: raw URL path is captured before URL normalization and ambiguity is den
     assert.equal(canonicalActingPath(rawRequestPathBeforeNormalization(url), normalized), null, url)
   }
   assert.equal(canonicalActingPath('/api/admin/finanzas/modo-facil', '/api/admin/finanzas/modo-facil/'), null, 'normalization mismatch')
+  const ownDocument = '/api/empleado/nominas/documento/ABcd!_.~-'
+  const ownDocumentUrl = `https://staging.example.test${ownDocument}`
+  assert.equal(rawRequestPathBeforeNormalization(ownDocumentUrl), ownDocument)
+  assert.equal(canonicalActingPath(rawRequestPathBeforeNormalization(ownDocumentUrl), ownDocument), ownDocument)
+  assert.equal(impersonationRouteDecision(ownDocument, 'GET').allowed, true)
+  for (const [raw, normalized] of [
+    [ownDocument, ownDocument.toLowerCase()],
+    ['/API/empleado/nominas/documento/ABcd', '/API/empleado/nominas/documento/ABcd'],
+    ['/api/Empleado/nominas/documento/ABcd', '/api/Empleado/nominas/documento/ABcd'],
+    ['/api/empleado/Nominas/documento/ABcd', '/api/empleado/Nominas/documento/ABcd'],
+    ['/api/empleado/nominas/Documento/ABcd', '/api/empleado/nominas/Documento/ABcd'],
+    ['/api/empleado/nominas/documento/%41Bcd', '/api/empleado/nominas/documento/ABcd'],
+    ['/api/empleado/nominas/documento/A%2fcd', '/api/empleado/nominas/documento/A%2fcd'],
+    ['/api/empleado/nominas/documento/A%252fcd', '/api/empleado/nominas/documento/A%252fcd'],
+    [ownDocument + '/', ownDocument + '/'], [ownDocument + '/extra', ownDocument + '/extra'],
+    ['/api//empleado/nominas/documento/ABcd', '/api/empleado/nominas/documento/ABcd'],
+    ['/api/empleado/nominas/documento/ABcd\n', '/api/empleado/nominas/documento/ABcd\n'],
+    ['/admin/Finanzas', '/admin/Finanzas'],
+    ['/api/admin/finanzas/facturas/Abcd', '/api/admin/finanzas/facturas/Abcd'],
+  ]) assert.equal(canonicalActingPath(raw, normalized), null, raw)
 })

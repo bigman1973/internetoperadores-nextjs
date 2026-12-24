@@ -1150,7 +1150,14 @@ function menuLeafPaths(entries: any[]): string[] {
   const visit = (item: any): string[] => [...(!item.containerOnly ? [item.href] : []), ...(item.subitems || []).flatMap(visit)]
   return Array.from(entries).flatMap(entry => entry.children ? entry.children.flatMap(visit) : visit(entry))
 }
-const SEVEN_MENU_PATHS: string[] = [...draxtonContract.DRAXTON_PAGE_SURFACES, ...draxtonContract.DRAXTON_OWN_PAGES].map(s => s.path)
+const EIGHT_MENU_PATHS: string[] = [...draxtonContract.DRAXTON_PAGE_SURFACES, ...draxtonContract.DRAXTON_OWN_PAGES].map(s => s.path)
+function withoutExactOwnPayrollMenuLinks(html: string, expectedCount: number): string {
+  const exactOwnLink = /<a\b[^>]*\bhref="\/empleado\/nominas"[^>]*>[\s\S]*?<\/a>/g
+  const links = [...html.matchAll(exactOwnLink)]
+  assert.equal(links.length, expectedCount)
+  for (const [link] of links) assert.equal(link.replace(/<[^>]*>/g, '').trim(), 'Mis nóminas')
+  return html.replace(exactOwnLink, '')
+}
 function roleMenuSignature(value: any) {
   return `${sidebarPolicy.permissionSignature(value.permisosGranulares)}::${surfaceContract.area4SurfacePermissionSignature(value.surfacePermissions)}`
 }
@@ -1328,8 +1335,8 @@ test('SYNTHETIC menu actual strict seed: first acting SSR and opened mobile shar
   assert.equal((html.match(/data-admin-sidebar-ssr/g) || []).length, 2)
   assert.equal((html.match(/aria-label="Navegación administrativa"/g) || []).length, 2)
   assert.match(html, /role="dialog"/)
-  assert.doesNotMatch(html, /data-admin-sidebar-placeholder|data-stage-live-render|Nóminas|\/empleado\/nominas/)
-  assert.deepEqual([...menuLeafPaths(menu.navigation)].sort(), [...SEVEN_MENU_PATHS].sort())
+  assert.doesNotMatch(withoutExactOwnPayrollMenuLinks(html, 2), /data-admin-sidebar-placeholder|data-stage-live-render|Nóminas|\/empleado\/nominas|\/admin\/[^"\s]*(?:nominas|payroll)/i)
+  assert.deepEqual([...menuLeafPaths(menu.navigation)].sort(), [...EIGHT_MENU_PATHS].sort())
   assert.equal(menu.lazyRenders(), 0); assert.equal(role.calls.length, 0); assert.equal(role.timers.tasks.size, 0)
   menu.hooks.unmount(); role.hooks.unmount()
 })
@@ -1449,32 +1456,34 @@ for (const failure of ['403', 'network', 'malformed', 'timeout'] as const) {
   })
 }
 for (const acting of [true, false]) {
-  test(`SYNTHETIC actual Own filter ${acting ? 'acting' : 'native'}: seven exact leaves after real ACL, denied leaves never reintroduced`, () => {
+  test(`SYNTHETIC actual Own filter ${acting ? 'acting' : 'native'}: eight exact leaves after real ACL, denied leaves never reintroduced`, () => {
     const role = clientRig(() => { throw new Error('Same response seed must not GET') })
     role.mountRole({ ...baseRoleProps, actingUser: acting ? target : undefined })
     assert.equal(role.value().hasVerifiedActingSeed, acting)
     for (const path of draxtonContract.DRAXTON_OWN_PAGES.map(s => s.path)) assert.equal(role.value().hasSurfaceAccess(path), true)
-    assert.deepEqual([...menuLeafPaths(authorizedMenu(role.value()))].sort(), [...SEVEN_MENU_PATHS].sort())
+    assert.equal(draxtonContract.DRAXTON_OWN_PAGES.length, 4); assert.equal(EIGHT_MENU_PATHS.length, 8)
+    assert.deepEqual([...menuLeafPaths(authorizedMenu(role.value()))].sort(), [...EIGHT_MENU_PATHS].sort())
     assert.deepEqual(plain(authorizedMenu(role.value(), true, true)), plain(authorizedMenu(role.value(), true, false)), 'Third signature parameter stays accepted, not an Own grant gate')
     for (const code of ['empleado.portal', 'empleado.peticiones', draxtonContract.DRAXTON_PAGE_SURFACES[0].code]) {
       const denied = grants.map(grant => ({ ...grant, ...(grant.codigo === code ? { lectura: false, escritura: false } : {}) }))
       role.hooks.update({ ...baseRoleProps, actingUser: acting ? target : undefined, initialPermissions: denied })
       const paths = menuLeafPaths(authorizedMenu(role.value()))
-      const closedPaths = code === 'empleado.portal' ? ['/empleado', '/empleado/gastos']
+      const closedPaths = code === 'empleado.portal' ? ['/empleado', '/empleado/gastos', '/empleado/nominas']
         : code === 'empleado.peticiones' ? ['/peticiones'] : [draxtonContract.DRAXTON_PAGE_SURFACES[0].path]
       for (const path of closedPaths) assert.ok(!paths.includes(path), `Denied ACL leaf cannot be added by whitelist: ${path}`)
-      assert.equal(paths.length, 7 - closedPaths.length)
-      for (const path of paths) assert.ok(SEVEN_MENU_PATHS.includes(path))
+      assert.equal(paths.length, 8 - closedPaths.length)
+      for (const path of paths) assert.ok(EIGHT_MENU_PATHS.includes(path))
     }
     // Stage baseline pages need explicit ACL denies; missing adoption/surface seeds
-    // alone cannot deny them. Keep the exact Own3 negative assertion unchanged.
+    // alone cannot deny them. Keep the exact Own4 negative assertion unchanged.
     const deniedDraxtonPages = grants.map(grant => ({ ...grant, ...(draxtonContract.DRAXTON_PAGE_SURFACES.some(surface => surface.code === grant.codigo)
       ? { lectura: false, escritura: false, confirmar: false, exportar: false } : {}) }))
     for (const overrides of [{ permissionsAdopted: false }, { initialSurfacePermissions: [] }]) {
       role.hooks.update({ ...baseRoleProps, actingUser: acting ? target : undefined, initialPermissions: deniedDraxtonPages, ...overrides })
       assert.deepEqual([...menuLeafPaths(authorizedMenu(role.value()))].sort(), [...draxtonContract.DRAXTON_OWN_PAGES.map(s => s.path)].sort(), 'Surface/adoption evaluator still closes all four nonbaseline Draxton pages')
     }
-    for (const path of ['/empleado/nominas', '/empleado/gastos/aprobar', '/admin/finanzas', '/admin/proyectos', '/admin/estadisticas']) {
+    assert.equal(role.value().hasSurfaceAccess('/empleado/nominas'), true, 'Only the exact own payroll page is authorized')
+    for (const path of ['/empleado/nominas/', '/empleado/nominas/extra', '/empleado/nominas-extra', '/empleado/gastos/aprobar', '/admin/finanzas', '/admin/proyectos', '/admin/estadisticas', '/admin/empleados/nominas', '/admin/nominas']) {
       assert.equal(role.value().hasSurfaceAccess(path), false, 'Draxton whitelist remains exact')
     }
     role.hooks.unmount()
@@ -1494,20 +1503,21 @@ test('SYNTHETIC actual unrestricted Stage projection stays identical and keeps e
   role.hooks.unmount()
 })
 for (const acting of [true, false]) {
-  test(`SYNTHETIC actual SSR anchor interceptor ${acting ? 'acting' : 'native'}: Admin plus EXACT Own3 and mobile push+close`, () => {
+  test(`SYNTHETIC actual SSR anchor interceptor ${acting ? 'acting' : 'native'}: Admin plus EXACT Own4 and mobile push+close`, () => {
     const role = clientRig(() => { throw new Error('Same response seed must not GET') }); role.mountRole({ ...baseRoleProps, actingUser: acting ? target : undefined })
     const menu = sidebarRig(role, { isOpen: acting })
-    for (const path of ['/admin', '/admin/clientes/ggcc/draxton/organigrama', '/empleado', '/peticiones', '/empleado/gastos?tab=propios#ticket']) {
+    for (const path of ['/admin', '/admin/clientes/ggcc/draxton/organigrama', '/empleado', '/peticiones', '/empleado/gastos?tab=propios#ticket', '/empleado/nominas']) {
       const before = menu.pushes.length
       assert.equal(menu.click(path), true)
       assert.equal(menu.pushes.length, before + 1); assert.equal(menu.pushes.at(-1), path)
     }
-    if (acting) for (const path of ['/empleado', '/peticiones', '/empleado/gastos']) {
+    if (acting) for (const path of ['/empleado', '/peticiones', '/empleado/gastos', '/empleado/nominas']) {
       menu.open()
-      assert.equal(menu.click(path, true), true); assert.equal(menu.pushes.at(-1), path)
-      assert.equal(menu.closed.at(-1), false)
+      const pushes = menu.pushes.length, closures = menu.closed.length
+      assert.equal(menu.click(path, true), true); assert.equal(menu.pushes.length, pushes + 1); assert.equal(menu.pushes.at(-1), path)
+      assert.equal(menu.closed.length, closures + 1); assert.equal(menu.closed.at(-1), false)
     }
-    for (const path of ['/empleado/nominas', '/empleado/gastos/aprobar', '/empleado/', '/peticiones/extra', '/admin-extra', 'https://external.example.test/admin', 'https://external.example.test/empleado', 'mailto:synthetic@example.test']) {
+    for (const path of ['/empleado/nominas/', '/empleado/nominas/extra', '/empleado/nominas-extra', '/empleado/gastos/aprobar', '/empleado/', '/peticiones/extra', '/admin-extra', 'https://external.example.test/admin', 'https://external.example.test/empleado', 'https://external.example.test/empleado/nominas', 'mailto:synthetic@example.test']) {
       if (acting) menu.open()
       const pushes = menu.pushes.length, closures = menu.closed.length
       assert.equal(menu.click(path, acting), false, path)
@@ -1692,10 +1702,10 @@ for (const inactiveDenied of [false, true]) for (const acting of [false, true]) 
     assert.equal(rig.events.filter(event => event.kind === 'scope-permissions').length, 1)
     assert.equal(rig.events.filter(event => event.kind === 'ssr-permissions').length, 1)
     const initialMenu = rig.sidebarNode.props.initialMenu
-    assert.deepEqual(menuLeafPaths(initialMenu.props.navigation).sort(), SEVEN_MENU_PATHS.slice().sort())
+    assert.deepEqual(menuLeafPaths(initialMenu.props.navigation).sort(), EIGHT_MENU_PATHS.slice().sort())
     const html = renderToStaticMarkup(initialMenu)
     assert.match(html, /data-admin-sidebar-ssr/)
-    assert.doesNotMatch(html, /href="\/admin"|href="\/admin\/clientes\/ggcc\/draxton"|nominas|payroll|\/admin\/finanzas|SYNTHETIC_LAYOUT_CHILD/)
+    assert.doesNotMatch(withoutExactOwnPayrollMenuLinks(html, 1), /href="\/admin"|href="\/admin\/clientes\/ggcc\/draxton"|nominas|payroll|\/admin\/finanzas|SYNTHETIC_LAYOUT_CHILD/)
     assert.equal(initialMenu.props.homePath, actualNavigation.sidebarAuthorizedHomeItems(initialMenu.props.navigation)[0].href)
     assert.equal(initialMenu.props.restricted, true)
     const props = { ...rig.roleNode.props, children: null }

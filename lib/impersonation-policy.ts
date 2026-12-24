@@ -1,3 +1,5 @@
+import { draxtonOwnPayrollRequestAllowed, draxtonActingReadAllows } from './area4/draxton-page-contract'
+
 /** Política de actuación: el destino conserva sus permisos de servidor vivos.
  * La actuación sólo añade restricciones sensibles y una fase explícita de
  * mutaciones manuales auditadas; nunca concede permisos del actor real. */
@@ -207,13 +209,17 @@ function financeRead(id: string, path: RouteMatcher, areas: readonly string[], p
  *
  * The listed financial APIs are read-only at this boundary. POST is separately
  * limited to MANUAL_BODY_ACTIONS below and must satisfy the same live target
- * area check. Payroll, users, contracts, CRM, configuration, aapp, sync,
+ * area check. Administrative payroll, users, contracts, CRM, configuration, aapp, sync,
  * imports-with-effects and all other unreviewed modules are absent by design.
  */
 export const IMPERSONATION_ROUTE_MATRIX: readonly MatrixRule[] = [
   // Target-only employee views. These handlers use resolveEmpleado() from the
   // effective session and do not accept an acting-time `as` selector.
   { id: 'employee-home', purpose: 'employee.self.home', path: '/empleado', methods: SAFE_METHODS, targetOnly: true },
+  // Own payroll is GET-only, with the existing portal read area; never admin download/export.
+  { id: 'employee-payroll-page', purpose: 'employee.self.payroll', path: '/empleado/nominas', methods: ['GET'], targetOnly: true, permission: { areas: ['empleado.portal'], required: 'lectura' } },
+  { id: 'employee-payroll-list', purpose: 'employee.self.payroll', path: '/api/empleado/nominas', methods: ['GET'], targetOnly: true, permission: { areas: ['empleado.portal'], required: 'lectura' } },
+  { id: 'employee-payroll-document', purpose: 'employee.self.payroll-document', path: /^\/api\/empleado\/nominas\/documento\/[A-Za-z0-9!_.~-]{4,220}$/, methods: ['GET'], targetOnly: true, permission: { areas: ['empleado.portal'], required: 'lectura' } },
   { id: 'employee-timesheet-page', purpose: 'employee.self.timesheet', path: '/empleado/imputaciones', methods: SAFE_METHODS, targetOnly: true },
   { id: 'employee-alerts', purpose: 'employee.self.alerts', path: '/api/empleado/alertas', methods: SAFE_METHODS, targetOnly: true },
   { id: 'employee-timesheet', purpose: 'employee.self.timesheet', path: '/api/empleado/imputaciones', methods: SAFE_METHODS, targetOnly: true },
@@ -337,6 +343,10 @@ export function isSensitiveImpersonationPath(path: string): boolean {
   // payroll remains a sensitive, unreviewed surface and cannot inherit it.
   if (lowered.startsWith('/api/admin/nominas') || lowered.startsWith('/admin/nominas')) return true
 
+  // An exact own document FILEID is opaque data, even if it spells "mail" or "sync".
+  // This never admits a sync/download endpoint; the GET matrix and query check still apply.
+  if (draxtonOwnPayrollRequestAllowed(path, 'GET', new URLSearchParams())) return false
+
   const segments = lowered.split('/').filter(Boolean)
   return segments.some(segment =>
     /^(?:usuarios?|roles?|permisos?|password|contrasen(?:a|as)|2fa|mfa|identidad|identities|email|emails|correo|mail|comunicados?|comunicaciones?|chat|notific(?:acion|aciones)|enviar|send|sync(?:hronize)?(?:[-_].*)?|sincroniz(?:ar|acion|aciones)?|import(?:ar|acion|aciones)?|graph|outlook|m365|azure|integraciones?|config(?:uracion)?|deploy(?:ment)?|vercel|publicar|publish|aapp)$/.test(segment),
@@ -396,6 +406,9 @@ export function impersonationRouteDecision(
 
   const rule = IMPERSONATION_ROUTE_MATRIX.find(candidate => candidate.methods.includes(method) && matcherMatches(candidate.path, path))
   if (!rule) return { allowed: false }
+  if (rule.id === 'employee-payroll-page' && !draxtonActingReadAllows(path, method, search)) return { allowed: false }
+  if (['employee-payroll-list', 'employee-payroll-document'].includes(rule.id)
+    && !draxtonOwnPayrollRequestAllowed(path, method, search)) return { allowed: false }
   return { allowed: true, purpose: rule.purpose, targetOnly: true, permission: rule.permission }
 }
 
@@ -476,8 +489,8 @@ export function rawRequestPathBeforeNormalization(requestUrl: string): string | 
 
 /**
  * Compares a raw request path captured before URL normalization with Next's
- * pathname. Acting mode accepts one canonical lowercase slash-separated form
- * only. Rejecting every percent escape is deliberate: no reviewed route needs
+ * pathname. Acting mode accepts canonical lowercase route segments; only the
+ * exact own-payroll document FILEID may retain ASCII case. Rejecting every percent escape is deliberate: no reviewed route needs
  * encoded path data and it eliminates encoded separators, dot segments and
  * double-decoding discrepancies between proxies and Next.
  */
@@ -486,7 +499,9 @@ export function canonicalActingPath(rawPath: string | null, normalizedPath: stri
   if (rawPath.length > 2048 || normalizedPath.length > 2048) return null
   if (rawPath.includes('%') || rawPath.includes('\\') || rawPath.includes('//')) return null
   if (/[\u0000-\u001f\u007f]/.test(rawPath)) return null
-  if (rawPath !== rawPath.toLowerCase()) return null
+  // Opaque own FILEIDs are case-sensitive. Do not lowercase them or relax any other route.
+  if (rawPath !== rawPath.toLowerCase()
+    && !draxtonOwnPayrollRequestAllowed(rawPath, 'GET', new URLSearchParams())) return null
   if (rawPath !== '/' && rawPath.endsWith('/')) return null
   if (rawPath.split('/').some(segment => segment === '.' || segment === '..')) return null
   if (normalizedPath !== rawPath) return null

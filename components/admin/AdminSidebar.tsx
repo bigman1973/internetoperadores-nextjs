@@ -167,7 +167,7 @@ export default function AdminSidebar({
     const anchor = target.closest<HTMLAnchorElement>('[data-admin-sidebar-ssr] a[href]')
     if (!anchor || anchor.target || anchor.hasAttribute('download')) return
     const destination = new URL(anchor.href, window.location.href)
-    const ownPage = ['/empleado', '/peticiones', '/empleado/gastos'].includes(destination.pathname)
+    const ownPage = ['/empleado', '/peticiones', '/empleado/gastos', '/empleado/nominas'].includes(destination.pathname)
     if (destination.origin !== window.location.origin || (!/^\/admin(?:\/|$)/.test(destination.pathname) && !ownPage)) return
     event.preventDefault()
     router.push(destination.pathname + destination.search + destination.hash)

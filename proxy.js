@@ -314,8 +314,10 @@ async function impersonationBoundary(request) {
     if (path === '/api/auth/signout' && request.method === 'POST') return { headers };
 
     // E0: Own writes/Server Actions never inspect a body clone. Control parsers stay native.
+    const ownPayrollPath = ['/empleado/nominas', '/api/empleado/nominas'].includes(path)
+      || /^\/api\/empleado\/nominas\/documento\/[A-Za-z0-9!_.~-]{4,220}$/.exec(path)?.[0] === path;
     const ownBodyDenied = request.method !== 'GET'
-      && ['/empleado', '/empleado/gastos', '/peticiones', '/api/empleado/gastos', '/api/peticiones'].includes(path);
+      && (['/empleado', '/empleado/gastos', '/peticiones', '/api/empleado/gastos', '/api/peticiones'].includes(path) || ownPayrollPath);
     const action = ownBodyDenied ? null : await impersonationAction(request);
     if (request.headers.has('next-action')) {
       return { response: privateBoundary({ error: 'Las Server Actions no están disponibles durante una actuación.', codigo: 'IMPERSONATION_SERVER_ACTION_DENIED' }) };
@@ -1114,6 +1116,9 @@ export async function proxy(request) {
     const externalPath = path.startsWith('/api/cron/')
       || path.toLowerCase().split('/').some(segment => segment.startsWith('sync') || segment.startsWith('sincroniz'))
       || isOutboundMailOrCommunicationPath(path);
+    // Excepción única de nóminas; identidad, ACL y guardas del handler siguen intactas.
+    const payrollSyncAllowed = path === '/api/admin/nominas/sync'
+      && (request.method === 'GET' || request.method === 'POST');
     // Excepción cerrada: este informe sólo consulta/agrega datos anonimizados
     // locales. No abre ningún cron financiero, Preview, staging ni solo lectura;
     // el handler conserva Bearer CRON_SECRET y la guardia horaria Madrid.
@@ -1133,11 +1138,11 @@ export async function proxy(request) {
       && process.env.VERCEL_ENV !== 'production'
       && ((path === '/api/cron/rentabilidad-daily' && request.method === 'GET')
         || (path === '/api/admin/rentabilidad/sync' && request.method === 'POST'));
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed
       && request.method === 'POST' && m365LegacyMailRouteFromPath(path)) {
       return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
     }
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed) return blockedBoundary(
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
     );

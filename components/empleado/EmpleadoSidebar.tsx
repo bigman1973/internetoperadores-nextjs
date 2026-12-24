@@ -56,7 +56,7 @@ function LimitedEmpleadoSidebar({ user }: Pick<EmpleadoSidebarProps, 'user'>) {
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
   useEffect(() => { setMobileOpen(false); }, [pathname]);
-  const icons = [HomeIcon, ChatBubbleLeftEllipsisIcon, ReceiptPercentIcon];
+  const icons = [HomeIcon, ChatBubbleLeftEllipsisIcon, ReceiptPercentIcon, DocumentTextIcon];
   return (
     <>
       <button

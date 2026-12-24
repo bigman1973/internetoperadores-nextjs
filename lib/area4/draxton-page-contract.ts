@@ -16,6 +16,7 @@ export const DRAXTON_OWN_PAGES = [
   { name: 'Mi portal', path: '/empleado' },
   { name: 'Mis peticiones', path: '/peticiones' },
   { name: 'Mis gastos', path: '/empleado/gastos' },
+  { name: 'Mis nóminas', path: '/empleado/nominas' },
 ] as const
 
 export const DRAXTON_PAGE_GRANTS: readonly Area4Grant[] = [
@@ -78,6 +79,23 @@ export function draxtonHasIdentitySelector(query: URLSearchParams): boolean {
   return [...query.keys()].some(key => IDENTITY_SELECTORS.has(key.toLowerCase().replace(/[_-]/g, '')))
 }
 
+/** Request shape only, never identity/ownership authority. The dedicated Stage
+ * guard still resolves the effective native session, live scope and own file.
+ */
+export function draxtonOwnPayrollRequestAllowed(path: string, method: string, query: URLSearchParams): boolean {
+  if (method !== 'GET') return false
+  if (path === '/api/empleado/nominas') {
+    if (query.size === 0) return true // Canonical default offset is 0.
+    if (query.size !== 1 || !query.has('offset')) return false
+    const offset = query.get('offset') || ''
+    return /^(?:0|[1-9][0-9]{0,5})$/.test(offset)
+      && Number(offset) <= 100000 && String(Number(offset)) === offset
+  }
+  const document = path.match(/^\/api\/empleado\/nominas\/documento\/[A-Za-z0-9!_.~-]{4,220}$/)
+  // Full-match equality also rejects JavaScript `$`'s final-newline exception.
+  return document?.[0] === path && query.size === 0
+}
+
 /** No parent-prefix grants: the method contract is explicit for every destination. */
 export function draxtonApiCapability(path: string, method: string): { code: string; capability: 'lectura' | 'escritura' } | null {
   const surface = DRAXTON_PAGE_SURFACES.find(s => s.api === path)
@@ -92,6 +110,7 @@ export function draxtonApiCapability(path: string, method: string): { code: stri
   // Native own uploads historically use portal read access; the handler attributes
   // ownership to the effective session. This is not an administrative write grant.
   if (path === '/api/empleado/gastos' && ['GET', 'POST'].includes(method)) return { code: 'empleado.portal', capability: 'lectura' }
+  if (draxtonOwnPayrollRequestAllowed(path, method, new URLSearchParams())) return { code: 'empleado.portal', capability: 'lectura' }
   return null
 }
 
@@ -114,7 +133,8 @@ export function draxtonActingReadCode(path: string): string | null {
   const surface = DRAXTON_PAGE_SURFACES.find(s => s.path === path || s.api === path)
   if (surface) return surface.code
   if (path === '/peticiones' || path === '/api/peticiones') return 'empleado.peticiones'
-  if (path === '/empleado' || path === '/empleado/gastos' || path === '/api/empleado/gastos') return 'empleado.portal'
+  if (path === '/empleado' || path === '/empleado/gastos' || path === '/api/empleado/gastos'
+    || path === '/empleado/nominas' || draxtonOwnPayrollRequestAllowed(path, 'GET', new URLSearchParams())) return 'empleado.portal'
   return null
 }
 
@@ -122,6 +142,7 @@ export function draxtonActingReadAllows(path: string, method: string, query: URL
   if (method !== 'GET') return false
   if (path === '/api/peticiones') return draxtonOwnQueryAllowed('peticiones', method, query)
   if (path === '/api/empleado/gastos') return draxtonOwnQueryAllowed('gastos', method, query)
+  if (draxtonOwnPayrollRequestAllowed(path, method, query)) return true
   if (DRAXTON_PAGE_SURFACES.some(s => s.api === path)) return query.size === 0
   return (DRAXTON_PAGE_SURFACES.some(s => s.path === path) || DRAXTON_OWN_PAGES.some(s => s.path === path))
     && (query.size === 0 || query.size === 1 && /^[A-Za-z0-9_-]{1,100}$/.test(query.get('_rsc') || ''))
