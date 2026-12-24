@@ -1,0 +1,59 @@
+{
+  "notice": "M1 exact reviewed presentation-only deltas. Fail on missing/duplicate/changed literals. No ACL/seed/provider/handler exemptions.",
+  "files": {
+    "app/empleado/layout.tsx": [
+      [
+        "imports",
+        "",
+        "import AdminMobileContent from '../../components/admin/mobile/AdminMobileContent'\nimport '../../components/admin/mobile/admin-shell-mobile.css'\nimport '../../components/admin/mobile/admin-content-mobile.css'\n"
+      ],
+      [
+        "marker+skip",
+        "    <div className=\"min-h-screen overflow-x-hidden bg-gray-50 text-gray-900\">",
+        "    <div data-admin-shell className=\"min-h-screen overflow-x-hidden bg-gray-50 text-gray-900\">\n      <a href=\"#io-employee-content\" className=\"io-admin-skip-link\">Ir al contenido</a>"
+      ],
+      [
+        "main",
+        "        <main className=\"min-w-0 p-4 sm:p-6 lg:p-8\">",
+        "        <main id=\"io-employee-content\" tabIndex={-1} className=\"min-w-0 p-4 sm:p-6 lg:p-8\">"
+      ],
+      [
+        "wrapper-open",
+        "          {!restricted && (",
+        "          <AdminMobileContent>\n          {!restricted && ("
+      ],
+      [
+        "wrapper-close",
+        "          {children}\n        </main>",
+        "          {children}\n          </AdminMobileContent>\n        </main>"
+      ]
+    ],
+    "components/admin/AdminSidebar.tsx": [
+      [
+        "sidebar-visual-1",
+        "    previousPath.current = pathname\n  }, [pathname, setIsOpen])\n\n  // Bloquear scroll del body y permitir cerrar con Escape en móvil\n  useEffect(() => {\n    const handleKeyDown = (event: KeyboardEvent) => {\n      if (event.key === 'Escape') setIsOpen(false)\n    }\n\n    if (isOpen) {\n      document.body.style.overflow = 'hidden'\n      document.addEventListener('keydown', handleKeyDown)\n    } else {\n      document.body.style.overflow = ''\n    }\n\n    return () => {\n      document.body.style.overflow = ''\n      document.removeEventListener('keydown', handleKeyDown)\n    }\n  }, [isOpen, setIsOpen])\n\n",
+        "    previousPath.current = pathname\n  }, [pathname, setIsOpen])\n\n  // Interacción del cajón móvil; no participa en el árbol ni en su autorización.\n  useEffect(() => {\n    if (!isOpen) return\n    const desktop = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 1024px)') : null\n    if (desktop?.matches) { setIsOpen(false); return }\n    const previousOverflow = document.body.style.overflow\n    const previousFocus = document.activeElement\n    const openedAt = window.location.pathname + window.location.search\n    const panel = mobileMenuRef.current?.closest?.<HTMLElement>('[data-mobile-drawer]') ?? null\n    const focusable = () => panel ? Array.from(panel.querySelectorAll<HTMLElement>(\n      'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), summary, [tabindex=\"0\"]',\n    )).filter(element => {\n      if (element.tabIndex < 0 || element.getClientRects().length === 0 || element.closest('[hidden], [inert]')) return false\n      // WebKit puede devolver rectángulos para enlaces dentro de details cerrado.\n      // Sólo su summary directo (y sus hijos) permanece realmente navegable.\n      for (let group = element.closest('details'); group && panel.contains(group); group = group.parentElement?.closest('details') ?? null) {\n        if (!group.open && !group.querySelector(':scope > summary')?.contains(element)) return false\n      }\n      return true\n    }) : []\n    const handleKeyDown = (event: KeyboardEvent) => {\n      if (event.defaultPrevented) return\n      if (event.key === 'Escape') setIsOpen(false)\n      if (event.key !== 'Tab' || !panel) return\n      const items = focusable()\n      const first = items[0], last = items[items.length - 1]\n      if (!first) { event.preventDefault(); panel.focus(); return }\n      const current = document.activeElement\n      if (event.shiftKey && (current === first || current === panel || !panel.contains(current))) {\n        event.preventDefault(); last.focus()\n      } else if (!event.shiftKey && (current === last || current === panel || !panel.contains(current))) {\n        event.preventDefault(); first.focus()\n      }\n    }\n    const containFocus = (event: FocusEvent) => {\n      if (panel && event.target instanceof Node && !panel.contains(event.target)) {\n        ;(focusable()[0] ?? panel).focus()\n      }\n    }\n    const handleDesktop = () => { if (desktop?.matches) setIsOpen(false) }\n    document.body.style.overflow = 'hidden'\n    document.addEventListener('keydown', handleKeyDown)\n    if (panel) {\n      document.addEventListener('focusin', containFocus)\n      ;(panel.querySelector<HTMLElement>('[data-mobile-drawer-close]') ?? panel).focus()\n    }\n    desktop?.addEventListener('change', handleDesktop)\n    return () => {\n      document.body.style.overflow = previousOverflow\n      document.removeEventListener('keydown', handleKeyDown)\n      if (panel) document.removeEventListener('focusin', containFocus)\n      desktop?.removeEventListener('change', handleDesktop)\n      // No robar el foco de una página nueva ni enfocar la hamburguesa oculta.\n      if (!desktop?.matches && openedAt === window.location.pathname + window.location.search\n        && typeof HTMLElement !== 'undefined' && previousFocus instanceof HTMLElement\n        && previousFocus.isConnected && previousFocus.getClientRects().length) previousFocus.focus()\n    }\n  }, [isOpen, setIsOpen])\n\n"
+      ],
+      [
+        "sidebar-visual-2",
+        "\n      {/* Semilla acting verificada: el MISMO initialMenu, sin catálogo adicional. */}\n      {isOpen && (\n        <div className=\"fixed inset-0 z-50 lg:hidden\" role=\"dialog\" aria-modal=\"true\" aria-label=\"Navegación del panel\">\n          <button\n            type=\"button\"\n            aria-label=\"Cerrar menú\"\n            className=\"fixed inset-0 cursor-default bg-gray-950/70 backdrop-blur-[2px]\"\n            onClick={() => setIsOpen(false)}\n          />\n\n          <div className=\"fixed inset-0 flex\">\n            <div ref={mobileMenuRef} onClick={event => navigateInitialMenu(event, true)} className=\"relative flex w-[min(88vw,22rem)] flex-none overflow-y-auto shadow-2xl\">\n              <div className=\"absolute left-full top-0 flex w-12 justify-center pt-3\">\n                <button\n                  type=\"button\"\n                  className=\"flex h-11 w-11 items-center justify-center rounded-full bg-gray-950/40 text-2xl leading-none text-white backdrop-blur active:scale-95\"\n                  onClick={() => setIsOpen(false)}\n                >\n                  <span className=\"sr-only\">Cerrar menú</span>\n",
+        "\n      {/* Semilla acting verificada: el MISMO initialMenu, sin catálogo adicional. */}\n      {isOpen && (\n        <div className=\"fixed inset-0 z-50 lg:hidden\">\n          <button\n            type=\"button\"\n            aria-label=\"Cerrar menú\"\n            tabIndex={-1}\n            className=\"fixed inset-0 cursor-default bg-gray-950/70 backdrop-blur-[2px]\"\n            onClick={() => setIsOpen(false)}\n          />\n\n          <div id=\"io-admin-mobile-menu\" data-mobile-drawer role=\"dialog\" aria-modal=\"true\" aria-label=\"Navegación del panel\" tabIndex={-1}\n            className=\"fixed inset-y-0 left-0 flex w-[min(88vw,22rem)] max-w-full flex-col bg-white shadow-2xl\">\n              <div className=\"flex shrink-0 items-center justify-between gap-2 border-b border-gray-200 px-4 py-2\">\n                <p className=\"text-base font-semibold text-gray-900\">Menú del panel</p>\n                <button\n                  type=\"button\"\n                  data-mobile-drawer-close\n                  className=\"flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-2xl leading-none text-gray-800 hover:bg-gray-100\"\n                  onClick={() => setIsOpen(false)}\n                >\n                  <span className=\"sr-only\">Cerrar menú</span>\n"
+      ],
+      [
+        "sidebar-visual-3",
+        "                </button>\n              </div>\n\n              {permissionFailure ? terminalPermissionError() : verifiedInitialActingMenu && !needsLiveMenu ? initialMenu : interactiveMenu(() => setIsOpen(false))}\n            </div>\n          </div>\n",
+        "                </button>\n              </div>\n\n            <div ref={mobileMenuRef} onClick={event => navigateInitialMenu(event, true)} className=\"flex min-h-0 flex-1 overflow-hidden\">\n              {permissionFailure ? terminalPermissionError() : verifiedInitialActingMenu && !needsLiveMenu ? initialMenu : interactiveMenu(() => setIsOpen(false))}\n            </div>\n          </div>\n"
+      ]
+    ]
+  },
+  "reviewHashes": {
+    "app/empleado/layout.tsx": {
+      "before": "daf1ccd54ac6e7ca75165bd04f7176a385229018e05bbc89cd642c99bfcfae9a",
+      "after": "32ea2ba1c895d24f285d749ccf731ad139a2ae600e23a1d81accf2dd8339f992"
+    },
+    "components/admin/AdminSidebar.tsx": {
+      "before": "2c0ff3f9de2bed90c3960fce49a78bac1b7a507163aa441ff901f25091cdc903",
+      "after": "d0d2fdf497d610301c706bb47047a2e8fb2d81a78445095c1658c74a2f1d7c29"
+    }
+  }
+}

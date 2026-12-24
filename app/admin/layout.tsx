@@ -40,6 +40,9 @@ import { area4CanManagePayroll, area4PayrollSurface } from '@/lib/area4/payroll-
 import { readDraxtonPageScope, type DraxtonPageScope } from '@/lib/area4/draxton-page-server'
 import { draxtonPageAllows, DRAXTON_PAGE_DENIED } from '@/lib/area4/draxton-page-contract'
 import { DraxtonPageScopeProvider } from '@/components/admin/DraxtonPageScope'
+import AdminMobileContent from '@/components/admin/mobile/AdminMobileContent'
+import '@/components/admin/mobile/admin-shell-mobile.css'
+import '@/components/admin/mobile/admin-content-mobile.css'
 
 type SidebarInitialModel = Readonly<{
   mode: 'easy' | 'privileged' | 'seed'
@@ -287,6 +290,7 @@ export default async function AdminLayout({
       >
         <SidebarProvider>
           <div data-admin-shell className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
+            <a href="#io-admin-content" className="io-admin-skip-link">Ir al contenido</a>
             <AdminSidebar
               user={session.user}
               easyOnly={easyOnly}
@@ -301,13 +305,15 @@ export default async function AdminLayout({
             />
             <div className="min-w-0 lg:pl-64">
               <AdminHeader />
-              <main className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
+              <main id="io-admin-content" tabIndex={-1} className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
+                <AdminMobileContent>
                 {easyOnly ? children : <ProtectedRoute stagingHomeEnabled={stagingHomeEnabled}
                   stagingHomeItems={stagingHomeEnabled ? stagingHomeItems(initialSidebar?.navigation ?? []) : undefined}
                   stagingHomeName={stagingHomeEnabled ? session.user.name ?? 'Usuario' : undefined}>
                   {!draxtonRestricted && process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
                   {children}
                 </ProtectedRoute>}
+                </AdminMobileContent>
               </main>
             </div>
           </div>

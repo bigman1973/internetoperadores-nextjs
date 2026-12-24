@@ -65,7 +65,7 @@ function orderedGroup(href: string): string {
   // Esta página financiera ya pertenece al submenú Draxton: solo se conserva.
   if (path === '/admin/finanzas/clientes/ggcc-draxton' ||
       /^\/admin\/(crm|clientes|leads(?:-soluciones|-mantenimiento)?|contratos|altas-pendientes|tarifas|subida-precios)(\/|$)/.test(path)) return 'Clientes'
-  if (/^\/admin\/(finanzas|facturacion|rentabilidad|gastos-extras)(\/|$)/.test(path)) return 'Dinero'
+  if (path === '/admin/renovaciones' || /^\/admin\/(finanzas|facturacion|rentabilidad|gastos-extras)(\/|$)/.test(path)) return 'Dinero'
   if (/^\/admin\/(proyectos|proyectos-internos|aapp|certificaciones)(\/|$)/.test(path)) return 'Proyectos'
   if (/^\/admin\/(empleados|imputaciones|peticiones)(\/|$)/.test(path)) return 'Equipo'
   if (path === '/empleado' || path.startsWith('/empleado/') || path === '/peticiones') return 'Mi espacio'

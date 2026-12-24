@@ -21,11 +21,24 @@ const text = rel => readFileSync(sourcePath(rel), 'utf8')
 const baseText = rel => process.env.AREA4_A5_SOURCE_ROOT
   ? readFileSync(join(baseline, rel), 'utf8')
   : require('node:child_process').execFileSync('git', ['show', '0b9ea5a9817b37c3f1eb3e034651841a9f4c6fba:' + rel], { cwd: candidate, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 })
+// M1: reverse only approved exact visual literals; compare the entire remainder.
+function withoutM1Presentation(rel) {
+  const fixture = JSON.parse(readFileSync(join(__dirname, 'fixtures/m1-reviewed-presentation.json'), 'utf8'))
+  let result = text(rel)
+  assert.ok(Array.isArray(fixture.files[rel]) && fixture.files[rel].length > 0, rel)
+  for (const [label, before, after] of fixture.files[rel]) {
+    assert.ok(after.length > 0, label)
+    assert.equal(result.split(after).length - 1, 1, `${rel}: ${label} must occur exactly once`)
+    result = result.replace(after, before)
+  }
+  return result
+}
 const plain = value => JSON.parse(JSON.stringify(value))
 const trap = name => { throw new Error(`Uninjected dependency/IO: ${name}`) }
 const pureModules = new Set([
   'lib/area4/draxton-page-contract.ts', 'lib/impersonation-policy.ts',
   'lib/area4/policy.ts', 'lib/area4/section-registry.ts',
+  'lib/renovaciones/registry.ts', 'lib/tesoreria/registry.ts', 'lib/estado-panel/registry.ts',
   'lib/impuestos/auth-permisos.ts', // Existing pure finance helper, no server/auth IO.
   'lib/area4/surface-access-contract.ts', 'lib/admin-permissions-ssr-contract.ts',
   'components/admin/sidebar-access-evaluator.ts', 'components/admin/sidebar-navigation.ts',
@@ -320,6 +333,8 @@ function shellRig(options = {}) {
     if (name === '../../lib/middleware/auth') return { requireAuth: async () => { counts.auth++; return session } }
     if (name === '../../components/empleado/EmpleadoSidebar') return { __esModule: true, default: providers.Sidebar }
     if (name === '../../components/SessionProvider') return { __esModule: true, default: providers.Session }
+    if (name === '../../components/admin/mobile/AdminMobileContent') return { __esModule: true, default: props => props.children }
+    if (name === '../../components/admin/mobile/admin-shell-mobile.css' || name === '../../components/admin/mobile/admin-content-mobile.css') return {}
     if (name === '../../components/empleado/ImpersonationContext') return { ImpersonationProvider: providers.Legacy }
     if (name === '../../components/empleado/ImpersonationBannerWrapper') return { __esModule: true, default: providers.Banner }
     if (name === '../../lib/prisma') return { __esModule: true, default: Object.freeze({ synthetic: true }) }
@@ -353,7 +368,7 @@ test('A5S01 real shell exact payroll acting page: native token/session precede s
   assert.equal(tree.props.children.props.children.type, 'div')
   assert.deepEqual(rig.counts, { token: 1, session: 1, auth: 0, scope: 1, ledger: 1, admin: 0 })
   const rel = 'app/empleado/layout.tsx'
-  assert.equal(text(rel).replace("['/empleado', '/empleado/gastos', '/empleado/nominas']", "['/empleado', '/empleado/gastos']"), baseText(rel))
+  assert.equal(withoutM1Presentation(rel).replace("['/empleado', '/empleado/gastos', '/empleado/nominas']", "['/empleado', '/empleado/gastos']"), baseText(rel))
 })
 
 test('A5S02 real shell preserves absent/invalid/invalid scope/native credential/ledger and binding denies', async () => {
@@ -375,7 +390,7 @@ test('A5S02 real shell preserves absent/invalid/invalid scope/native credential/
 
 test('A5S03 source scope-only delta: native core untouched; AdminSidebar interceptor exact Own4', () => {
   const rel = 'components/admin/AdminSidebar.tsx'
-  assert.equal(text(rel).replace("['/empleado', '/peticiones', '/empleado/gastos', '/empleado/nominas']", "['/empleado', '/peticiones', '/empleado/gastos']"), baseText(rel))
+  assert.equal(withoutM1Presentation(rel).replace("['/empleado', '/peticiones', '/empleado/gastos', '/empleado/nominas']", "['/empleado', '/peticiones', '/empleado/gastos']"), baseText(rel))
   // Compile the ACTUAL arrow function, not copied navigation logic.
   const ast = ts.createSourceFile(rel, text(rel), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
   let arrow

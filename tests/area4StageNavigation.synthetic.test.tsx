@@ -1656,6 +1656,9 @@ async function actualLayoutRig(options: Parameters<typeof stageScopeIo>[0] & { a
     if (name === '../../components/admin/AdminSidebarContext') return { SidebarProvider: providerIdentity }
     if (name === '../../components/SessionProvider') return { __esModule: true, default: providerIdentity }
     if (name === '@/components/impersonation/ActuationProvider') return { ActuationProvider: providerIdentity }
+    // M1: presentación únicamente; las comprobaciones de auth/ACL siguientes no cambian.
+    if (name === '@/components/admin/mobile/AdminMobileContent') return { __esModule: true, default: providerIdentity }
+    if (name === '@/components/admin/mobile/admin-shell-mobile.css' || name === '@/components/admin/mobile/admin-content-mobile.css') return {}
     if (name === '../../components/admin/AdminHeader' || name === '../../components/admin/ProtectedRoute'
       || name === '@/components/impersonation/ImpersonationBanner' || name === '../../components/finanzas/PendingTicketsNotice') {
       return { __esModule: true, default: providerIdentity }

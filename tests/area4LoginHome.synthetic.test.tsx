@@ -493,7 +493,7 @@ test('SYNTHETIC SOURCE01 · Header/policy/registry byteidénticos; tres finales 
   // Final authorized deltas: exact Own GET contract, verified SSR seed/terminal ACL, exact /peticiones recovery.
   // These three hashes pin the reviewed final sources; they do NOT assert byteidentity with Stage93.
   const hashes: Record<string, string> = {
-    'components/admin/AdminHeader.tsx': '8f69a22488e604b392e454bc51cde1c1c6654df92d51ddde48a842bd9b01e2fd',
+    'components/admin/AdminHeader.tsx': '71676c1f0db45a9d318d2d21bfcd88655815e7764a46011ee29b1276d396d9f4',
     'lib/area4/policy.ts': 'ff063456dc58d25575e54baf0b70ea97dae4c92f491e4c07625a2e600a3e7149',
     'lib/area4/draxton-page-contract.ts': '1e99aea882a3363b5aee7d22f43e52f85ebe0b2da132bd7cfe8dd3879e3eb429',
     'lib/area4/section-registry.ts': '265057e4dad992f8a13609ad9876d5b08b8b69c472ac38b4aff5843e57847d60',

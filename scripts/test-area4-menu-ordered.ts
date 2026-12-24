@@ -188,6 +188,7 @@ test('Clientes y Dinero tienen el orden TOP fijo y Banco conserva sus cinco URLs
     'Resumen financiero', 'Facturación', 'Cobros pendientes', 'Gastos del equipo',
     'Facturas de proveedores', 'Banco', 'Rentabilidad', 'Presupuesto', 'Costes',
     'Reparto por cliente', 'Analítica por cliente', 'Centros de coste', 'Impuestos y A3',
+    'Renovaciones y próximas facturas',
   ])
   const bank = groupChildren(ORDERED, 'Dinero').find(item => item.name === 'Banco')
   assert.ok(bank)

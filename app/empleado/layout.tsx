@@ -9,6 +9,9 @@ import { canAccessAdminPanel } from '../../lib/admin-panel-access'
 import { DraxtonPageScopeProvider } from '../../components/admin/DraxtonPageScope'
 import { DRAXTON_PAGE_DENIED } from '../../lib/area4/draxton-page-contract'
 import { readDraxtonPageScope, draxtonScopeCapability } from '../../lib/area4/draxton-page-server'
+import AdminMobileContent from '../../components/admin/mobile/AdminMobileContent'
+import '../../components/admin/mobile/admin-shell-mobile.css'
+import '../../components/admin/mobile/admin-content-mobile.css'
 
 export default async function EmpleadoLayout({
   children,
@@ -77,16 +80,19 @@ export default async function EmpleadoLayout({
   // Sólo reserva altura (evita el salto del contenido); el banner decide en cliente si se muestra.
   const reservarBanner = !(session as any).impersonation && ['SUPER_ADMIN', 'GERENTE'].includes(String(session.user.role || ''))
   const content = (
-    <div className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
+    <div data-admin-shell className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
+      <a href="#io-employee-content" className="io-admin-skip-link">Ir al contenido</a>
       <EmpleadoSidebar user={session.user} canAccessAdmin={canAccessAdmin} />
       <div className="min-w-0 lg:pl-64">
-        <main className="min-w-0 p-4 sm:p-6 lg:p-8">
+        <main id="io-employee-content" tabIndex={-1} className="min-w-0 p-4 sm:p-6 lg:p-8">
+          <AdminMobileContent>
           {!restricted && (
             <div className={reservarBanner ? 'min-h-[52px]' : undefined}>
               <ImpersonationBannerWrapper />
             </div>
           )}
           {children}
+          </AdminMobileContent>
         </main>
       </div>
     </div>

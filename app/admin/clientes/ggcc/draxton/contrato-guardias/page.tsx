@@ -673,8 +673,8 @@ function LegacyDraxtonContratoGuardiasPage() {
                         </div>
                       </div>
                       <div className="flex items-center gap-1 ml-2" onClick={e => e.stopPropagation()}>
-                        <button onClick={() => handleEditIncidencia(inc)} className="p-1 text-gray-400 hover:text-indigo-600"><PencilIcon className="w-4 h-4" /></button>
-                        <button onClick={() => handleDeleteIncidencia(inc.id)} className="p-1 text-gray-400 hover:text-red-600"><TrashIcon className="w-4 h-4" /></button>
+                        <button aria-label="Editar incidencia" onClick={() => handleEditIncidencia(inc)} className="p-1 text-gray-400 hover:text-indigo-600"><PencilIcon className="w-4 h-4" /></button>
+                        <button aria-label="Eliminar incidencia" onClick={() => handleDeleteIncidencia(inc.id)} className="p-1 text-gray-400 hover:text-red-600"><TrashIcon className="w-4 h-4" /></button>
                       </div>
                     </div>
                   </div>
@@ -706,8 +706,8 @@ function LegacyDraxtonContratoGuardiasPage() {
                         <div className="flex items-center gap-2">
                           <span className="text-[10px] text-gray-400">Alta: {formatDate(t.fechaAlta)}</span>
                           {t.activo && (<>
-                            <button onClick={() => { setEditingTecnico(t); setFormTecnico({ empleadoId: t.empleadoId, nivel: t.nivel, fechaAlta: t.fechaAlta.split('T')[0] }); setShowAddTecnico(true) }} className="p-1 text-gray-400 hover:text-indigo-600"><PencilIcon className="w-3.5 h-3.5" /></button>
-                            <button onClick={() => handleDarBajaTecnico(t.id)} className="p-1 text-gray-400 hover:text-red-600"><TrashIcon className="w-3.5 h-3.5" /></button>
+                            <button aria-label="Editar técnico de guardia" onClick={() => { setEditingTecnico(t); setFormTecnico({ empleadoId: t.empleadoId, nivel: t.nivel, fechaAlta: t.fechaAlta.split('T')[0] }); setShowAddTecnico(true) }} className="p-1 text-gray-400 hover:text-indigo-600"><PencilIcon className="w-3.5 h-3.5" /></button>
+                            <button aria-label="Dar de baja al técnico de guardia" onClick={() => handleDarBajaTecnico(t.id)} className="p-1 text-gray-400 hover:text-red-600"><TrashIcon className="w-3.5 h-3.5" /></button>
                           </>)}
                         </div>
                       </div>
