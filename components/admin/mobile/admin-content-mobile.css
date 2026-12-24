@@ -568,3 +568,30 @@
     min-height: 44px;
   }
 }
+
+@media (max-width: 1023px) {
+  /* M1 · Señal visible fuera de la franja que se desplaza, sin tapar enlaces. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/clientes/ggcc/draxton"] .border-b:not([hidden]):has(> nav.overflow-x-auto[aria-label="Tabs"]:not([hidden]) > a[href])::after {
+    content: "Desliza para ver más apartados →";
+    display: block;
+    padding: 6px 0 2px;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.5;
+    pointer-events: none;
+  }
+
+  /* M1 · Sólo la fila original de informes y año de Actualizaciones. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/actualizaciones"] .p-6.max-w-7xl.mx-auto > .flex.justify-between.items-center.mb-6 > .flex.gap-2.items-center {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/actualizaciones"] .p-6.max-w-7xl.mx-auto > .flex.justify-between.items-center.mb-6 > .flex.gap-2.items-center > select {
+    flex: 0 0 auto;
+    width: 6.5rem;
+    min-width: 6.5rem;
+    padding-right: 2rem;
+  }
+}
