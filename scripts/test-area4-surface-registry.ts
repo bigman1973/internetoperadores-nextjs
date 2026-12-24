@@ -13,6 +13,11 @@ import {
   area4SectionByKey,
 } from '../lib/area4/section-registry'
 import { area4CommandBodyLimit, area4RequestCapabilities } from '../lib/area4/request-policy'
+import * as registryOwnPdf from '../lib/area4/section-registry'
+import * as ownPdfContract from '../lib/area4/draxton-page-contract'
+import * as ownPdfVm from 'node:vm'
+import * as ownPdfTs from 'typescript'
+import { execFileSync as ownPdfExecFileSync } from 'node:child_process'
 
 const root = process.cwd()
 
@@ -234,4 +239,93 @@ test('Sistemas usa solo su URL real y Finanzas exige las URLs reales de Presupue
   assert.equal(area4RegisteredSurfaceArea('/admin/aapp/hacienda', 'page'), 'admin.aapp')
   assert.equal(area4RegisteredSurfaceArea('/admin/finanzas/impuestos', 'page'), 'admin.finanzas.impuestos')
   assert.equal(area4RegisteredSurfaceArea('/admin/finanzas/presupuesto', 'page'), 'admin.finanzas.presupuesto')
+})
+
+// Causal A5 inventory addition: own document metadata is NOT a historical grant.
+test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta sin permiso padre', async () => {
+  const template = '/api/empleado/nominas/documento/[fileId]'
+  const concrete = '/api/empleado/nominas/documento/AbC_1234-~!'
+  const match = registryOwnPdf.area4RegisteredSurface(concrete, 'api')!
+  assert.ok(match)
+  assert.equal(match.section.key, 'portal-empleado')
+  assert.equal(match.section.areaCode, 'empleado.portal')
+  assert.equal(match.surface.path, template)
+  assert.deepEqual(match.surface.actions, ['V'])
+  assert.equal(match.baseline, false)
+  assert.equal(match.surface.baselineDescriptor, undefined)
+  assert.equal(registryOwnPdf.area4RegisteredSurfacePaths('api').filter(path => path === template).length, 1)
+  const descriptor = JSON.parse(match.descriptor)
+  assert.deepEqual(descriptor.slice(1, 8), ['portal-empleado', 'empleado.portal', 'api', template, ['V'], [['V', 'lectura']], null])
+  assert.deepEqual(area4RequestCapabilities({ path: concrete, method: 'GET' }), ['lectura'])
+  for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+    assert.ok(area4RequestCapabilities({ path: concrete, method }).includes('escritura'), method)
+  }
+  for (const path of [`${concrete}/extra`, '/api/empleado/nominas/documentos/AbC_1234', '/api/empleado/nominas/Documento/AbC_1234']) {
+    assert.equal(registryOwnPdf.area4RegisteredSurface(path, 'api'), null, path)
+  }
+  // Removing precisely the new metadata must restore EVERY old byte, not a
+  // regenerated baseline: no parent actions, identity, hashes or admin changes.
+  const newSurface = '      {\n        path: "/api/empleado/nominas/documento/[fileId]",\n        kind: "api",\n        actions: ["V"],\n      },\n'
+  const registryText = readFileSync(join(root, 'lib/area4/section-registry.ts'), 'utf8')
+  assert.equal(registryText.split(newSurface).length, 2)
+  const base = ownPdfExecFileSync('git', ['show', '0b9ea5a9817b37c3f1eb3e034651841a9f4c6fba:lib/area4/section-registry.ts'], { cwd: root, encoding: 'utf8' })
+  assert.equal(registryText.replace(newSurface, ''), base)
+
+  // Execute the complete REAL registered boundary. Only its native IO is
+  // doubled; an unexpected auth/SQL import cannot silently become a success.
+  const proxyText = readFileSync(join(root, 'proxy.js'), 'utf8')
+  const start = proxyText.indexOf('async function area4RegisteredAdminApiBoundary(request, permissionDatabase)')
+  const end = proxyText.indexOf('export async function proxy(request)', start)
+  assert.ok(start >= 0 && end > start)
+  const boundary = proxyText.slice(start, end)
+  const serverText = readFileSync(join(root, 'lib/area4/draxton-page-server.ts'), 'utf8')
+  const stageStart = serverText.indexOf('export function draxtonOwnStageRequest(request: NextRequest): boolean {')
+  const stageEnd = serverText.indexOf('\nexport async function authorizeDraxtonOwnRequest', stageStart)
+  assert.ok(stageStart >= 0 && stageEnd > stageStart)
+  const stageSource = serverText.slice(stageStart, stageEnd).replace('export function', 'function')
+  const compiled = ownPdfTs.transpileModule(`${stageSource}\n${boundary}\nglobalThis.runOwnPdfBoundary = area4RegisteredAdminApiBoundary;`, {
+    compilerOptions: { module: ownPdfTs.ModuleKind.CommonJS, target: ownPdfTs.ScriptTarget.ES2022 },
+  }).outputText
+  const env = { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', FINANCE_STAGING_SANDBOX: '1',
+    DATABASE_URL: 'postgresql://io_staging_finanzas:synthetic@yamanote.proxy.rlwy.net:34880/io_staging_finanzas?sslmode=require' }
+  let nativeImports = 0
+  let context: any
+  context = ownPdfVm.createContext({ process: { env }, URL, URLSearchParams,
+    draxtonStageEnvironment: ownPdfContract.draxtonStageEnvironment,
+    privateBoundary: (body: unknown, status = 403) => ({ status, body }),
+    require: (name: string) => {
+      if (name === '@/lib/area4/section-registry') return registryOwnPdf
+      if (name === '@/lib/area4/draxton-page-contract') return ownPdfContract
+      if (name === '@/lib/area4/draxton-page-server') return { draxtonOwnStageRequest: context.draxtonOwnStageRequest }
+      nativeImports++
+      throw new Error(`Unexpected native IO: ${name}`)
+    },
+  })
+  ownPdfVm.runInContext(compiled, context)
+  const run = async (path = concrete, method = 'GET', origin = 'https://staging.internetoperadores.com', headers = new Headers()) => {
+    const request = { nextUrl: new URL(path, origin), method, headers,
+      clone: () => { throw new Error('Body must not be read') },
+      json: () => { throw new Error('Body must not be read') } }
+    return await context.runOwnPdfBoundary(request, undefined)
+  }
+  assert.equal(await run(), null, 'only handler delegation; NOT auth/ownership success')
+  for (const method of ['HEAD', 'POST', 'PUT', 'PATCH', 'DELETE']) assert.equal((await run(concrete, method)).status, 403, method)
+  for (const query of ['?as=5', '?offset=0', '?_rsc=abc', '?action=pdf', '?x=1&x=2']) assert.equal((await run(`${concrete}${query}`)).status, 403, query)
+  assert.equal((await run(concrete, 'GET', 'https://another-preview.invalid')).status, 403)
+  assert.equal((await run(concrete, 'GET', undefined, new Headers({ 'next-action': 'synthetic' }))).status, 403)
+  for (const delta of [{ VERCEL_ENV: 'production' }, { VERCEL_GIT_COMMIT_REF: 'main' }, { FINANCE_STAGING_SANDBOX: '0' },
+    { IO_PRODUCTION_READ_ONLY: '1' }, { FINANCE_DEPLOYMENT_READ_ONLY: '1' },
+    { DATABASE_URL: 'postgresql://postgres:synthetic@yamanote.proxy.rlwy.net:34880/railway' }]) {
+    const saved = { ...context.process.env }
+    Object.assign(context.process.env, delta)
+    assert.equal((await run()).status, 403, JSON.stringify(Object.keys(delta)))
+    context.process.env = saved
+  }
+  assert.equal(await run('/api/empleado/nominas'), null, 'old baseline portal path remains unchanged')
+  assert.equal(nativeImports, 0, 'no new SQL/auth authority in metadata delegation')
+  // Administrative payroll is outside the branch: it still enters native ACL.
+  assert.notEqual(await run('/api/admin/nominas/download/AbC_1234'), null)
+  assert.ok(nativeImports > 0)
+  assert.equal(registryOwnPdf.area4RegisteredSurface(concrete, 'page'), null)
+  assert.equal(ownPdfContract.draxtonOwnPayrollRequestAllowed(`${concrete}\n`, 'GET', new URLSearchParams()), false)
 })

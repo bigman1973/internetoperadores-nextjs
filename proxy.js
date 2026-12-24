@@ -611,6 +611,19 @@ async function area4RegisteredAdminApiBoundary(request, permissionDatabase) {
       const catalogue = await import('@/lib/area4/section-registry');
       const portalSurface = catalogue.area4RegisteredSurface(pathname, isApi ? 'api' : 'page');
       if (!portalSurface) return privateBoundary({ error: 'Superficie propia no registrada' }, 403);
+      if (isApi && portalSurface.section.key === 'portal-empleado'
+        && portalSurface.surface.path === '/api/empleado/nominas/documento/[fileId]') {
+        const [own, scoped] = await Promise.all([
+          import('@/lib/area4/draxton-page-contract'), import('@/lib/area4/draxton-page-server'),
+        ]);
+        // Exact Stage transport only; the handler repeats native MAC/ledger/session,
+        // live Portal V and A5 SQL ownership before any document or Graph read.
+        if (!scoped.draxtonOwnStageRequest(request) || request.headers.has('next-action')
+          || !own.draxtonOwnPayrollRequestAllowed(pathname, request.method, request.nextUrl.searchParams)) {
+          return privateBoundary({ error: 'No tienes acceso a esta página' }, 403);
+        }
+        return null;
+      }
       if (portalSurface.baseline) return null; // Existing own-data guards retain their exact semantics and zero SQL overhead.
     }
     const [registry, { getToken }, { default: prisma }, policy, requestPolicy] = await Promise.all([
