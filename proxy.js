@@ -105,6 +105,9 @@ async function draxtonPersonalPageBoundary(request, verifiedActingScope) {
       if (!contract.draxtonOwnQueryAllowed('peticiones', request.method, query)) return deny();
     } else if (path === '/api/empleado/gastos') {
       if (!contract.draxtonOwnQueryAllowed('gastos', request.method, query)) return deny();
+    } else if (path === '/api/empleado/nominas'
+      || /^\/api\/empleado\/nominas\/documento\/[A-Za-z0-9!_.~-]{4,220}$/.exec(path)?.[0] === path) {
+      if (!contract.draxtonOwnPayrollRequestAllowed(path, request.method, query)) return deny();
     } else if (query.size !== 0) return deny();
     return {};
   } catch { return { response: privateBoundary({ error: 'No se pudo verificar el acceso personal.' }, 503) }; }
@@ -349,8 +352,10 @@ async function impersonationBoundary(request) {
       return { response: privateBoundary({ error: 'Las Server Actions no están disponibles durante una actuación.', codigo: 'IMPERSONATION_SERVER_ACTION_DENIED' }) };
     }
     // Acting Own E0 is determined before any body clone, unlike ordinary Peticiones V/E.
+    const ownPayrollPath = ['/empleado/nominas', '/api/empleado/nominas'].includes(path)
+      || /^\/api\/empleado\/nominas\/documento\/[A-Za-z0-9!_.~-]{4,220}$/.exec(path)?.[0] === path;
     const ownBodyDenied = request.method !== 'GET'
-      && ['/empleado', '/empleado/gastos', '/peticiones', '/api/empleado/gastos', '/api/peticiones'].includes(path);
+      && (['/empleado', '/empleado/gastos', '/peticiones', '/api/empleado/gastos', '/api/peticiones'].includes(path) || ownPayrollPath);
     const action = ownBodyDenied ? null : await impersonationAction(request);
 
     // Explicit exit remains reachable after expiry/revocation so it can recover
@@ -640,6 +645,17 @@ async function area4RegisteredAdminApiBoundary(request, permissionDatabase) {
       const catalogue = await import('@/lib/area4/section-registry');
       const portalSurface = catalogue.area4RegisteredSurface(pathname, isApi ? 'api' : 'page');
       if (!portalSurface) return privateBoundary({ error: 'Superficie propia no registrada' }, 403);
+      if (isApi && portalSurface.section.key === 'portal-empleado'
+        && portalSurface.surface.path === '/api/empleado/nominas/documento/[fileId]') {
+        const own = await import('@/lib/area4/draxton-page-contract');
+        // Exact Production transport only; handler native authentication and SQL ownership remain mandatory.
+        if (!own.draxtonProductionEnvironment() || request.nextUrl.origin !== own.DRAXTON_PRODUCTION_ORIGIN
+          || request.headers.has('next-action')
+          || !own.draxtonOwnPayrollRequestAllowed(pathname, request.method, request.nextUrl.searchParams)) {
+          return privateBoundary({ error: 'No tienes acceso a esta página' }, 403);
+        }
+        return null;
+      }
       if (portalSurface.baseline) return null; // Existing own-data guards retain their exact semantics and zero SQL overhead.
     }
     const [registry, { getToken }, { default: prisma }, policy, requestPolicy] = await Promise.all([
@@ -1054,6 +1070,9 @@ export async function proxy(request) {
     const externalPath = path.startsWith('/api/cron/')
       || path.toLowerCase().split('/').some(segment => segment.startsWith('sync') || segment.startsWith('sincroniz'))
       || isOutboundMailOrCommunicationPath(path);
+    // Exact payroll sync exception; native identity, ACL and handler guards remain mandatory.
+    const payrollSyncAllowed = path === '/api/admin/nominas/sync'
+      && (request.method === 'GET' || request.method === 'POST');
     // Excepción cerrada: este informe sólo consulta/agrega datos anonimizados
     // locales. No abre ningún cron financiero, Preview, staging ni solo lectura;
     // el handler conserva Bearer CRON_SECRET y la guardia horaria Madrid.
@@ -1073,11 +1092,11 @@ export async function proxy(request) {
       && process.env.VERCEL_ENV !== 'production'
       && ((path === '/api/cron/rentabilidad-daily' && request.method === 'GET')
         || (path === '/api/admin/rentabilidad/sync' && request.method === 'POST'));
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed
       && request.method === 'POST' && m365LegacyMailRouteFromPath(path)) {
       return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
     }
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed) return blockedBoundary(
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
     );

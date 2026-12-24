@@ -1410,17 +1410,17 @@ for (const acting of [true, false]) {
       const denied = grants.map(grant => ({ ...grant, ...(grant.codigo === code ? { lectura: false, escritura: false } : {}) }))
       role.hooks.update({ ...baseRoleProps, actingUser: acting ? target : undefined, initialPermissions: denied })
       const paths = menuLeafPaths(authorizedMenu(role.value()))
-      const closedPaths = code === 'empleado.portal' ? ['/empleado', '/empleado/gastos']
+      const closedPaths = code === 'empleado.portal' ? ['/empleado', '/empleado/gastos', '/empleado/nominas']
         : code === 'empleado.peticiones' ? ['/peticiones'] : [draxtonContract.DRAXTON_PAGE_SURFACES[0].path]
       for (const path of closedPaths) assert.ok(!paths.includes(path), `Denied ACL leaf cannot be added by whitelist: ${path}`)
-      assert.equal(paths.length, 7 - closedPaths.length)
+      assert.equal(paths.length, SEVEN_MENU_PATHS.length - closedPaths.length)
       for (const path of paths) assert.ok(SEVEN_MENU_PATHS.includes(path))
     }
     for (const overrides of [{ permissionsAdopted: false }, { initialSurfacePermissions: [] }]) {
       role.hooks.update({ ...baseRoleProps, actingUser: acting ? target : undefined, ...overrides })
       assert.deepEqual([...menuLeafPaths(authorizedMenu(role.value()))].sort(), [...SEVEN_MENU_PATHS].sort(), 'Baseline Draxton and Own pages retain explicit ACL access without new-surface consent')
     }
-    for (const path of ['/empleado/nominas', '/empleado/gastos/aprobar', '/admin/finanzas', '/admin/proyectos', '/admin/estadisticas']) {
+    for (const path of ['/empleado/nominas/extra', '/empleado/gastos/aprobar', '/admin/finanzas', '/admin/proyectos', '/admin/estadisticas']) {
       assert.equal(role.value().hasSurfaceAccess(path), false, 'Draxton whitelist remains exact')
     }
     role.hooks.unmount()
@@ -1443,17 +1443,17 @@ for (const acting of [true, false]) {
   test(`SYNTHETIC actual SSR anchor interceptor ${acting ? 'acting' : 'native'}: Admin plus EXACT Own3 and mobile push+close`, () => {
     const role = clientRig(() => { throw new Error('Same response seed must not GET') }); role.mountRole({ ...baseRoleProps, actingUser: acting ? target : undefined })
     const menu = sidebarRig(role, { isOpen: acting })
-    for (const path of ['/admin', '/admin/clientes/ggcc/draxton/organigrama', '/empleado', '/peticiones', '/empleado/gastos?tab=propios#ticket']) {
+    for (const path of ['/admin', '/admin/clientes/ggcc/draxton/organigrama', '/empleado', '/peticiones', '/empleado/gastos?tab=propios#ticket', '/empleado/nominas']) {
       const before = menu.pushes.length
       assert.equal(menu.click(path), true)
       assert.equal(menu.pushes.length, before + 1); assert.equal(menu.pushes.at(-1), path)
     }
-    if (acting) for (const path of ['/empleado', '/peticiones', '/empleado/gastos']) {
+    if (acting) for (const path of ['/empleado', '/peticiones', '/empleado/gastos', '/empleado/nominas']) {
       menu.open()
       assert.equal(menu.click(path, true), true); assert.equal(menu.pushes.at(-1), path)
       assert.equal(menu.closed.at(-1), false)
     }
-    for (const path of ['/empleado/nominas', '/empleado/gastos/aprobar', '/empleado/', '/peticiones/extra', '/admin-extra', 'https://external.example.test/admin', 'https://external.example.test/empleado', 'mailto:synthetic@example.test']) {
+    for (const path of ['/empleado/nominas/extra', '/empleado/gastos/aprobar', '/empleado/', '/peticiones/extra', '/admin-extra', 'https://external.example.test/admin', 'https://external.example.test/empleado', 'mailto:synthetic@example.test']) {
       if (acting) menu.open()
       const pushes = menu.pushes.length, closures = menu.closed.length
       assert.equal(menu.click(path, acting), false, path)
