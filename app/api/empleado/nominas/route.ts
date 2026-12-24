@@ -1,31 +1,18 @@
 import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
-import { resolveEmpleado } from '@/lib/empleado-impersonation';
+import { authorizeArea4OwnPayrollRequest } from '@/lib/area4/own-payroll';
+import { readOwnPayroll } from '@/lib/area5/nominas-propias';
 
-/**
- * GET /api/empleado/nominas
- * Obtener las nóminas del empleado autenticado (o impersonado si admin + ?as=email)
- */
+const PRIVATE_HEADERS = { 'Cache-Control': 'private, no-store, max-age=0', Vary: 'Cookie', 'X-Content-Type-Options': 'nosniff' };
+
+/** El guard A4 verifica la sesión efectiva y, en actuación, MAC/ledger/scope. */
 export async function GET(req: NextRequest) {
   try {
-    const { empleado, isImpersonating, error, status } = await resolveEmpleado(req);
-    if (!empleado) {
-      return NextResponse.json({ error }, { status });
-    }
-
-    const nominas = await prisma.nomina.findMany({
-      where: { empleadoId: empleado.id },
-      orderBy: [{ anio: 'desc' }, { mes: 'desc' }],
-      include: { documentos: { select: { driveItemId: true, tipo: true }, orderBy: { tipo: 'desc' } } },
-    });
-
-    return NextResponse.json({
-      empleado: { id: empleado.id, nombreCompleto: empleado.nombreCompleto, email: empleado.email },
-      nominas,
-      isImpersonating,
-    });
-  } catch (error: any) {
-    console.error('Error en GET /api/empleado/nominas:', error);
-    return NextResponse.json({ error: error.message }, { status: 500 });
+    const auth = await authorizeArea4OwnPayrollRequest(prisma, req);
+    if (auth.ok === false) return auth.response;
+    const result = await readOwnPayroll(prisma, auth.session, req.nextUrl.searchParams);
+    return NextResponse.json(result.body, { status: result.status, headers: PRIVATE_HEADERS });
+  } catch {
+    return NextResponse.json({ error: 'No se han podido consultar tus nóminas.' }, { status: 503, headers: PRIVATE_HEADERS });
   }
 }

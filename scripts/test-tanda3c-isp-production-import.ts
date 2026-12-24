@@ -139,6 +139,7 @@ function load(file: string, extra = ''): any {
   return module.exports
 }
 shared['../finanzas/finance-environment'] = load('lib/finanzas/finance-environment.ts')
+shared['./area4/draxton-page-contract'] = load('lib/area4/draxton-page-contract.ts')
 shared['../impersonation-policy'] = shared['@/lib/impersonation-policy'] = load('lib/impersonation-policy.ts')
 shared['../impuestos/auth-permisos'] = load('lib/impuestos/auth-permisos.ts')
 const policy = load('lib/area4/policy.ts')

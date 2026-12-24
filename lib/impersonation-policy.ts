@@ -1,3 +1,5 @@
+import { draxtonOwnPayrollRequestAllowed } from './area4/draxton-page-contract'
+
 /** Política de actuación: el destino conserva sus permisos de servidor vivos.
  * La actuación sólo añade restricciones sensibles y una fase explícita de
  * mutaciones manuales auditadas; nunca concede permisos del actor real. */
@@ -486,7 +488,8 @@ export function canonicalActingPath(rawPath: string | null, normalizedPath: stri
   if (rawPath.length > 2048 || normalizedPath.length > 2048) return null
   if (rawPath.includes('%') || rawPath.includes('\\') || rawPath.includes('//')) return null
   if (/[\u0000-\u001f\u007f]/.test(rawPath)) return null
-  if (rawPath !== rawPath.toLowerCase()) return null
+  if (rawPath !== rawPath.toLowerCase()
+    && !draxtonOwnPayrollRequestAllowed(rawPath, 'GET', new URLSearchParams())) return null
   if (rawPath !== '/' && rawPath.endsWith('/')) return null
   if (rawPath.split('/').some(segment => segment === '.' || segment === '..')) return null
   if (normalizedPath !== rawPath) return null
