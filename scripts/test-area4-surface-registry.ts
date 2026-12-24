@@ -298,7 +298,27 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   assert.equal(m5Section.surfaces[0].menu?.[0].appearances.length, 2)
   assert.equal(m5Section.baselineIdentity, undefined)
   assert.equal(m5Section.delegatedReads, undefined)
-  assert.equal(registryText.replace(m5Import, '').replace(m5Spread, '').replace(newSurface, ''), base.replace(retiredFinanceMenu, ''))
+  // M4: retirar únicamente sus dos adiciones restaura la base M5 íntegra.
+  const m4Import = "import { TESORERIA_SECTIONS } from '@/lib/tesoreria/registry'\n"
+  const m4Spread = '  ...TESORERIA_SECTIONS,\n'
+  assert.equal(registryText.split(m4Import).length, 2)
+  assert.equal(registryText.split(m4Spread).length, 2)
+  assert.equal(readFileSync(join(root, 'lib/tesoreria/registry.ts'), 'utf8'), "import type { Area4Section } from '@/lib/area4/section-registry'\n\n/** New surfaces have no baseline identity or grants. The live Treasury guard\n * remains owner-only even if an unrelated finance grant exists. */\nexport const TESORERIA_SECTIONS: readonly Area4Section[] = [\n  {\n    key: 'finanzas-tesoreria', areaCode: 'admin.finanzas.tesoreria', group: 'Finanzas', label: 'Tesorería',\n    surfaces: [\n      {\n        path: '/admin/finanzas/tesoreria', kind: 'page', actions: ['V'],\n        availability: { stagingOnly: true, needsFinance: true },\n        menu: [{ id: 'finanzas-tesoreria:0:0', label: 'Tesorería', icon: 'banknotes', appearances: [\n          { presentation: 'agrupado', order: 16, parent: 'finanzas:0:0' },\n          { presentation: 'historico', order: 20, parent: 'container:finanzas' },\n        ] }],\n      },\n      {\n        path: '/api/admin/finanzas/tesoreria', kind: 'api', actions: ['V'],\n        availability: { stagingOnly: true, needsFinance: true },\n      },\n    ],\n  },\n]\n")
+  const withoutM4 = registryText.replace(m4Import, '').replace(m4Spread, '')
+  const m4Parent = ownPdfExecFileSync('git', ['show', '23d0a224716e712d20e4da4489c0f047efa038b5:lib/area4/section-registry.ts'], { cwd: root, encoding: 'utf8' })
+  assert.equal(withoutM4, m4Parent, 'Retirar sólo M4 conserva M5 y cada byte de la base vigente')
+  for (const [path, kind] of [['/admin/finanzas/tesoreria', 'page'], ['/api/admin/finanzas/tesoreria', 'api']] as const) {
+    const m4Match = registryOwnPdf.area4RegisteredSurface(path, kind)!
+    assert.ok(m4Match)
+    assert.equal(m4Match.baseline, false)
+    assert.equal(m4Match.surface.baselineDescriptor, undefined)
+    assert.deepEqual(m4Match.surface.actions, ['V'])
+    assert.deepEqual(m4Match.surface.availability, { stagingOnly: true, needsFinance: true })
+    assert.equal(m4Match.section.baselineIdentity, undefined)
+    assert.equal(m4Match.section.delegatedReads, undefined)
+    assert.equal(registryOwnPdf.area4RegisteredSurfacePaths(kind).filter(p => p === path).length, 1)
+  }
+  assert.equal(withoutM4.replace(m5Import, '').replace(m5Spread, '').replace(newSurface, ''), base.replace(retiredFinanceMenu, ''))
 
   // Execute the complete REAL registered boundary. Only its native IO is
   // doubled; an unexpected auth/SQL import cannot silently become a success.

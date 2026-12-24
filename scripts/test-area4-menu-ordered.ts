@@ -127,9 +127,28 @@ test('M5: Renovaciones aparece una vez en staging y nunca en producción o entor
   assert.deepEqual(match.surface.availability, { stagingOnly: true })
 })
 
+test('M4: Tesorería aparece una vez en staging con Finanzas, nunca en producción o entorno nulo, V y sin baseline', () => {
+  const path = '/admin/finanzas/tesoreria'
+  for (const presentation of ['agrupado', 'historico', 'ordenado'] as const) {
+    assert.equal(hrefs(getSidebarNavigation('staging', true, presentation)).filter(href => href === path).length, 1)
+    // El segundo argumento desactiva Conciliar, no el módulo de Finanzas.
+    assert.equal(hrefs(getSidebarNavigation('staging', false, presentation)).filter(href => href === path).length, 1)
+    for (const environment of ['production', null] as const) {
+      assert.equal(hrefs(getSidebarNavigation(environment, true, presentation)).filter(href => href === path).length, 0)
+    }
+  }
+  const match = area4RegisteredSurface(path, 'page')!
+  assert.ok(match)
+  assert.equal(match.baseline, false)
+  assert.equal(match.section.areaCode, 'admin.finanzas.tesoreria')
+  assert.equal(match.section.baselineIdentity, undefined)
+  assert.deepEqual(match.surface.actions, ['V'])
+  assert.deepEqual(match.surface.availability, { stagingOnly: true, needsFinance: true })
+})
+
 test('retirar solo el menú financiero antiguo deja agrupado en 92 apariciones/89 URLs e histórico en 86 URLs', () => {
-  const grouped = hrefs(STAGING).filter(href => href !== '/admin/renovaciones')
-  const historical = hrefs(HISTORICAL).filter(href => href !== '/admin/renovaciones')
+  const grouped = hrefs(STAGING).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones')
+  const historical = hrefs(HISTORICAL).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones')
   assert.equal(grouped.length, 92)
   assert.equal(new Set(grouped).size, 89)
   assert.equal(new Set(historical).size, 86)
@@ -143,8 +162,8 @@ test('ordenado conserva URLs y solo cambia los dos aliases aprobados más own: 9
   }
   assertOrderedMatchesOriginal(ORDERED, STAGING, true, true)
   // Source contract: (93 - 1 legacy finance menu) - 1 Clientes alias - 1 Leads alias + 2 registered own.
-  assert.equal(hrefs(ORDERED).filter(href => href !== '/admin/renovaciones').length, 92)
-  assert.equal(new Set(hrefs(ORDERED).filter(href => href !== '/admin/renovaciones')).size, 91)
+  assert.equal(hrefs(ORDERED).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones').length, 92)
+  assert.equal(new Set(hrefs(ORDERED).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones')).size, 91)
   assert.deepEqual(ORDERED.map(entry => entry.name), [
     'Inicio', 'Clientes', 'Dinero', 'Proyectos', 'Equipo', 'Mi espacio', 'Herramientas',
   ])
@@ -157,7 +176,7 @@ test('Clientes y Dinero tienen el orden TOP fijo y Banco conserva sus cinco URLs
     'Resumen CRM', 'Empresas', 'Particulares', 'Contactos', 'Leads', 'Contratos',
     'Altas pendientes', 'Grandes cuentas', 'Tarifas', 'Subida de precios', 'Listas', 'Partners', 'Migración Adamo',
   ])
-  assert.deepEqual(groupChildren(ORDERED, 'Dinero').map(item => item.name), [
+  assert.deepEqual(groupChildren(ORDERED, 'Dinero').filter(item => item.href !== '/admin/finanzas/tesoreria').map(item => item.name), [
     'Resumen financiero', 'Facturación', 'Cobros pendientes', 'Gastos del equipo',
     'Facturas de proveedores', 'Banco', 'Rentabilidad', 'Presupuesto', 'Costes',
     'Reparto por cliente', 'Analítica por cliente', 'Centros de coste', 'Impuestos y A3',
@@ -272,7 +291,7 @@ test('reorderSidebarNavigation es pura: dedup aprobada sin añadir own, que se r
 
 test('las 89 páginas de menú aisladas y 32 combinaciones de revocación conservan URLs, secciones y exactitud', () => {
   const urls = [...new Set(hrefs(STAGING))]
-  assert.equal(urls.filter(href => href !== '/admin/renovaciones').length, 89)
+  assert.equal(urls.filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones').length, 89)
   const compare = (sectionAccess: (section: string) => boolean, surfaceAccess: (href: string) => boolean) => {
     const original = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'agrupado', surfaceAccess)
     const ordered = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'ordenado', surfaceAccess)
