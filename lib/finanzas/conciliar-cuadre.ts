@@ -73,14 +73,17 @@ export async function readCuentasCuadre(onlyIds?: readonly string[]): Promise<re
   const evidenceByAccount = new Map(manuals.map(m => [m.cuentaId, noMovementsEvidence(sources.get(m.cuentaId), {
     cutoffDate: iso(m.fechaCorte)!, balanceCents: Number(m.saldoCentimos), comprobacionSinMovimientos: m.comprobacionSinMovimientos, sourceVersion: m.sourceVersion,
   })]))
-  const movimientos = await db.movimientoBancario.findMany({
-    where: { cuentaId: { in: cuentas.map(c => c.id) }, duplicadoDeId: null },
-    select: { cuentaId: true, fechaOperacion: true, importe: true, saldo: true },
-    orderBy: [{ cuentaId: 'asc' }, { fechaOperacion: 'asc' }, { createdAt: 'asc' }],
-  })
-  const marcadosRows: Array<{ cuentaId: string }> = await db.movimientoBancario.findMany({
-    where: { cuentaId: { in: cuentas.map(c => c.id) }, duplicadoDeId: { not: null } }, select: { cuentaId: true },
-  })
+  // Lecturas independientes después de las mismas comprobaciones de cobertura.
+  const [movimientos, marcadosRows] = await Promise.all([
+    db.movimientoBancario.findMany({
+      where: { cuentaId: { in: cuentas.map(c => c.id) }, duplicadoDeId: null },
+      select: { cuentaId: true, fechaOperacion: true, importe: true, saldo: true },
+      orderBy: [{ cuentaId: 'asc' }, { fechaOperacion: 'asc' }, { createdAt: 'asc' }],
+    }),
+    db.movimientoBancario.findMany({
+      where: { cuentaId: { in: cuentas.map(c => c.id) }, duplicadoDeId: { not: null } }, select: { cuentaId: true },
+    }) as Promise<Array<{ cuentaId: string }>>,
+  ])
   const marcadosPorCuenta = new Map<string, number>()
   for (const r of marcadosRows) marcadosPorCuenta.set(r.cuentaId, (marcadosPorCuenta.get(r.cuentaId) ?? 0) + 1)
   const porCuenta = new Map<string, any[]>()
