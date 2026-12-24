@@ -2,8 +2,11 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { hoursReportGET } from '@/lib/grandes-cuentas-informes/hours-http';
 
 export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+export const maxDuration = 120;
 
 function formatDate(d: Date | string | null): string {
   if (!d) return '—';
@@ -17,6 +20,7 @@ function formatCurrency(n: number | null | undefined): string {
 }
 
 export async function GET(req: NextRequest) {
+  if (req.nextUrl.searchParams.has('formato')) return hoursReportGET(req);
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 

@@ -2,11 +2,15 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { reportHistoryGET, reportHistoryPOST } from '@/lib/grandes-cuentas-informes/archive-http';
 
 export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+export const maxDuration = 120;
 
 // GET: listar informes o obtener uno por mes/anio
 export async function GET(req: NextRequest) {
+  if (req.nextUrl.searchParams.has('modo')) return reportHistoryGET(req);
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -23,6 +27,7 @@ export async function GET(req: NextRequest) {
 
 // POST: crear o actualizar informe
 export async function POST(req: NextRequest) {
+  if (req.nextUrl.searchParams.has('modo') || req.headers.get('content-type')?.startsWith('multipart/form-data')) return reportHistoryPOST(req);
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
