@@ -19,6 +19,8 @@ import * as ownPdfVm from 'node:vm'
 import * as ownPdfTs from 'typescript'
 import { execFileSync as ownPdfExecFileSync } from 'node:child_process'
 import { ESTADO_PANEL_SECTIONS } from '../lib/estado-panel/registry'
+import { createHash as ownPdfCreateHash } from 'node:crypto'
+import { gunzipSync as ownPdfGunzip } from 'node:zlib'
 
 const root = process.cwd()
 
@@ -277,7 +279,13 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   const m3Parent = ownPdfExecFileSync('git', ['show', 'a9712542e7485d237064ac1f9899be2d9aa5b9b8:lib/area4/section-registry.ts'], { cwd: root, encoding: 'utf8' })
   assert.equal(registryWithoutM3, m3Parent, 'Retirar sólo M3 conserva M5, M4 y todos los bytes de la base vigente')
   assert.equal(registryText.split(newSurface).length, 2)
-  const base = ownPdfExecFileSync('git', ['show', '0b9ea5a9817b37c3f1eb3e034651841a9f4c6fba:lib/area4/section-registry.ts'], { cwd: root, encoding: 'utf8' })
+  // Original canónico 0b9ea5a9817b37c3f1eb3e034651841a9f4c6fba, blob 50c5ab0344a313e8038b71b16f4242806421a493.
+  // Los bytes esperados no dependen del historial parcial del clon de despliegue.
+  const frozenBase = readFileSync(join(root, 'scripts/fixtures/area4-section-registry-0b9ea5a.txt.gz'))
+  assert.equal(ownPdfCreateHash('sha256').update(frozenBase).digest('hex'), 'af58f9661fe0ec728fa404770865d41d3b72b40f179964c522fb55bdabe2a3d5')
+  const baseBytes = ownPdfGunzip(frozenBase)
+  assert.equal(ownPdfCreateHash('sha256').update(baseBytes).digest('hex'), '265057e4dad992f8a13609ad9876d5b08b8b69c472ac38b4aff5843e57847d60')
+  const base = baseBytes.toString('utf8')
   // FinanceUI retira sólo esta aparición antigua; todo otro byte anterior sigue protegido.
   const retiredFinanceMenu = '        menu: [{"id":"finanzas-draxton:0:0","label":"Finanzas Draxton","icon":"buildingOffice","appearances":[{"presentation":"agrupado","order":8,"parent":"clientes.ggcc.draxton:0:0"},{"presentation":"historico","order":8,"parent":"clientes.ggcc.draxton:0:0"}]}],\n'
   assert.equal(base.split(retiredFinanceMenu).length, 2)
