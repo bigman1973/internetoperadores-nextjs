@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { checkAdminAreaRead, checkAdminAreaWrite } from '@/lib/api-admin-area-read';
+import { requireArea4Owner } from '@/lib/area4/live-admin';
 
 // Nombres de clientes Draxton (grupo)
 const DRAXTON_CLIENTES = ['Draxton', 'Fuchosa', 'Altec', 'Infun'];
@@ -10,8 +11,11 @@ const DRAXTON_CLIENTES = ['Draxton', 'Fuchosa', 'Altec', 'Infun'];
  */
 export async function GET(request: NextRequest) {
   try {
-    const denied = await checkAdminAreaRead('admin.finanzas.ggcc_draxton', ['CONTABILIDAD']);
-    if (denied) return denied;
+    const auth = await requireArea4Owner(prisma);
+    if (auth.ok === false) {
+      auth.response.headers.set('Cache-Control', 'private, no-store');
+      return auth.response;
+    }
     const { searchParams } = new URL(request.url);
     const year = parseInt(searchParams.get('year') || '2026');
 

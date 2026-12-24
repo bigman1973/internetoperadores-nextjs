@@ -3376,7 +3376,6 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
         path: "/admin/finanzas/clientes/ggcc-draxton",
         kind: "page",
         actions: ["V"],
-        menu: [{"id":"finanzas-draxton:0:0","label":"Finanzas Draxton","icon":"buildingOffice","appearances":[{"presentation":"agrupado","order":8,"parent":"clientes.ggcc.draxton:0:0"},{"presentation":"historico","order":8,"parent":"clientes.ggcc.draxton:0:0"}]}],
         baselineDescriptor: "[1,\"finanzas-draxton\",\"admin.finanzas.ggcc_draxton\",\"page\",\"/admin/finanzas/clientes/ggcc-draxton\",[\"V\"],[[\"V\",\"lectura\"]],null,null]",
       },
       {

@@ -9,13 +9,14 @@ import './adminSidebarMount.synthetic.test'
 import './adminSidebarPrefetch.synthetic.test'
 import { draxtonPageAllows } from '../lib/area4/draxton-page-contract'
 import * as payroll from '../lib/area4/payroll-access'
-import { AREA4_DRAXTON_TECHNICAL_MENU, area4SectionByKey } from '../lib/area4/section-registry'
+import { AREA4_DRAXTON_TECHNICAL_MENU, area4RegisteredSurface, area4SectionByKey } from '../lib/area4/section-registry'
 import * as sidebarNavigation from '../components/admin/sidebar-navigation'
 import * as sidebarIcons from '../components/admin/presentation/AdminSidebarIcon'
 import * as draxtonPageScope from '../components/admin/DraxtonPageScope'
 import {
   hasAccess,
   permissionSignature,
+  type AdminSidebarAccessInput,
 } from '../components/admin/sidebar-access-evaluator'
 import {
   filterAuthorizedSidebarNavigation,
@@ -240,7 +241,8 @@ console.log('admin sidebar evaluator, SSR HTML, actuation ACL, Gerente revocatio
 
 // Draxton is registry-driven in both presentations; structure is not a parent grant.
 const draxtonRoot = '/admin/clientes/ggcc/draxton'
-const financeDraxton = '/admin/finanzas/clientes/ggcc-draxton'
+const financeDraxton = '/admin/clientes/ggcc/draxton/finanzas'
+const legacyFinanceDraxton = '/admin/finanzas/clientes/ggcc-draxton'
 const expectedTechnical = AREA4_DRAXTON_TECHNICAL_MENU.map(item => item.href).sort()
 assert.equal(expectedTechnical.length, 8, 'el catálogo técnico ACL sigue exactamente ocho')
 const technicalGrants = AREA4_DRAXTON_TECHNICAL_MENU.map(item => ({
@@ -283,6 +285,78 @@ function clientRender(presentation: 'historico' | 'agrupado', canRead: (section:
   const html = renderToStaticMarkup(createElement(exports.default, { user: { name: 'Sintético', email: 'sintetico@example.test' }, financeEnvironment, conciliarEnabled, menuPresentation: presentation, payrollAllowed: options.payrollAllowed, easyOnly: options.easyOnly }))
   return { html, autoOpened }
 }
+// Test the real evaluator, not a hand-written owner callback. A surface seed or
+// an exact/parent grant cannot delegate this one canonical finance area.
+const financeDraxtonMatch = area4RegisteredSurface(financeDraxton, 'page')
+assert.ok(financeDraxtonMatch)
+const financeArea = 'admin.clientes.ggcc.draxton.finanzas'
+const financeExactGrant = { codigo: financeArea, lectura: true, escritura: true }
+const financeParentGrant = { codigo: 'admin.clientes.ggcc.draxton', lectura: true, escritura: true }
+const financeAccessBase: AdminSidebarAccessInput = {
+  ...noPreview, section: financeArea, effectiveRole: 'VISOR', isSuperAdmin: false, userRoles: ['VISOR'],
+  permisosGranulares: [financeExactGrant], tienePermisosGranulares: true,
+}
+const financeOwnerInput: AdminSidebarAccessInput = {
+  ...financeAccessBase, isArea4Owner: true, isSuperAdmin: true, effectiveRole: 'SUPER_ADMIN',
+  userRoles: ['SUPER_ADMIN'], permisosGranulares: [], tienePermisosGranulares: false,
+}
+const financeAdoptedSeed = [{ id: financeDraxtonMatch.id, descriptor: financeDraxtonMatch.descriptor, actions: 'VECX' }]
+const financeDeniedCases: { name: string; input: AdminSidebarAccessInput }[] = [
+  ...['GERENTE', 'CONTABILIDAD'].flatMap(role => {
+    const input = { ...financeAccessBase, effectiveRole: role, userRoles: [role] }
+    return [
+      { name: `${role}: sin ACL legacy`, input: { ...input, permisosGranulares: [], tienePermisosGranulares: false } },
+      { name: `${role}: grant exacto`, input },
+      { name: `${role}: grant padre`, input: { ...input, permisosGranulares: [financeParentGrant] } },
+      { name: `${role}: exacto adoptado con semilla canónica`, input: { ...input, permissionsAdopted: true, surfacePermissions: financeAdoptedSeed } },
+      { name: `${role}: padre adoptado con semilla canónica`, input: { ...input, permisosGranulares: [financeParentGrant], permissionsAdopted: true, surfacePermissions: financeAdoptedSeed } },
+    ]
+  }),
+  { name: 'SUPER_ADMIN no owner', input: { ...financeAccessBase, effectiveRole: 'SUPER_ADMIN', isSuperAdmin: true, userRoles: ['SUPER_ADMIN'], permissionsAdopted: true, surfacePermissions: financeAdoptedSeed } },
+  { name: 'GERENTE/SUPER_ADMIN secundarios', input: { ...financeAccessBase, userRoles: ['VISOR', 'GERENTE', 'SUPER_ADMIN'] } },
+  { name: 'CONTABILIDAD secundaria', input: { ...financeAccessBase, userRoles: ['VISOR', 'CONTABILIDAD'] } },
+  { name: 'flag owner con rol GERENTE', input: { ...financeAccessBase, isArea4Owner: true, isSuperAdmin: true, effectiveRole: 'GERENTE', userRoles: ['GERENTE', 'SUPER_ADMIN'] } },
+  { name: 'owner previsualiza GERENTE', input: { ...financeOwnerInput, isViewingAs: true, viewAsRole: 'GERENTE', permisosGranulares: [financeExactGrant], tienePermisosGranulares: true } },
+  { name: 'owner previsualiza SUPER_ADMIN', input: { ...financeOwnerInput, isViewingAs: true, viewAsRole: 'SUPER_ADMIN', permisosGranulares: [financeExactGrant], tienePermisosGranulares: true } },
+  { name: 'owner con isViewingAs sin rol simulado', input: { ...financeOwnerInput, isViewingAs: true } },
+  { name: 'owner con viewAsRole sin flag', input: { ...financeOwnerInput, viewAsRole: 'SUPER_ADMIN' } },
+  { name: 'owner con viewingUser sin flag', input: { ...financeOwnerInput, viewingUser: actingAsUser.viewingUser } },
+  { name: 'owner acting sin identidad', input: { ...financeOwnerInput, isViewingAsUser: true } },
+  ...['GERENTE', 'CONTABILIDAD'].map(role => ({ name: `owner acting ${role} con grant exacto adoptado`, input: {
+    ...financeOwnerInput, isViewingAsUser: true, viewingUser: { ...actingAsUser.viewingUser, rol: role, roles: [role] },
+    permisosGranulares: [financeExactGrant], tienePermisosGranulares: true, permissionsAdopted: true, surfacePermissions: financeAdoptedSeed,
+  } })),
+]
+for (const section of [financeArea, 'draxton-finanzas']) {
+  assert.equal(hasAccess({ ...financeOwnerInput, section }), true, 'owner real sí accede a la Finanzas canónica')
+  for (const { name, input } of financeDeniedCases) {
+    assert.equal(hasAccess({ ...input, section }), false, `${name}: Finanzas canónica no delegable, también por sectionKey`)
+  }
+}
+for (const presentation of ['historico', 'agrupado', 'ordenado'] as const) {
+  const sectionsVisited: string[] = []
+  const surfacesVisited: string[] = []
+  const owner = filterAuthorizedSidebarNavigation('staging', section => {
+    sectionsVisited.push(section)
+    return hasAccess({ ...financeOwnerInput, section })
+  }, true, presentation, href => {
+    surfacesVisited.push(href)
+    return true
+  })
+  assert.equal(links(owner).filter(href => href === financeDraxton).length, 1, `${presentation}: owner real, canónica única`)
+  assert.ok(!links(owner).includes(legacyFinanceDraxton), `${presentation}: owner no recupera el menú antiguo`)
+  assert.equal(surfacesVisited.filter(href => href === financeDraxton).length, 1, `${presentation}: callback de superficie una vez`)
+  assert.equal(sectionsVisited.filter(section => section === financeArea).length, 1, `${presentation}: evaluador real una vez`)
+  assert.ok(!surfacesVisited.includes(legacyFinanceDraxton), `${presentation}: antigua no pasa por superficie`)
+  assert.equal((ssrHtml(owner).match(/href="\/admin\/clientes\/ggcc\/draxton\/finanzas"/g) || []).length, 1)
+  for (const [sectionAllowed, surfaceAllowed] of [[false, true], [true, false]] as const) {
+    const denied = filterAuthorizedSidebarNavigation('staging', section =>
+      (sectionAllowed || section !== financeArea) && hasAccess({ ...financeOwnerInput, section }),
+    true, presentation, href => surfaceAllowed || href !== financeDraxton)
+    assert.ok(!links(denied).includes(financeDraxton), `${presentation}: owner respeta cada veto original independiente`)
+    assert.ok(!links(denied).includes(legacyFinanceDraxton), `${presentation}: denegar canónica no recupera la vieja`)
+  }
+}
 for (const presentation of ['historico', 'agrupado'] as const) {
   const ownerAccess = (section: string) => hasAccess({ ...noPreview, section, isArea4Owner: true, isSuperAdmin: true, effectiveRole: 'SUPER_ADMIN', userRoles: ['SUPER_ADMIN'], permisosGranulares: [], tienePermisosGranulares: false })
   const ownerNavigation = filterAuthorizedSidebarNavigation('staging', ownerAccess, true, presentation)
@@ -293,17 +367,24 @@ for (const presentation of ['historico', 'agrupado'] as const) {
   assert.equal(ownerRoot[0].preserveContainer, true)
   assert.ok(!ownerRoot[0].containerOnly)
   assert.deepEqual(ownerRoot[0].subitems!.slice(0, 8).map(item => item.name), ['Actualizaciones', 'Contrato de guardias', 'Informes', 'KPIs', 'Organigrama', 'Personal', 'Proyectos', 'Seguimiento'])
-  assert.equal(ownerRoot[0].subitems![8].name, 'Finanzas Draxton')
-  assert.equal(ownerRoot[0].subitems![8].href, financeDraxton)
+  const canonicalFinance = ownerRoot[0].subitems!.filter(item => item.href === financeDraxton)
+  assert.equal(canonicalFinance.length, 1, `${presentation}: Finanzas canónica única, no depende del índice antiguo 8`)
+  assert.equal(canonicalFinance[0].name, 'Draxton · Finanzas')
+  assert.equal(canonicalFinance[0].section, 'admin.clientes.ggcc.draxton.finanzas')
+  for (const tree of [getSidebarNavigation('staging', true, presentation), ownerNavigation]) {
+    assert.equal(links(tree).includes(legacyFinanceDraxton), false, `${presentation}: antigua fuera del menú`)
+    assert.equal(links(tree).filter(href => href === financeDraxton).length, 1, `${presentation}: canónica única raw/owner`)
+  }
   for (const suffix of ['contratos', 'finanzas', 'proyectos-singulares']) assert.ok(ownerRoot[0].subitems!.some(item => item.href === `${draxtonRoot}/${suffix}`), `${presentation}: conserva ${suffix}`)
   const finance = getSidebarNavigation('staging', true, presentation).find(entry => entry.name === 'Finanzas')!
-  assert.ok(!allNodes([finance]).some(item => item.href === financeDraxton), 'Finanzas Draxton ya no aparece bajo Finanzas')
+  assert.ok(!allNodes([finance]).some(item => item.href === financeDraxton || item.href === legacyFinanceDraxton), 'Finanzas Draxton no aparece bajo Finanzas')
   const ownerHtml = ssrHtml(ownerNavigation)
   assert.equal((ownerHtml.match(/data-admin-sidebar-item="GGCC Draxton"/g) || []).length, 1)
   assert.match(ownerHtml, /<details data-admin-sidebar-item="GGCC Draxton">/)
   assert.match(ownerHtml, /aria-label="Desplegar GGCC Draxton"/)
   assert.equal((ownerHtml.match(/href="\/admin\/clientes\/ggcc\/draxton"/g) || []).length, 1, 'el propietario mantiene exactamente un enlace al root')
-  assert.match(ownerHtml, /href="\/admin\/finanzas\/clientes\/ggcc-draxton"/)
+  assert.equal((ownerHtml.match(/href="\/admin\/clientes\/ggcc\/draxton\/finanzas"/g) || []).length, 1)
+  assert.doesNotMatch(ownerHtml, /href="\/admin\/finanzas\/clientes\/ggcc-draxton"/)
   const technicalNavigation = filterAuthorizedSidebarNavigation('staging', technicalAccess(), true, presentation)
   const technicalRoot = allNodes(technicalNavigation).filter(item => item.href === draxtonRoot)
   assert.equal(technicalRoot.length, 1)
@@ -311,7 +392,7 @@ for (const presentation of ['historico', 'agrupado'] as const) {
   assert.deepEqual(links(technicalNavigation), expectedTechnical, 'técnico: ocho enlaces exactos sin Finanzas ni root')
   const technicalHtml = ssrHtml(technicalNavigation)
   assert.match(technicalHtml, /<details data-admin-sidebar-item="GGCC Draxton">/)
-  assert.doesNotMatch(technicalHtml, /href="\/admin\/clientes\/ggcc\/draxton"|href="\/admin\/finanzas\/clientes\/ggcc-draxton"/)
+  assert.doesNotMatch(technicalHtml, /href="\/admin\/clientes\/ggcc\/draxton"|href="\/admin\/clientes\/ggcc\/draxton\/finanzas"|href="\/admin\/finanzas\/clientes\/ggcc-draxton"/)
   const htmlLinks = [...technicalHtml.matchAll(/href="([^"]+)"/g)].map(match => match[1]).filter(href => href !== '/admin').sort()
   assert.deepEqual(htmlLinks, expectedTechnical)
   const revoked = technicalGrants.map(grant => ({ ...grant, lectura: grant.codigo.endsWith('.informes') ? false : grant.lectura }))
@@ -327,14 +408,25 @@ for (const presentation of ['historico', 'agrupado'] as const) {
   const crm = filterAuthorizedSidebarNavigation('staging', section => section === 'admin.crm.contactos', true, presentation)
   assert.deepEqual(links(crm), ['/admin/crm/contactos'])
   assert.doesNotMatch(ssrHtml(crm), /href="\/admin\/crm"/)
-  assert.equal(sidebarItemContainsActivePath(ownerRoot[0], financeDraxton), true, 'autoapertura recursiva detecta URL Finanzas externa al prefix')
+  assert.equal(sidebarItemContainsActivePath(ownerRoot[0], financeDraxton), true, 'autoapertura recursiva detecta la Finanzas canónica')
   const ownerClient = clientRender(presentation, ownerAccess)
   assert.match(ownerClient.html, /aria-label="Desplegar GGCC Draxton" aria-expanded="true"|aria-expanded="true" aria-label="Desplegar GGCC Draxton"/)
   assert.match(ownerClient.html, /href="\/admin\/clientes\/ggcc\/draxton"/)
+  assert.equal((ownerClient.html.match(/href="\/admin\/clientes\/ggcc\/draxton\/finanzas"/g) || []).length, 1)
+  assert.doesNotMatch(ownerClient.html, /href="\/admin\/finanzas\/clientes\/ggcc-draxton"/)
   const technicalClient = clientRender(presentation, technicalAccess())
   const clientLinks = [...technicalClient.html.matchAll(/href="([^"]+)"/g)].map(match => match[1]).filter(href => href !== '/admin').sort()
   assert.deepEqual(clientLinks, expectedTechnical, 'cliente: mismos ocho enlaces exactos, sin ancla al contenedor')
-  assert.ok(clientRender(presentation, ownerAccess, false).autoOpened.includes(`item:${draxtonRoot}`), 'cliente autoabre Draxton para Finanzas, aunque la URL no comparte prefix')
+  assert.ok(clientRender(presentation, ownerAccess, false).autoOpened.includes(`item:${draxtonRoot}`), 'cliente autoabre Draxton para la Finanzas canónica')
+  for (const { name, input } of financeDeniedCases) {
+    const canRead = (section: string) => hasAccess({ ...input, section })
+    const tree = filterAuthorizedSidebarNavigation('staging', canRead, true, presentation, () => true)
+    assert.ok(!links(tree).includes(financeDraxton), `${presentation}/${name}: superficie permitida no elude el evaluador real`)
+    assert.ok(!links(tree).includes(legacyFinanceDraxton), `${presentation}/${name}: no reaparece el menú antiguo`)
+    for (const html of [ssrHtml(tree), clientRender(presentation, canRead).html]) {
+      assert.doesNotMatch(html, /href="\/admin\/clientes\/ggcc\/draxton\/finanzas"|href="\/admin\/finanzas\/clientes\/ggcc-draxton"/, `${presentation}/${name}: SSR/cliente cerrados`)
+    }
+  }
 }
 console.log('Draxton registry tree, SSR/client links, recursive autoopen, exact eight technical ACL and CRM promotion: ok')
 
@@ -442,6 +534,7 @@ for (const presentation of ['historico', 'agrupado'] as const) {
     assert.equal(currentLinks(easy.html).length, 1)
   }
 }
+assert.equal(checkedVisibleHrefs, 695, '703 casos previos menos la única URL antigua en cada una de las ocho combinaciones; no se relaja la matriz')
 console.log(`sidebar active link/query, negative segment boundaries and ancestry HTML synthetic tests: ok (${checkedVisibleHrefs} visible href/environment/presentation cases)`)
 
 // Ordered staging regressions. Keep the historical harness and expectations above intact.
@@ -454,7 +547,11 @@ const orderedNavigation = (canRead: (section: string) => boolean, surface: (href
 const orderedHtmlLinks = (html: string) => [...(html.match(/<nav\b[\s\S]*?<\/nav>/)?.[0] ?? '').matchAll(/href="([^"]+)"/g)]
   .map(match => match[1].replaceAll('&amp;', '&')).sort()
 const orderedOwnExpense = '/empleado/gastos'
+const orderedOwnPayroll = '/empleado/nominas'
 const orderedApprovedAliases = ['/admin/clientes', '/admin/leads-soluciones']
+// PRE-EXISTING SSR divergence: this oracle used only Mis gastos (92/91), while
+// the real source already adds Mis nóminas too (93/92). Align that independent
+// own fixture explicitly (+1), then remove only the legacy menu occurrence (-1).
 // Preserve every other occurrence (including financial aliases), not just a Set.
 const orderedExpectedOccurrences = (catalog: readonly SidebarNavigationEntry[], includeOwn = true) => {
   const seen = new Set<string>()
@@ -464,21 +561,26 @@ const orderedExpectedOccurrences = (catalog: readonly SidebarNavigationEntry[], 
     seen.add(href)
     return true
   })
-  return [...original, ...(includeOwn ? [orderedOwnExpense] : [])].sort()
+  return [...original, ...(includeOwn ? [orderedOwnExpense, orderedOwnPayroll] : [])].sort()
 }
 const orderedExpectedUnique = (catalog: readonly SidebarNavigationEntry[], includeOwn = true) =>
-  [...new Set([...links(catalog), ...(includeOwn ? [orderedOwnExpense] : [])])].sort()
+  [...new Set([...links(catalog), ...(includeOwn ? [orderedOwnExpense, orderedOwnPayroll] : [])])].sort()
 const orderedReferenceCatalog = getSidebarNavigation('staging', true, 'agrupado')
 const orderedRaw = getSidebarNavigation('staging', true, 'ordenado')
 const orderedOwnerTree = orderedNavigation(orderedOwnerAccess)
-assert.equal(links(orderedReferenceCatalog).length, 93, 'el catálogo agrupado de referencia conserva sus 93 apariciones')
-assert.equal(new Set(links(orderedReferenceCatalog)).size, 90, 'el catálogo agrupado de referencia conserva sus 90 URLs distintas')
+for (const tree of [orderedRaw, orderedOwnerTree]) {
+  assert.equal(links(tree).includes(legacyFinanceDraxton), false, 'ordenado raw/owner: menú antiguo ausente')
+  assert.equal(links(tree).filter(href => href === financeDraxton).length, 1, 'ordenado raw/owner: única Finanzas canónica')
+  assert.equal(allNodes(tree).find(item => item.href === financeDraxton)?.name, 'Draxton · Finanzas')
+}
+assert.equal(links(orderedReferenceCatalog).length, 92, '93 apariciones agrupadas previas menos únicamente el menú financiero antiguo')
+assert.equal(new Set(links(orderedReferenceCatalog)).size, 89, '90 URLs agrupadas previas menos únicamente la URL financiera antigua')
 for (const href of orderedApprovedAliases) assert.equal(links(orderedReferenceCatalog).filter(link => link === href).length, 2, `${href}: exactamente un alias aprobado en el catálogo original`)
-assert.equal(links(orderedRaw).length, 92, 'ordenado raw: 93 originales + Mis gastos - dos aliases aprobados')
-assert.equal(new Set(links(orderedRaw)).size, 91, 'ordenado raw: las 90 URLs originales más Mis gastos')
+assert.equal(links(orderedRaw).length, 92, 'ordenado raw: (93 - antigua) + Mis gastos + Mis nóminas - dos aliases aprobados')
+assert.equal(new Set(links(orderedRaw)).size, 91, 'ordenado raw: (90 - antigua) URLs originales + dos páginas propias reales')
 assert.deepEqual(links(orderedRaw), orderedExpectedOccurrences(orderedReferenceCatalog), 'firma raw exacta: solo se deduplican Clientes/Leads; las demás apariciones permanecen')
-assert.deepEqual([...new Set(links(orderedRaw))].sort(), orderedExpectedUnique(orderedReferenceCatalog), 'URLs raw exactas: catálogo original único más la página propia baseline')
-assert.deepEqual(links(orderedOwnerTree), orderedExpectedOccurrences(orderedReferenceCatalog), 'owner conserva todas las demás apariciones originales y la página propia')
+assert.deepEqual([...new Set(links(orderedRaw))].sort(), orderedExpectedUnique(orderedReferenceCatalog), 'URLs raw exactas: catálogo original único más las dos páginas propias baseline')
+assert.deepEqual(links(orderedOwnerTree), orderedExpectedOccurrences(orderedReferenceCatalog), 'owner conserva todas las demás apariciones originales y las dos páginas propias')
 assert.deepEqual([...new Set(links(orderedOwnerTree))].sort(), orderedExpectedUnique(orderedReferenceCatalog), 'owner no pierde ni fabrica URLs originales')
 assert.deepEqual(orderedOwnerTree.map(entry => entry.name), orderedLabels)
 const orderedClientsTop = ['Resumen CRM', 'Empresas', 'Particulares', 'Contactos', 'Leads', 'Contratos',
@@ -518,7 +620,7 @@ for (const tree of [orderedRaw, orderedOwnerTree]) {
   assert.deepEqual(leads.subitems!.map(item => [item.name, item.href]), [
     ['Generales', '/admin/leads'], ['Soluciones', '/admin/leads-soluciones'], ['Mantenimiento', '/admin/leads-mantenimiento'],
   ], 'Leads: un contenedor sintético con exactamente tres páginas deduplicadas y ordenadas')
-  assert.deepEqual(orderedGroupChildren(tree, 'Mi espacio').map(item => item.name), ['Mi portal', 'Mis peticiones', 'Mis gastos'])
+  assert.deepEqual(orderedGroupChildren(tree, 'Mi espacio').map(item => item.name), ['Mi portal', 'Mis peticiones', 'Mis gastos', 'Mis nóminas'], 'fixture own real: nóminas ya existía antes de retirar el menú antiguo')
 }
 type OrderedHtmlNode = { tag: string; attrs: string; children: (OrderedHtmlNode | string)[]; parent?: OrderedHtmlNode }
 const orderedHtmlAttribute = (node: OrderedHtmlNode, name: string) => node.attrs.match(new RegExp(`(?:^|\\s)${name}="([^"]*)"`))?.[1]
@@ -584,15 +686,23 @@ assert.ok(!orderedEvaluatedSections.some(section => section.startsWith('#menu-')
 assert.ok(!orderedEvaluatedSurfaces.some(href => href.startsWith('#menu-')), 'autorizar ANTES de reordenar: ningún identificador sintético entra en el evaluador')
 assert.ok(orderedEvaluatedSections.includes('empleado.portal'), 'Mis gastos utiliza únicamente la sección baseline empleado.portal')
 assert.equal(orderedEvaluatedSurfaces.filter(href => href === orderedOwnExpense).length, 1, 'Mis gastos entra en el callback original de superficie exactamente una vez')
+assert.equal(orderedEvaluatedSurfaces.filter(href => href === orderedOwnPayroll).length, 1, 'Mis nóminas ya entra en el callback original exactamente una vez')
+assert.equal(orderedEvaluatedSurfaces.includes(legacyFinanceDraxton), false, 'la vieja URL no llega al callback de menú')
+assert.equal(orderedEvaluatedSurfaces.filter(href => href === financeDraxton).length, 1, 'la Finanzas canónica pasa por superficie una sola vez')
+assert.equal(orderedEvaluatedSections.filter(section => section === 'admin.clientes.ggcc.draxton.finanzas').length, 1, 'la sección financiera canónica se evalúa una vez')
 const orderedActingSurfaces: string[] = []
 const orderedActingRaw = getSidebarNavigation('staging', true, 'ordenado', { isActing: true })
-assert.deepEqual(links(orderedActingRaw), orderedExpectedOccurrences(orderedReferenceCatalog), 'raw actuando: mismo catálogo deduplicado más Mis gastos baseline; la ocurrencia no concede acceso')
+assert.deepEqual(links(orderedActingRaw), orderedExpectedOccurrences(orderedReferenceCatalog), 'raw actuando: catálogo deduplicado más ambas páginas propias baseline; ninguna ocurrencia concede acceso')
 assert.ok(links(orderedNavigation(() => true, href => { orderedActingSurfaces.push(href); return true }, { isActing: true })).includes(orderedOwnExpense))
 assert.equal(orderedActingSurfaces.filter(href => href === orderedOwnExpense).length, 1, 'acting evalúa Mis gastos exactamente una vez con el callback original, sin bypass Own')
+assert.equal(orderedActingSurfaces.filter(href => href === orderedOwnPayroll).length, 1, 'acting también evalúa la nómina propia real una vez')
 assert.ok(!links(orderedNavigation(section => section !== 'empleado.portal', () => true, { isActing: true })).includes(orderedOwnExpense), 'acting no abre Mis gastos cuando su sección está denegada')
 assert.ok(!links(orderedNavigation(() => true, href => href !== orderedOwnExpense, { isActing: true })).includes(orderedOwnExpense), 'acting no abre Mis gastos cuando su superficie está denegada')
+assert.ok(!links(orderedNavigation(section => section !== 'empleado.portal', () => true, { isActing: true })).includes(orderedOwnPayroll), 'acting no abre Mis nóminas sin su sección')
+assert.ok(!links(orderedNavigation(() => true, href => href !== orderedOwnPayroll, { isActing: true })).includes(orderedOwnPayroll), 'acting no abre Mis nóminas sin su superficie')
 for (const presentation of ['historico', 'agrupado'] as const) {
   assert.ok(!links(getSidebarNavigation('staging', true, presentation)).includes(orderedOwnExpense), `${presentation}: no se añade la nueva aparición propia`)
+  assert.ok(!links(getSidebarNavigation('staging', true, presentation)).includes(orderedOwnPayroll), `${presentation}: tampoco se añade la nómina propia`)
 }
 for (const environment of ['production', null] as const) {
   assert.deepEqual(getSidebarNavigation(environment, false, 'ordenado'), getSidebarNavigation(environment, false, 'historico'), 'fuera de staging no se activa la presentación ni se añade Mis gastos')
@@ -679,7 +789,7 @@ assert.doesNotMatch(orderedOwnerClient, /href="#menu-/)
 for (const [presentation, html] of [['SSR', orderedOwnerSsr], ['cliente', orderedOwnerClient]] as const) {
   orderedAssertTopHtml(html, 'Clientes', orderedClientsTop, `${presentation}/Clientes`)
   orderedAssertTopHtml(html, 'Dinero', orderedMoneyTop, `${presentation}/Dinero`)
-  for (const href of ['/admin/clientes', '/admin/leads', '/admin/leads-soluciones', '/admin/leads-mantenimiento', '/admin/crm/isp', orderedOwnExpense]) {
+  for (const href of ['/admin/clientes', '/admin/leads', '/admin/leads-soluciones', '/admin/leads-mantenimiento', '/admin/crm/isp', orderedOwnExpense, orderedOwnPayroll]) {
     assert.equal(orderedHtmlLinks(html).filter(link => link === href).length, 1, `${presentation}: exactamente una aparición de ${href}`)
   }
   const summary = orderedHtmlTopItems(html, 'Clientes').find(item => orderedHtmlItemLabel(item) === 'Resumen CRM')!
@@ -692,9 +802,10 @@ for (const [presentation, html] of [['SSR', orderedOwnerSsr], ['cliente', ordere
   assert.equal(orderedHtmlItemLabel(isp[0]), 'Gestión ISP', `${presentation}: ISP presenta la etiqueta aprobada`)
   assert.equal(orderedHtmlDescendants(isp[0]).filter(node => node.tag === 'a' && orderedHtmlAttribute(node, 'href') === '/admin/crm/isp').length, 1, `${presentation}: un único enlace ISP bajo Herramientas`)
   assert.doesNotMatch(html, /aria-label="Subapartados de Clientes"/, `${presentation}: no queda el subapartado Clientes duplicado`)
-  for (const href of [financeDraxton, `${draxtonRoot}/finanzas`]) {
-    assert.ok(orderedHtmlLinks(html).includes(href), `${presentation}: ambas URLs financieras Draxton permanecen hasta aclaración del redirect`)
-  }
+  assert.equal(orderedHtmlLinks(html).filter(href => href === financeDraxton).length, 1, `${presentation}: única Finanzas Draxton canónica`)
+  assert.ok(!orderedHtmlLinks(html).includes(legacyFinanceDraxton), `${presentation}: la vieja URL no es enlace de menú`)
+  // La canónica es una hoja: el renderer conserva enlace y etiqueta, no un contenedor expandible.
+  assert.match(html, /href="\/admin\/clientes\/ggcc\/draxton\/finanzas"[^>]*>(?:(?!<\/a>)[\s\S])*Draxton · Finanzas<\/a>/)
 }
 
 const orderedCrmPages = ['/admin/clientes']
@@ -772,7 +883,7 @@ assert.deepEqual(links(orderedTechnical), expectedTechnical, 'ordenado técnico:
 assert.deepEqual(orderedTechnical.map(entry => entry.name), ['Clientes'], 'no se fabrican grupos vacíos ni autorizaciones')
 for (const html of [ssrHtml(orderedTechnical), orderedClient(technicalAccess(), { allOpen: true }).render(false)]) {
   assert.deepEqual(orderedHtmlLinks(html), expectedTechnical)
-  assert.doesNotMatch(html, /href="\/admin\/clientes"|href="\/admin\/clientes\/ggcc\/draxton"|href="\/admin\/finanzas\/clientes\/ggcc-draxton"|href="#menu-/)
+  assert.doesNotMatch(html, /href="\/admin\/clientes"|href="\/admin\/clientes\/ggcc\/draxton"|href="\/admin\/clientes\/ggcc\/draxton\/finanzas"|href="\/admin\/finanzas\/clientes\/ggcc-draxton"|href="#menu-/)
 }
 const orderedRevoked = technicalGrants.map(grant => ({ ...grant, lectura: !grant.codigo.endsWith('.informes') }))
 for (const html of [ssrHtml(orderedNavigation(technicalAccess(orderedRevoked))), orderedClient(technicalAccess(orderedRevoked), { allOpen: true }).render(false)]) {
@@ -795,8 +906,8 @@ for (const canRead of [() => false, (section: string) => hasAccess({ ...actingAs
 const orderedDefaultSeed = filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado')
 assert.ok(links(orderedDefaultSeed).length < links(orderedOwnerTree).length, 'la superficie por defecto no abre descriptores nuevos ni siquiera con callback amplio')
 const orderedOriginalSeed = filterAuthorizedSidebarNavigation('staging', () => true, true, 'agrupado')
-assert.deepEqual(links(orderedDefaultSeed), orderedExpectedOccurrences(orderedOriginalSeed), 'semilla por defecto: mismas apariciones baseline salvo los dos aliases aprobados, más Mis gastos')
-assert.deepEqual([...new Set(links(orderedDefaultSeed))].sort(), orderedExpectedUnique(orderedOriginalSeed), 'semilla por defecto: URLs originales únicas más Mis gastos baseline, nunca NEW')
+assert.deepEqual(links(orderedDefaultSeed), orderedExpectedOccurrences(orderedOriginalSeed), 'semilla por defecto: mismas apariciones baseline salvo los dos aliases aprobados, más ambas páginas propias reales')
+assert.deepEqual([...new Set(links(orderedDefaultSeed))].sort(), orderedExpectedUnique(orderedOriginalSeed), 'semilla por defecto: URLs originales únicas más gastos/nóminas baseline, nunca NEW')
 for (const href of orderedExpectedUnique(orderedReferenceCatalog, false).filter(href => !links(orderedOriginalSeed).includes(href))) {
   assert.ok(!links(orderedDefaultSeed).includes(href), `${href}: el descriptor NEW cerrado en el catálogo original sigue cerrado`)
 }
@@ -807,6 +918,17 @@ for (const allowed of [false, true]) {
   assert.equal(orderedHtmlLinks(html).some(payroll.area4PayrollSurface), allowed)
 }
 assert.ok(!orderedHtmlLinks(orderedClient(() => true, { allOpen: true, payrollAllowed: true, isViewingAs: true }).render(false)).some(payroll.area4PayrollSurface), 'ordenado: previsualización veta nóminas aunque el booleano sea true')
+
+for (const { name, input } of financeDeniedCases) {
+  const canRead = (section: string) => hasAccess({ ...input, section })
+  const tree = orderedNavigation(canRead, () => true)
+  assert.ok(!links(tree).includes(financeDraxton), `ordenado/${name}: ni callback de superficie amplio concede Finanzas`)
+  assert.ok(!links(tree).includes(legacyFinanceDraxton), `ordenado/${name}: antigua ausente`)
+  for (const html of [ssrHtml(tree), orderedClient(canRead, { allOpen: true, payrollAllowed: true,
+    isViewingAs: input.isViewingAs || input.isViewingAsUser || input.viewAsRole !== null || input.viewingUser !== null }).render(false)]) {
+    assert.doesNotMatch(html, /href="\/admin\/clientes\/ggcc\/draxton\/finanzas"|href="\/admin\/finanzas\/clientes\/ggcc-draxton"/, `ordenado/${name}: SSR/cliente owner-only`)
+  }
+}
 
 // Reuse only the real pure layout function, with every runtime dependency supplied.
 // The gate must come from the effective viewing flag, independently of ACL callbacks.
@@ -867,7 +989,7 @@ for (const href of [financeDraxton, draxtonRoot, ...AREA4_DRAXTON_TECHNICAL_MENU
   const mobile = orderedClient(orderedOwnerAccess, { pathname: href, search: 'segmento=PARTICULAR', payrollAllowed: true })
   const html = mobile.render()
   assert.equal(currentLinks(html).length, 1)
-  assert.equal(currentHref(html), href, 'la query Particular no secuestra una ruta Draxton ni su Finanzas fuera del prefix')
+  assert.equal(currentHref(html), href, 'la query Particular no secuestra una ruta Draxton ni su Finanzas canónica')
   assert.deepEqual(mobile.open(), orderedDraxtonAncestry, 'móvil abre exactamente Clientes → Grandes cuentas → Draxton')
   assert.deepEqual(activeGroupLabels(html), ['Clientes'], 'Dinero no se activa para la Finanzas alojada bajo Draxton')
   assert.doesNotMatch(html, /href="#menu-/)
@@ -897,11 +1019,16 @@ assert.equal(currentLinks(orderedIspHtml).length, 1)
 assert.match(currentLinks(orderedIspHtml)[0], /aria-label="Abrir Gestión ISP"/, 'ISP conserva un único aria-current con su nueva etiqueta')
 assert.deepEqual(activeGroupLabels(orderedIspHtml), ['Herramientas'], 'ISP marca solo su grupo real, no Clientes ni CRM por el prefix de URL')
 assert.deepEqual(orderedIspClient.open(), ['Herramientas'], 'Gestión ISP abre únicamente Herramientas, sin Resumen CRM')
-const orderedNegative = orderedClient(orderedOwnerAccess, { pathname: `${financeDraxton}-no-es-esta-pagina`, search: 'segmento=PARTICULAR' })
+const orderedNegative = orderedClient(orderedOwnerAccess, { pathname: `${legacyFinanceDraxton}-no-es-esta-pagina`, search: 'segmento=PARTICULAR' })
 const orderedNegativeHtml = orderedNegative.render()
 assert.equal(currentLinks(orderedNegativeHtml).length, 1)
 assert.equal(currentHref(orderedNegativeHtml), '/admin/finanzas', 'el límite negativo de segmento no engancha Draxton: solo el fallback financiero real')
 assert.deepEqual(orderedNegative.open(), ['Dinero'], 'el fallback no abre Clientes, Grandes cuentas ni Draxton')
+const orderedCanonicalNegative = orderedClient(orderedOwnerAccess, { pathname: `${financeDraxton}-no-es-esta-pagina`, search: 'segmento=PARTICULAR' })
+const orderedCanonicalNegativeHtml = orderedCanonicalNegative.render()
+assert.equal(currentLinks(orderedCanonicalNegativeHtml).length, 1)
+assert.equal(currentHref(orderedCanonicalNegativeHtml), draxtonRoot, 'el límite canónico negativo no marca Finanzas: sólo su ancestro real Draxton')
+assert.deepEqual(orderedCanonicalNegative.open(), orderedDraxtonAncestry, 'la URL canónica negativa abre su ascendencia real, nunca Dinero')
 
 const orderedLifecycle = orderedClient(orderedOwnerAccess, { payrollAllowed: true, initialOpen: ['Dinero', 'item:#menu-banco'] })
 assert.equal(currentHref(orderedLifecycle.render()), financeDraxton)

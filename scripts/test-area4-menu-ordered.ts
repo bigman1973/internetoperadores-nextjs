@@ -47,6 +47,8 @@ const OWN_EXPENSE: SidebarNavigationItem = {
 const OWN_PAYROLL: SidebarNavigationItem = {
   name: 'Mis nóminas', href: '/empleado/nominas', icon: 'documentText', section: 'empleado.portal', exact: true,
 }
+const LEGACY_DRAXTON_FINANCE = '/admin/finanzas/clientes/ggcc-draxton'
+const DRAXTON_FINANCE = '/admin/clientes/ggcc/draxton/finanzas'
 const APPROVED_ALIASES = ['/admin/clientes', '/admin/leads-soluciones'] as const
 
 // Independent oracle: retain every original occurrence except the approved Clientes
@@ -110,24 +112,24 @@ test('ordenado solo se resuelve en staging y producción conserva la presentaci�
   assert.equal(resolveSidebarPresentation(null, 'agrupado'), 'agrupado')
 })
 
-test('el staging agrupado conserva 93 apariciones y 90 URLs, y el histórico es subconjunto de 87 URLs', () => {
+test('retirar solo el menú financiero antiguo deja agrupado en 92 apariciones/89 URLs e histórico en 86 URLs', () => {
   const grouped = hrefs(STAGING)
   const historical = hrefs(HISTORICAL)
-  assert.equal(grouped.length, 93)
-  assert.equal(new Set(grouped).size, 90)
-  assert.equal(new Set(historical).size, 87)
+  assert.equal(grouped.length, 92)
+  assert.equal(new Set(grouped).size, 89)
+  assert.equal(new Set(historical).size, 86)
   for (const href of new Set(historical)) assert.ok(grouped.includes(href), href)
 })
 
-test('ordenado conserva URLs y solo cambia los dos aliases aprobados más own: 93 apariciones y 92 URLs', () => {
+test('ordenado conserva URLs y solo cambia los dos aliases aprobados más own: 92 apariciones y 91 URLs', () => {
   for (const href of APPROVED_ALIASES) {
     assert.equal(hrefs(STAGING).filter(value => value === href).length, 2, href)
     assert.equal(hrefs(ORDERED).filter(value => value === href).length, 1, href)
   }
   assertOrderedMatchesOriginal(ORDERED, STAGING, true, true)
-  // Source contract: 93 - 1 Clientes alias - 1 Leads alias + 2 registered own.
-  assert.equal(hrefs(ORDERED).length, 93)
-  assert.equal(new Set(hrefs(ORDERED)).size, 92)
+  // Source contract: (93 - 1 legacy finance menu) - 1 Clientes alias - 1 Leads alias + 2 registered own.
+  assert.equal(hrefs(ORDERED).length, 92)
+  assert.equal(new Set(hrefs(ORDERED)).size, 91)
   assert.deepEqual(ORDERED.map(entry => entry.name), [
     'Inicio', 'Clientes', 'Dinero', 'Proyectos', 'Equipo', 'Mi espacio', 'Herramientas',
   ])
@@ -253,9 +255,9 @@ test('reorderSidebarNavigation es pura: dedup aprobada sin añadir own, que se r
   assert.equal(JSON.stringify(allowed), authorizedBefore)
 })
 
-test('las 90 páginas aisladas y 32 combinaciones de revocación conservan URLs, secciones y exactitud', () => {
+test('las 89 páginas de menú aisladas y 32 combinaciones de revocación conservan URLs, secciones y exactitud', () => {
   const urls = [...new Set(hrefs(STAGING))]
-  assert.equal(urls.length, 90)
+  assert.equal(urls.length, 89)
   const compare = (sectionAccess: (section: string) => boolean, surfaceAccess: (href: string) => boolean) => {
     const original = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'agrupado', surfaceAccess)
     const ordered = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'ordenado', surfaceAccess)
@@ -530,18 +532,50 @@ test('active resolver distingue query, mantiene un solo modelo aria-current y no
   assert.equal(JSON.stringify(tree), before)
 })
 
-test('tickets y las dos finanzas Draxton conservan identidad y URLs exactas; gastos y nóminas se añaden solo autorizados', () => {
+test('tickets conservan identidad, Finanzas Draxton es canónica única y gastos/nóminas se añaden solo autorizados', () => {
   const original = filterAuthorizedSidebarNavigation('staging', () => true, true, 'agrupado', () => true)
   const ordered = filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado', () => true)
   const ticketHrefs = hrefs(original).filter(href => hrefref(href))
   function hrefref(href: string) { return href === '/admin/peticiones' || href === '/peticiones' || href === '/admin/finanzas/tickets' }
   assertSameMultiset(hrefs(ordered).filter(href => hrefref(href)), ticketHrefs, 'tickets deben permanecer visibles con el mismo callback')
-  // Legacy finance URL stays deferred: neither hide nor redirect either Draxton link.
-  for (const href of ['/admin/finanzas/clientes/ggcc-draxton', '/admin/clientes/ggcc/draxton/finanzas']) {
-    assert.equal(hrefs(ordered).filter(value => value === href).length, 1, href)
-    assert.deepEqual(signature(clickable(ordered).filter(item => item.href === href)),
-      signature(clickable(original).filter(item => item.href === href)), href)
+  // Remove only legacy menu metadata; the registered baseline surface remains intact.
+  const legacy = area4RegisteredSurface(LEGACY_DRAXTON_FINANCE, 'page')
+  assert.ok(legacy)
+  assert.equal(legacy.baseline, true)
+  assert.equal(legacy.surface.path, LEGACY_DRAXTON_FINANCE)
+  assert.equal(legacy.surface.menu, undefined, 'la superficie vieja existe, pero no registra apariciones de menú')
+  const canonical = area4RegisteredSurface(DRAXTON_FINANCE, 'page')
+  assert.ok(canonical)
+  assert.equal(canonical.baseline, true)
+  assert.equal(canonical.section.areaCode, 'admin.clientes.ggcc.draxton.finanzas')
+  assert.deepEqual(canonical.surface.menu?.flatMap(menu => menu.appearances.map(appearance =>
+    [menu.label, appearance.presentation, appearance.order, appearance.parent])), [
+    ['Draxton · Finanzas', 'agrupado', 13, 'clientes.ggcc.draxton:0:0'],
+    ['Draxton · Finanzas', 'historico', 13, 'clientes.ggcc.draxton:0:0'],
+  ], 'la etiqueta, order 13 y padre canónicos se conservan')
+  for (const presentation of ['agrupado', 'historico', 'ordenado'] as const) {
+    const raw = getSidebarNavigation('staging', true, presentation)
+    const surfacesVisited: string[] = []
+    const sectionsVisited: string[] = []
+    const filtered = filterAuthorizedSidebarNavigation('staging', section => {
+      sectionsVisited.push(section)
+      return true
+    }, true, presentation, href => {
+      surfacesVisited.push(href)
+      return true
+    })
+    for (const tree of [raw, filtered]) {
+      assert.equal(hrefs(tree).includes(LEGACY_DRAXTON_FINANCE), false, `${presentation}: vieja ausente`)
+      assert.equal(hrefs(tree).filter(href => href === DRAXTON_FINANCE).length, 1, `${presentation}: canónica única`)
+      assert.equal(findHref(tree, DRAXTON_FINANCE)?.name, 'Draxton · Finanzas')
+      assert.equal(findHref(tree, DRAXTON_FINANCE)?.section, canonical.section.areaCode)
+    }
+    assert.equal(surfacesVisited.includes(LEGACY_DRAXTON_FINANCE), false, 'la URL antigua no llega al callback')
+    assert.equal(surfacesVisited.filter(href => href === DRAXTON_FINANCE).length, 1, 'la canónica pasa por superficie una vez')
+    assert.equal(sectionsVisited.filter(section => section === canonical.section.areaCode).length, 1, 'la canónica pasa por sección una vez')
   }
+  assert.deepEqual(signature(clickable(ordered).filter(item => item.href === DRAXTON_FINANCE)),
+    signature(clickable(original).filter(item => item.href === DRAXTON_FINANCE)), 'identidad canónica sin cambio')
   assertOrderedMatchesOriginal(ordered, original, true, true)
   assert.equal(hrefs(original).includes(OWN_EXPENSE.href), false)
   assert.equal(hrefs(ordered).filter(href => href === OWN_EXPENSE.href).length, 1)

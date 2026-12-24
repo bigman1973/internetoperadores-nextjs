@@ -223,10 +223,16 @@ function rows(navigation: readonly SidebarNavigationEntry[]) {
   return result
 }
 const draxtonRoot = '/admin/clientes/ggcc/draxton'
-const financeDraxton = '/admin/finanzas/clientes/ggcc-draxton'
+const financeDraxton = '/admin/clientes/ggcc/draxton/finanzas'
+const legacyFinanceDraxton = '/admin/finanzas/clientes/ggcc-draxton'
 for (const presentation of ['historico', 'agrupado'] as const) {
   const tree = getSidebarNavigation('staging', true, presentation)
   const html = ssrHtml(tree)
+  const financeRows = rows(tree).filter(row => row.item.href === financeDraxton)
+  assert.equal(financeRows.length, 1, `${presentation}: única Finanzas canónica`)
+  assert.equal(financeRows[0].item.name, 'Draxton · Finanzas')
+  assert.ok(!rows(tree).some(row => row.item.href === legacyFinanceDraxton), 'la vieja superficie no es un enlace de menú')
+  assert.doesNotMatch(html, /href="\/admin\/finanzas\/clientes\/ggcc-draxton"/)
   const clientGroup = presentation === 'agrupado' ? 'Clientes y contratos' : 'Clientes'
   const commercialGroup = presentation === 'agrupado' ? 'Comercial' : 'CRM'
   const mounted = mount(html, draxtonRoot, 'segmento=PARTICULAR')
@@ -283,14 +289,16 @@ for (const presentation of ['historico', 'agrupado'] as const) {
   assert.equal(mounted.dynamicLoads, 1, 'sólo declara el lazy; nunca ejecuta el loader')
 }
 
-// Reuse the 703 visible href/environment/presentation combinations from the
-// existing lazy HTML matrix, now exercising the desktop effect and SSR metadata.
+// Preserve the full prior 703-case matrix except the legacy finance menu URL:
+// one removal in each of two presentations × four environment/conciliar fixtures = 695.
 let checkedVisibleHrefs = 0
 for (const presentation of ['historico', 'agrupado'] as const) {
   for (const [environment, conciliarEnabled] of [['staging', true], ['staging', false], ['production', false], [null, false]] as const) {
     const navigation = filterAuthorizedSidebarNavigation(environment, () => true, conciliarEnabled, presentation, () => true)
     const before = JSON.stringify(navigation)
     const candidates = rows(navigation)
+    assert.ok(!candidates.some(row => row.item.href === legacyFinanceDraxton), `${presentation}/${environment}: antigua ausente`)
+    assert.equal(candidates.filter(row => row.item.href === financeDraxton).length, 1, `${presentation}/${environment}: canónica única`)
     const mounted = mount(ssrHtml(navigation), '/admin/no-menu-sintetico')
     for (const href of new Set(candidates.map(row => row.item.href))) {
       const [pathname, search = ''] = href.split('?')
@@ -318,7 +326,7 @@ for (const presentation of ['historico', 'agrupado'] as const) {
     assert.equal(JSON.stringify(navigation), before, 'el efecto no altera árbol, autorización ni URLs')
   }
 }
-assert.equal(checkedVisibleHrefs, 703, 'se ejecuta íntegra la matriz previa de hrefs, no aceptación de rutas reales')
+assert.equal(checkedVisibleHrefs, 695, '703 casos previos menos ocho apariciones de la URL financiera antigua; el resto de la matriz permanece íntegro')
 for (const conciliarEnabled of [true, false]) {
   const navigation = getEasyOnlySidebarNavigation('staging', conciliarEnabled)
   const href = conciliarEnabled ? '/admin/finanzas/conciliar' : '/admin/finanzas/modo-facil'

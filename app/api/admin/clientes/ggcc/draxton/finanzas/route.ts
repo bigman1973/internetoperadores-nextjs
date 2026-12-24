@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import prisma from '@/lib/prisma'
+import { requireArea4Owner } from '@/lib/area4/live-admin'
 import { assertFinanceRuntimeReady } from '@/lib/finanzas/finance-runtime-safety'
 import { readBankInvoicingPopulation, type B7ReadDatabase } from '@/lib/finanzas/bank-invoicing-db'
 import { buildPaidInvoicesReport } from '@/lib/finanzas/paid-invoices-report'
@@ -15,11 +16,12 @@ export const maxDuration = 180
 const headers = { 'Cache-Control': 'private, no-store' }
 export async function GET(request: NextRequest) {
   try {
-    const session = await getServerSession(authOptions)
-    // Misma puerta de sesión de GGCC; sin rol, permiso ni proxy nuevo.
-    if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401, headers })
-    const actorId = Number(session.user?.id)
-    if (!Number.isSafeInteger(actorId) || actorId <= 0) return NextResponse.json({ error: 'Usuario no activo.' }, { status: 403, headers })
+    const auth = await requireArea4Owner(prisma)
+    if (auth.ok === false) {
+      auth.response.headers.set('Cache-Control', 'private, no-store')
+      return auth.response
+    }
+    const actorId = auth.principal.id
     const query = new URL(request.url).searchParams
     const rawYear = query.get('year') ?? String(new Date().getFullYear())
     if (!/^20\d{2}$/.test(rawYear) || [...query.keys()].some(key => key !== 'year') || query.getAll('year').length > 1) return NextResponse.json({ error: 'Indica un año válido.' }, { status: 400, headers })

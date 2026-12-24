@@ -269,7 +269,11 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   const registryText = readFileSync(join(root, 'lib/area4/section-registry.ts'), 'utf8')
   assert.equal(registryText.split(newSurface).length, 2)
   const base = ownPdfExecFileSync('git', ['show', '0b9ea5a9817b37c3f1eb3e034651841a9f4c6fba:lib/area4/section-registry.ts'], { cwd: root, encoding: 'utf8' })
-  assert.equal(registryText.replace(newSurface, ''), base)
+  // FinanceUI retira sólo esta aparición antigua; todo otro byte anterior sigue protegido.
+  const retiredFinanceMenu = '        menu: [{"id":"finanzas-draxton:0:0","label":"Finanzas Draxton","icon":"buildingOffice","appearances":[{"presentation":"agrupado","order":8,"parent":"clientes.ggcc.draxton:0:0"},{"presentation":"historico","order":8,"parent":"clientes.ggcc.draxton:0:0"}]}],\n'
+  assert.equal(base.split(retiredFinanceMenu).length, 2)
+  assert.equal(registryText.includes(retiredFinanceMenu), false)
+  assert.equal(registryText.replace(newSurface, ''), base.replace(retiredFinanceMenu, ''))
 
   // Execute the complete REAL registered boundary. Only its native IO is
   // doubled; an unexpected auth/SQL import cannot silently become a success.

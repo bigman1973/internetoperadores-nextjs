@@ -89,6 +89,7 @@ export function hasAccess(input: AdminSidebarAccessInput): boolean {
   const grants = rolePreview ? [] : input.permisosGranulares
 
   const owner = input.isArea4Owner && role === 'SUPER_ADMIN' && !preview
+  if (codigoArea === 'admin.clientes.ggcc.draxton.finanzas') return owner
   const moduleRoles = input.isViewingAsUser ? input.viewingUser?.roles || [] : preview ? [] : input.userRoles
   if (!area4FinanceModuleAllows({ principal: { id: 0, activo: true, rol: role, roles: moduleRoles }, codigoArea, capability: 'lectura', isImpersonating: preview })) return false
   // Los módulos de staging conservan propietario real, sin actuación ni grants.
