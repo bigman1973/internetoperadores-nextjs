@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { fichaNuevaHabilitada, importacionesCrmCerradas, vinculosBloqueProduccionHabilitado } from '../lib/area1-puertas-produccion'
 import { area4VinculosBloqueProductionEnabled } from '../lib/area4/crm-vinculos-production'
-import { m365Habilitado } from '../lib/area1-m365'
+import { m365Habilitado, m365LecturaHabilitada } from '../lib/area1-m365'
 import { m365LegacyEnabled, M365_LEGACY_PENDING_MESSAGE, M365_LEGACY_PENDING_CODE } from '../lib/m365-legacy-policy'
 let ok = 0
 const t = (n: string, f: () => void) => { f(); ok++; console.log('ok', n) }
@@ -45,10 +45,18 @@ t('estado de conexión expone puerta CRM directa; UI informativa sin deshabilita
 })
 t('correos recibidos: 404 sin M365 antes de autorizar o pedir token; botón oculto', () => {
   assert.equal(m365Habilitado(prod), false)
+  assert.equal(m365LecturaHabilitada(prod), false)
+  const ro = { ...prod, AREA1_M365_SOLO_LECTURA: '1' }
+  assert.equal(m365LecturaHabilitada(ro), true)
+  assert.equal(m365Habilitado(ro), false)
+  assert.equal(m365LegacyEnabled('crm', ro), false)
   const s = leer('app/api/admin/crm/empresas/[id]/correos-recibidos/route.ts')
   const get = s.slice(s.indexOf('export async function GET'))
-  assert.ok(get.indexOf('!m365Habilitado()') > 0 && get.indexOf('!m365Habilitado()') < get.indexOf('authorizeCrmEmpresas()') && get.indexOf('!m365Habilitado()') < get.indexOf('getOutlookUserAccessToken'))
-  assert.ok(leer('components/admin/FichaCliente.tsx').includes('outlookCerrado || !m365.conexion.enabled || m365.conexion.m365 === false ? null'))
+  assert.ok(get.indexOf('!m365LecturaHabilitada()') > 0 && get.indexOf('!m365LecturaHabilitada()') < get.indexOf('authorizeCrmEmpresas()') && get.indexOf('!m365LecturaHabilitada()') < get.indexOf('getOutlookUserAccessToken'))
+  const ui = leer('components/admin/FichaCliente.tsx')
+  assert.ok(ui.includes('const lecturaBloqueada = isViewingAs || permissionsSnapshotPending === true'))
+  assert.ok(ui.includes('const lecturaPropia = m365.conexion.lectura === true && !lecturaBloqueada'))
+  assert.ok(ui.includes('lecturaBloqueada || outlookCerrado || !m365.conexion.enabled || m365.conexion.m365 === false ? null'))
 })
 t('bloque de vínculos: Production cerrado por defecto; excepción literal propia antes de auth, Stage conserva imports', () => {
   assert.equal(importacionesCrmCerradas(prod), true)

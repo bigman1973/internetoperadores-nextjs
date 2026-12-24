@@ -8,6 +8,7 @@ import * as legacy from '../lib/m365-legacy-policy'
 import * as registry from '../lib/area4/section-registry'
 import * as policy from '../lib/area4/policy'
 import * as requestPolicy from '../lib/area4/request-policy'
+import * as payroll from '../lib/area4/payroll-access'
 import * as renderSurface from '../lib/admin-render-surface'
 import * as highRisk from '../lib/high-risk-api-policy'
 import * as alta from '../lib/altas/contrato-access'
@@ -96,6 +97,7 @@ function fixture(overrides: Record<string,string|undefined>={}) {
       }
       if(name==='@/lib/area4/request-policy')return requestPolicy
       if(name==='@/lib/area4/crm-staging-import')return imports
+      if(name==='@/lib/area4/payroll-access')return payroll
       if(name==='@/lib/area4/surface-access')return {
         readArea4SurfaceAccessUser:async()=>actor,
         validateArea4NewSurfaceConsent:async()=>false,

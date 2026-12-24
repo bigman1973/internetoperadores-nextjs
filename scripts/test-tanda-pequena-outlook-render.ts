@@ -37,6 +37,7 @@ const { code } = transformSync(`${source}\nexport { Drawer }\n`, {
 const sourceRequire = createRequire(sourceUrl)
 const requiredRuntime = new Set<string>()
 let networkCalls = 0
+const mockRoleContext = { useRole: () => ({ isViewingAs: false, effectiveUserId: null, permissionsSnapshotPending: false }) }
 const memoryModule = { exports: {} as Record<string, unknown> }
 const policyPath = fileURLToPath(new URL('../lib/m365-legacy-policy.ts', import.meta.url))
 const policyModule = { exports: {} }
@@ -46,6 +47,7 @@ const context = createContext({
   exports: memoryModule.exports,
   require: (id: string) => {
     if (id === '@/lib/m365-legacy-policy') return policyModule.exports
+    if (id === './RoleContext') return mockRoleContext
     if (id === './CrmCompanyEditModal') return { __esModule: true, default() { throw Error('EDITOR_NO_SOLICITADO') } }
     assert.ok(id === 'react' || id === 'react/jsx-runtime', `Import de runtime no permitido: ${id}`)
     requiredRuntime.add(id)
@@ -90,14 +92,14 @@ const renderDrawer = (kind: 'mail' | 'meet' | 'ai', conexion: Conexion) => {
     cajon: { kind }, ficha, m365: fixture(conexion), puedeEscribir: true,
     onClose: noop, onOpen: noop, toast: noop,
   }))
-  const title = kind === 'meet' ? 'Nueva reunión' : kind === 'ai' ? 'Correo con IA' : 'Nuevo correo'
+  const title = kind === 'meet' ? (conexion.m365 === false ? 'Reunión local' : 'Nueva reunión') : kind === 'ai' ? 'Correo con IA' : 'Nuevo correo'
   assert.ok(html.includes(`<h2>${title}</h2>`), `Se renderiza el cajón real ${kind}, no una ficha cerrada`)
   assert.ok(html.includes('role="dialog"'), 'Se renderiza el diálogo')
   return html
 }
 const MailDrawer = (conexion: Conexion) => renderDrawer('mail', conexion)
 const MeetDrawer = (conexion: Conexion) => renderDrawer('meet', conexion)
-const connectionLinks = (html: string) => [...html.matchAll(/<a href="([^"]+)">([^<]+)<\/a>/g)]
+const connectionLinks = (html: string) => [...html.matchAll(/<a\b[^>]*\shref="([^"]+)"[^>]*>([^<]+)<\/a>/g)]
   .filter((match) => match[1] === connectUrl)
   .map((match) => match[2])
 
