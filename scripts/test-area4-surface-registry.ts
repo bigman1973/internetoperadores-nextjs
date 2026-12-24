@@ -276,7 +276,12 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   assert.equal(registryText.split(m3Import).length, 2)
   assert.equal(registryText.split(m3Spread).length, 2)
   const registryWithoutM3 = registryText.replace(m3Import, '').replace(m3Spread, '')
-  const m3Parent = ownPdfExecFileSync('git', ['show', 'a9712542e7485d237064ac1f9899be2d9aa5b9b8:lib/area4/section-registry.ts'], { cwd: root, encoding: 'utf8' })
+  // Oráculo original a9712542, blob b992ca3e; independiente del historial parcial del clon.
+  const m3Frozen = readFileSync(join(root, 'scripts/fixtures/area4-section-registry-a9712542.txt.gz'))
+  assert.equal(ownPdfCreateHash('sha256').update(m3Frozen).digest('hex'), '0a9d372a1344b0033f0c766fbb87c7d07e3a16d29b66c04f3a19767dd4ff0548')
+  const m3ParentBytes = ownPdfGunzip(m3Frozen)
+  assert.equal(ownPdfCreateHash('sha256').update(m3ParentBytes).digest('hex'), '37f491b41fe5aa6452b833bd974e08ebf0eff61b21262aa7fbd03fdfedf98ebb')
+  const m3Parent = m3ParentBytes.toString('utf8')
   assert.equal(registryWithoutM3, m3Parent, 'Retirar sólo M3 conserva M5, M4 y todos los bytes de la base vigente')
   assert.equal(registryText.split(newSurface).length, 2)
   // Original canónico 0b9ea5a9817b37c3f1eb3e034651841a9f4c6fba, blob 50c5ab0344a313e8038b71b16f4242806421a493.
