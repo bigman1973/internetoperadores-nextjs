@@ -1,12 +1,11 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto'
 import prisma from '@/lib/prisma'
 import { m365LegacyEnabled } from '@/lib/m365-legacy-policy'
-import { M365_SCOPES_CALENDARIO, M365_SCOPES_TODOS, m365Habilitado, m365LecturaHabilitada, m365SoloLecturaConfigurado, scopesParaRenovar, tienePermiso, type M365Necesidad } from '@/lib/area1-m365'
+import { M365_SCOPES_LECTURA, m365Habilitado, m365LecturaHabilitada, m365SoloLecturaConfigurado, scopesConcedidos, scopesParaRenovar, tienePermiso, type M365Necesidad } from '@/lib/area1-m365'
 
-// Área 1 · M365: se piden calendario + correo (delegados). Las conexiones antiguas (solo calendario)
-// siguen renovándose con sus scopes; para correo se pide «Conceder permiso de correo» (reconexión).
-// Tanda 1 de producción: con M365 apagado solo se piden los permisos de calendario que ya existían.
-function scopesSolicitados(): readonly string[] { return m365Habilitado() ? M365_SCOPES_TODOS : M365_SCOPES_CALENDARIO }
+// Decisión de Víctor (24/12): conectar Outlook sólo pide lectura propia delegada.
+// Ningún interruptor amplía el consentimiento; los writers heredados no cambian.
+function scopesSolicitados(): readonly string[] { return M365_SCOPES_LECTURA }
 const GRAPH_ROOT = 'https://graph.microsoft.com/v1.0'
 const ALLOWED_DOMAINS = ['internetoperadores.com', 'lfgd.es', 'farmsplanet.es', 'elypseadvisory.com']
 const ALLOWED_PUBLIC_HOSTS = new Set(['www.internetoperadores.com', 'staging.internetoperadores.com'])
@@ -114,11 +113,15 @@ export async function exchangeOutlookAuthorizationCode(code: string, verifier: s
   })
   const token = await response.json() as TokenResponse
   if (!response.ok || !token.access_token || !token.refresh_token) throw new Error(normalizeTokenError(token))
-  const grantedScopes = new Set((token.scope || '').split(/\s+/).filter(Boolean).map((scope) => scope.toLowerCase()))
-  if (!grantedScopes.has('user.read') || !grantedScopes.has('calendars.readwrite')) {
-    throw new Error('Microsoft no ha concedido todos los permisos necesarios para la agenda.')
+  const grantedScopes = scopesConcedidos(token.scope)
+  if (!['user.read', 'mail.read', 'calendars.read'].every(scope => grantedScopes.has(scope))) {
+    throw new Error('Microsoft no ha concedido todos los permisos de sólo lectura para correo y calendario.')
   }
-  return { accessToken: token.access_token, refreshToken: token.refresh_token, scopes: token.scope || scopesSolicitados().join(' ') }
+  const allowedScopes = scopesConcedidos(scopesSolicitados().join(' '))
+  if ([...grantedScopes].some(scope => !allowedScopes.has(scope))) {
+    throw new Error('Microsoft ha devuelto permisos distintos de la lectura solicitada. Revisa el consentimiento con Víctor.')
+  }
+  return { accessToken: token.access_token, refreshToken: token.refresh_token, scopes: token.scope! }
 }
 
 export async function getMicrosoftUserIdentity(accessToken: string) {

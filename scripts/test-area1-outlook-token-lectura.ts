@@ -2,7 +2,7 @@
  * Helper Outlook REAL en VM; Prisma y fetch sólo en memoria, node:crypto real.
  * Ejecutar: node_modules/.bin/tsx scripts/test-area1-outlook-token-lectura.ts
  * No carga Prisma real, .env, OAuth real, BD, servidor ni proveedores. No build.
- * La comparación heredada ejecuta origin/staging (git show local), no usa AST
+ * La comparación heredada ejecuta la base 8fe (git show local), no usa AST
  * como prueba de identidad. Todos los tokens/secretos son fixtures sintéticos.
  */
 import assert from 'node:assert/strict'
@@ -17,7 +17,8 @@ const ROOT = resolve(__dirname, '..')
 const requireLocal = createRequire(resolve(ROOT, 'package.json'))
 const ts = requireLocal('typescript') as typeof import('typescript')
 const source = (file: string) => readFileSync(resolve(ROOT, file), 'utf8')
-const original = (file: string) => execFileSync('git', ['show', `origin/staging:${file}`], { cwd: ROOT, encoding: 'utf8' })
+const ORIGINAL_REF = '8fe3362e9b928b3d6eb0e76dcfbac9183c4f3f05'
+const original = (file: string) => execFileSync('git', ['show', `${ORIGINAL_REF}:${file}`], { cwd: ROOT, encoding: 'utf8' })
 const compile = (text: string, file: string) => ts.transpileModule(text, {
   fileName: file, compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
 }).outputText
@@ -461,41 +462,45 @@ for (const need of [undefined, 'calendario', 'correo'] as const) {
 }
 for (const production of ['0', '1']) {
   for (const flag of ['0', '1']) {
-    test(`authorize/exchange runtime igual origin/staging prod=${production} flagRO=${flag}`, async () => {
+    test(`authorize/exchange pide sólo lectura, mantiene PKCE/state y resto del contrato base8fe prod=${production} flagRO=${flag}`, async () => {
       const current = harness()
       const baseline = harness(true)
       const authorizations = [] as any[]
       for (const h of [current, baseline]) {
         h.state.env.AREA1_M365_SOLO_LECTURA = flag
         h.state.env.AREA1_M365_PRODUCCION = production
-        h.state.response.scope = 'User.Read Calendars.ReadWrite'
+        h.state.response.scope = h === current ? 'User.Read Mail.Read Calendars.Read' : 'User.Read Calendars.ReadWrite'
         const authorization = h.api.createOutlookAuthorization('https://staging.internetoperadores.com', ID, EMAIL, '/admin/crm/contactos')
         const url = new URL(authorization.url)
-        // Sólo se excluyen los aleatorios PKCE/state al comparar URLs reales.
-        for (const key of ['state', 'code_challenge']) url.searchParams.delete(key)
+        assert.equal(url.searchParams.get('scope'), h === current
+          ? 'offline_access User.Read Mail.Read Calendars.Read'
+          : production === '1' ? 'offline_access User.Read Calendars.ReadWrite Mail.Send Mail.ReadWrite' : 'offline_access User.Read Calendars.ReadWrite')
+        // La única diferencia autorizada es scope; PKCE/state siguen siendo aleatorios.
+        for (const key of ['scope', 'state', 'code_challenge']) url.searchParams.delete(key)
         authorizations.push(url.toString())
         const cookie = h.api.readOutlookAuthorizationCookie(authorization.cookie)
         assert.equal(cookie.userId, ID)
         assert.equal(cookie.returnTo, '/admin/crm/contactos')
       }
       assert.equal(authorizations[0], authorizations[1])
-      assert.deepEqual(plain(await current.api.exchangeOutlookAuthorizationCode('code-local', 'verifier-local', 'https://staging.internetoperadores.com/api/admin/integraciones/outlook/callback')),
-        plain(await baseline.api.exchangeOutlookAuthorizationCode('code-local', 'verifier-local', 'https://staging.internetoperadores.com/api/admin/integraciones/outlook/callback')))
-      assert.deepEqual(plain(current.calls.refreshes), plain(baseline.calls.refreshes))
-      const requested = current.calls.refreshes[0].body.scope
-      assert.equal(requested, production === '1' ? 'offline_access User.Read Calendars.ReadWrite Mail.Send Mail.ReadWrite' : 'offline_access User.Read Calendars.ReadWrite')
+      const exchanged = await current.api.exchangeOutlookAuthorizationCode('code-local', 'verifier-local', 'https://staging.internetoperadores.com/api/admin/integraciones/outlook/callback')
+      const legacy = await baseline.api.exchangeOutlookAuthorizationCode('code-local', 'verifier-local', 'https://staging.internetoperadores.com/api/admin/integraciones/outlook/callback')
+      assert.deepEqual(plain(exchanged), { accessToken: ACCESS, refreshToken: ROTATED, scopes: 'User.Read Mail.Read Calendars.Read' })
+      assert.equal(legacy.scopes, 'User.Read Calendars.ReadWrite')
+      assert.equal(current.calls.refreshes[0].body.scope, 'offline_access User.Read Mail.Read Calendars.Read')
+      assert.deepEqual(plain(current.calls.refreshes).map((call: any) => ({ ...call, body: { ...call.body, scope: '[cambio autorizado]' } })),
+        plain(baseline.calls.refreshes).map((call: any) => ({ ...call, body: { ...call.body, scope: '[cambio autorizado]' } })))
       current.health(); baseline.health()
     })
   }
 }
-for (const scopes of ['User.Read Mail.Read Calendars.Read', '', 'desconocido']) {
-  test(`exchange heredado no acepta consentimiento RO (${scopes || 'vacío'}) aunque flag1`, async () => {
-    for (const h of [harness(), harness(true)]) {
-      h.state.response.scope = scopes
-      await assert.rejects(() => h.api.exchangeOutlookAuthorizationCode('code-local', 'verifier-local', 'https://staging.internetoperadores.com/api/admin/integraciones/outlook/callback'), /agenda/)
-      assert.equal(h.calls.updates.length, 0)
-      h.health()
-    }
+for (const scopes of ['User.Read Calendars.ReadWrite', 'User.Read Mail.Send Mail.ReadWrite Calendars.ReadWrite', '', 'desconocido', 'User.Read Mail.Read Calendars.Read Mail.Send']) {
+  test(`exchange sólo lectura rechaza consentimiento insuficiente o ampliado (${scopes || 'vacío'}) aunque flag1`, async () => {
+    const h = harness()
+    h.state.response.scope = scopes
+    await assert.rejects(() => h.api.exchangeOutlookAuthorizationCode('code-local', 'verifier-local', 'https://staging.internetoperadores.com/api/admin/integraciones/outlook/callback'), /lectura/)
+    assert.equal(h.calls.updates.length, 0)
+    h.health()
   })
 }
 for (const need of ['correo', 'calendario'] as const) {
