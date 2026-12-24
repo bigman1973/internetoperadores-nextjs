@@ -4,6 +4,7 @@ import { conciliarRuntimeConfigured } from './lib/finanzas/conciliar-runtime';
 import { highRiskApiRequirement } from './lib/high-risk-api-policy';
 import { hasAltaContractCapability } from './lib/altas/contrato-access';
 import { isM365LegacyLocalActivity, m365LegacyLocalSandboxEnabled, m365LegacyMailRouteFromPath, m365LegacyPendingBody } from './lib/m365-legacy-policy';
+import { m365FichaLecturaRequestAllowed } from './lib/area1-m365';
 
 const SAFE_API_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const IMPERSONATION_HEADER = 'x-io-impersonation-context';
@@ -1096,7 +1097,11 @@ export async function proxy(request) {
       && request.method === 'POST' && m365LegacyMailRouteFromPath(path)) {
       return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
     }
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed) return blockedBoundary(
+    // CRM: sólo el GET propio de lectura exacta; no altera autenticación/ACL ni la ventana financiera.
+    const crmOutlookReadAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
+      && !request.headers.has(EXPECTED_IMPERSONATION_SESSION_HEADER)
+      && m365FichaLecturaRequestAllowed(request);
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
     );

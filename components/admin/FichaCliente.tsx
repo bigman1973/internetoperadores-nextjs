@@ -9,8 +9,9 @@ import type { EventoFicha, FichaCliente as Ficha } from '@/lib/area1-ficha-clien
 import type { EstadoMesFicha, FotoFichaRentabilidad } from '@/lib/area1-ficha-rentabilidad'
 import { isM365LegacyPending } from '@/lib/m365-legacy-policy'
 import CrmCompanyEditModal, { type CompanyEditorData } from './CrmCompanyEditModal'
+import { useRole } from './RoleContext'
 
-type Conexion = { enabled: boolean; connected: boolean; email: string | null; mail?: boolean; m365?: boolean; envios?: boolean }
+type Conexion = { enabled: boolean; connected: boolean; email: string | null; mail?: boolean; m365?: boolean; envios?: boolean; lectura?: boolean; mailRead?: boolean; calendarRead?: boolean }
 type M365 = { aviso: string | null; conexion: Conexion; corporativo: string; connectUrl: string }
 type Vista = 'resumen' | 'actividad' | 'contratos' | 'facturacion' | 'negocios' | 'personas' | 'rentabilidad'
 const VISTAS: Vista[] = ['resumen', 'actividad', 'contratos', 'facturacion', 'negocios', 'personas', 'rentabilidad']
@@ -91,6 +92,7 @@ function Timeline({ eventos, onOpen, pie, conexion }: { eventos: EventoFicha[]; 
 }
 
 export default function FichaCliente({ ficha, m365, puedeEscribir, puedeEscribirContactos = puedeEscribir, companyEditor }: { ficha: Ficha; m365: M365; puedeEscribir: boolean; puedeEscribirContactos?: boolean; companyEditor?: CompanyEditorData | null }) {
+  const { isViewingAs, effectiveUserId, permissionsSnapshotPending } = useRole()
   const [vista, setVista] = useState<Vista>('resumen')
   const [cajon, setCajon] = useState<Cajon>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
@@ -118,22 +120,71 @@ export default function FichaCliente({ ficha, m365, puedeEscribir, puedeEscribir
   const puntosResumen = ficha.resumen?.puntos.length ? ficha.resumen.puntos.slice(0, 4) : null
 
   // Correos recibidos de Outlook: solo lectura, se piden al pulsar y no se guardan en la ficha.
-  const outlookCorreo = m365.conexion.enabled && m365.conexion.m365 !== false && m365.conexion.connected && !!m365.conexion.mail
-  const [recibidos, setRecibidos] = useState<{ estado: 'idle' | 'cargando' | 'ok' | 'error'; eventos: EventoFicha[]; msg: string | null }>({ estado: 'idle', eventos: [], msg: null })
-  async function cargarRecibidos() {
-    const conexion = conexionVigente.current
-    if (conexion.envios === false || !conexion.enabled || conexion.m365 === false || !conexion.connected || !conexion.mail) return
-    setRecibidos((r) => ({ ...r, estado: 'cargando', msg: null }))
-    try {
-      const r = await fetch(`/api/admin/crm/empresas/${encodeURIComponent(ficha.empresa.id)}/correos-recibidos`, { cache: 'no-store' })
-      const d = await r.json().catch(() => ({}))
-      if (!r.ok || !Array.isArray(d.eventos)) throw new Error(d.error || 'No se han podido leer los correos de Outlook.')
-      const n = d.eventos.length
-      setRecibidos({ estado: 'ok', eventos: d.eventos, msg: d.direcciones === 0 ? 'sin dato: ninguna persona de la ficha tiene email.' : n ? `${n} correo${n === 1 ? '' : 's'} recibido${n === 1 ? '' : 's'} en tu Outlook (últimos ${d.dias} días). Solo lectura: no se guardan en la ficha.` : `Ningún correo de estas personas en tu Outlook en los últimos ${d.dias} días.` })
-    } catch (e) { setRecibidos({ estado: 'error', eventos: [], msg: e instanceof Error ? e.message : 'No se han podido leer los correos de Outlook.' }) }
+  const lecturaBloqueada = isViewingAs || permissionsSnapshotPending === true
+  const lecturaPropia = m365.conexion.lectura === true && !lecturaBloqueada
+  const lecturaCompatible = !lecturaBloqueada && !outlookCerrado
+  const outlookCorreo = m365.conexion.enabled && m365.conexion.connected && (lecturaPropia ? m365.conexion.mailRead === true : lecturaCompatible && !!m365.conexion.mail)
+  const outlookReuniones = lecturaPropia && m365.conexion.enabled && m365.conexion.connected && m365.conexion.calendarRead === true
+  const identidadLectura = JSON.stringify([ficha.empresa.id, m365.conexion.email, effectiveUserId ?? null, lecturaBloqueada,
+    m365.conexion.enabled, m365.conexion.connected, m365.conexion.lectura, m365.conexion.mailRead,
+    m365.conexion.calendarRead, m365.conexion.mail, m365.conexion.envios, m365.conexion.m365])
+  const generacionLectura = useRef({ identidad: identidadLectura, numero: 0 })
+  // A→B→A nunca revive una petición de A; tampoco apagar y volver a abrir una puerta.
+  if (generacionLectura.current.identidad !== identidadLectura) {
+    generacionLectura.current = { identidad: identidadLectura, numero: generacionLectura.current.numero + 1 }
   }
-  const eventos = useMemo(() => recibidos.eventos.length ? [...ficha.eventos, ...recibidos.eventos].sort((a, b) => b.fechaIso.localeCompare(a.fechaIso)) : ficha.eventos, [ficha.eventos, recibidos.eventos])
-  const pieOutlook = outlookCerrado || !m365.conexion.enabled || m365.conexion.m365 === false ? null
+  const claveLectura = `${identidadLectura}|${generacionLectura.current.numero}`
+  const lecturaVigente = useRef({ clave: claveLectura, empresaId: ficha.empresa.id, correo: outlookCorreo, reuniones: outlookReuniones })
+  lecturaVigente.current = { clave: claveLectura, empresaId: ficha.empresa.id, correo: outlookCorreo, reuniones: outlookReuniones }
+  type Lectura = { estado: 'idle' | 'cargando' | 'ok' | 'error'; eventos: EventoFicha[]; msg: string | null; clave?: string }
+  const [recibidos, setRecibidos] = useState<Lectura>({ estado: 'idle', eventos: [], msg: null })
+  const [reuniones, setReuniones] = useState<Lectura>({ estado: 'idle', eventos: [], msg: null })
+  const leyendo = useRef(new Set<string>())
+  useEffect(() => {
+    if (!outlookCorreo || recibidos.clave !== claveLectura) setRecibidos({ estado: 'idle', eventos: [], msg: null })
+    if (!outlookReuniones || reuniones.clave !== claveLectura) setReuniones({ estado: 'idle', eventos: [], msg: null })
+  }, [claveLectura, outlookCorreo, outlookReuniones])
+  async function consultarOutlook(tipo: 'correo' | 'reuniones') {
+    const vigente = lecturaVigente.current
+    if (vigente.clave !== claveLectura || !(tipo === 'correo' ? vigente.correo : vigente.reuniones)) return
+    const clave = vigente.clave, peticion = `${clave}|${tipo}`
+    if (leyendo.current.has(peticion)) return
+    leyendo.current.add(peticion)
+    const guardar = tipo === 'correo' ? setRecibidos : setReuniones
+    guardar({ estado: 'cargando', eventos: [], msg: null, clave })
+    const siguePropio = () => lecturaVigente.current.clave === clave && (tipo === 'correo' ? lecturaVigente.current.correo : lecturaVigente.current.reuniones)
+    try {
+      const sufijo = tipo === 'reuniones' ? '?tipo=reuniones' : ''
+      const r = await fetch(`/api/admin/crm/empresas/${encodeURIComponent(vigente.empresaId)}/correos-recibidos${sufijo}`, { cache: 'no-store' })
+      const d = await r.json().catch(() => ({}))
+      if (!siguePropio()) return
+      if (!r.ok || !Array.isArray(d.eventos)) throw new Error(d.error || 'No se ha podido consultar tu Outlook.')
+      const n = d.eventos.length
+      const msg = d.direcciones === 0 ? 'sin dato: ninguna persona de la ficha tiene email.' : tipo === 'correo'
+        ? n ? `${n} correo${n === 1 ? '' : 's'} recibido${n === 1 ? '' : 's'} en tu Outlook (últimos ${d.dias} días). Solo lectura: no se guardan en la ficha.` : `Ningún correo de estas personas en tu Outlook en los últimos ${d.dias} días.`
+        : `${n} reunión${n === 1 ? '' : 'es'} con personas de la ficha en tu calendario (30 días anteriores y 60 siguientes; consulta limitada a 50 eventos). Solo lectura: no se guardan en la ficha.`
+      guardar({ estado: 'ok', eventos: d.eventos, msg, clave })
+    } catch (e) { if (siguePropio()) guardar({ estado: 'error', eventos: [], msg: e instanceof Error ? e.message : 'No se ha podido consultar tu Outlook.', clave }) }
+    finally { leyendo.current.delete(peticion) }
+  }
+  async function cargarRecibidos() {
+    return consultarOutlook('correo')
+  }
+  async function cargarReuniones() { return consultarOutlook('reuniones') }
+  const visiblesCorreo = outlookCorreo && recibidos.clave === claveLectura ? recibidos : null
+  const visiblesReuniones = outlookReuniones && reuniones.clave === claveLectura ? reuniones : null
+  const eventos = useMemo(() => [...new Map([...ficha.eventos, ...(visiblesCorreo?.eventos || []), ...(visiblesReuniones?.eventos || [])].map(e => [e.id, e])).values()].sort((a, b) => b.fechaIso.localeCompare(a.fechaIso)), [ficha.eventos, visiblesCorreo, visiblesReuniones])
+  const pieOutlook = lecturaPropia ? <div className="small muted" style={{ margin: '6px 0 0' }}>
+    <p>Consulta tu Outlook. Solo lectura: no se envían correos ni se crean reuniones.</p>
+    {!m365.conexion.enabled || !m365.conexion.connected ? <p>Tu Outlook no está conectado o no está disponible. Víctor debe revisar la conexión.</p> : <>
+      <div className="row">
+        {outlookCorreo ? <button className="btn small" type="button" onClick={cargarRecibidos} disabled={visiblesCorreo?.estado === 'cargando'}>{visiblesCorreo?.estado === 'cargando' ? 'Leyendo tu Outlook…' : 'Ver correos recibidos en mi Outlook'}</button> : <span>Falta Mail.Read para leer tus correos.</span>}
+        {outlookReuniones ? <button className="btn small" type="button" onClick={cargarReuniones} disabled={visiblesReuniones?.estado === 'cargando'}>{visiblesReuniones?.estado === 'cargando' ? 'Leyendo tus reuniones…' : 'Ver reuniones en mi Outlook'}</button> : <span>Falta Calendars.Read para leer tus reuniones.</span>}
+      </div>
+      {visiblesCorreo?.msg && <p role="status">{visiblesCorreo.msg}</p>}
+      {visiblesReuniones?.msg && <p role="status">{visiblesReuniones.msg}</p>}
+    </>}
+  </div> : lecturaBloqueada || outlookCerrado || !m365.conexion.enabled || m365.conexion.m365 === false ? null
     : !outlookCorreo ? <p className="small muted" style={{ margin: '6px 0 0' }}><a className="btn small" href={m365.connectUrl}>{m365.conexion.connected ? 'Conceder permiso de correo' : 'Conectar mi Outlook'}</a></p>
       : <p className="small muted" style={{ margin: '6px 0 0', display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
         <button className="btn small" type="button" onClick={cargarRecibidos} disabled={recibidos.estado === 'cargando'}>{recibidos.estado === 'cargando' ? 'Leyendo tu Outlook…' : recibidos.estado === 'idle' ? 'Ver correos recibidos en mi Outlook' : 'Actualizar correos recibidos'}</button>
@@ -217,7 +268,7 @@ export default function FichaCliente({ ficha, m365, puedeEscribir, puedeEscribir
             <select className="f" aria-label="Más acciones" value="Más" onChange={(ev) => mas(ev.target.value)}><option>Más</option><option>Nuevo negocio</option><option>Nueva tarea</option><option>Registrar llamada</option><option>Añadir persona</option>{puedeEditar && <option>Editar datos</option>}<option>Exportar ficha</option></select>
           </div>
         </div>
-        {outlookCerrado && !cajon && <p className="small muted ficha-connection" role="status">{CORREO_PENDIENTE}</p>}
+        {outlookCerrado && !cajon && <p className="small muted ficha-connection" role="status">{lecturaPropia ? 'Outlook: solo lectura. Los envíos y la creación de reuniones siguen cerrados.' : CORREO_PENDIENTE}</p>}
         <nav className="tabs" aria-label="Secciones de la ficha">
           {([['resumen', 'Resumen', null], ['actividad', 'Actividad', eventos.length], ['contratos', 'Contratos y servicios', ficha.contratos.length], ['facturacion', 'Facturación', null], ['negocios', 'Negocios', ficha.negocios.length], ['personas', 'Personas', ficha.personas.length], ['rentabilidad', 'Rentabilidad y subida', null]] as Array<[Vista, string, number | null]>).map(([v, t, n]) =>
             <a key={v} href={`#${v}`} data-v={v} aria-current={vista === v ? 'page' : 'false'} onClick={(ev) => { ev.preventDefault(); show(v) }}>{t}{n != null && <> <span className="tag">{n}</span></>}</a>)}
