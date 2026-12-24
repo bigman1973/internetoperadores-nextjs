@@ -464,10 +464,12 @@ const activeGroupLabels = (html: string) => [...html.matchAll(/<button\b([^>]*)>
   .filter(match => /class="[^"]* text-orange-600(?: |")/.test(match[1]) && !/bg-orange-50/.test(match[1]))
   .map(match => match[2].replace(/<svg\b[\s\S]*?<\/svg>/g, ''))
 let checkedVisibleHrefs = 0
+let checkedM3Hrefs = 0
 for (const presentation of ['historico', 'agrupado'] as const) {
   for (const [financeEnvironment, conciliarEnabled] of [['staging', true], ['staging', false], ['production', false], [null, false]] as const) {
     const navigation = filterAuthorizedSidebarNavigation(financeEnvironment, () => true, conciliarEnabled, presentation, () => true)
     const hrefs = [...new Set(links(navigation))]
+    assert.equal(hrefs.filter(href => href === '/admin/estado-panel').length, financeEnvironment === 'staging' ? 1 : 0, 'M3: una URL solo en Stage')
     for (const href of hrefs) {
       const [pathname, search = ''] = href.split('?')
       const options = { financeEnvironment, conciliarEnabled, search, payrollAllowed: true }
@@ -480,6 +482,7 @@ for (const presentation of ['historico', 'agrupado'] as const) {
       const negative = clientRender(presentation, () => true, true, `${pathname}-no-es-esta-pagina`, options)
       assert.notEqual(currentHref(negative.html), href, 'un prefijo sin límite de segmento no marca el enlace')
       assert.notEqual(currentHref(negative.html), '/admin', 'el root no se marca para páginas descendientes')
+      if (href === '/admin/estado-panel') checkedM3Hrefs++
       checkedVisibleHrefs++
     }
   }
@@ -534,11 +537,16 @@ for (const presentation of ['historico', 'agrupado'] as const) {
     assert.equal(currentLinks(easy.html).length, 1)
   }
 }
-assert.equal(checkedVisibleHrefs, 695, '703 casos previos menos la única URL antigua en cada una de las ocho combinaciones; no se relaja la matriz')
+assert.equal(checkedM3Hrefs, 4, 'M3 ejecuta sus dos presentaciones y dos variantes Stage sin omisiones')
+assert.equal(checkedVisibleHrefs - checkedM3Hrefs, 695, '703 casos previos menos la única URL antigua en cada una de las ocho combinaciones; no se relaja la matriz')
 console.log(`sidebar active link/query, negative segment boundaries and ancestry HTML synthetic tests: ok (${checkedVisibleHrefs} visible href/environment/presentation cases)`)
 
 // Ordered staging regressions. Keep the historical harness and expectations above intact.
 const orderedLabels = ['Inicio', 'Clientes', 'Dinero', 'Proyectos', 'Equipo', 'Mi espacio', 'Herramientas']
+function withoutM3MenuHrefs(values: readonly string[]): string[] {
+  assert.equal(values.filter(href => href === '/admin/estado-panel').length, 1, 'M3 debe aparecer una sola vez')
+  return values.filter(href => href !== '/admin/estado-panel')
+}
 const orderedOwnerAccess = (section: string) => hasAccess({ ...noPreview, section, isArea4Owner: true,
   isSuperAdmin: true, effectiveRole: 'SUPER_ADMIN', userRoles: ['SUPER_ADMIN'], permisosGranulares: [], tienePermisosGranulares: false })
 const orderedNavigation = (canRead: (section: string) => boolean, surface: (href: string) => boolean = () => true, gates: sidebarNavigation.SidebarGates = {}) =>
@@ -573,11 +581,11 @@ for (const tree of [orderedRaw, orderedOwnerTree]) {
   assert.equal(links(tree).filter(href => href === financeDraxton).length, 1, 'ordenado raw/owner: única Finanzas canónica')
   assert.equal(allNodes(tree).find(item => item.href === financeDraxton)?.name, 'Draxton · Finanzas')
 }
-assert.equal(links(orderedReferenceCatalog).length, 92, '93 apariciones agrupadas previas menos únicamente el menú financiero antiguo')
-assert.equal(new Set(links(orderedReferenceCatalog)).size, 89, '90 URLs agrupadas previas menos únicamente la URL financiera antigua')
+assert.equal(withoutM3MenuHrefs(links(orderedReferenceCatalog)).length, 92, '93 apariciones agrupadas previas menos únicamente el menú financiero antiguo')
+assert.equal(new Set(withoutM3MenuHrefs(links(orderedReferenceCatalog))).size, 89, '90 URLs agrupadas previas menos únicamente la URL financiera antigua')
 for (const href of orderedApprovedAliases) assert.equal(links(orderedReferenceCatalog).filter(link => link === href).length, 2, `${href}: exactamente un alias aprobado en el catálogo original`)
-assert.equal(links(orderedRaw).length, 92, 'ordenado raw: (93 - antigua) + Mis gastos + Mis nóminas - dos aliases aprobados')
-assert.equal(new Set(links(orderedRaw)).size, 91, 'ordenado raw: (90 - antigua) URLs originales + dos páginas propias reales')
+assert.equal(withoutM3MenuHrefs(links(orderedRaw)).length, 92, 'ordenado raw: (93 - antigua) + Mis gastos + Mis nóminas - dos aliases aprobados')
+assert.equal(new Set(withoutM3MenuHrefs(links(orderedRaw))).size, 91, 'ordenado raw: (90 - antigua) URLs originales + dos páginas propias reales')
 assert.deepEqual(links(orderedRaw), orderedExpectedOccurrences(orderedReferenceCatalog), 'firma raw exacta: solo se deduplican Clientes/Leads; las demás apariciones permanecen')
 assert.deepEqual([...new Set(links(orderedRaw))].sort(), orderedExpectedUnique(orderedReferenceCatalog), 'URLs raw exactas: catálogo original único más las dos páginas propias baseline')
 assert.deepEqual(links(orderedOwnerTree), orderedExpectedOccurrences(orderedReferenceCatalog), 'owner conserva todas las demás apariciones originales y las dos páginas propias')

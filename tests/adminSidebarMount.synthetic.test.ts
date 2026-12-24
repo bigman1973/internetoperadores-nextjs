@@ -292,11 +292,13 @@ for (const presentation of ['historico', 'agrupado'] as const) {
 // Preserve the full prior 703-case matrix except the legacy finance menu URL:
 // one removal in each of two presentations × four environment/conciliar fixtures = 695.
 let checkedVisibleHrefs = 0
+let checkedM3Hrefs = 0
 for (const presentation of ['historico', 'agrupado'] as const) {
   for (const [environment, conciliarEnabled] of [['staging', true], ['staging', false], ['production', false], [null, false]] as const) {
     const navigation = filterAuthorizedSidebarNavigation(environment, () => true, conciliarEnabled, presentation, () => true)
     const before = JSON.stringify(navigation)
     const candidates = rows(navigation)
+    assert.equal(candidates.filter(row => row.item.href === '/admin/estado-panel').length, environment === 'staging' ? 1 : 0, 'M3: una aparición solo en Stage')
     assert.ok(!candidates.some(row => row.item.href === legacyFinanceDraxton), `${presentation}/${environment}: antigua ausente`)
     assert.equal(candidates.filter(row => row.item.href === financeDraxton).length, 1, `${presentation}/${environment}: canónica única`)
     const mounted = mount(ssrHtml(navigation), '/admin/no-menu-sintetico')
@@ -321,12 +323,14 @@ for (const presentation of ['historico', 'agrupado'] as const) {
         mounted.render(`${pathname}/detalle-sintetico/42`, search)
         assertMarking(mounted.root, href, expected.groups, `${context}: detalle`)
       }
+      if (href === '/admin/estado-panel') checkedM3Hrefs++
       checkedVisibleHrefs++
     }
     assert.equal(JSON.stringify(navigation), before, 'el efecto no altera árbol, autorización ni URLs')
   }
 }
-assert.equal(checkedVisibleHrefs, 695, '703 casos previos menos ocho apariciones de la URL financiera antigua; el resto de la matriz permanece íntegro')
+assert.equal(checkedM3Hrefs, 4, 'M3 ejecuta sus dos presentaciones y dos variantes Stage sin omisiones')
+assert.equal(checkedVisibleHrefs - checkedM3Hrefs, 695, '703 casos previos menos ocho apariciones de la URL financiera antigua; el resto de la matriz permanece íntegro')
 for (const conciliarEnabled of [true, false]) {
   const navigation = getEasyOnlySidebarNavigation('staging', conciliarEnabled)
   const href = conciliarEnabled ? '/admin/finanzas/conciliar' : '/admin/finanzas/modo-facil'

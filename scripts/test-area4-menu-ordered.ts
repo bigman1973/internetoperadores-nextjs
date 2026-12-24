@@ -51,6 +51,14 @@ const LEGACY_DRAXTON_FINANCE = '/admin/finanzas/clientes/ggcc-draxton'
 const DRAXTON_FINANCE = '/admin/clientes/ggcc/draxton/finanzas'
 const APPROVED_ALIASES = ['/admin/clientes', '/admin/leads-soluciones'] as const
 
+// M3 añade esta única URL. Retirarla conserva los contadores anteriores, sin ampliar el oráculo.
+const M3_MENU_HREF = '/admin/estado-panel'
+function withoutM3MenuHrefs(values: readonly string[]): string[] {
+  assert.equal(values.filter(href => href === M3_MENU_HREF).length, 1, 'M3 debe aparecer exactamente una vez')
+  return values.filter(href => href !== M3_MENU_HREF)
+}
+
+
 // Independent oracle: retain every original occurrence except the approved Clientes
 // child alias and Leads parent alias. Personal/finance/other duplicates are NOT deduped.
 // Each registered own page is an independent source addition, never invented by reorder.
@@ -147,8 +155,8 @@ test('M4: Tesorería aparece una vez en staging con Finanzas, nunca en producci�
 })
 
 test('retirar solo el menú financiero antiguo deja agrupado en 92 apariciones/89 URLs e histórico en 86 URLs', () => {
-  const grouped = hrefs(STAGING).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones')
-  const historical = hrefs(HISTORICAL).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones')
+  const grouped = withoutM3MenuHrefs(hrefs(STAGING)).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones')
+  const historical = withoutM3MenuHrefs(hrefs(HISTORICAL)).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones')
   assert.equal(grouped.length, 92)
   assert.equal(new Set(grouped).size, 89)
   assert.equal(new Set(historical).size, 86)
@@ -162,8 +170,8 @@ test('ordenado conserva URLs y solo cambia los dos aliases aprobados más own: 9
   }
   assertOrderedMatchesOriginal(ORDERED, STAGING, true, true)
   // Source contract: (93 - 1 legacy finance menu) - 1 Clientes alias - 1 Leads alias + 2 registered own.
-  assert.equal(hrefs(ORDERED).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones').length, 92)
-  assert.equal(new Set(hrefs(ORDERED).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones')).size, 91)
+  assert.equal(withoutM3MenuHrefs(hrefs(ORDERED)).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones').length, 92)
+  assert.equal(new Set(withoutM3MenuHrefs(hrefs(ORDERED)).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones')).size, 91)
   assert.deepEqual(ORDERED.map(entry => entry.name), [
     'Inicio', 'Clientes', 'Dinero', 'Proyectos', 'Equipo', 'Mi espacio', 'Herramientas',
   ])
@@ -291,7 +299,7 @@ test('reorderSidebarNavigation es pura: dedup aprobada sin añadir own, que se r
 
 test('las 89 páginas de menú aisladas y 32 combinaciones de revocación conservan URLs, secciones y exactitud', () => {
   const urls = [...new Set(hrefs(STAGING))]
-  assert.equal(urls.filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones').length, 89)
+  assert.equal(withoutM3MenuHrefs(urls).filter(href => href !== '/admin/finanzas/tesoreria').filter(href => href !== '/admin/renovaciones').length, 89)
   const compare = (sectionAccess: (section: string) => boolean, surfaceAccess: (href: string) => boolean) => {
     const original = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'agrupado', surfaceAccess)
     const ordered = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'ordenado', surfaceAccess)
@@ -625,4 +633,26 @@ test('tickets conservan identidad, Finanzas Draxton es canónica única y gastos
   const extras = findHref(ordered, '/admin/gastos-extras')
   assert.ok(extras)
   assert.equal(extras?.section, 'admin.empleados')
+})
+
+test('M3 conserva una única aparición en Herramientas de Stage y sus denegaciones independientes', () => {
+  for (const tree of [STAGING, HISTORICAL, ORDERED]) {
+    const menu = clickable(tree).filter(item => item.href === M3_MENU_HREF)
+    assert.equal(menu.length, 1)
+    const item = menu[0]
+    assert.deepEqual([item.name, item.href, item.icon, item.section, Boolean(item.exact)],
+      ['Estado del panel', M3_MENU_HREF, 'signal', 'admin.sistemas.estado_panel', false])
+  }
+  assert.ok(findHref(groupChildren(ORDERED, 'Herramientas'), M3_MENU_HREF))
+  for (const environment of ['production', null] as const) {
+    for (const presentation of ['agrupado', 'historico', 'ordenado'] as const) {
+      assert.equal(findHref(getSidebarNavigation(environment, true, presentation), M3_MENU_HREF), undefined)
+    }
+  }
+  assert.equal(findHref(filterAuthorizedSidebarNavigation('staging', () => true, true, 'ordenado'), M3_MENU_HREF), undefined,
+    'NEW continúa cerrado sin evaluador')
+  for (const [sectionAllowed, surfaceAllowed] of [[false, true], [true, false], [false, false]] as const) {
+    const filtered = filterAuthorizedSidebarNavigation('staging', section => sectionAllowed && section === 'admin.sistemas.estado_panel', true, 'ordenado', href => surfaceAllowed && href === M3_MENU_HREF)
+    assert.equal(findHref(filtered, M3_MENU_HREF), undefined)
+  }
 })
