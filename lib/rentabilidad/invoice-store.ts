@@ -160,16 +160,36 @@ export async function getInvoiceMatrix(year:number,actorId:number):Promise<Invoi
       AND evidence->'invoiceBinding'->>'evidenceOnly'='true' AND evidence->'invoiceBinding'->>'confirmedCostUnchanged'='true'
       AND evidence->'invoiceBinding'->>'bankReconciliationUnchanged'='true' LIMIT 2401`,[current[0].revision,`${year-1}-01`,`${year}-12`]):[];
   if(financialSources.length>2400)throw new InvoiceIntakeError('INVOICE_FINANCIAL_COVERAGE_REQUIRED',409);
+  // Request-local indexes over the same complete, authorized snapshot. Preserve first-match and source order.
+  const cellKey=(provider:string,month:string)=>`${provider}:${month}`;
+  const ruleByProvider=new Map<string,(typeof requirements)[number]>();
+  for(const rule of requirements)if(!ruleByProvider.has(rule.provider_key))ruleByProvider.set(rule.provider_key,rule);
+  const periodsByCell=new Map<string,typeof periods>();
+  for(const period of periods){
+   const cell=cellKey(period.provider_key,period.service_month),bucket=periodsByCell.get(cell)??[];
+   bucket.push(period);periodsByCell.set(cell,bucket);
+  }
+  const documentsByCell=new Map<string,NativeInvoiceDocument[]>(),nativeServiceMonths=new Map<NativeInvoiceDocument,string|null>();
+  for(const document of nativeDocs){
+   const provider=invoiceProviderKey(document.proveedor);if(provider===null)continue;
+   const serviceMonth=nativeInvoiceServiceMonth(document);nativeServiceMonths.set(document,serviceMonth);
+   const rule=ruleByProvider.get(provider);
+   // Date fallback is display-only, never evidence of service month or financial coverage.
+   const displayMonth=serviceMonth??(rule?.due_months.length===12?document.date.slice(0,7):null);
+   if(displayMonth===null)continue;
+   const cell=cellKey(provider,displayMonth),bucket=documentsByCell.get(cell)??[];
+   bucket.push(document);documentsByCell.set(cell,bucket);
+  }
   const rows:InvoiceMatrixResponse['rows']=[],costEvidence:MatrixCostEvidence[]=[];
   for(const key of INVOICE_PROVIDER_KEYS)for(let index=0;index<24;index++){
-   const month=index%12+1,serviceMonth=`${index<12?year-1:year}-${String(month).padStart(2,'0')}`,rule=requirements.find(r=>r.provider_key===key),ownPeriods=periods.filter(r=>r.provider_key===key&&r.service_month===serviceMonth),p=ownPeriods[0];
+   const month=index%12+1,serviceMonth=`${index<12?year-1:year}-${String(month).padStart(2,'0')}`,rule=ruleByProvider.get(key),ownPeriods=periodsByCell.get(cellKey(key,serviceMonth))??[],p=ownPeriods[0];
    const due=!!rule?.due_months.includes(month);const validPeriods=ownPeriods.filter(p=>p.human_verified===true&&p.calidad==='VALIDA'&&['VALIDADA','CONTABILIZADA'].includes(p.estado)&&!p.copia_de_id&&!p.conflicto_identidad&&!p.duplicado_externo&&p.naturaleza_documento==='FACTURA_RECIBIDA'&&p.currency==='EUR'&&invoiceHumanCoverageValid(p.extraction,centsDecimal(p.net_cents)));const currentPeriods=ownPeriods.filter(p=>p.estado!=='RECHAZADA');const valid=validPeriods.length>0&&validPeriods.length===currentPeriods.length;
    const published=!!publication.length&&currentPeriods.every(p=>BigInt(current[0].revision)>=BigInt(p.revision));
    // Persisted fallback only. The existing monthly engine evaluates REAL history below.
    const estimatedAmountCents:string|null=due?(rule?.estimated_cents??null):null,estimateBasis:string|null=due?(rule?.estimate_basis??null):null;
-   const documents=nativeDocs.filter(d=>invoiceProviderKey(d.proveedor)===key&&(nativeInvoiceServiceMonth(d)===serviceMonth||(!nativeInvoiceServiceMonth(d)&&rule?.due_months.length===12&&d.date.slice(0,7)===serviceMonth)));
+   const documents=documentsByCell.get(cellKey(key,serviceMonth))??[];
    const currentDocuments=documents.filter(d=>d.estado!=='RECHAZADA');const nativeSafe=currentDocuments.length>0&&currentDocuments.every(nativeInvoiceSafe);
-   const nativeCoverage=nativeSafe&&currentDocuments.every(d=>nativeInvoiceServiceMonth(d)===serviceMonth&&nativeInvoiceHumanCoverage(d));
+   const nativeCoverage=nativeSafe&&currentDocuments.every(d=>nativeServiceMonths.get(d)===serviceMonth&&nativeInvoiceHumanCoverage(d));
    const coverage=(currentPeriods.length>0||currentDocuments.length>0)&&(!currentPeriods.length||valid)&&(!currentDocuments.length||nativeCoverage);
    const integrated=([...currentPeriods,...currentDocuments].every(d=>financialSources.some(s=>s.period===serviceMonth&&s.invoice_id===d.id&&(key!=='DACAST'||s.source_kind==='ANNUAL_DACAST'))))&&['GOOGLE_WORKSPACE','CLOUD_101','ACENS','ZOOM','DACAST'].includes(key);
    const status=!due&&!p&&!documents.length?'NO_APLICA':!coverage?'ESTIMADO':!published?'PENDIENTE_PUBLICACION':!integrated?'ESTIMADO':'REAL';
@@ -182,7 +202,7 @@ export async function getInvoiceMatrix(year:number,actorId:number):Promise<Invoi
     const metadata=parsedMetadata(d.datos_ocr_raw);
     costEvidence.push(matrixCostEvidence(key,serviceMonth,d.id,amount,typeof metadata.currency==='string'?metadata.currency:'XXX',metadata.extraction,metadata,d.lineas_detalle,d.concepto,nativeDocumentVola(d),status==='REAL'));
    }
-   rows.push({providerKey:key,providerLabel:INVOICE_PROVIDER_LABELS[key],serviceMonth,status,...(p?{origin:'IO' as const}:documents.length?{origin:documents.some(nativeDocumentVola)?'VOLA' as const:'IO' as const}:{}),reinvoiceStatus:documents.some(nativeDocumentVola)?'BILLVOLA_PENDING_REINVOICE':null,version:p?.version??0,estimatedAmountCents,estimateBasis,missing:due&&!currentPeriods.length&&!currentDocuments.length,notice:due&&!currentPeriods.length&&!currentDocuments.length?`Falta factura: ${INVOICE_PROVIDER_LABELS[key]} · ${serviceMonth}`:!coverage&&(ownPeriods.length||documents.length)?`Factura recibida, cobertura pendiente: ${INVOICE_PROVIDER_LABELS[key]} · ${serviceMonth}`:published&&!integrated&&coverage?`Factura recibida, integración documental pendiente: ${INVOICE_PROVIDER_LABELS[key]} · ${serviceMonth}`:'',invoices:[...ownPeriods.map(p=>({id:p.id,number:p.num_factura,date:p.date,imputable:validPeriods.includes(p),version:p.version,authenticatedWebUrl:p.authenticated_web_url,...(p.receipt_id?{receiptId:p.receipt_id,receiptState:p.annulment_state==='COMPLETE'?'ANULADA' as const:p.annulment_state?'ANULACION_PENDIENTE' as const:p.estado==='RECHAZADA'?'ANULADA' as const:'ACTIVA' as const,...(p.annulment_reason?{annulmentReason:p.annulment_reason,annulmentActorId:p.annulment_actor_id,annulmentAt:p.annulment_at??undefined}:{})}:{})})),...documents.map(d=>({id:d.id,number:d.num_factura??'',date:d.date,imputable:nativeInvoiceSafe(d)&&nativeInvoiceHumanCoverage(d)&&nativeInvoiceServiceMonth(d)===serviceMonth,version:0,...(nativeDocumentAuthenticatedUrl(d.archivo_url)?{authenticatedWebUrl:d.archivo_url!}:{})}))]});
+   rows.push({providerKey:key,providerLabel:INVOICE_PROVIDER_LABELS[key],serviceMonth,status,...(p?{origin:'IO' as const}:documents.length?{origin:documents.some(nativeDocumentVola)?'VOLA' as const:'IO' as const}:{}),reinvoiceStatus:documents.some(nativeDocumentVola)?'BILLVOLA_PENDING_REINVOICE':null,version:p?.version??0,estimatedAmountCents,estimateBasis,missing:due&&!currentPeriods.length&&!currentDocuments.length,notice:due&&!currentPeriods.length&&!currentDocuments.length?`Falta factura: ${INVOICE_PROVIDER_LABELS[key]} · ${serviceMonth}`:!coverage&&(ownPeriods.length||documents.length)?`Factura recibida, cobertura pendiente: ${INVOICE_PROVIDER_LABELS[key]} · ${serviceMonth}`:published&&!integrated&&coverage?`Factura recibida, integración documental pendiente: ${INVOICE_PROVIDER_LABELS[key]} · ${serviceMonth}`:'',invoices:[...ownPeriods.map(p=>({id:p.id,number:p.num_factura,date:p.date,imputable:validPeriods.includes(p),version:p.version,authenticatedWebUrl:p.authenticated_web_url,...(p.receipt_id?{receiptId:p.receipt_id,receiptState:p.annulment_state==='COMPLETE'?'ANULADA' as const:p.annulment_state?'ANULACION_PENDIENTE' as const:p.estado==='RECHAZADA'?'ANULADA' as const:'ACTIVA' as const,...(p.annulment_reason?{annulmentReason:p.annulment_reason,annulmentActorId:p.annulment_actor_id,annulmentAt:p.annulment_at??undefined}:{})}:{})})),...documents.map(d=>({id:d.id,number:d.num_factura??'',date:d.date,imputable:nativeInvoiceSafe(d)&&nativeInvoiceHumanCoverage(d)&&nativeServiceMonths.get(d)===serviceMonth,version:0,...(nativeDocumentAuthenticatedUrl(d.archivo_url)?{authenticatedWebUrl:d.archivo_url!}:{})}))]});
   }
   applyInvoiceMonthlyCosts(rows,requirements,costEvidence);
   return {ok:true,schema:INVOICE_SCHEMA,year,canUpload:access.canUpload,canManagePermissions:access.canManagePermissions,rows:rows.filter(r=>r.serviceMonth.startsWith(`${year}-`))};
