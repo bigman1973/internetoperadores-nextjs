@@ -72,12 +72,39 @@ async function main() {
   assert.equal(classifyPayrollFile('COSTES SOTIC XXI SEPTIEMBRE 2026.pdf'), null);
   assert.equal(classifyPayrollFile('NÓMINA SOTIC XXI SEPTIEMBRE 2026_VICTOR GIRO.pdf'), null);
 
+  // Variantes de gestoría desde octubre: no cambiar nombres ni identidad del PDF.
+  for (const prefix of ['NÓMINA', 'NÓMINAS', 'NOMINA', 'NOMINAS']) {
+    for (const company of ['INTERNET OPERADORES', 'IO']) {
+      for (const separator of ['_', '__', '___']) {
+        const name = `${prefix} ${company} NOVIEMBRE 2026${separator}DAVIDPÉREZ.pdf`;
+        assert.equal(classifyPayrollFile(name), 'nomina_individual', name);
+        const suffix = name.toUpperCase().split('_').pop()!.replace(/\.PDF$/, '').trim();
+        assert(nameSuffixMatchesPerson(suffix, 'PEREZ MONTANO DAVID JAVIER'), name);
+        assert(!nameSuffixMatchesPerson(suffix, 'OTRA PERSONA'), name);
+      }
+    }
+  }
+  assert.equal(classifyPayrollFile('COSTES IO OCTUBRE 2026.pdf'), 'costes_io');
+  for (const name of [
+    'NÓMINAS SOTIC XXI NOVIEMBRE 2026__PERSONA.pdf',
+    'NÓMINAS IO SOTIC NOVIEMBRE 2026__PERSONA.pdf',
+    'NÓMINAS OTRA EMPRESA NOVIEMBRE 2026__PERSONA.pdf',
+    'NÓMINAS IOT NOVIEMBRE 2026__PERSONA.pdf',
+    'NÓMINASX IO NOVIEMBRE 2026__PERSONA.pdf',
+    'NÓMINAS IOX NOVIEMBRE 2026__PERSONA.pdf',
+    'NÓMINAS INTERNET OPERADORESX NOVIEMBRE 2026__PERSONA.pdf',
+    'NÓMINAS IO NOVIEMBRE 2026__PERSONA.xlsx',
+    'COSTES IO OCTUBRE 2026.pdf.exe',
+  ]) assert.equal(classifyPayrollFile(name), null, name);
+
   process.env.SHAREPOINT_DRIVE_ID = 'test-drive';
   process.env.MICROSOFT_GRAPH_TENANT_ID = 'test-tenant';
   process.env.MICROSOFT_GRAPH_CLIENT_ID = 'test-client';
   process.env.MICROSOFT_GRAPH_CLIENT_SECRET = 'test-secret';
   const originalFetch = global.fetch;
   let calls = 0;
+  const people = ['ALEJANDRO', 'DAVID', 'ESTEVE', 'GONZALO', 'JESUS', 'LORENA', 'PATRICIA'];
+  const monthlyReads: string[] = [];
   global.fetch = async (request: RequestInfo | URL) => {
     const url = String(request);
     calls++;
@@ -87,11 +114,19 @@ async function main() {
     ] }), { status: 200 });
     if (url.includes('3.%20N%C3%B3minas/2026:/children')) return new Response(JSON.stringify({ value: [
       { id: 'sep-folder', name: 'SEPTIEMBRE 2026', folder: { childCount: 5 } },
-      { id: 'oct-folder', name: 'OCTUBRE 2026', folder: { childCount: 1 } },
+      { id: 'oct-folder', name: 'OCTUBRE 2026', folder: { childCount: 8 } },
+      { id: 'nov-folder', name: 'NOVIEMBRE 2026', folder: { childCount: 8 } },
     ] }), { status: 200 });
-    if (url.includes('OCTUBRE%202026:/children')) return new Response(JSON.stringify({ value: [
-      { id: 'david-oct', name: 'NÓMINA INTERNET OPERADORES OCTUBRE 2026_DAVIDPÉREZ.pdf', file: { mimeType: 'application/pdf' } },
-    ] }), { status: 200 });
+    for (const [month, label] of [[10, 'OCTUBRE'], [11, 'NOVIEMBRE']] as const) {
+      if (!url.includes(`${label}%202026:/children`)) continue;
+      monthlyReads.push(label);
+      return new Response(JSON.stringify({ value: [
+        { id: `bulk-${month}`, name: `COSTES IO ${label} 2026.pdf`, file: { mimeType: 'application/pdf' } },
+        ...people.map(person => ({ id: `${person}-${month}`,
+          name: `NÓMINAS IO ${label} 2026${month === 11 && person !== 'PATRICIA' ? '__' : '_'}${person}.pdf`,
+          file: { mimeType: 'application/pdf' } })),
+      ] }), { status: 200 });
+    }
     if (url.includes('SEPTIEMBRE%202026:/children')) return new Response(JSON.stringify({ value: [
       { id: 'bulk', name: 'COSTES INTERNET OPERADORES SEPTIEMBRE 2026.pdf', file: { mimeType: 'application/pdf' } },
       { id: 'david', name: 'NÓMINA INTERNET OPERADORES SEPTIEMBRE 2026_DAVID PEREZ.pdf', file: { mimeType: 'application/pdf' } },
@@ -107,10 +142,23 @@ async function main() {
     assert.equal(results.every(f => f.monthNum === 9), true);
     assert.equal(calls, 4);
     const october = await findCostesFiles(2026, [10]);
-    assert.deepEqual(october.map(f => f.tipo), ['nomina_individual']);
-    assert.equal(october[0].monthNum, 10);
+    assert.equal(october.filter(f => f.tipo === 'nomina_individual').length, 7);
+    assert.equal(october.filter(f => f.tipo === 'costes_io').length, 1);
+    assert(october.every(f => f.monthNum === 10));
+    assert(october.some(f => f.id === 'DAVID-10'));
+    assert(october.some(f => f.id === 'ALEJANDRO-10'));
+    assert.deepEqual(monthlyReads, ['OCTUBRE']);
     assert.equal(calls, 6);
-    console.log('Nóminas: filtros de septiembre, David, Iván y paginación Graph correctos');
+    const november = await findCostesFiles(2026, [11]);
+    assert.equal(november.filter(f => f.tipo === 'nomina_individual').length, 7);
+    assert.equal(november.filter(f => f.tipo === 'costes_io').length, 1);
+    assert(november.every(f => f.monthNum === 11));
+    assert(november.some(f => f.id === 'DAVID-11' && f.name.includes('__DAVID')));
+    assert(november.some(f => f.id === 'ALEJANDRO-11'));
+    assert(november.some(f => f.id === 'PATRICIA-11' && f.name.includes('2026_PATRICIA')));
+    assert.deepEqual(monthlyReads, ['OCTUBRE', 'NOVIEMBRE']);
+    assert.equal(calls, 8);
+    console.log('Nóminas: septiembre conservado; 7 individuales por mes oct/nov, IO, plural y guiones bajos correctos (Graph sintético)');
   } finally { global.fetch = originalFetch; }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

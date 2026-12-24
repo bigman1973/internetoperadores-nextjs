@@ -120,7 +120,7 @@ export function classifyPayrollFile(name: string): PayrollDriveFile['tipo'] | nu
   if (!upper.endsWith('.PDF') || /\bSOTIC\b/.test(upper)) return null;
   if (/^COSTES\s+(?:INTERNET\s+OPERADORES|IO)\b/.test(upper)) return 'costes_io';
   if (/^(?:LIQUIDACION|FINIQUITO)(?:\s+|[-_])/.test(upper)) return 'liquidacion';
-  if (/^NOMINA\s+(?:INTERNET\s+OPERADORES|IO)\b/.test(upper)) {
+  if (/^NOMINAS?\s+(?:INTERNET\s+OPERADORES|IO)\b/.test(upper)) {
     return /\b(?:LIQUIDACION|FINIQUITO)\b/.test(upper) ? 'liquidacion' : 'nomina_individual';
   }
   return null;
