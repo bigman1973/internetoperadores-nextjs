@@ -112,9 +112,24 @@ test('ordenado solo se resuelve en staging y producción conserva la presentaci�
   assert.equal(resolveSidebarPresentation(null, 'agrupado'), 'agrupado')
 })
 
+test('M5: Renovaciones aparece una vez en staging y nunca en producción o entorno nulo, sin baseline', () => {
+  const path = '/admin/renovaciones'
+  for (const presentation of ['agrupado', 'historico', 'ordenado'] as const) {
+    assert.equal(hrefs(getSidebarNavigation('staging', true, presentation)).filter(href => href === path).length, 1)
+    for (const environment of ['production', null] as const) {
+      assert.equal(hrefs(getSidebarNavigation(environment, true, presentation)).filter(href => href === path).length, 0)
+    }
+  }
+  const match = area4RegisteredSurface(path, 'page')!
+  assert.ok(match)
+  assert.equal(match.baseline, false)
+  assert.deepEqual(match.surface.actions, ['V'])
+  assert.deepEqual(match.surface.availability, { stagingOnly: true })
+})
+
 test('retirar solo el menú financiero antiguo deja agrupado en 92 apariciones/89 URLs e histórico en 86 URLs', () => {
-  const grouped = hrefs(STAGING)
-  const historical = hrefs(HISTORICAL)
+  const grouped = hrefs(STAGING).filter(href => href !== '/admin/renovaciones')
+  const historical = hrefs(HISTORICAL).filter(href => href !== '/admin/renovaciones')
   assert.equal(grouped.length, 92)
   assert.equal(new Set(grouped).size, 89)
   assert.equal(new Set(historical).size, 86)
@@ -128,8 +143,8 @@ test('ordenado conserva URLs y solo cambia los dos aliases aprobados más own: 9
   }
   assertOrderedMatchesOriginal(ORDERED, STAGING, true, true)
   // Source contract: (93 - 1 legacy finance menu) - 1 Clientes alias - 1 Leads alias + 2 registered own.
-  assert.equal(hrefs(ORDERED).length, 92)
-  assert.equal(new Set(hrefs(ORDERED)).size, 91)
+  assert.equal(hrefs(ORDERED).filter(href => href !== '/admin/renovaciones').length, 92)
+  assert.equal(new Set(hrefs(ORDERED).filter(href => href !== '/admin/renovaciones')).size, 91)
   assert.deepEqual(ORDERED.map(entry => entry.name), [
     'Inicio', 'Clientes', 'Dinero', 'Proyectos', 'Equipo', 'Mi espacio', 'Herramientas',
   ])
@@ -257,7 +272,7 @@ test('reorderSidebarNavigation es pura: dedup aprobada sin añadir own, que se r
 
 test('las 89 páginas de menú aisladas y 32 combinaciones de revocación conservan URLs, secciones y exactitud', () => {
   const urls = [...new Set(hrefs(STAGING))]
-  assert.equal(urls.length, 89)
+  assert.equal(urls.filter(href => href !== '/admin/renovaciones').length, 89)
   const compare = (sectionAccess: (section: string) => boolean, surfaceAccess: (href: string) => boolean) => {
     const original = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'agrupado', surfaceAccess)
     const ordered = filterAuthorizedSidebarNavigation('staging', sectionAccess, true, 'ordenado', surfaceAccess)

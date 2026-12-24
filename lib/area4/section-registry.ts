@@ -1,3 +1,4 @@
+import { RENOVACIONES_SECTIONS } from '../renovaciones/registry'
 import type { UsersSection } from './users-contract'
 
 /** Canonical metadata only. Registration describes a surface; it never grants access.
@@ -111,6 +112,7 @@ export const AREA4_BASELINE_DESCRIPTORS_SHA256 = "46f6730c0eb75836ee9fbf311d6ebb
 export const AREA4_BASELINE_IDENTITIES_SHA256 = "1fd44a77bd14022b2e72de292e7081daf5b7590ec2f8c11c6416844afba0470c" as const
 
 export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
+  ...RENOVACIONES_SECTIONS,
   {
     key: 'crm-revision-vinculos', areaCode: 'admin.crm.isp.revision_vinculos',
     label: 'Revisar vínculos de empresas', group: 'Comercial', surfaces: [],

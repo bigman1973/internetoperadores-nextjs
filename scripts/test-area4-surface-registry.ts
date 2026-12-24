@@ -273,7 +273,32 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   const retiredFinanceMenu = '        menu: [{"id":"finanzas-draxton:0:0","label":"Finanzas Draxton","icon":"buildingOffice","appearances":[{"presentation":"agrupado","order":8,"parent":"clientes.ggcc.draxton:0:0"},{"presentation":"historico","order":8,"parent":"clientes.ggcc.draxton:0:0"}]}],\n'
   assert.equal(base.split(retiredFinanceMenu).length, 2)
   assert.equal(registryText.includes(retiredFinanceMenu), false)
-  assert.equal(registryText.replace(newSurface, ''), base.replace(retiredFinanceMenu, ''))
+  // M5: admitir únicamente estos dos literales y este módulo exacto, una vez.
+  const m5Import = "import { RENOVACIONES_SECTIONS } from '../renovaciones/registry'\n"
+  const m5Spread = "  ...RENOVACIONES_SECTIONS,\n"
+  assert.equal(registryText.split(m5Import).length, 2)
+  assert.equal(registryText.split(m5Spread).length, 2)
+  assert.equal(readFileSync(join(root, 'lib/renovaciones/registry.ts'), 'utf8'), "import type { Area4Section } from '@/lib/area4/section-registry'\n/** Registro de superficies, nunca concesión de permisos. M5 integra esta adición tras revisión A4. */\nexport const RENOVACIONES_SECTIONS: readonly Area4Section[] = [{\n  key: 'renovaciones', areaCode: 'admin.finanzas.renovaciones', label: 'Renovaciones y próximas facturas', group: 'Finanzas',\n  surfaces: [\n    { path: '/admin/renovaciones', kind: 'page', actions: ['V'], availability: { stagingOnly: true },\n      menu: [{ id: 'renovaciones:principal', label: 'Renovaciones y próximas facturas', icon: 'calendarDays', appearances: [{ presentation: 'agrupado', order: 20 }, { presentation: 'historico', order: 20, parent: 'container:finanzas' }] }] },\n    { path: '/api/admin/renovaciones', kind: 'api', actions: ['V'], availability: { stagingOnly: true }, request: { requiredActions: { GET: ['V'], HEAD: ['V'] } } },\n  ],\n}]\n")
+  const m5Section = registryOwnPdf.area4SectionByKey('renovaciones')!
+  assert.ok(m5Section)
+  assert.equal(m5Section.group, 'Finanzas')
+  assert.equal(m5Section.areaCode, 'admin.finanzas.renovaciones')
+  assert.equal(m5Section.surfaces.length, 2)
+  for (const [path, kind] of [['/admin/renovaciones', 'page'], ['/api/admin/renovaciones', 'api']] as const) {
+    const m5Match = registryOwnPdf.area4RegisteredSurface(path, kind)!
+    assert.ok(m5Match)
+    assert.equal(m5Match.baseline, false)
+    assert.equal(m5Match.surface.baselineDescriptor, undefined)
+    assert.deepEqual(m5Match.surface.actions, ['V'])
+    assert.deepEqual(m5Match.surface.availability, { stagingOnly: true })
+    assert.equal(registryOwnPdf.area4RegisteredSurfacePaths(kind).filter(p => p === path).length, 1)
+  }
+  assert.deepEqual(m5Section.surfaces[1].request, { requiredActions: { GET: ['V'], HEAD: ['V'] } })
+  assert.equal(m5Section.surfaces[0].menu?.length, 1)
+  assert.equal(m5Section.surfaces[0].menu?.[0].appearances.length, 2)
+  assert.equal(m5Section.baselineIdentity, undefined)
+  assert.equal(m5Section.delegatedReads, undefined)
+  assert.equal(registryText.replace(m5Import, '').replace(m5Spread, '').replace(newSurface, ''), base.replace(retiredFinanceMenu, ''))
 
   // Execute the complete REAL registered boundary. Only its native IO is
   // doubled; an unexpected auth/SQL import cannot silently become a success.

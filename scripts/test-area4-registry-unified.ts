@@ -202,7 +202,7 @@ test('ocho técnicos exactos sin Clientes/Draxton padre; Lorena Clientes V y sal
 test('las dos proyecciones usan superficies reales; Actuaciones y Red propia son NEW, nunca baseline', () => {
   assert.deepEqual(Object.keys(AREA4_GROUPED_MENU), AREA4_MENU_GROUPS)
   assert.equal(AREA4_HISTORICAL_MENU.length, 26)
-  const newPages = ['/admin/clientes/ggcc/draxton/actuaciones-facturables', '/admin/finanzas/analitica-costes/red-propia']
+  const newPages = ['/admin/clientes/ggcc/draxton/actuaciones-facturables', '/admin/finanzas/analitica-costes/red-propia', '/admin/renovaciones']
   for (const presentation of ['historico', 'agrupado'] as const) {
     const items = leaves(getSidebarNavigation('staging', true, presentation))
     for (const item of items) {
