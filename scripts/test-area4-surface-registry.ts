@@ -322,7 +322,12 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   assert.equal(registryText.split(m4Spread).length, 2)
   assert.equal(readFileSync(join(root, 'lib/tesoreria/registry.ts'), 'utf8'), "import type { Area4Section } from '@/lib/area4/section-registry'\n\n/** New surfaces have no baseline identity or grants. The live Treasury guard\n * remains owner-only even if an unrelated finance grant exists. */\nexport const TESORERIA_SECTIONS: readonly Area4Section[] = [\n  {\n    key: 'finanzas-tesoreria', areaCode: 'admin.finanzas.tesoreria', group: 'Finanzas', label: 'Tesorería',\n    surfaces: [\n      {\n        path: '/admin/finanzas/tesoreria', kind: 'page', actions: ['V'],\n        availability: { stagingOnly: true, needsFinance: true },\n        menu: [{ id: 'finanzas-tesoreria:0:0', label: 'Tesorería', icon: 'banknotes', appearances: [\n          { presentation: 'agrupado', order: 16, parent: 'finanzas:0:0' },\n          { presentation: 'historico', order: 20, parent: 'container:finanzas' },\n        ] }],\n      },\n      {\n        path: '/api/admin/finanzas/tesoreria', kind: 'api', actions: ['V'],\n        availability: { stagingOnly: true, needsFinance: true },\n      },\n    ],\n  },\n]\n")
   const withoutM4 = registryWithoutM3.replace(m4Import, '').replace(m4Spread, '')
-  const m4Parent = ownPdfExecFileSync('git', ['show', '23d0a224716e712d20e4da4489c0f047efa038b5:lib/area4/section-registry.ts'], { cwd: root, encoding: 'utf8' })
+  // Oráculo original 23d0a224, blob efb7c02f; no depende del historial parcial del clon.
+  const m4Frozen = readFileSync(join(root, 'scripts/fixtures/area4-section-registry-23d0a224.txt.gz'))
+  assert.equal(ownPdfCreateHash('sha256').update(m4Frozen).digest('hex'), '6123ac36709bebe0b36e531f937ee718069f7beb4daa60eae94a633727bc442e')
+  const m4ParentBytes = ownPdfGunzip(m4Frozen)
+  assert.equal(ownPdfCreateHash('sha256').update(m4ParentBytes).digest('hex'), '9d9965cf17e921a7d6b0c9f603159c009ca292a9bf5d3420991d556425e4415e')
+  const m4Parent = m4ParentBytes.toString('utf8')
   assert.equal(withoutM4, m4Parent, 'Retirar sólo M4 conserva M5 y cada byte de la base vigente')
   for (const [path, kind] of [['/admin/finanzas/tesoreria', 'page'], ['/api/admin/finanzas/tesoreria', 'api']] as const) {
     const m4Match = registryOwnPdf.area4RegisteredSurface(path, kind)!
