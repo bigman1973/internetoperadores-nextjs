@@ -626,7 +626,7 @@ test('Proxy keeps native ledger, durable audit, overwrite and both boundaries', 
   assert.ok(boundary.lastIndexOf('await acting.appendImpersonationAudit(') < boundary.indexOf('headers.set(IMPERSONATION_HEADER'))
   const dispatch = proxy.slice(proxy.indexOf('export async function proxy('))
   assert.ok(dispatch.indexOf('impersonationBoundary(request)') < dispatch.indexOf('draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope)'))
-  assert.ok(dispatch.indexOf('draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope)') < dispatch.indexOf('area4RegisteredAdminApiBoundary(request)'))
+  assert.ok(dispatch.indexOf('draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope)') < dispatch.indexOf('area4RegisteredAdminApiBoundary(request, permissionDatabase)'))
   assert.doesNotMatch(dispatch.slice(0, dispatch.indexOf('const trustedHeaders =')), /return continueRequest\(/)
 })
 
