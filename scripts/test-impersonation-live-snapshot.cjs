@@ -363,6 +363,5 @@ test('SYNTHETIC source boundary: assertEnvironment y todo fuera de resolver/help
   assert.equal(texts.new.slice(newEnd), texts.old.slice(oldEnd))
   const digest = value => require('node:crypto').createHash('sha256').update(value).digest('hex')
   assert.equal(digest(texts.old), '5679caa6d5173811ee35d907ee9c8be063b3c6b73ecf57e82e40c60d06696119', 'literal frozen b9/0cf resolver baseline')
-  // Observer-only import/installer delta; full original guard bytes are checked by area4DraxtonTelemetry.
-  assert.equal(digest(fs.readFileSync(path.join(ROOT, 'lib/prisma.ts'))), 'e7eeb3b3864c81811f7bf698285cf0e8f81c5c1a3d6c3b629324e0f0a86f2486', 'shared raw guard unchanged')
+  assert.equal(digest(fs.readFileSync(path.join(ROOT, 'lib/prisma.ts'))), '2ebe78881bff6e6bed258647c438eb6064c1b079a362ad2c1db319444028243a', 'shared raw guard unchanged')
 })

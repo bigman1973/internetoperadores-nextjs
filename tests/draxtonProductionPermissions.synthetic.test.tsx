@@ -43,11 +43,8 @@ function load(path: string, modules: Record<string, unknown>) {
   const exports: Record<string, any> = {}
   const output = ts.transpileModule(source(path), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText
   // Use Node's real realm: object-rest must share the JSON request prototype.
-  // Keep original IO and isolated process.env; only the observer dependency is a no-op.
+  // Keep exactly the same IO resolver and isolated process.env; no fixture changes.
   runInThisContext(`(function(exports, require, process) {\n${output}\n})`, { filename: path })(exports, (name: string) => {
-      // Observational dependency only; all original IO and policy assertions remain unchanged.
-      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
-
     if (name in modules) return modules[name]
     if (['node:crypto', 'next/server', '@prisma/client'].includes(name)) return requireLocal(name)
     throw new Error(`Unexpected test dependency: ${name}`)
@@ -629,7 +626,7 @@ test('Proxy keeps native ledger, durable audit, overwrite and both boundaries', 
   assert.ok(boundary.lastIndexOf('await acting.appendImpersonationAudit(') < boundary.indexOf('headers.set(IMPERSONATION_HEADER'))
   const dispatch = proxy.slice(proxy.indexOf('export async function proxy('))
   assert.ok(dispatch.indexOf('impersonationBoundary(request)') < dispatch.indexOf('draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope)'))
-  assert.ok(dispatch.indexOf('draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope)') < dispatch.indexOf('area4RegisteredAdminApiBoundary(request)'))
+  assert.ok(dispatch.indexOf('draxtonPersonalPageBoundary(request, actingBoundary.draxtonScope)') < dispatch.indexOf('area4RegisteredAdminApiBoundary(request, permissionDatabase)'))
   assert.doesNotMatch(dispatch.slice(0, dispatch.indexOf('const trustedHeaders =')), /return continueRequest\(/)
 })
 

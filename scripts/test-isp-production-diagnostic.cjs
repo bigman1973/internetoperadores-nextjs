@@ -278,8 +278,6 @@ function proxyHarness(o = {}) {
     assert.equal((compiled.diagnostics || []).filter(x => x.category === ts.DiagnosticCategory.Error).length, 0);
     const module = { exports: {} }; cache.set(file, module.exports);
     vm.runInNewContext(compiled.outputText, { module, exports: module.exports, require: name => {
-      // Observational dependency only; original resolver failures stay intact.
-      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} };
       if (Object.hasOwn(mocks, name)) return mocks[name];
       if (name === 'node:crypto') return require(name);
       if (name === 'server-only') return {};

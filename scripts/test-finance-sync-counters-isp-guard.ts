@@ -231,9 +231,6 @@ function harness(source: Source, options: { historical?: boolean; empty?: boolea
       // The real guards read ONLY this empty, isolated environment, never the host.
       process: { env: Object.freeze({}) }, globalThis: {},
       require(name: string) {
-      // Observational dependency only; all original IO and policy assertions remain unchanged.
-      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
-
         if (Object.hasOwn(mocks, name)) return mocks[name]
         if (name.startsWith('.')) return load(resolve(dirname(file), name + '.ts'))
         throw new Error(`UNEXPECTED_IMPORT:${name}`)

@@ -27,9 +27,6 @@ async function run(path: string, options: { method?: string; headers?: Record<st
   request.cookies = { getAll: () => options.cookie ? [{ name: 'staging-auth', value: 'authenticated' }] : [], get: (key: string) => key === 'staging-auth' && options.cookie ? { value: 'authenticated' } : undefined }
   const context: any = {
     process: { env: { VERCEL_ENV: options.production ? 'production' : 'preview', ...(options.env || {}) } },
-    // Imported observation helpers only; legacy loader strips imports.
-    runDraxtonPerformanceRoot: (_request, _part, callback) => callback(),
-    withDraxtonPerformancePhase: (_phase, callback) => callback(),
     Set, Map, Buffer, Headers, URL, NextResponse, atob, console, performance,
     ADMIN_RENDER_SURFACE_HEADER: 'x-test-render-surface', adminRenderSurface: () => 'test', conciliarRuntimeConfigured: () => null,
     highRiskApiRequirement, hasAltaContractCapability, ...legacy, ...access,
