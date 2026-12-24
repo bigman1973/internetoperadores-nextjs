@@ -191,6 +191,7 @@ function harness() {
         imports.push(name);
         if (name === 'next/navigation') return { notFound() { throw Error('OFFLINE_NOT_FOUND'); } };
         if (name === 'next/server') return { NextResponse: { json: (body: Row, options: Row) => ({ body, ...options }) } };
+        if (name === 'react') return native(name);
         if (['zod', 'react/jsx-runtime'].includes(name)) return native(name);
         const resolved = name.startsWith('@/') ? name.slice(2) : name.startsWith('.') ? path.relative(root, path.resolve(path.dirname(absolute), name)) : null;
         assert(resolved, `External import forbidden: ${name}`);
@@ -200,6 +201,16 @@ function harness() {
         return load(`${resolved}.ts`);
       },
     }, { filename: absolute, timeout: 10_000 });
+    if (relative === 'app/admin/rentabilidad/page.tsx') {
+      const readPage = module.exports.default;
+      module.exports.default = async (...args: any[]) => {
+        const element = await readPage(...args);
+        if (element?.type !== native('react').Suspense) return element;
+        const child = element.props.children;
+        assert.equal(typeof child?.type, 'function', 'Expected the real server Suspense child');
+        return child.type(child.props);
+      };
+    }
     return module.exports;
   }
   const store = load('lib/rentabilidad/runtime-presentation-store.ts');

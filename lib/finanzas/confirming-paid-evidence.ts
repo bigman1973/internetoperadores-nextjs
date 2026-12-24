@@ -90,11 +90,23 @@ export async function readConfirmingPaidInvoiceEvidence(db: B7ReadDatabase): Pro
     db.$queryRawUnsafe<DocumentRow[]>(DOCUMENTS_SQL).then(checked),
     db.$queryRawUnsafe<LineRow[]>(LINES_SQL).then(checked),
   ])
+  const linesByLiquidation = new Map<string, LineRow[]>()
+  const documentsByLiquidation = new Map<string, DocumentRow[]>()
+  for (const line of lines) {
+    const bucket = linesByLiquidation.get(line.liquidationId) ?? []
+    bucket.push(line)
+    linesByLiquidation.set(line.liquidationId, bucket)
+  }
+  for (const doc of documents) {
+    const bucket = documentsByLiquidation.get(doc.liquidationId) ?? []
+    bucket.push(doc)
+    documentsByLiquidation.set(doc.liquidationId, bucket)
+  }
   const byInvoice = new Map<string, ConfirmingPaidInvoiceEvidence>()
   const candidates = new Map<string, { root: Root; line: LineRow; fingerprint: string }[]>()
   for (const root of roots) {
-    const ownLines = lines.filter(line => line.liquidationId === root.id)
-    const ownDocs = documents.filter(doc => doc.liquidationId === root.id)
+    const ownLines = linesByLiquidation.get(root.id) ?? []
+    const ownDocs = documentsByLiquidation.get(root.id) ?? []
     const snapshot = object(root.snapshot)
     const snapDocs = Array.isArray(snapshot?.documentos) ? snapshot.documentos : []
     const snapLines = Array.isArray(snapshot?.lineas) ? snapshot.lineas : []

@@ -1,3 +1,4 @@
+import { Suspense, type ReactNode } from 'react';
 import { requireRentabilidadPage } from '@/lib/rentabilidad/auth';
 import { getRentabilidadReport } from '@/lib/rentabilidad/report';
 import { INITIAL_PRODUCTS } from '@/lib/rentabilidad/types';
@@ -24,11 +25,34 @@ export default async function RentabilidadPage({ searchParams }: { searchParams:
   const publicationReadOnly = auth.userId !== 3 || process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || process.env.IO_PRODUCTION_READ_ONLY === '1';
   const accessMs = Date.now() - started;
   const params = await searchParams;
+  let year: string | undefined;
   if (params.period !== undefined) {
     const query = new URLSearchParams();
     for (const [key, value] of Object.entries(params)) for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) query.append(key, item);
-    let year: string;
     try { year = parsePublishedPeriodQuery(query); } catch { notFound(); }
+  }
+  const read = () => readRentabilidadContent({ params, year, publicationReadOnly, started, accessMs });
+  if (process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'staging') {
+    return <Suspense fallback={<section aria-busy="true"><h1>Rentabilidad</h1><p role="status">Cargando el informe…</p></section>}>
+      <RentabilidadReady read={read} />
+    </Suspense>;
+  }
+  return read();
+}
+
+async function RentabilidadReady({ read }: { read: () => Promise<ReactNode> }) {
+  return read();
+}
+
+/** Same native readers, local server request; not a client authority or cache. */
+async function readRentabilidadContent({ params, year, publicationReadOnly, started, accessMs }: {
+  params: Record<string, string | string[] | undefined>;
+  year?: string;
+  publicationReadOnly: boolean;
+  started: number;
+  accessMs: number;
+}) {
+  if (year !== undefined) {
     const { readPublishedPeriodSummaryWithStatus } = await import('@/lib/rentabilidad/published-period-read');
     const { summary, publicationStatus } = await readPublishedPeriodSummaryWithStatus(year);
     return <PublishedPeriodClient initialSummary={summary} publicationStatus={publicationStatus} publicationReadOnly={publicationReadOnly} />;

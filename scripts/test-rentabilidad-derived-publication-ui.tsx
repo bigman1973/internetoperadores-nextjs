@@ -78,7 +78,7 @@ class OfflineError extends Error { constructor(public code: string, public statu
 function server(file: string, mocks: Record<string, any>) {
   const module = { exports: {} as any };
   vm.runInNewContext(compile(file).outputText, { module, exports: module.exports, URLSearchParams, URL, Buffer, console: { info() {} },
-    process: { env: {} }, require(name: string) { if (name in mocks) return mocks[name]; throw Error(`FORBIDDEN_SERVER_IMPORT:${name}`); },
+    process: { env: {} }, require(name: string) { if (name in mocks) return mocks[name]; if (name === 'react') return React; throw Error(`FORBIDDEN_SERVER_IMPORT:${name}`); },
   }, { filename: file });
   return module.exports;
 }

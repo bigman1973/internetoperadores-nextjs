@@ -139,7 +139,13 @@ export async function readTreasurySnapshot(now = new Date()): Promise<TreasurySn
     const confirmed: TreasuryConfirming[] = []
     const byInvoice = new Map(metadata.map(row => [row.id, row]))
     const byFiscal = new Map<string, typeof fiscal>()
-    for (const row of fiscal) { const key = taxId(row.nifCif); if (key) byFiscal.set(key, [...(byFiscal.get(key) ?? []), row]) }
+    for (const row of fiscal) {
+      const key = taxId(row.nifCif)
+      if (!key) continue
+      const rows = byFiscal.get(key) ?? []
+      rows.push(row)
+      byFiscal.set(key, rows)
+    }
     const entity = (cif: string | null) => { const rows = byFiscal.get(taxId(cif) ?? '') ?? []; return rows.length === 1 ? rows[0] : null }
     const due = (date: Date | null, issued: Date, cif: string | null) => {
       if (date) return isoDay(date)
@@ -150,7 +156,11 @@ export async function readTreasurySnapshot(now = new Date()): Promise<TreasurySn
     const customerId = (cif: string | null, name: string, ispClient?: number) => taxId(cif) ? `fiscal:${taxId(cif)}` : ispClient ? `isp:${ispClient}` : `nombre:${normalized(name)}`
     const evidenceMap = new Map(evidence.map(row => [row.invoiceId, row]))
     const datedByInvoice = new Map<string, BankDate[]>()
-    for (const row of bankDates) datedByInvoice.set(row.invoiceId, [...(datedByInvoice.get(row.invoiceId) ?? []), row])
+    for (const row of bankDates) {
+      const rows = datedByInvoice.get(row.invoiceId) ?? []
+      rows.push(row)
+      datedByInvoice.set(row.invoiceId, rows)
+    }
     const report = buildPaidInvoicesReport(population, { fechaEmisionDesdeISO: '1900-01-01', fechaEmisionHastaISO: addDays(today, 89) }, evidence)
     const native = new Map(population.invoices.map(row => [row.invoiceId, row]))
     const paymentDate = (id: string) => {
@@ -264,7 +274,11 @@ export async function readTreasurySnapshot(now = new Date()): Promise<TreasurySn
     const unknownReturns = devoluciones.filter(row => row.pendienteCentimos === null).length
     if (unknownReturns) avisos.push(`${unknownReturns} devoluciones tienen pendiente sin dato; no se usa el nominal ni importeCobrado editable.`)
     const balancesByAccount = new Map<string, Balance[]>()
-    for (const row of balances) balancesByAccount.set(row.cuentaId, [...(balancesByAccount.get(row.cuentaId) ?? []), row])
+    for (const row of balances) {
+      const rows = balancesByAccount.get(row.cuentaId) ?? []
+      rows.push(row)
+      balancesByAccount.set(row.cuentaId, rows)
+    }
     const cuentas: TreasuryAccount[] = accounts.map(row => {
       const movements = balancesByAccount.get(row.id) ?? []
       const order = derivarOrdenBancarioPorSaldo(movements, null)

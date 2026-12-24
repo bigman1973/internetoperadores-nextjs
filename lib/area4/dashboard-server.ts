@@ -14,7 +14,7 @@ import { protectedPersonReason } from './approved-roles'
 import { parseDashboardPerson, selectDashboardPerson } from './dashboard-person-preview'
 import type { DashboardPerson } from './dashboard-contract'
 /** One authenticated SSR response. No persistent caches, HTTP/Graph, sync or writes. */
-export async function readDashboardForSession(session: Session, now = new Date(), personSelector?: unknown) {
+export async function prepareDashboardForSession(session: Session, now = new Date(), personSelector?: unknown) {
   const viewerId = Number(session.user.id)
   const viewer = await resolveLiveAdminPrincipal(prisma, viewerId)
   if (!viewer) redirect('/login')
@@ -104,10 +104,23 @@ export async function readDashboardForSession(session: Session, now = new Date()
       return readDashboardRentabilidad({ principal, name, profile: profile?.perfilAsignado, owner, acting: previewing, now, canRead })
     },
   }
-  const model = await loadDashboardModel({ principal, name, profile: profile?.perfilAsignado, owner, acting, now, canRead }, readers)
-  return { ...model, owner: realOwner, viewerId, previewingPerson: Boolean(selected), people: realOwner ? people : undefined,
-    notice: selected ? `Vista de ${name}, de solo lectura. Usa sus permisos y su ámbito de datos; no cambia el menú, la sesión ni «Actuar como».` : model.notice,
-    kpis: selected ? model.kpis.map(({ href, ...k }) => k) : model.kpis,
-    columns: selected ? model.columns.map(c => c.map(({ href, ...b }) => ({ ...b, rows: b.rows?.map(({ href, action, ...r }) => r) }))) : model.columns,
+  // The closure stays on the server and belongs only to this authenticated request.
+  // Explicit live/selector/permission gates above still precede any streamed shell.
+  return {
+    canStream: owner && principal.rol === 'SUPER_ADMIN' && !acting && !selected,
+    read: async () => {
+      const model = await loadDashboardModel({ principal, name, profile: profile?.perfilAsignado, owner, acting, now, canRead }, readers)
+      return { ...model, owner: realOwner, viewerId, previewingPerson: Boolean(selected), people: realOwner ? people : undefined,
+        notice: selected ? `Vista de ${name}, de solo lectura. Usa sus permisos y su ámbito de datos; no cambia el menú, la sesión ni «Actuar como».` : model.notice,
+        kpis: selected ? model.kpis.map(({ href, ...k }) => k) : model.kpis,
+        columns: selected ? model.columns.map(c => c.map(({ href, ...b }) => ({ ...b, rows: b.rows?.map(({ href, action, ...r }) => r) }))) : model.columns,
+      }
+    },
   }
+}
+
+/** Compatibility entry point: same complete native model, never a cached authority. */
+export async function readDashboardForSession(session: Session, now = new Date(), personSelector?: unknown) {
+  const prepared = await prepareDashboardForSession(session, now, personSelector)
+  return prepared.read()
 }

@@ -340,10 +340,21 @@ function harness() {
           const target = [resolved, `${resolved}.ts`, `${resolved}.tsx`].find(f => fs.existsSync(f) && fs.statSync(f).isFile());
           assert(target, `Unresolved offline module: ${name}`); return load(target!);
         }
+        if (name === 'react') return native(name);
         assert(['zod', 'node:crypto', 'crypto', 'react/jsx-runtime'].includes(name), `External import forbidden: ${name}`);
         return native(name);
       },
     }, { filename: abs, timeout: 10000 });
+    if (path.relative(root, abs) === 'app/admin/rentabilidad/page.tsx') {
+      const readPage = module.exports.default;
+      module.exports.default = async (...args: any[]) => {
+        const element = await readPage(...args);
+        if (element?.type !== native('react').Suspense) return element;
+        const child = element.props.children;
+        assert.equal(typeof child?.type, 'function', 'Expected the real server Suspense child');
+        return child.type(child.props);
+      };
+    }
     return module.exports;
   }
   const api = load('lib/rentabilidad/reconciliation-report.ts');
