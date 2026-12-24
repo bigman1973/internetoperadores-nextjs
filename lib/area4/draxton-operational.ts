@@ -2,7 +2,6 @@ import type { Prisma, PrismaClient } from '@prisma/client'
 import { NextResponse, type NextRequest } from 'next/server'
 import { authorizeDraxtonOperationalRequest, readDraxtonPageScope, draxtonScopeCapability, type DraxtonPageScope, type DraxtonOperationalAuthorization } from './draxton-page-server'
 import { draxtonProductionEnvironment, DRAXTON_PRODUCTION_ORIGIN, draxtonOwnQueryAllowed, draxtonActingReadAllows } from './draxton-page-contract'
-import { runDraxtonPerformanceRoot, withDraxtonPerformancePhase, withDraxtonPerformancePhaseSync } from './draxton-performance-telemetry'
 export { draxtonOwnQueryAllowed } from './draxton-page-contract'
 
 /** Only call this service after authorizeDraxtonOperationalRequest succeeds. */
@@ -471,10 +470,9 @@ export async function revalidateDraxtonOperationalScope(database: DraxtonOperati
   return current.scope
 }
 export async function handleDraxtonOperationalRequest(database: PrismaClient, request: NextRequest, kind: DraxtonOperationalKind, contractId?: string): Promise<NextResponse | null> {
-  return runDraxtonPerformanceRoot(request, 'handler', async () => {
   try {
     const capability = request.method === 'GET' ? 'lectura' : 'escritura'
-    const initial = await withDraxtonPerformancePhase('authorize_initial', () => authorizeDraxtonOperationalRequest(database, request, capability))
+    const initial = await authorizeDraxtonOperationalRequest(database, request, capability)
     if (initial === null) return null
     if (initial.ok === false) return initial.response
     if (request.nextUrl.searchParams.size || request.method !== 'GET' && !(request.method === 'POST' && ['guardias', 'actualizaciones'].includes(kind))
@@ -485,15 +483,14 @@ export async function handleDraxtonOperationalRequest(database: PrismaClient, re
       if (kind === 'guardias') validateDraxtonGuardiaMutation(body)
       else validateDraxtonActualizacionMutation(body)
     }
-    const result = await withDraxtonPerformancePhase('transaction', () => database.$transaction(async tx => {
-      const guard = async () => { await withDraxtonPerformancePhase('revalidate', () => revalidateDraxtonOperationalScope(tx, request, initial.scope, capability)) }
+    const result = await database.$transaction(async tx => {
+      const guard = async () => { await revalidateDraxtonOperationalScope(tx, request, initial.scope, capability) }
       await guard()
-      return request.method === 'GET' ? withDraxtonPerformancePhase('business', () => readDraxtonOperational(tx, kind, contractId))
+      return request.method === 'GET' ? readDraxtonOperational(tx, kind, contractId)
         : mutateDraxtonOperational(tx, kind as 'guardias' | 'actualizaciones', body, contractId, guard)
-    }, { isolationLevel: 'Serializable' }))
-    return withDraxtonPerformancePhaseSync('response', () => NextResponse.json(result, { headers: draxtonOperationalHeaders }))
+    }, { isolationLevel: 'Serializable' })
+    return NextResponse.json(result, { headers: draxtonOperationalHeaders })
   } catch (error) { return draxtonOperationalErrorResponse(error) }
-  })
 }
 export function draxtonCanonicalOwnEmail(value: unknown): string {
   if (typeof value !== 'string') throw new DraxtonOperationalError(403)

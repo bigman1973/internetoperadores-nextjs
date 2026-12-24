@@ -18,9 +18,6 @@ let active = true;
 let read = true;
 let write = false;
 vm.runInNewContext(code, { module, exports: module.exports, process: { env: {} }, console, performance, Headers, URL, require: (name: string) => {
-      // Observational dependency only; all original IO and policy assertions remain unchanged.
-      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
-
   if (name === './lib/admin-render-surface') return { ADMIN_RENDER_SURFACE_HEADER: 'x-test-render-surface', adminRenderSurface: () => 'test' };
   if (name === './lib/finanzas/conciliar-runtime') return { conciliarRuntimeConfigured: () => null };
   if (name === './lib/high-risk-api-policy') return { highRiskApiRequirement };

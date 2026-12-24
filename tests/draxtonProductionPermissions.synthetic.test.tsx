@@ -43,11 +43,8 @@ function load(path: string, modules: Record<string, unknown>) {
   const exports: Record<string, any> = {}
   const output = ts.transpileModule(source(path), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } }).outputText
   // Use Node's real realm: object-rest must share the JSON request prototype.
-  // Keep original IO and isolated process.env; only the observer dependency is a no-op.
+  // Keep exactly the same IO resolver and isolated process.env; no fixture changes.
   runInThisContext(`(function(exports, require, process) {\n${output}\n})`, { filename: path })(exports, (name: string) => {
-      // Observational dependency only; all original IO and policy assertions remain unchanged.
-      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
-
     if (name in modules) return modules[name]
     if (['node:crypto', 'next/server', '@prisma/client'].includes(name)) return requireLocal(name)
     throw new Error(`Unexpected test dependency: ${name}`)

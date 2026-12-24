@@ -67,9 +67,6 @@ function load(path: string, extra: Record<string, unknown> = {}, suffix = '') {
     module, exports: module.exports, process, console: { error() {} }, Request, Response, Headers, URL, TextDecoder, Buffer,
     fetch: unexpectedIo,
     require(name: string) {
-      // Observational dependency only; all original IO and policy assertions remain unchanged.
-      if (['./lib/area4/draxton-performance-telemetry', './area4/draxton-performance-telemetry', './draxton-performance-telemetry'].includes(name)) return { runDraxtonPerformanceRoot: (_request, _part, callback) => callback(), withDraxtonPerformancePhase: (_phase, callback) => callback(), withDraxtonPerformancePhaseSync: (_phase, callback) => callback(), installDraxtonPerformancePrisma: () => {} }
-
       if (name in extra) return extra[name]
       const map: Record<string, unknown> = {
         'next/server': { NextRequest, NextResponse }, '@/lib/prisma': { default: db },
