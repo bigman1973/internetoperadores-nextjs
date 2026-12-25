@@ -8,6 +8,10 @@ export const MAX_PREGUNTA = 1000
 export const PANEL_PATH = '/admin/preguntale-al-panel'
 export const API_PATH = '/api/admin/preguntale-al-panel'
 const MESES = ['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre']
+/** Defensa local común para auditoría y cualquier salida hacia el clasificador. */
+export function redactarSecretosM16(s: string): string {
+  return s.normalize('NFKC').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,'').replace(/\b(?:sk-[a-zA-Z0-9_-]{8,}|Bearer\s+[^\s]+|(?:password|passwd|pwd|contrase(?:ña|na)|secret|api[_ -]?key|token)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+))/gi,'[SECRETO]')
+}
 export function normalizarPregunta(s: string): string { return s.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, '').replace(/[іΙι]/g,'i').toLowerCase().replace(/\s+/g, ' ').trim() }
 /** Producción siempre cerrada: ningún interruptor puede abrirla. No existe clave pública. */
 export function m16Staging(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
@@ -20,7 +24,7 @@ export function m16IaEnabled(env: Readonly<Record<string, string | undefined>> =
 export function interpretarPregunta(pregunta: string, hoy = new Date()): Consulta {
   const q = normalizarPregunta(pregunta)
   if (!pregunta.trim() || pregunta.length > MAX_PREGUNTA) return { intencion: 'BLOQUEADA', mes: null, cliente: null }
-  if (analizarMensaje(pregunta, MAX_PREGUNTA, 'INTERNO').injection || analizarMensaje(q, MAX_PREGUNTA, 'INTERNO').injection || /\b(envi\w*|manda\w*|borra\w*|elimina\w*|modifica\w*|actualiza\w*|ejecuta\w*|crea\w*|escribe\w*|contrase\w*|secret\w*|token|api.?key|azure|sql|system|developer|bearer|sk-[a-z0-9_-]{8,})\b/.test(q)) return { intencion: 'BLOQUEADA', mes: null, cliente: null }
+  if (analizarMensaje(pregunta, MAX_PREGUNTA, 'INTERNO').injection || analizarMensaje(q, MAX_PREGUNTA, 'INTERNO').injection || /\b(envi\w*|manda\w*|borra\w*|elimina\w*|modifica\w*|actualiza\w*|ejecuta\w*|crea\w*|escribe\w*|contrase\w*|password\w*|passwd|pwd|secret\w*|token|api.?key|azure|sql|system|developer|bearer|sk-[a-z0-9_-]{8,})\b/.test(q) || redactarSecretosM16(q) !== q) return { intencion: 'BLOQUEADA', mes: null, cliente: null }
   const matches = MESES.flatMap((m,i) => new RegExp(`\\b${m}\\b`).test(q) ? [i+1] : [])
   const iso = [...q.matchAll(/\b(20\d{2})-(0[1-9]|1[0-2])\b/g)]
   const years = [...new Set([...q.matchAll(/\b(20\d{2})\b/g)].map(m=>Number(m[1])))]

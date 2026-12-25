@@ -1,4 +1,4 @@
-import { m16IaEnabled, interpretarPregunta, normalizarPregunta, type Consulta } from './core'
+import { m16IaEnabled, interpretarPregunta, normalizarPregunta, redactarSecretosM16, type Consulta } from './core'
 import { redactarPIILocal } from '../asistente/pii'
 
 /** Referencia existente: lib/asistente/provider.ts, LocalProvider, prompt de sistema.
@@ -16,7 +16,7 @@ export async function consultaConProveedor(pregunta: string, hoy = new Date()): 
     const { default: OpenAI } = await import('openai')
     const client = new OpenAI({ apiKey:process.env.PANEL_AI_API_KEY, baseURL:'https://api.openai.com/v1', timeout:6000, maxRetries:0 })
     const completion = await client.chat.completions.create({ model:process.env.PANEL_AI_MODEL!, max_completion_tokens:150, store:false,
-      messages:[{role:'system',content:PROMPT_M16},{role:'user',content:redactarPIILocal(pregunta)}],
+      messages:[{role:'system',content:PROMPT_M16},{role:'user',content:redactarSecretosM16(redactarPIILocal(pregunta))}],
       response_format:{type:'json_schema',json_schema:{name:'consulta_panel',strict:true,schema:{type:'object',additionalProperties:false,properties:{tipo:{type:'string',enum:['DEUDA','MARGEN','VENCIMIENTOS','FACTURACION','SIN_DATO']},cliente:{type:['string','null']}},required:['tipo','cliente']}}} })
     const data = JSON.parse(completion.choices[0]?.message?.content || '{}')
     const keywords: Record<string,string> = { MARGEN:'margen',VENCIMIENTOS:'vencimientos',FACTURACION:'facturamos' }

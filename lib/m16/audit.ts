@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { PrismaClient } from '@prisma/client'
 import { redactarPIILocal } from '../asistente/pii'
-import { m16Staging, type RespuestaPanel } from './core'
+import { m16Staging, redactarSecretosM16, type RespuestaPanel } from './core'
 import { verificarIdentidadM16 } from './data'
 export function preguntaAuditable(s:string):string {
-  return redactarPIILocal(s).replace(/\b(?:sk-[a-zA-Z0-9_-]{8,}|Bearer\s+[^\s]+|(?:password|contrase(?:ña|na)|secret|api[_-]?key|token)\s*[:=]\s*[^\s,;]+)/gi,'[SECRETO]').slice(0,1000)
+  return redactarSecretosM16(redactarPIILocal(s)).slice(0,1000)
 }
 export async function registrarPreguntaM16(db:PrismaClient,actorId:number,pregunta:string):Promise<string> {
   if (!m16Staging()) throw Error('M16_STAGING_REQUIRED')

@@ -534,7 +534,7 @@ function callsOf(file: string, method: string) {
 }
 test('source guard: lector no tiene escritura, ISP, sincronizaciones, red ni Prisma creado', () => {
   const source = text(DATA)
-  assert.doesNotMatch(source, /\$executeRaw|\$transaction|new PrismaClient|\bfetch\s*\(|axios|\.create\s*\(|\.update\s*\(|\.delete\s*\(|sincronizar|from\s+['"][^'"]*(?:ispgestion|prisma)['"]/) 
+  assert.doesNotMatch(source, /\$executeRaw|\$transaction|new PrismaClient|\bfetch\s*\(|axios|\.create\s*\(|\.update\s*\(|\.delete\s*\(|sincronizar|from\s+['"][^'"]*(?:ispgestion|prisma)['"]/)
   for (const call of callsOf(DATA, '$queryRawUnsafe')) {
     const sql = call.arguments[0]
     if (ts.isIdentifier(sql)) { assert.equal(sql.text, 'sql'); continue } // Sólo el adaptador de Renovaciones acreditado.
@@ -638,4 +638,21 @@ test('IA opcional redacta datos personales localmente y no lee cifras del panel'
   assert.match(sent, /\[EMAIL\]/)
   assert.equal(r.counts.bank, 0)
   assert.equal(result.modo, 'consultas')
+})
+
+test('REGRESIÓN IA contraseña: password, passwd, pwd y Unicode se bloquean sin proveedor ni datos', async () => {
+  for (const credential of ['password=ClaveLocalSoloSintetica', 'PASSWORD=ClaveLocalSoloSintetica', 'passwd=ClaveLocalSoloSintetica', 'pwd=ClaveLocalSoloSintetica', 'pass\u200bword=ClaveLocalSoloSintetica', 'password="Clave Local Solo Sintetica"', "password='Clave Local Solo Sintetica'"]) {
+    const pregunta = `Saldo a cobrar de Acme ${credential}`
+    const r = rig({ env: AI }), result = await r.actual(PROVIDER).consultaConProveedor(pregunta, NOW)
+    assert.equal(result.consulta.intencion, 'BLOQUEADA', credential); assert.equal(result.modo, 'consultas')
+    assert.equal(r.counts.provider, 0); assert.equal(r.providerRequests.length, 0); assert.equal(r.calls.length, 0); noFinancialEffects(r)
+    assert.doesNotMatch(r.actual(AUDIT).preguntaAuditable(pregunta), /ClaveLocalSoloSintetica|Clave Local Solo Sintetica/)
+  }
+})
+test('REGRESIÓN salida IA y auditoría usan el mismo redactor de secretos, incluidos valores con espacios', () => {
+  const raw = 'password="Clave Local Solo Sintetica" passwd=FixtureOnly pwd=FixtureOnly api-key=FixtureOnly token=FixtureOnly'
+  const clean = pure.redactarSecretosM16(raw)
+  assert.doesNotMatch(clean, /Clave|Local|Sintetica|FixtureOnly/); assert.match(clean, /\[SECRETO\]/)
+  assert.equal(rig().actual(AUDIT).preguntaAuditable(raw), clean)
+  assert.match(text(PROVIDER), /content:redactarSecretosM16\(redactarPIILocal\(pregunta\)\)/)
 })
