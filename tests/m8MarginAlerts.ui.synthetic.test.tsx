@@ -6,7 +6,7 @@ import ts from 'typescript';
 import * as React from 'react';
 import * as jsx from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
-import MarginAlertsPanel, { marginAlertCandidatesOf } from '../app/admin/rentabilidad/MarginAlertsPanel';
+import * as marginPanelReport from '../app/admin/rentabilidad/m8-margin-panel-report';
 import * as alertsModel from '../lib/rentabilidad/m8-margin-alerts';
 import * as selection from '../app/admin/rentabilidad/contract-selection';
 import * as io from '../app/admin/rentabilidad/io-model';
@@ -29,30 +29,43 @@ const fixture = () => report([
 const body = (html: string) => html.match(/<tbody>([\s\S]*?)<\/tbody>/)?.[1] ?? '';
 const frozen = <T,>(value: T): T => { if (value && typeof value === 'object') { Object.values(value).forEach(frozen); Object.freeze(value); } return value; };
 
-// Real component, fake local hook dispatcher only; no browser/DB/auth/network.
-function harness(data: Report) {
-  const states: any[] = []; let index = 0;
-  const react = { ...React,
-    useState(initial: any) { const i = index++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial;
-      return [states[i], (next: any) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }]; },
-    useMemo(fn: () => any) { return fn(); },
-  };
+// Real component and all pure dependencies. Mock only the M11 integration to
+// avoid loading CSS/auth/browser plumbing in node; no browser/DB/auth/network.
+function loadPanel(react: any, register: (data: ReturnType<typeof marginPanelReport.buildM8MarginPanelReport>) => void = () => {}) {
   const source = fs.readFileSync('app/admin/rentabilidad/MarginAlertsPanel.tsx', 'utf8');
   const compiled = ts.transpileModule(source, { fileName: 'MarginAlertsPanel.tsx', reportDiagnostics: true,
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } });
   assert.equal(compiled.diagnostics?.filter(d => d.category === ts.DiagnosticCategory.Error).length, 0);
   const module = { exports: {} as any };
   const dependencies: Record<string, any> = { react, 'react/jsx-runtime': jsx, '@/lib/rentabilidad/m8-margin-alerts': alertsModel,
+    '@/components/admin/m11/PanelReports': { usePanelReport: register, TableExportActions: () => null },
+    './m8-margin-panel-report': marginPanelReport,
     './contract-selection': selection, './io-model': io, './view-model': model, './product-cost-attribution': attribution };
   vm.runInNewContext(compiled.outputText, { module, exports: module.exports, console,
     fetch() { throw Error('M8_OFFLINE_NO_HTTP'); }, require(name: string) { assert.ok(name in dependencies, `Unexpected import ${name}`); return dependencies[name]; } });
-  function render() { index = 0; return module.exports.default({ report: data }); }
+  return module.exports as typeof import('../app/admin/rentabilidad/MarginAlertsPanel');
+}
+const { default: MarginAlertsPanel, marginAlertCandidatesOf } = loadPanel(React);
+
+// Preserve the original local state dispatcher for interactive regressions.
+function harness(data: Report | null) {
+  const states: any[] = []; let index = 0;
+  let registration: ReturnType<typeof marginPanelReport.buildM8MarginPanelReport> = null, registrations = 0;
+  const react = { ...React,
+    useState(initial: any) { const i = index++; if (!(i in states)) states[i] = typeof initial === 'function' ? initial() : initial;
+      return [states[i], (next: any) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }]; },
+    useMemo(fn: () => any) { return fn(); },
+  };
+  const component = loadPanel(react, next => { registration = next; registrations++; });
+  function render() { index = 0; registrations = 0; return component.default({ report: data }); }
   function nodes(tree: any): React.ReactElement<any>[] {
     if (Array.isArray(tree)) return tree.flatMap(nodes);
     if (!React.isValidElement<any>(tree)) return [];
     return [tree, ...nodes(tree.props.children)];
   }
   return { html: () => renderToStaticMarkup(render()),
+    payload() { render(); assert.equal(registrations, 1, 'exactly one unconditional report hook'); return registration; },
+    setReport(next: Report | null) { data = next; },
     change(label: string, value: string) { const node = nodes(render()).find(n => n.props['aria-label'] === label); assert.ok(node, label); node.props.onChange({ target: { value } }); },
     click(label: string) { const node = nodes(render()).find(n => n.type === 'button' && n.props.children === label); assert.ok(node, label); assert.notEqual(node.props.disabled, true); node.props.onClick(); },
   };
@@ -141,7 +154,7 @@ test('M8 UI: pagina 25 filas, sin nuevas consultas ni cargar un censo entero en 
 });
 
 test('M8 frontera: panel y módulo no introducen IO, acciones de escritura, almacenamiento ni nuevos endpoints', () => {
-  for (const file of ['lib/rentabilidad/m8-margin-alerts.ts', 'app/admin/rentabilidad/MarginAlertsPanel.tsx']) {
+  for (const file of ['lib/rentabilidad/m8-margin-alerts.ts', 'app/admin/rentabilidad/MarginAlertsPanel.tsx', 'app/admin/rentabilidad/m8-margin-panel-report.ts']) {
     const source = fs.readFileSync(file, 'utf8');
     assert.doesNotMatch(source, /\bfetch\s*\(|\b(POST|PUT|PATCH|DELETE)\b|use server|<form\b|action=|formAction=|localStorage|sessionStorage|process\.env|prisma|execute_sql|\/api\//, file);
     assert.doesNotMatch(source, /from ['"][^'"]*(?:store|reader|auth|isp|azure|users)[^'"]*['"]/, file);
@@ -154,4 +167,46 @@ test('M8 frontera: panel y módulo no introducen IO, acciones de escritura, alma
   assert.match(fast, /initialReport=\{legacy\} initialView=\{legacyView\}/);
   assert.match(fast, /const \[legacyView, setLegacyView\]/);
   assert.match(source, /const \[view, setView\] = useState<View>\(initialView\)/);
+});
+
+test('M8 UI consumidor: registro único usa sólo tabla visible y cambia con filtros/página', () => {
+  const data = fixture(); data.summary = { month: { pending: false } };
+  const h = harness(data), all = h.payload(); assert.ok(all);
+  assert.equal(all.tables[0].rows.length, 4); assert.equal(all.allowClientVersion, false);
+  h.change('Ámbito de las alertas', 'servicio');
+  h.change('Filtrar alertas por cliente', 'SANTBER'); h.change('Filtrar alertas por servicio', 'google');
+  const filtered = h.payload(); assert.ok(filtered); assert.equal(filtered.tables[0].rows.length, 1);
+  assert.match(String(filtered.tables[0].rows[0].client), /Santber/);
+  assert.notDeepEqual(filtered.filters, all.filters);
+  assert.ok(filtered.filters.includes('Cliente: SANTBER')); assert.ok(filtered.filters.includes('Servicio / contrato: google'));
+  h.change('Tipo de alerta de margen', 'MARGEN_NEGATIVO');
+  const empty = h.payload(); assert.ok(empty); assert.equal(empty.tables[0].rows.length, 0);
+  h.click('Limpiar filtros'); assert.equal(h.payload()?.tables[0].rows.length, 4);
+
+  const paged = harness(report([], { summary: { month: { pending: false } }, contracts: Array.from({ length: 27 }, (_, i) => contract(String(i), 'Servicio', 100, 98)) }));
+  const first = paged.payload(); assert.ok(first); assert.equal(first.tables[0].rows.length, 25);
+  paged.click('Siguiente'); const second = paged.payload(); assert.ok(second); assert.equal(second.tables[0].rows.length, 2);
+  assert.ok(second.filters.some(filter => filter.startsWith('Página: 2')));
+  const firstClients = new Set(first.tables[0].rows.map(row => row.service));
+  assert.ok(second.tables[0].rows.every(row => !firstClients.has(row.service)));
+  for (const row of second.tables[0].rows) assert.ok(body(paged.html()).includes(String(row.service).split('Contrato ')[1]));
+  paged.change('Filtrar alertas por servicio', '0'); assert.ok(paged.payload()?.filters.some(filter => filter.startsWith('Página: 1')));
+});
+
+test('M8 UI consumidor: registrar null bloquea en carga/error/incompleto y nunca oculta unknown', () => {
+  const complete = fixture(); complete.summary = { month: { pending: false } };
+  const h = harness(complete); assert.ok(h.payload());
+  h.setReport(null); assert.equal(h.payload(), null); assert.match(h.html(), /Exportación bloqueada/);
+  for (const extra of [{ loading: true }, { error: 'Error sintético' }, { summary: { month: { pending: true } } },
+    { summary: { month: {} } }, { summary: undefined }]) {
+    h.setReport({ ...complete, ...extra }); assert.equal(h.payload(), null); assert.match(h.html(), /Exportación bloqueada/);
+  }
+  h.setReport(report([], { summary: { month: { pending: false } } })); assert.equal(h.payload(), null);
+  const unknown = fixture(); unknown.summary = { month: { pending: false } };
+  unknown.contracts = [contract('unknown', 'Cloud', 100, null)];
+  h.setReport(unknown); h.change('Filtrar alertas por cliente', 'SANTBER');
+  assert.equal(h.payload(), null, 'unknown outside current filter still blocks');
+  h.click('Limpiar filtros'); assert.match(body(h.html()), /Pendiente/);
+  assert.doesNotMatch(body(h.html()), />0,00|>100 %/);
+  h.setReport(complete); assert.ok(h.payload(), 'no stale null registration after complete data');
 });
