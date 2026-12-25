@@ -1,0 +1,131 @@
+name: M14 - herramienta y pruebas de staging
+
+on:
+  push:
+    branches: [staging, 'feat/m14-playwright']
+  pull_request:
+    branches: [staging]
+  deployment_status:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Sintético, público RO o completo (requiere perfil sintético preexistente)'
+        type: choice
+        options: [synthetic, public, full]
+        default: synthetic
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m14-${{ github.event.pull_request.number || github.event.deployment.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  synthetic:
+    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'staging') || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging' && inputs.mode == 'synthetic')
+    name: m14/sintetico
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: corepack enable
+      - name: Dependencias exactas sin conexion a datos
+        run: corepack pnpm@10.28.0 install --frozen-lockfile --ignore-scripts
+      - name: Reglas reales y guardas negativas, solo fixtures
+        run: |
+          node --test tests/m14/safety.test.mjs
+          node node_modules/tsx/dist/cli.mjs --test tests/m14/policy.synthetic.test.ts tests/m14/reporter.synthetic.test.ts tests/m14/network.synthetic.test.ts
+      - name: Chromium para escritorio y 390 px
+        run: node node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Componentes reales con datos sinteticos locales
+        run: node scripts/m14/run.mjs --synthetic --output "$RUNNER_TEMP/m14"
+      - name: Informe legible, incluso si falla
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: M14-sintetico-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/m14/INFORME-M14.md
+            ${{ runner.temp }}/m14/resumen.json
+            ${{ runner.temp }}/m14/html
+          if-no-files-found: warn
+          retention-days: 14
+
+  stage-readonly:
+    if: >-
+      (github.event_name == 'deployment_status' && github.event.deployment_status.state == 'success' && github.event.deployment_status.environment_url == 'https://staging.internetoperadores.com') ||
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging' && inputs.mode == 'public')
+    name: m14/staging-lectura
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.deployment.sha || 'staging' }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: corepack enable
+      - run: corepack pnpm@10.28.0 install --frozen-lockfile --ignore-scripts
+      - run: node node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Login y bloqueo sin sesion; nunca enviar credenciales
+        run: node scripts/m14/run.mjs --public --output "$RUNNER_TEMP/m14"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: M14-staging-lectura-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/m14/INFORME-M14.md
+            ${{ runner.temp }}/m14/resumen.json
+            ${{ runner.temp }}/m14/html
+          if-no-files-found: warn
+          retention-days: 14
+
+  full-manual:
+    # Solo invocación expresa; no añade requisitos automáticos a PR ni a Áreas.
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging' && inputs.mode == 'full'
+    name: m14/completo-manual
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: staging
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Rama local staging para la guarda del modo completo
+        run: git switch -C staging
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: corepack enable
+      - run: corepack pnpm@10.28.0 install --frozen-lockfile --ignore-scripts
+      - run: node node_modules/@playwright/test/cli.js install --with-deps chromium
+      - name: Matriz completa, sin omisiones ni fallback de credenciales
+        env:
+          # Paths/SHA only; this workflow never provisions users, passwords or secrets.
+          # Absent private fixture => exit1, never a green synthetic replacement.
+          M14_PROFILE_FILE: ${{ vars.M14_STAGE_PROFILE_FILE }}
+          M14_DEPLOYED_SHA: ${{ vars.M14_STAGE_DEPLOYED_SHA }}
+        run: node scripts/m14/run.mjs --full --output "$RUNNER_TEMP/m14"
+      - name: Informe de bloqueo o resultado completo
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: M14-completo-manual-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/m14/INFORME-M14.md
+            ${{ runner.temp }}/m14/resumen.json
+            ${{ runner.temp }}/m14/html
+          if-no-files-found: warn
+          retention-days: 14
+      - name: No despliega ni modifica el contrato de promocion vigente
+        run: echo 'M14 completo acreditado. No autoriza produccion ni modifica PR, CI, QA, copia, rollback o el OK de Victor.'
