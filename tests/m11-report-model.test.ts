@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createRequire } from 'node:module'
+import { cloneElement } from 'react'
 import * as XLSX from 'xlsx'
 import { PDFDocument } from 'pdf-lib'
 import { buildSafeReport, formatReportDate, ReportError, REPORT_CONFIDENTIAL_LABEL, REPORT_LIMITS, type ReportInput, type ReportPermissions, type ReportSensitivity } from '../lib/m11/report-model'
@@ -16,6 +17,22 @@ const fixture = (override: Partial<ReportInput> = {}): ReportInput => ({
   tables: [{ title: 'Clientes', columns: [{ key: 'cliente', label: 'Cliente', sensitivity: 'public' }], rows: [{ cliente: 'Cliente A' }] }],
   ...override,
 })
+
+type PdfLayoutNode = { box: { top: number; height: number }; style?: { bottom?: number }; children?: PdfLayoutNode[] }
+function assertFooterInsideA4(layout: PdfLayoutNode) {
+  assert.ok(layout.children?.length)
+  for (const page of layout.children!) {
+    const footers = page.children?.filter(node => node.style?.bottom === 25) || []
+    assert.equal(footers.length, 1)
+    const footer = footers[0]
+    assert.ok(footer.box.top >= page.box.height - 60, `Pie fuera de A4: ${footer.box.top}`)
+    assert.ok(footer.box.top + footer.box.height <= page.box.height - 20)
+    for (const text of footer.children || []) {
+      assert.ok(footer.box.top + text.box.top >= 0)
+      assert.ok(footer.box.top + text.box.top + text.box.height <= page.box.height - 20)
+    }
+  }
+}
 
 for (const [label, permissions] of [
   ['lectura', { ...all, canRead: false }], ['exportación', { ...all, canExport: false }],
@@ -236,7 +253,10 @@ test('PDF A4 real pagina todas las filas con cabeceras y footer fijos', async ()
   const { renderToBuffer } = await import('@react-pdf/renderer')
   const { ReportPdfDocument } = await import('../lib/m11/report-pdf')
   const report = buildSafeReport(fixture({ sections: [], tables: [{ title: 'Detalle de actividad', columns: [{ key: 'cliente', label: 'Cliente', sensitivity: 'internal' }], rows: Array.from({ length: 100 }, (_, index) => ({ cliente: `Registro ${index + 1}` })) }] }), all)
-  const buffer = await renderToBuffer(ReportPdfDocument({ document: report, logoUrl: '' }))
+  let layout: PdfLayoutNode | undefined
+  const buffer = await renderToBuffer(cloneElement(ReportPdfDocument({ document: report, logoUrl: '' }), { onRender: (data: { _INTERNAL__LAYOUT__DATA_: PdfLayoutNode }) => { layout = data._INTERNAL__LAYOUT__DATA_ } }))
+  assert.ok(layout)
+  assertFooterInsideA4(layout)
   const parsed = await PDFDocument.load(buffer)
   assert.ok(parsed.getPageCount() >= 3)
   assert.equal(buffer.subarray(0, 5).toString(), '%PDF-')
@@ -262,7 +282,10 @@ test('PDF cliente público no incluye etiqueta confidencial ni correo interno', 
   const { renderToBuffer } = await import('@react-pdf/renderer')
   const { ReportPdfDocument } = await import('../lib/m11/report-pdf')
   const report = buildSafeReport(fixture({ audience: 'client', allowClientVersion: true }), all)
-  const buffer = await renderToBuffer(ReportPdfDocument({ document: report, logoUrl: '' }))
+  let layout: PdfLayoutNode | undefined
+  const buffer = await renderToBuffer(cloneElement(ReportPdfDocument({ document: report, logoUrl: '' }), { onRender: (data: { _INTERNAL__LAYOUT__DATA_: PdfLayoutNode }) => { layout = data._INTERNAL__LAYOUT__DATA_ } }))
+  assert.ok(layout)
+  assertFooterInsideA4(layout)
   const parse: (data: Buffer) => Promise<{ text: string }> = createRequire(import.meta.url)('pdf-parse/lib/pdf-parse.js')
   const { text } = await parse(buffer)
   assert.doesNotMatch(text, /Confidencial|@empresa/)

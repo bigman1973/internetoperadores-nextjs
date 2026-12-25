@@ -8,7 +8,9 @@ const PAGE_WIDTH = 595.28
 const MARGIN = 36
 const CONTENT_WIDTH = PAGE_WIDTH - MARGIN * 2
 const styles = StyleSheet.create({
-  page: { fontFamily: 'Helvetica', fontSize: 9, lineHeight: 1.4, color: GRAY, paddingHorizontal: MARGIN, paddingBottom: 58 },
+  // Keep lineHeight on leaf Text nodes, not Page: the browser's dynamic page-number
+  // pass re-resolves inherited numeric lineHeight and can push the footer off A4.
+  page: { fontFamily: 'Helvetica', fontSize: 9, color: GRAY, paddingHorizontal: MARGIN, paddingBottom: 58 },
   header: { position: 'absolute', top: 24, left: MARGIN, right: MARGIN, borderBottomWidth: 2, borderBottomColor: ORANGE, paddingBottom: 8 },
   headerTop: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 6 },
   logo: { width: 125, height: 34, objectFit: 'contain' },
@@ -16,9 +18,10 @@ const styles = StyleSheet.create({
   title: { fontSize: 16, lineHeight: 1.2, fontFamily: 'Helvetica-Bold', marginBottom: 5 },
   metadata: { fontSize: 7.5, lineHeight: 1.4, color: '#6b7280' },
   footer: { position: 'absolute', bottom: 25, left: MARGIN, right: MARGIN, borderTopWidth: 1, borderTopColor: '#e5e7eb', paddingTop: 7, flexDirection: 'row', justifyContent: 'space-between', fontSize: 8, color: '#6b7280' },
+  footerText: { fontSize: 8 },
   confidential: { color: GRAY, fontFamily: 'Helvetica-Bold' },
   sectionTitle: { fontSize: 12, color: ORANGE, fontFamily: 'Helvetica-Bold', marginBottom: 8, marginTop: 12 },
-  paragraph: { marginBottom: 7 },
+  paragraph: { marginBottom: 7, lineHeight: 1.4 },
   tableTitle: { position: 'absolute', left: MARGIN, right: MARGIN, fontFamily: 'Helvetica-Bold', fontSize: 11, color: ORANGE },
   tableHead: { position: 'absolute', left: MARGIN, right: MARGIN, flexDirection: 'row', backgroundColor: ORANGE, color: '#ffffff', fontFamily: 'Helvetica-Bold', fontSize: 8, lineHeight: 1.35, paddingVertical: 7 },
   row: { flexDirection: 'row', borderBottomWidth: 0.5, borderBottomColor: '#e5e7eb', minHeight: 24, fontSize: 8, lineHeight: 1.4 },
@@ -53,8 +56,8 @@ function Chrome({ report, logoUrl }: { report: ReportDocument; logoUrl: string }
       <Text style={styles.metadata}>Imprime: {report.printedBy}</Text>
     </View>
     <View style={styles.footer} fixed>
-      <Text style={report.confidential ? styles.confidential : undefined}>{report.confidential ? REPORT_CONFIDENTIAL_LABEL : 'Internet Operadores'}</Text>
-      <Text render={({ pageNumber, totalPages }) => `Página ${pageNumber} de ${totalPages}`} />
+      <Text style={[styles.footerText, report.confidential ? styles.confidential : {}]}>{report.confidential ? REPORT_CONFIDENTIAL_LABEL : 'Internet Operadores'}</Text>
+      <Text style={styles.footerText} render={({ pageNumber, totalPages }) => `Página ${pageNumber} de ${totalPages}`} />
     </View>
   </>
 }

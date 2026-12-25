@@ -269,6 +269,7 @@ export default async function AdminLayout({
     />
   ) : <AdminSidebarPlaceholder />
   const stagingHomeEnabled = process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'staging'
+  const panelReportsEnabled = process.env.VERCEL_ENV === 'preview'
 
   return (
     <SessionProvider session={session}>
@@ -308,11 +309,11 @@ export default async function AdminLayout({
               <AdminHeader />
               <main id="io-admin-content" tabIndex={-1} className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
                 <AdminMobileContent>
-                {easyOnly ? (stagingHomeEnabled ? <PanelReports printedBy={session.user.name || 'Usuario'} payrollAllowed={payrollAllowed}>{children}</PanelReports> : children) : <ProtectedRoute stagingHomeEnabled={stagingHomeEnabled}
+                {easyOnly ? (panelReportsEnabled ? <PanelReports printedBy={session.user.name || 'Usuario'} payrollAllowed={payrollAllowed}>{children}</PanelReports> : children) : <ProtectedRoute stagingHomeEnabled={stagingHomeEnabled}
                   stagingHomeItems={stagingHomeEnabled ? stagingHomeItems(initialSidebar?.navigation ?? []) : undefined}
                   stagingHomeName={stagingHomeEnabled ? session.user.name ?? 'Usuario' : undefined}>
                   {!draxtonRestricted && process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
-                  {stagingHomeEnabled ? <PanelReports printedBy={session.user.name || 'Usuario'} payrollAllowed={payrollAllowed}>{children}</PanelReports> : children}
+                  {panelReportsEnabled ? <PanelReports printedBy={session.user.name || 'Usuario'} payrollAllowed={payrollAllowed}>{children}</PanelReports> : children}
                 </ProtectedRoute>}
                 </AdminMobileContent>
               </main>

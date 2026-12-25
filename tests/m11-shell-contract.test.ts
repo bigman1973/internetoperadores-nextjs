@@ -112,15 +112,28 @@ function harness(options: { canRead?: boolean; canExport?: boolean; payrollAllow
   }
 }
 
-test('M11 shell: montaje staging dentro de ProtectedRoute, nunca concede ruta o página nueva', () => {
+test('M11 shell: montaje Preview dentro de ProtectedRoute, conserva el inicio staging y nunca concede ruta o página nueva', () => {
   assert.match(layoutSource, /import\s+PanelReports\s+from\s+['"]@\/components\/admin\/m11\/PanelReports['"]/)
   assert.match(layoutSource, /process\.env\.VERCEL_ENV\s*===\s*['"]preview['"]/)
   assert.match(layoutSource, /process\.env\.VERCEL_GIT_COMMIT_REF\s*===\s*['"]staging['"]/)
   assert.match(layoutSource, /<ProtectedRoute\b[\s\S]*<PanelReports\b[\s\S]*<\/PanelReports>[\s\S]*<\/ProtectedRoute>/)
-  // The wrapper must be conditional on the flag defined with BOTH staging predicates.
+  // The authorized staging home keeps BOTH original predicates; M11 never changes it.
   const stageFlags = [...layoutSource.matchAll(/(?:const|let)\s+(\w+)\s*=\s*process\.env\.VERCEL_ENV\s*===\s*['"]preview['"]\s*&&\s*process\.env\.VERCEL_GIT_COMMIT_REF\s*===\s*['"]staging['"]/g)].map(match => match[1])
-  assert.ok(stageFlags.some(flag => new RegExp(`\\b${flag}\\s*(?:\\?|&&)\\s*(?:\\(\\s*)?<PanelReports\\b`).test(layoutSource)), 'PanelReports usa el guard preview+staging, no FINANCE_STAGING_SANDBOX ni un grant nuevo')
+  assert.ok(stageFlags.some(flag => layoutSource.includes(`<ProtectedRoute stagingHomeEnabled={${flag}}`)), 'el inicio autorizado de staging conserva su guard original')
+  assert.match(layoutSource, /const panelReportsEnabled = process\.env\.VERCEL_ENV === ['"]preview['"]\s*\n/)
+  assert.equal((layoutSource.match(/panelReportsEnabled\s*\?\s*<PanelReports\b/g) || []).length, 2)
   assert.match(layoutSource, /<PanelReports\b[^>]*payrollAllowed=\{payrollAllowed\}/)
+})
+
+test('M11 shell: Provider disponible en Preview de M11 y consumidores; nunca en producción, development o sin entorno', () => {
+  const expression = layoutSource.match(/const panelReportsEnabled = ([^\n]+)/)?.[1]
+  assert.ok(expression)
+  for (const branch of ['staging', 'feat/m11-informes-pdf-excel', 'feat/m13-grupos-empresas', 'feat/m12-ficha-cliente', 'otra-tarea']) {
+    for (const environment of ['preview', 'production', 'development', undefined]) {
+      const actual = runInNewContext(expression, { process: { env: { VERCEL_ENV: environment, VERCEL_GIT_COMMIT_REF: branch } } })
+      assert.equal(actual, environment === 'preview', `${environment}/${branch}`)
+    }
+  }
 })
 
 test('M11 shell: solo DOM y DTO autorizados, sin fetch, endpoints ni DB nuevos', () => {
