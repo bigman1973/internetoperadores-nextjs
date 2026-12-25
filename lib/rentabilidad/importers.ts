@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
 import * as XLSX from 'xlsx'
 import { RentabilidadError, canonicalDecimal, moneyToCents, isoDate, normalizedName, sourceHash, type ImportPayload, type JsonRecord } from './types'
+import { readRentabilidadLineIncome } from './line-income-read'
 
 export type ImportFileKind = 'contracts' | 'lines' | 'costs' | 'references'
 export type ImportPreview = { payload: ImportPayload; fileHash: string; leidas: number; validas: number; rechazadas: number; errores: { row: number; code: string }[] }
@@ -82,12 +83,35 @@ function period(raw: unknown): 1 | 3 | 6 | 12 | undefined {
 export function normalizeImportRow(kind: ImportFileKind, row: JsonRecord): JsonRecord {
   if (kind === 'lines') {
     const fecha = importDate(pick(row, ['fecha', 'fecha factura', 'fecha facturacion', 'date']))
+    const total = pick(row, ['importe neto', 'importe base', 'base', 'importe'], true)
+    const rawQuantity = pick(row, ['cantidad', 'quantity', 'unidades'], true)
+    const unit = pick(row, ['precio unitario', 'unit price'], true)
+    const price = pick(row, ['precio', 'precio base'], true)
+    const quantityDeclared = ['cantidad', 'quantity', 'unidades'].some(key => Object.prototype.hasOwnProperty.call(row, header(key)))
+    const discountKind = pick(row, ['tipo descuento', 'discount kind'], true)
+    const discountAmount = pick(row, ['descuento importe', 'discount amount'], true)
+    const discountPercent = pick(row, ['descuento porcentaje', 'discount percent'], true)
+    // Historical listado299 precio without a quantity/unit column is the export's
+    // line total. With unit evidence it is NOT silently reused as a total.
+    const income = readRentabilidadLineIncome({
+      ...(total !== undefined ? { importeBaseExacto: importDecimal(total) } : !quantityDeclared && unit === undefined && price !== undefined ? { importeBaseExacto: importDecimal(price) } : {}),
+      quantity: rawQuantity === undefined ? null : importDecimal(rawQuantity),
+      unitPrice: unit === undefined && price === undefined ? null : importDecimal(unit ?? price),
+      discountKind: discountKind === undefined ? 'UNKNOWN' : normalizedName(String(discountKind)),
+      ...(discountAmount !== undefined ? { discountAmount: importDecimal(discountAmount) } : {}),
+      ...(discountPercent !== undefined ? { discountPercent: importDecimal(discountPercent) } : {}),
+    })
+    if (income.netDecimalExact === null || income.income === null) throw new RentabilidadError('LINE_INCOME_UNKNOWN')
     return {
       codigoContratoIsp: String(pick(row, ['codigo contrato', 'cod contrato', 'contrato codigo', 'numero contrato', 'contratoid'])).trim(),
       fechaFuente: fecha, mesServicio: fecha.slice(0, 7), concepto: String(pick(row, ['concepto', 'concepto factura', 'descripcion'])).trim(),
-      importeBaseCentimos: importMoney(pick(row, ['precio', 'precio base', 'importe base', 'base', 'importe'])),
-      importeBaseExacto: importDecimal(pick(row, ['precio', 'precio base', 'importe base', 'base', 'importe'])),
-      importeBaseLexema: String(pick(row, ['precio', 'precio base', 'importe base', 'base', 'importe'])),
+      importeBaseCentimos: income.netCents,
+      importeBaseExacto: income.netDecimalExact,
+      importeBaseLexema: String(total ?? price ?? unit ?? ''),
+      ...(quantityDeclared || unit !== undefined ? { quantity: income.quantity, unitPrice: income.unitPrice, amountBasis: 'TOTAL', incomeSource: income.source } : {}),
+      ...(discountKind !== undefined ? { discountKind: normalizedName(String(discountKind)) } : {}),
+      ...(discountAmount !== undefined ? { discountAmount: importDecimal(discountAmount) } : {}),
+      ...(discountPercent !== undefined ? { discountPercent: importDecimal(discountPercent) } : {}),
       codigoCliente: String(pick(row, ['codigo cliente', 'codigo clientes', 'codigo', 'cod cliente'], true) ?? ''),
       nombreCliente: String(pick(row, ['nombre cliente', 'nombre clientes', 'nombre', 'cliente'], true) ?? ''),
       cif: String(pick(row, ['cif', 'nif', 'nifcif'], true) ?? ''),

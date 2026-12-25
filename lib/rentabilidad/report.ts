@@ -14,6 +14,7 @@ import { buildConsolidatedPersonal, CONSOLIDADO_PERSONAL_ENGINE, hasConsolidated
 import { withDraxtonBillingSupplement, draxtonProjectsForMonth, supplementFromReferences } from './draxton-facturacion-suplemento';
 import { projectBusinessMonthlyCosts, BUSINESS_BLOCK_MONTHLY_COSTS_VERSION } from './bloques-public-costs';
 import { allocateRedComponent, effectiveRedComponentesConfig, redComponent, redComponentesTariff, redOperatorLineIdentity, redDirectCandidates, hasRedDirectIdentity, RED_COMPONENT_WEIGHT_BASIS, RED_COMPONENTES_SCHEMA } from './red-componentes';
+import { readRentabilidadLineIncome, sumRentabilidadLineIncome } from './line-income-read';
 
 const MONTH = /^20\d{2}-(0[1-9]|1[0-2])$/;
 export function checkedMonth(value?: string): string {
@@ -25,7 +26,7 @@ function contractDTO(row:any):any {
   const state=normalize(row.state ?? row.estado ?? row.estadoOriginal);
   return {...row,contractCode:String(row.contractCode ?? row.codigoContratoIsp ?? row.codigoContrato ?? ''),clientCode:String(row.clientCode ?? row.codigoCliente ?? row.clienteId ?? ''),clientName:row.clientName ?? row.nombreCliente ?? row.clienteNombre ?? row.cliente ?? 'Cliente sin identificar',provider:row.provider ?? row.proveedor ?? null,product:row.product ?? row.producto ?? row.productoId ?? null,tariff:row.tariff ?? row.tarifa ?? '',description:row.description ?? row.descripcion ?? row.descripcionSede ?? '',speedMbps:Number(row.speedMbps ?? row.velocidadBajadaMb ?? 0),startDate:row.startDate ?? row.fechaAlta ?? row.fechaInicio,endDate:row.endDate ?? row.fechaBaja ?? row.fechaFin,active:row.active ?? row.activo ?? !state.includes('baja'),periodicityMonths:periodicity(row.periodicityMonths ?? row.periodMonths ?? row.periodicidadMeses ?? row.periodicidad),price:row.price ?? row.precioPeriodo ?? (row.cuotaPeriodoCentimos != null ? Number(row.cuotaPeriodoCentimos)/100 : null)};
 }
-function lineDTO(row:any):any { return {...row,contractCode:String(row.contractCode ?? row.codigoContratoIsp ?? ''),clientCode:String(row.clientCode ?? row.codigoCliente ?? ''),clientName:row.clientName ?? row.nombreCliente ?? 'Cliente sin identificar',tariff:row.tariff ?? row.tarifa ?? '',concept:row.concept ?? row.concepto ?? '',baseAmount:monetary(row),date:String(row.date ?? row.fechaFuente ?? row.fecha ?? ''),month:row.month ?? row.mesServicio ?? String(row.date ?? row.fechaFuente ?? '').slice(0,7),periodicityMonths:periodicity(row.periodicityMonths ?? row.periodMonths ?? row.periodicidadMeses ?? row.periodicidad)}; }
+function lineDTO(row:any):any { const incomeRead=readRentabilidadLineIncome(row);return {...row,incomeRead,contractCode:String(row.contractCode ?? row.codigoContratoIsp ?? ''),clientCode:String(row.clientCode ?? row.codigoCliente ?? ''),clientName:row.clientName ?? row.nombreCliente ?? 'Cliente sin identificar',tariff:row.tariff ?? row.tarifa ?? '',concept:row.concept ?? row.concepto ?? '',baseAmount:incomeRead.income===null?null:Number(incomeRead.netDecimalExact),date:String(row.date ?? row.fechaFuente ?? row.fecha ?? ''),month:row.month ?? row.mesServicio ?? String(row.date ?? row.fechaFuente ?? '').slice(0,7),periodicityMonths:periodicity(row.periodicityMonths ?? row.periodMonths ?? row.periodicidadMeses ?? row.periodicidad)}; }
 function costDTO(row:any):any { return {...row,month:row.month ?? row.mes,amount:monetary(row),product:canonicalProduct(row.product ?? row.producto ?? row.productoId ?? row.provider ?? row.proveedor),provider:row.provider ?? row.proveedor ?? '',status:row.status ?? row.estado ?? 'REFERENCIA',payer:row.payer ?? row.sociedadPagadora ?? 'IO',directClient:row.directClient ?? row.clienteDirecto ?? null,directContract:row.directContract ?? row.contratoDirecto ?? null,source:row.source ?? row.origen,allocation:row.allocation ?? row.tipoReparto}; }
 function ruleDTO(row:any):any { return {...row,provider:row.provider ?? row.proveedor ?? row.proveedorNombre,product:row.product ?? row.productoId,cif:row.cif ?? row.proveedorCif,allocation:({DIRECTA:'DIRECT',INGRESO:'REVENUE',MB:'MB'} as any)[row.allocation ?? row.method ?? row.imputacion] ?? row.allocation,period:({MES:'MONTH',BIMESTRAL_VENCIDO:'BIMONTH',ANUAL:'YEAR'} as any)[row.period] ?? row.period}; }
 const noSupplierCost=new Set(['Comisiones Aire','Comisiones Xfera','Hotspot','Servicios IO sin coste de proveedor']);
@@ -66,6 +67,7 @@ function effectiveReportRules(input:any, policy?:ApprovedServicePolicy):any[] {
 }
 function exactServiceAmount(row:any):string|null {
   if(Object.prototype.hasOwnProperty.call(row,'serviceAmountCents'))return row.serviceAmountCents;
+  if(row.incomeRead)return row.incomeRead.netCents;
   const cents=row.amountCents??row.importeBaseCentimos;
   if(cents!=null&&/^-?\d+$/.test(String(cents))&&row.importeBaseDecimal==null&&row.importeBaseExacto==null&&row.base==null&&row.baseAmount==null&&row.amount==null)return String(cents);
   const value=row.importeBaseDecimal??row.importeBaseExacto??row.base??row.baseAmount??row.amount??row.importeBase??row.importe??row.precio;
@@ -362,7 +364,7 @@ function supplierSiteComparison(suppliers:any[], monthCosts:any[]) {
   });
 }
 /** Cambia cuando cambia la lógica de imputación o estimación: un motor nuevo debe producir un snapshot nuevo aunque los datos de entrada sean idénticos. */
-export const RENTABILIDAD_ENGINE_VERSION='2026-11-24.cost-real-estimado-v3-devengo-ingreso';
+export const RENTABILIDAD_ENGINE_VERSION='2026-12-25.cost-real-estimado-v4-quantity-income';
 /** Economic identity does not depend on materialising the derived queue or import/run timestamps. */
 export function economicSourceHash(input:any,extra:any,month?:string):string {
   const volatile=new Set(['version','sourceHash','createdAt','updatedAt','created_at','updated_at','importedAt','lastSeenAt','generatedAt','_id']);
@@ -383,7 +385,7 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
   const servicePolicy:ApprovedServicePolicy|undefined=extra.stagingServicePolicy;
   if(servicePolicy)devengarOperacionServicio({operationKey:'report-policy-validation',product:'Zoom',income:null,cost:null},servicePolicy);
   // Las reglas por defecto aprobadas rigen aunque aún no estén guardadas; una regla guardada con la misma clave (edición del superadmin) siempre prevalece.
-  const rules=effectiveReportRules(input,servicePolicy),lines=(input.lines||[]).map((row:any)=>servicePolicy?{...lineDTO(row),serviceAmountCents:exactServiceAmount(row)}:lineDTO(row)),contracts=(input.contracts||[]).map(contractDTO);
+  const rules=effectiveReportRules(input,servicePolicy),lines=(input.lines||[]).map((row:any)=>{const line=lineDTO(row);return servicePolicy?{...line,serviceAmountCents:exactServiceAmount(line)}:line;}),contracts=(input.contracts||[]).map(contractDTO);
   const coverageRules=[...new Map([...(servicePolicy?STAGING_SERVICE_COST_RULES:INITIAL_COST_RULES).map(ruleDTO),...rules].map(r=>[r.key||r.ruleKey||hash(r),r])).values()];
   const byCode=new Map<string,any>(contracts.map((c:any)=>[c.contractCode,c])),lineMap=new Map<string,any[]>();
   for(const l of lines){const bucket=lineMap.get(l.contractCode)||[];bucket.push(l);lineMap.set(l.contractCode,bucket);if(!byCode.has(l.contractCode)){const c={contractCode:l.contractCode,clientCode:l.clientCode,clientName:l.clientName,tariff:l.tariff,provider:null,active:true,source:'ISP_LISTADO299_SIN_LORENA',unknownDates:true};contracts.push(c);byCode.set(c.contractCode,c);}}
@@ -398,7 +400,7 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     c.monthlyContracted=numericKnown(c.contractedMonthlyAmount)?Number(c.contractedMonthlyAmount):c.signedPriceKnown&&c.periodicityMonths?(Number(c.price)+Number(c.discount||0))/c.periodicityMonths:null;
     // Billed frequency is allowed for a labelled forecast, not for signed income evidence.
     c.periodicityMonths ||= c.lastLine?.periodicityMonths;
-    c.monthlyForecast=c.monthlyContracted ?? (c.lastLine&&c.periodicityMonths?c.lastLine.baseAmount/c.periodicityMonths:null);
+    c.monthlyForecast=c.monthlyContracted ?? (c.lastLine&&c.lastLine.baseAmount!==null&&c.periodicityMonths?c.lastLine.baseAmount/c.periodicityMonths:null);
     c.ggccId=c.contratoDraxtonId||null;
     const linked=(extra.ggcc||[]).filter((g:any)=>g.codigoContrato&&normalize(c.description).includes(normalize(g.codigoContrato)));
     if(linked.length===1)c.ggccId=linked[0].id;
@@ -433,7 +435,26 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     const rows=contracts.filter((c:any)=>isActive(c,m)||(lineMap.get(c.contractCode)||[]).some((l:any)=>coverShare(l)!==0)||c.ggccId).map((c:any)=>({contractCode:c.contractCode,clientCode:c.clientCode,clientName:c.clientName,product:c.product,provider:c.provider,tariff:c.tariff,description:c.description,directSite:c.directSite||c.sede||null,site:c.site||c.ubicacion||null,operatorLineId:networkConfig?redOperatorLineIdentity(c).value:c.operatorLineId||c.identificadorLinea||null,...(networkConfig?{operatorLineIdConflict:redOperatorLineIdentity(c).conflict,startDate:c.startDate,endDate:c.endDate,networkTariff:redComponentesTariff(networkConfig,c.tariff)}:{}),clientCif:c.cif||c.clienteCif||null,speedMbps:c.speedMbps||0,active:isActive(c,m),income:0,contractedIncome:isActive(c,m)?c.monthlyContracted:0,contractedIncomePending:isActive(c,m)&&c.monthlyContracted==null,forecastIncome:isActive(c,m)?c.monthlyForecast:0,contractedCost:null as number|null,contractedCostPending:true,cost:0,estimatedCost:0,costSources:[] as any[],hasCost:false,pendingCost:false,origin:c.source,ggccId:c.ggccId,pendingProvider:c.pendingProvider,datesPending:!c.startDate,personalCost:0}));
     const map=new Map<string,any>(rows.map((r:any)=>[r.contractCode,r]));
     for(const r of rows){r.incomeIT=0;r.incomeOneOff=0;}
-    for(const l of lines){const part=coverShare(l);if(part===0)continue;const r=map.get(l.contractCode);if(r){r.income+=part;const nature=classifyIncomeLine(l.concept,l.tariff||r.tariff,r.product);if(nature==='SERVICIOS_IT')r.incomeIT+=part;else if(nature==='INSTALACION_PUNTUAL')r.incomeOneOff+=part;}}
+    const exactMonthly=new Map<string,Array<{net:string;nature:string}>>(),mixedPeriod=new Set<string>(),knownIncomeCodes=new Set<string>();
+    for(const l of lines){const r=map.get(l.contractCode);if(!r)continue;
+      const k=Number(l.periodicityMonths)>1?Number(l.periodicityMonths):1;
+      const relevantIncome=l.month===m||k>1&&l.month<=m&&m<shiftMonth(l.month,k);
+      if(l.incomeRead.income===null&&relevantIncome){r.incomePending=true;continue;}
+      if(relevantIncome&&l.incomeRead.income!==null)knownIncomeCodes.add(r.contractCode);
+      const part=coverShare(l);if(part===0||part===null)continue;
+      r.income+=part;const nature=classifyIncomeLine(l.concept,l.tariff||r.tariff,r.product);
+      if(nature==='SERVICIOS_IT')r.incomeIT+=part;else if(nature==='INSTALACION_PUNTUAL')r.incomeOneOff+=part;
+      if(k===1&&!serviceProjection?.lineProducts.has(l)){const entries=exactMonthly.get(r.contractCode)||[];entries.push({net:l.incomeRead.netDecimalExact,nature});exactMonthly.set(r.contractCode,entries);}else mixedPeriod.add(r.contractCode);
+    }
+    for(const [code,entries] of exactMonthly){if(mixedPeriod.has(code))continue;const r=map.get(code)!,total=sumRentabilidadLineIncome(entries.map(e=>e.net));
+      if(total.income===null){r.incomePending=true;continue;}r.income=Number(total.netDecimalExact);
+      r.incomeIT=Number(sumRentabilidadLineIncome(entries.filter(e=>e.nature==='SERVICIOS_IT').map(e=>e.net)).netDecimalExact);
+      r.incomeOneOff=Number(sumRentabilidadLineIncome(entries.filter(e=>e.nature==='INSTALACION_PUNTUAL').map(e=>e.net)).netDecimalExact);
+    }
+    // Legacy raw numeric fields remain available for existing consumers. Final
+    // monthly income/margin rounding uses decimal nets, not a binary float tie.
+    const exactFor=(selected:any[])=>selected.every(r=>!r.incomePending&&!mixedPeriod.has(r.contractCode))?sumRentabilidadLineIncome(selected.flatMap(r=>(exactMonthly.get(r.contractCode)||[]).map(e=>e.net))):null;
+    const exactMargin=(net:string,cost:number)=>/^-?\d+(?:\.\d+)?$/.test(String(-cost))?sumRentabilidadLineIncome([net,String(-cost)]).income:money(Number(net)-cost);
     const products:any[]=PRODUCT_LABELS.map(product=>({product,contracts:0,income:0,incomeIT:0,incomeOneOff:0,contractedIncome:0,contractedIncomePending:false,forecastIncome:0,contractedCost:null as number|null,contractedCostPending:true,cost:0,estimatedCost:0,unallocatedCost:0,unallocatedEstimatedCost:0,commission:0,pending:false,sources:[] as any[]}));
     const pm=new Map<string,any>(products.map(p=>[p.product,p]));
     for(const r of rows){const p=pm.get(r.product)!;p.contracts++;p.income+=r.income;p.incomeIT+=r.incomeIT;p.incomeOneOff+=r.incomeOneOff;p.contractedIncomePending ||= r.contractedIncomePending;p.contractedIncome=p.contractedIncomePending?null:p.contractedIncome+r.contractedIncome;p.forecastIncome+=r.forecastIncome||0;}
@@ -450,6 +471,7 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
       if(direct&&cost.allocation!=='UNALLOCATED')candidates=component?redDirectCandidates(cost,rows):directCandidates(cost,rows);
       const allocation=component&&cost.commonCost?[]:component&&!direct&&cost.allocation!=='UNALLOCATED'
         ?allocateRedComponent(cost,rows.filter((r:any)=>r.product==='Red propia'||redComponentesTariff(networkConfig!,r.tariff)!==null),networkConfig!)
+        :!direct&&cost.product!=='Red propia'&&candidates.some((r:any)=>r.incomePending)?[]
         :allocate(cost.amount,candidates.map((r:any)=>({key:r.contractCode,weight:direct?1:cost.product==='Red propia'?Number(r.speedMbps):Math.max(0,r.income||r.contractedIncome||0)})));
       if(!allocation.length&&(cost.amount||direct&&!cost.commonCost)){if(cost.commonCost)p[estimated?'commonEstimatedCost':'commonCost']=(p[estimated?'commonEstimatedCost':'commonCost']||0)+cost.amount;else {p[estimated?'unallocatedEstimatedCost':'unallocatedCost']+=cost.amount;p.pending=true;if(m===month)alerts.push({key:`asignacion:${m}:${cost.source}`,type:'SEDE_CONTRATO_PENDIENTE',title:`${cost.provider}: no hay un único contrato o sede acreditado para ${cost.description||cost.directClient||'la línea'}`,product:cost.product,sourceId:cost.sourceId,amount:cost.amount});}}
       for(const a of allocation){const r=map.get(a.key)!;r[field]+=a.amount;r.hasCost=true;r.costSources.push({source:cost.source,sourceId:cost.sourceId,description:cost.description,amount:a.amount,status:cost.status,method:direct?'directo documental único':component?`red componentes ${component}`:cost.product==='Red propia'?'Mb contratados':'peso en ingreso del producto',provider:cost.provider,payer:cost.payer,...(component?{component,weightBasis:direct?'documentaryIdentity':RED_COMPONENT_WEIGHT_BASIS[component],networkRule:`${RED_COMPONENTES_SCHEMA}:${component}:${networkConfig!.effectiveFrom}${component==='XOC'&&!direct?':circuitos-analiticos-por-contrato-no-observados':''}`}:{})});}
@@ -486,6 +508,7 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
       p.pending ||= unresolved||itMissing||p.estimatedCost!==0||linkedRows.some(r=>r.pendingProvider);
       const missingProviders=coverage.get(p.product)!.missing;
       p.pending ||= missingProviders.length>0;
+      p.incomePending=linkedRows.some(r=>r.incomePending);p.pending ||= p.incomePending;
       if(servicePolicy&&SERVICE_PRODUCTS.includes(p.product))p.serviceCostCoveragePending=missingProviders.length>0||unresolved;
       if(m===month)for(const missing of missingProviders)alerts.push({key:`proveedor:${m}:${p.product}:${missing.identity}`,type:'FACTURA_PROVEEDOR_PENDIENTE',title:`${missing.provider} (${missing.payer})${missing.component?` / ${missing.component}`:''}: falta cobertura REAL completa de ${p.product} en ${m}`,product:p.product,provider:missing.provider,payer:missing.payer,component:missing.component});
       if(p.contracts>0&&!noSupplierCost.has(p.product)&&!observed.some((c:any)=>c.status==='REAL')&&!(p.product==='Servicios IT'&&linkedRows.every(r=>r.ggccId&&!r.personalPending)))p.pending=true;
@@ -497,6 +520,9 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
       p.rawIncome=p.income;p.rawCost=p.cost;p.rawEstimatedCost=p.estimatedCost;p.rawContractedIncome=p.contractedIncome;p.rawForecastIncome=p.forecastIncome;
       p.margin=money(p.income-p.cost);p.forecastMargin=money(p.forecastIncome-p.cost-p.estimatedCost);p.marginPct=p.pending||p.estimatedCost||!p.income?null:money(100*(p.income-p.cost)/p.income);p.status=p.pending?'PENDIENTE':p.estimatedCost?'ESTIMADO':'REAL';
       p.oneOffCost=money(p.oneOffCost||0);p.costRecurring=money(p.cost-p.oneOffCost);p.marginRecurring=money(p.income-p.costRecurring-p.estimatedCost);p.incomeIT=money(p.incomeIT);p.incomeOneOff=money(p.incomeOneOff);p.incomeRecurring=money(p.income-p.incomeIT-p.incomeOneOff);p.income=money(p.income);p.cost=money(p.cost);p.estimatedCost=money(p.estimatedCost);p.contractedIncome=p.contractedIncome==null?null:money(p.contractedIncome);p.forecastIncome=money(p.forecastIncome);
+      const exact=!seriesProducts.has(p.product)&&p.commission===0?exactFor(linkedRows):null;
+      if(exact&&exact.income!==null){p.income=exact.income;p.margin=exactMargin(exact.netDecimalExact,p.rawCost);p.incomeRecurring=money(p.income-p.incomeIT-p.incomeOneOff);}
+      if(p.incomePending){p.knownIncome=linkedRows.some(r=>knownIncomeCodes.has(r.contractCode))?p.income:null;p.income=null;p.rawIncome=null;p.incomeRecurring=null;p.margin=null;p.marginRecurring=null;p.marginPct=null;}
     }
     for(const r of rows){
       if(noSupplierCost.has(r.product)){r.contractedCost=0;r.contractedCostPending=false;}
@@ -507,6 +533,10 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     for(const r of rows){let c=cm.get(r.clientCode);if(!c){c={clientCode:r.clientCode,clientName:r.clientName,income:0,cost:0,estimatedCost:0,contractedIncome:0,contractedIncomePending:false,contractedCost:0,contractedCostPending:false,pending:false,contracts:[]};cm.set(r.clientCode,c);}c.income+=r.rawIncome;c.cost+=r.rawCost;c.estimatedCost+=r.rawEstimatedCost;c.contractedIncomePending ||= r.contractedIncomePending;c.contractedIncome=c.contractedIncomePending?null:c.contractedIncome+r.contractedIncome;c.contractedCost+=r.contractedCost||0;c.contractedCostPending ||= r.contractedCostPending;c.pending ||= r.pendingCost;c.contracts.push(r);}
     const clients=[...cm.values()];for(const c of clients){c.estimatedCostUnallocated=c.contracts.some((r:any)=>r.estimatedCostUnallocated);c.rawIncome=c.income;c.rawCost=c.cost;c.rawEstimatedCost=c.estimatedCost;c.rawContractedIncome=c.contractedIncome;c.margin=money(c.income-c.cost);c.marginPct=c.pending||c.estimatedCost||!c.income?null:money(100*(c.income-c.cost)/c.income);c.income=money(c.income);c.cost=money(c.cost);c.estimatedCost=money(c.estimatedCost);}
     for(const r of rows){r.income=money(r.income);r.cost=money(r.cost);r.estimatedCost=money(r.estimatedCost);r.incomeIT=money(r.incomeIT);r.incomeOneOff=money(r.incomeOneOff);r.incomeRecurring=money(r.income-r.incomeIT-r.incomeOneOff);}
+    for(const r of rows){const exact=exactFor([r]);if(exact&&exact.income!==null){r.income=exact.income;r.margin=exactMargin(exact.netDecimalExact,r.rawCost);r.incomeRecurring=money(r.income-r.incomeIT-r.incomeOneOff);}}
+    for(const c of clients){const exact=exactFor(c.contracts);if(exact&&exact.income!==null){c.income=exact.income;c.margin=exactMargin(exact.netDecimalExact,c.rawCost);}}
+    for(const r of rows)if(r.incomePending){r.knownIncome=knownIncomeCodes.has(r.contractCode)?r.income:null;r.income=null;r.rawIncome=null;r.incomeRecurring=null;r.margin=null;r.marginPct=null;r.pending=true;}
+    for(const c of clients)if(c.contracts.some((r:any)=>r.incomePending)){c.knownIncome=c.contracts.some((r:any)=>knownIncomeCodes.has(r.contractCode))?c.income:null;c.income=null;c.rawIncome=null;c.incomeRecurring=null;c.margin=null;c.marginPct=null;c.incomePending=true;c.pending=true;}
     clients.sort((a,b)=>b.income-a.income||a.clientCode.localeCompare(b.clientCode));
     const monthResult:any={month:m,products:products.filter(p=>p.contracts||p.income||p.cost||p.estimatedCost||p.pending),contracts:rows,clients,vigenciaGgcc:draxtonGgcc?{codigoContrato:draxtonGgcc.codigoContrato,estado:draxtonGgcc.estado,fechaFin:draxtonGgcc.fechaFin?String(draxtonGgcc.fechaFin).slice(0,10):null,contratosForzados:[...overridden].sort()}:null};
     if(serviceProjection)applyServiceMonth(monthResult,serviceProjection,lines,legacyCosts,extra);
