@@ -7,6 +7,7 @@ import { isM365LegacyLocalActivity, m365LegacyLocalSandboxEnabled, m365LegacyMai
 import { m365FichaLecturaRequestAllowed } from './lib/area1-m365';
 import { reportsHistoryStagePostAllowed } from './lib/grandes-cuentas-informes/boundary';
 import { m9StagePostAllowed } from './lib/finanzas/m9-stage-boundary';
+import { m17StageWriteAllowed } from './lib/m17/boundary';
 
 const SAFE_API_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const IMPERSONATION_HEADER = 'x-io-impersonation-context';
@@ -975,6 +976,9 @@ export async function proxy(request) {
   // No early return: the profile and financial middleware below must evaluate
   // every acting request with its effective target JWT.
   const trustedHeaders = actingBoundary.headers;
+  // M17: two local commands only; no session/scope/consent bypass or global opt-in.
+  const m17LocalWriteAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
+    && m17StageWriteAllowed(request, process.env);
   const conciliarRuntime = conciliarRuntimeConfigured();
   // Presentation only: replace any browser value with the exact URL/flag. This
   // hint cannot bypass the live profile, authorization or runtime checks below.
@@ -1014,6 +1018,7 @@ export async function proxy(request) {
     const allowed = path === '/api/admin/finanzas/sincronizar-onedrive'
       || reportsHistoryAllowed
       || m9ReadOnlyPostAllowed
+      || m17LocalWriteAllowed
       // Only these registered POSTs pass the sandbox; live owner, V/E/C,
       // confirmation and durable audit are mandatory below, before dispatch.
       || confirmingFolderReadAllowed
@@ -1204,10 +1209,10 @@ export async function proxy(request) {
         'FINANCE_DEPLOYMENT_READ_ONLY',
       );
     }
-    // The narrowly approved permissions POST remains reachable.  All other
-    // writes are stopped before their route handlers can authenticate, mutate,
-    // send mail, or call external providers.
-    if (isMutatingApiMethod && !(path === '/api/admin/permisos' && request.method === 'POST')) {
+    // Existing permissions POST and the two exact isolated M17 local commands
+    // remain reachable. All live permissions/consent checks continue below.
+    // Every other API write remains stopped before its handler.
+    if (isMutatingApiMethod && !(path === '/api/admin/permisos' && request.method === 'POST') && !m17LocalWriteAllowed) {
       return blockedBoundary(
         'Las escrituras API están bloqueadas durante la ventana de solo lectura financiera.',
         'FINANCE_DEPLOYMENT_READ_ONLY',

@@ -316,12 +316,18 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   assert.equal(registryText.split(m12Import).length, 2)
   assert.equal(registryText.split(m12Spread).length, 2)
   const registryWithoutM12 = registryWithoutM13.replace(m12Import, '').replace(m12Spread, '')
+  // M17: dos adiciones exactas; ningún byte histórico se cambia ni se regenera.
+  const m17Import = "import { M17_SECTIONS } from '@/lib/m17/registry'\n"
+  const m17Spread = '  ...M17_SECTIONS,\n'
+  assert.equal(registryText.split(m17Import).length, 2)
+  assert.equal(registryText.split(m17Spread).length, 2)
+  const registryWithoutM17 = registryWithoutM12.replace(m17Import, '').replace(m17Spread, '')
   // M3: quitar únicamente sus dos literales recupera la base a971 completa, con M5 y M4.
   const m3Import = "import { ESTADO_PANEL_SECTIONS } from '@/lib/estado-panel/registry'\n"
   const m3Spread = '  ...ESTADO_PANEL_SECTIONS,\n'
   assert.equal(registryText.split(m3Import).length, 2)
   assert.equal(registryText.split(m3Spread).length, 2)
-  const registryWithoutM3 = registryWithoutM12.replace(m3Import, '').replace(m3Spread, '')
+  const registryWithoutM3 = registryWithoutM17.replace(m3Import, '').replace(m3Spread, '')
     .replace("import { M15_SECTIONS } from '@/lib/m15/registry'\n", '').replace('  ...M15_SECTIONS,\n', '')
   // Oráculo original a9712542, blob b992ca3e; independiente del historial parcial del clon.
   const m3Frozen = readFileSync(join(root, 'scripts/fixtures/area4-section-registry-a9712542.txt.gz'))
