@@ -4,6 +4,8 @@
 
 Implementación para **staging**, en la rama propia `feat/m16-preguntale-al-panel`. Base original `205605e51b777ab97bd18ff48c5a23f6335b2171`; rebase causal sobre staging `e2f9bf0a6080c7eea754373778db9d87eb6ee3a8`, conservando M9, M11, M14 y M15. No se publica en producción. WEB coordina y A4 integra la PR por conflictos y CI aplicable, sin esperar QA o READY entre fusiones. No se debe dar por publicado, migrado ni registrado en historial hasta tener los recibos reales correspondientes.
 
+La PR 59 acreditó un conflicto real con la incorporación de M13. Se integró staging `2f825e368b99338a9be03aa11f4c3c0b23d2462a` en la rama propia mediante merge normal, conservando M13 y la cadena de normalizadores. Se repiten las pruebas y el build del nuevo HEAD antes del push normal; no se usa force ni se empuja staging.
+
 El primer push inhibe únicamente el despliegue automático de la rama M16 con `git.deploymentEnabled` en `vercel.json`, preservando todos los overrides y crons. M9 configura el perfil Preview mínimo por su canal seguro después de recibir el SHA remoto real, sin valores de producción ni claves IA. La guardia M16 vigente sólo abre la rama `staging`: el Preview propio queda cerrado, también con el cierre total `FINANCE_DEPLOYMENT_READ_ONLY`. No equivale a QA funcional ni se amplía esa guardia para aparentar una entrega operativa.
 
 ## Uso
