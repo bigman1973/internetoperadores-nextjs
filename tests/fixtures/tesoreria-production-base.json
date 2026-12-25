@@ -1,0 +1,8 @@
+{
+  "baseCommit": "efa0ceb5f5c8eaa304bf489ab6bab75142efee5d",
+  "scope": "MAIN real previo a M4, con M5 y M3; preservación funcional del recorte propio",
+  "sha256": {
+    "proxy.js": "d1173b2fb294b74e100ad8493372c1882af2b3bc791392145cc979c494a922f8",
+    "lib/area4/section-registry.ts": "464269446e9570a2db1d99c93e1e1e91167ab6a9bb9baddab727c45120ef5002"
+  }
+}

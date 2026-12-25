@@ -1,4 +1,5 @@
 import type { UsersSection } from './users-contract'
+import { TESORERIA_SECTIONS } from '@/lib/tesoreria/registry'
 import { ESTADO_PANEL_SECTIONS } from '@/lib/estado-panel/registry'
 import { RENOVACIONES_SECTIONS } from '../renovaciones/registry'
 
@@ -110,6 +111,7 @@ export const AREA4_BASELINE_DESCRIPTORS_SHA256 = "46f6730c0eb75836ee9fbf311d6ebb
 export const AREA4_BASELINE_IDENTITIES_SHA256 = "1fd44a77bd14022b2e72de292e7081daf5b7590ec2f8c11c6416844afba0470c" as const
 
 export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
+  ...TESORERIA_SECTIONS,
   ...ESTADO_PANEL_SECTIONS,
   ...RENOVACIONES_SECTIONS,
   {
