@@ -224,22 +224,62 @@ export default function AdminSidebar({
     previousPath.current = pathname
   }, [pathname, setIsOpen])
 
-  // Bloquear scroll del body y permitir cerrar con Escape en móvil
+  // Interacción del cajón móvil; no participa en el árbol ni en su autorización.
   useEffect(() => {
+    if (!isOpen) return
+    const desktop = typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 1024px)') : null
+    if (desktop?.matches) { setIsOpen(false); return }
+    const previousOverflow = document.body.style.overflow
+    const previousFocus = document.activeElement
+    const openedAt = window.location.pathname + window.location.search
+    const panel = mobileMenuRef.current?.closest?.<HTMLElement>('[data-mobile-drawer]') ?? null
+    const focusable = () => panel ? Array.from(panel.querySelectorAll<HTMLElement>(
+      'a[href], button:not([disabled]), select:not([disabled]), input:not([disabled]), textarea:not([disabled]), summary, [tabindex="0"]',
+    )).filter(element => {
+      if (element.tabIndex < 0 || element.getClientRects().length === 0 || element.closest('[hidden], [inert]')) return false
+      // WebKit puede devolver rectángulos para enlaces dentro de details cerrado.
+      // Sólo su summary directo (y sus hijos) permanece realmente navegable.
+      for (let group = element.closest('details'); group && panel.contains(group); group = group.parentElement?.closest('details') ?? null) {
+        if (!group.open && !group.querySelector(':scope > summary')?.contains(element)) return false
+      }
+      return true
+    }) : []
     const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return
       if (event.key === 'Escape') setIsOpen(false)
+      if (event.key !== 'Tab' || !panel) return
+      const items = focusable()
+      const first = items[0], last = items[items.length - 1]
+      if (!first) { event.preventDefault(); panel.focus(); return }
+      const current = document.activeElement
+      if (event.shiftKey && (current === first || current === panel || !panel.contains(current))) {
+        event.preventDefault(); last.focus()
+      } else if (!event.shiftKey && (current === last || current === panel || !panel.contains(current))) {
+        event.preventDefault(); first.focus()
+      }
     }
-
-    if (isOpen) {
-      document.body.style.overflow = 'hidden'
-      document.addEventListener('keydown', handleKeyDown)
-    } else {
-      document.body.style.overflow = ''
+    const containFocus = (event: FocusEvent) => {
+      if (panel && event.target instanceof Node && !panel.contains(event.target)) {
+        ;(focusable()[0] ?? panel).focus()
+      }
     }
-
+    const handleDesktop = () => { if (desktop?.matches) setIsOpen(false) }
+    document.body.style.overflow = 'hidden'
+    document.addEventListener('keydown', handleKeyDown)
+    if (panel) {
+      document.addEventListener('focusin', containFocus)
+      ;(panel.querySelector<HTMLElement>('[data-mobile-drawer-close]') ?? panel).focus()
+    }
+    desktop?.addEventListener('change', handleDesktop)
     return () => {
-      document.body.style.overflow = ''
+      document.body.style.overflow = previousOverflow
       document.removeEventListener('keydown', handleKeyDown)
+      if (panel) document.removeEventListener('focusin', containFocus)
+      desktop?.removeEventListener('change', handleDesktop)
+      // No robar el foco de una página nueva ni enfocar la hamburguesa oculta.
+      if (!desktop?.matches && openedAt === window.location.pathname + window.location.search
+        && typeof HTMLElement !== 'undefined' && previousFocus instanceof HTMLElement
+        && previousFocus.isConnected && previousFocus.getClientRects().length) previousFocus.focus()
     }
   }, [isOpen, setIsOpen])
 
@@ -280,20 +320,23 @@ export default function AdminSidebar({
 
       {/* Semilla acting verificada: el MISMO initialMenu, sin catálogo adicional. */}
       {isOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navegación del panel">
+        <div className="fixed inset-0 z-50 lg:hidden">
           <button
             type="button"
             aria-label="Cerrar menú"
+            tabIndex={-1}
             className="fixed inset-0 cursor-default bg-gray-950/70 backdrop-blur-[2px]"
             onClick={() => setIsOpen(false)}
           />
 
-          <div className="fixed inset-0 flex">
-            <div ref={mobileMenuRef} onClick={event => navigateInitialMenu(event, true)} className="relative flex w-[min(88vw,22rem)] flex-none overflow-y-auto shadow-2xl">
-              <div className="absolute left-full top-0 flex w-12 justify-center pt-3">
+          <div id="io-admin-mobile-menu" data-mobile-drawer role="dialog" aria-modal="true" aria-label="Navegación del panel" tabIndex={-1}
+            className="fixed inset-y-0 left-0 flex w-[min(88vw,22rem)] max-w-full flex-col bg-white shadow-2xl">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200 px-4 py-2">
+                <p className="text-base font-semibold text-gray-900">Menú del panel</p>
                 <button
                   type="button"
-                  className="flex h-11 w-11 items-center justify-center rounded-full bg-gray-950/40 text-2xl leading-none text-white backdrop-blur active:scale-95"
+                  data-mobile-drawer-close
+                  className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg text-2xl leading-none text-gray-800 hover:bg-gray-100"
                   onClick={() => setIsOpen(false)}
                 >
                   <span className="sr-only">Cerrar menú</span>
@@ -301,6 +344,7 @@ export default function AdminSidebar({
                 </button>
               </div>
 
+            <div ref={mobileMenuRef} onClick={event => navigateInitialMenu(event, true)} className="flex min-h-0 flex-1 overflow-hidden">
               {permissionFailure ? terminalPermissionError() : verifiedInitialActingMenu && !needsLiveMenu ? initialMenu : interactiveMenu(() => setIsOpen(false))}
             </div>
           </div>

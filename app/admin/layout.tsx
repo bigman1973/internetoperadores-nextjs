@@ -41,6 +41,9 @@ import { readArea4MenuConfiguration, resolveArea4MenuPresentation, type Area4Men
 import { readArea4SurfacePermissionSeedWithFallback } from '@/lib/area4/surface-access'
 import { area4SurfacePermissionSignature, area4SurfaceSeedAllows, type Area4SurfacePermissionSeed } from '@/lib/area4/surface-access-contract'
 import { rentabilidadReadonlyMenuDisponible } from '@/lib/produccion-disponibilidad'
+import AdminMobileContent from '@/components/admin/mobile/AdminMobileContent'
+import '@/components/admin/mobile/admin-shell-mobile.css'
+import '@/components/admin/mobile/admin-content-mobile.css'
 
 type SidebarInitialModel = Readonly<{
   mode: 'easy' | 'privileged' | 'seed'
@@ -279,6 +282,7 @@ export default async function AdminLayout({
       >
         <SidebarProvider>
           <div data-admin-shell className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
+            <a href="#io-admin-content" className="io-admin-skip-link">Ir al contenido</a>
             <AdminSidebar
               user={session.user}
               easyOnly={easyOnly}
@@ -295,12 +299,14 @@ export default async function AdminLayout({
             />
             <div className="min-w-0 lg:pl-64">
               <AdminHeader />
-              <main className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
+              <main id="io-admin-content" tabIndex={-1} className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
+                <AdminMobileContent>
                 {easyOnly ? children : <ProtectedRoute productionHomeEnabled={orderedEnabled}
                   productionHomeItems={productionHomeItems} productionHomeName={session.user.name || undefined} homePath={homePath}>
                   {process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
                   {children}
                 </ProtectedRoute>}
+                </AdminMobileContent>
               </main>
             </div>
           </div>

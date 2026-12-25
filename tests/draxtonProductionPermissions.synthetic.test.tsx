@@ -32,6 +32,30 @@ import { configuredArea4OwnerId } from '../lib/area4/policy'
 const requireLocal = createRequire(import.meta.url)
 const source = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
 const hash = (text: string) => createHash('sha256').update(text).digest('hex')
+
+// M1: reverse only exact approved visual additions; legacy hash stays independent.
+function withoutM1Presentation(path: string, text: string): string {
+  const replaceOnce = (after: string, before: string) => {
+    assert.equal(text.split(after).length - 1, 1, `M1 literal missing/duplicate: ${path}: ${after.slice(0, 70)}`)
+    text = text.replace(after, before)
+  }
+  if (path === 'app/admin/clientes/ggcc/draxton/contrato-guardias/page.tsx') {
+    for (const label of ['Editar incidencia', 'Eliminar incidencia', 'Editar técnico de guardia', 'Dar de baja al técnico de guardia']) {
+      replaceOnce(` aria-label="${label}"`, '')
+    }
+  }
+  if (path === 'app/empleado/layout.tsx') {
+    replaceOnce("import AdminMobileContent from '../../components/admin/mobile/AdminMobileContent'\n", '')
+    replaceOnce("import '../../components/admin/mobile/admin-shell-mobile.css'\n", '')
+    replaceOnce("import '../../components/admin/mobile/admin-content-mobile.css'\n", '')
+    replaceOnce('\n      <div data-admin-shell className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">\n        <a href="#io-employee-content" className="io-admin-skip-link">Ir al contenido</a>\n', '\n      <div className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">\n')
+    replaceOnce('<div className="min-w-0 lg:pl-64"><main id="io-employee-content" tabIndex={-1} className="min-w-0 p-4 sm:p-6 lg:p-8"><AdminMobileContent>{children}</AdminMobileContent></main></div>', '<div className="min-w-0 lg:pl-64"><main className="min-w-0 p-4 sm:p-6 lg:p-8">{children}</main></div>')
+    replaceOnce('\n        <div data-admin-shell className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">\n          <a href="#io-employee-content" className="io-admin-skip-link">Ir al contenido</a>\n', '\n        <div className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">\n')
+    replaceOnce('            <main id="io-employee-content" tabIndex={-1} className="min-w-0 p-4 sm:p-6 lg:p-8">\n              <AdminMobileContent>\n', '            <main className="min-w-0 p-4 sm:p-6 lg:p-8">\n')
+    replaceOnce('              {children}\n              </AdminMobileContent>\n            </main>', '              {children}\n            </main>')
+  }
+  return text
+}
 const id = '00000000-0000-4000-8000-000000000001'
 const origin = 'https://www.internetoperadores.com'
 const scope: DraxtonPageScope = { userId: 41, valid: true, email: 'synthetic@example.invalid', revision: 'a'.repeat(64), grants: DRAXTON_PAGE_GRANTS }
@@ -402,7 +426,7 @@ test('MAIN9f33 byte invariants: remove only explicit additive wrappers, never St
     assert.equal(hash(main), expected, path)
   }
   for (const [path, expected] of Object.entries(pageMainHashes)) {
-    let main = source(path).replace(/^import \{ useDraxtonPageScope \} from '@\/components\/admin\/DraxtonPageScope'\n/gm, '')
+    let main = withoutM1Presentation(path, source(path)).replace(/^import \{ useDraxtonPageScope \} from '@\/components\/admin\/DraxtonPageScope'\n/gm, '')
       .replace(/^import Draxton(?:Actualizaciones|Guardias)Operational from '[^']+'\n/gm, '')
       .replace(/^import \{ readOperationalList, readOperationalObject, readOperationalText, requestOperational \} from '[^']+'\n/gm, '')
       .replace(/^import \{ DRAXTON_PAGE_SURFACES, DRAXTON_OWN_PAGES \} from '[^']+'\n/gm, '')
@@ -420,7 +444,7 @@ test('MAIN employee sidebar/layout remain byte-identical outside the limited bra
     .replace(/export default function EmpleadoSidebar\(props: EmpleadoSidebarProps\) \{\n  return [^\n]+\n\}\n\nfunction LegacyEmpleadoSidebar\(\{ user, canAccessAdmin \}: EmpleadoSidebarProps\) \{/, 'export default function EmpleadoSidebar({ user, canAccessAdmin }: EmpleadoSidebarProps) {')
     .split('\nfunction DraxtonOwnSidebar(')[0]
   assert.equal(hash(sidebar), '7c7e51b3b3205c48ded9467746e0a7169d65be4deefa9c771fc4ee7e18441f6c')
-  const layout = source('app/empleado/layout.tsx')
+  const layout = withoutM1Presentation('app/empleado/layout.tsx', source('app/empleado/layout.tsx'))
     .replace(/^import \{ DraxtonPageScopeProvider \} from '[^']+'\n/gm, '')
     .replace(/^import \{ readDraxtonPageScope, draxtonScopeCapability \} from '[^']+'\n/gm, '')
     .replace(/^import \{ DRAXTON_PAGE_DENIED \} from '[^']+'\n/gm, '')
@@ -921,6 +945,9 @@ function employeeLayoutRig(options: { missingSession?: boolean; scopeNull?: bool
     '../../lib/middleware/auth': { requireAuth: shellRequireAuth },
     '../../components/empleado/EmpleadoSidebar': { default: () => <aside />, __esModule: true },
     '../../components/SessionProvider': { default: passthrough, __esModule: true },
+    '../../components/admin/mobile/AdminMobileContent': { default: passthrough, __esModule: true },
+    '../../components/admin/mobile/admin-shell-mobile.css': {},
+    '../../components/admin/mobile/admin-content-mobile.css': {},
     '../../components/empleado/ImpersonationContext': { ImpersonationProvider: legacyProvider },
     '../../components/empleado/ImpersonationBannerWrapper': { default: () => { legacyMounts++; return <aside /> }, __esModule: true },
     '../../lib/prisma': { default: { permisoUsuario: { count: async () => { businessReads++; return 0 } } }, __esModule: true },
