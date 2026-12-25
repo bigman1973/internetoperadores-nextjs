@@ -2,6 +2,9 @@ import { RENOVACIONES_SECTIONS } from '../renovaciones/registry'
 import type { UsersSection } from './users-contract'
 import { TESORERIA_SECTIONS } from '@/lib/tesoreria/registry'
 import { ESTADO_PANEL_SECTIONS } from '@/lib/estado-panel/registry'
+import { M15_SECTIONS } from '@/lib/m15/registry'
+import { M13_SECTIONS } from '@/lib/m13/registry'
+import { M12_SECTIONS } from '@/lib/m12/sections'
 import { M10_SECTIONS } from '@/lib/m10/registry'
 
 /** Canonical metadata only. Registration describes a surface; it never grants access.
@@ -118,6 +121,9 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
   ...RENOVACIONES_SECTIONS,
   ...TESORERIA_SECTIONS,
   ...ESTADO_PANEL_SECTIONS,
+  ...M15_SECTIONS,
+  ...M13_SECTIONS,
+  ...M12_SECTIONS,
   ...M10_SECTIONS,
   {
     key: 'crm-revision-vinculos', areaCode: 'admin.crm.isp.revision_vinculos',

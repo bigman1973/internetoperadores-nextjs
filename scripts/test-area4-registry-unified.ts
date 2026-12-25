@@ -203,8 +203,11 @@ test('las dos proyecciones usan superficies reales; Actuaciones y Red propia son
   assert.deepEqual(Object.keys(AREA4_GROUPED_MENU), AREA4_MENU_GROUPS)
   assert.equal(AREA4_HISTORICAL_MENU.filter(item => item.href === '/admin/estado-panel').length, 1)
   assert.equal(AREA4_HISTORICAL_MENU.flatMap(item => 'children' in item ? item.children : [item]).filter(item => item.href === '/admin/finanzas/cierre-mes').length, 1)
-  assert.equal(AREA4_HISTORICAL_MENU.filter(item => item.href !== '/admin/estado-panel').length, 26)
-  const newPages = ['/admin/clientes/ggcc/draxton/actuaciones-facturables', '/admin/finanzas/analitica-costes/red-propia', '/admin/renovaciones', '/admin/finanzas/tesoreria', '/admin/estado-panel', '/admin/finanzas/cierre-mes']
+  // Remove only the two explicitly published additive roots, not a regenerated count.
+  const publishedRoots = ['/admin/finanzas/grupos', '/admin/herramientas/copias-seguridad']
+  for (const href of publishedRoots) assert.equal(AREA4_HISTORICAL_MENU.filter(item => item.href === href).length, 1, href)
+  assert.equal(AREA4_HISTORICAL_MENU.filter(item => item.href !== '/admin/estado-panel' && !publishedRoots.includes(item.href || '')).length, 26)
+  const newPages = ['/admin/clientes/ggcc/draxton/actuaciones-facturables', '/admin/finanzas/analitica-costes/red-propia', '/admin/renovaciones', '/admin/finanzas/tesoreria', '/admin/estado-panel', '/admin/finanzas/cierre-mes', ...publishedRoots]
   for (const presentation of ['historico', 'agrupado'] as const) {
     const items = leaves(getSidebarNavigation('staging', true, presentation))
     for (const item of items) {

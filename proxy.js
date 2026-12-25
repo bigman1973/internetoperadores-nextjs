@@ -1034,6 +1034,8 @@ export async function proxy(request) {
       // exige además destino aislado y flag explícito. No abre rutas vecinas.
       || (path === '/api/admin/usuarios/propuestas' && request.method === 'POST')
       || (path === '/api/admin/usuarios/menu-presentacion' && request.method === 'PUT')
+      // M13: handler repite staging, dueño vivo, sin actuación, versión y auditoría.
+      || (path === '/api/admin/finanzas/grupos' && request.method === 'POST')
       || (/^\/api\/admin\/finanzas\/facturas\/calidad\/[^/]{1,100}$/.test(path) && request.method === 'PATCH')
       || (path === '/api/admin/finanzas/importar-movimientos' && request.method === 'POST')
       || (/^\/api\/admin\/finanzas\/movimientos\/[^/]{1,100}$/.test(path) && request.method === 'PATCH')

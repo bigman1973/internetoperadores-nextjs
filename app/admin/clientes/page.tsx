@@ -6,6 +6,8 @@ import Link from 'next/link'
 import { PlusIcon, MagnifyingGlassIcon } from '@heroicons/react/24/outline'
 import ClientesTable from '../../../components/admin/ClientesTable'
 import SyncClientesButton from '../../../components/admin/SyncClientesButton'
+import { isM12Staging } from '@/lib/m12/policy'
+import { verificarPermisoServer } from '@/lib/permisos'
 interface SearchParams {
   search?: string
   newsletter?: string
@@ -432,7 +434,8 @@ export default async function ClientesPage({
 }: {
   searchParams: Promise<SearchParams>
 }) {
-  await requireAuth('admin')
+  const session = await requireAuth('admin')
+  const fichaCompletaHabilitada = isM12Staging() && (await verificarPermisoServer(Number(session.user.id), 'admin.clientes.ficha')).lectura
   const resolvedSearchParams = await searchParams
   const { clientes, total, page, totalPages, totalActivos, totalInactivos, activosConFact, activosSinFact, activosConFactEmpresa, activosConFactParticular } = await getClientes(resolvedSearchParams)
   const estadoActual = resolvedSearchParams.estado || 'activo'
@@ -585,7 +588,7 @@ export default async function ClientesPage({
         </div>
       </div>
 
-      <ClientesTable clientes={clientes} />
+      <ClientesTable clientes={clientes} fichaCompletaHabilitada={fichaCompletaHabilitada} />
 
       {/* Paginación */}
       {totalPages > 1 && (
