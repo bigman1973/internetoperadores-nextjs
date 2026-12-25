@@ -1,0 +1,69 @@
+/* Scoped to M17; no global layout, menu, font or permission changes. */
+.m17-workspace { width:100%; max-width:100%; min-width:0; color:#172033; overflow-wrap:anywhere; }
+.m17-workspace *, .m17-workspace *::before, .m17-workspace *::after { box-sizing:border-box; }
+.m17-workspace :is(section,aside,article,div,fieldset,dl,dd,input,textarea,pre) { min-width:0; max-width:100%; }
+.m17-workspace h1 { font-size:1.875rem; font-weight:750; letter-spacing:-.03em; line-height:1.2; }
+.m17-workspace h2 { font-size:1.125rem; font-weight:700; }
+.m17-workspace h3 { margin:0 0 .6rem; font-size:1rem; font-weight:700; }
+.m17-workspace h4 { font-weight:700; }
+.m17-workspace p { line-height:1.6; margin:.45rem 0; }
+.m17-header { display:flex; align-items:flex-start; justify-content:space-between; gap:1rem; margin-bottom:1.25rem; }
+.m17-eyebrow { color:#9a3412; font-size:.75rem; text-transform:uppercase; letter-spacing:.12em; font-weight:700; }
+.m17-staging, .m17-badge { display:inline-block; width:fit-content; max-width:100%; border-radius:6px; padding:.2rem .55rem; color:#9a3412; background:#fff1e6; font-size:.75rem; font-weight:650; }
+.m17-staging { border:1px solid #fed7aa; flex-shrink:0; }
+.m17-offer { padding:1rem 1.25rem; background:#f8fafc; border:1px solid #dce4ec; border-left:3px solid #c2410c; border-radius:10px; font-size:.875rem; }
+.m17-toolbar { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:1rem; margin:1rem 0; }
+.m17-toolbar p { flex:1 1 260px; }
+.m17-layout { display:grid; grid-template-columns:minmax(0,1fr); gap:1.25rem; align-items:start; }
+.m17-card { padding:1.25rem; background:#fff; border:1px solid #e2e8f0; border-radius:12px; box-shadow:0 2px 5px #0f172a04; }
+.m17-section-heading { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; margin-bottom:1rem; }
+.m17-section-heading > span { color:#64748b; font-size:.75rem; }
+.m17-leads { list-style:none; margin:0; padding:0; display:grid; gap:.6rem; }
+.m17-workspace button { min-height:44px; padding:.55rem .85rem; background:#fff; border:1px solid #cbd5e1; border-radius:8px; font-size:.875rem; line-height:1.45; font-weight:550; white-space:normal; overflow-wrap:anywhere; cursor:pointer; }
+.m17-workspace button:hover:not(:disabled) { border-color:#9a3412; background:#fff7ed; }
+.m17-workspace button:disabled, .m17-workspace fieldset:disabled { opacity:.6; cursor:not-allowed; }
+.m17-workspace :is(button,input,textarea,summary):focus-visible { outline:3px solid #c2410c; outline-offset:3px; }
+.m17-workspace .m17-lead { display:flex; flex-direction:column; align-items:flex-start; gap:.3rem; text-align:left; width:100%; padding:1rem; font-weight:400; }
+.m17-workspace .m17-lead[aria-pressed='true'] { background:#fff7ed; border-color:#c2410c; box-shadow:inset 3px 0 #c2410c; }
+.m17-lead strong { font-weight:700; }
+.m17-summary { font-size:.875rem; }
+.m17-subtle { color:#64748b; font-size:.8125rem; }
+.m17-pagination { display:flex; align-items:center; justify-content:space-between; gap:.5rem; margin-top:1rem; font-size:.75rem; flex-wrap:wrap; }
+.m17-detail-toolbar { display:flex; justify-content:flex-end; margin-bottom:1rem; }
+.m17-empty { padding:1.25rem; background:#f8fafc; border:1px dashed #cbd5e1; border-radius:8px; color:#475569; font-size:.875rem; }
+.m17-contact { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem; margin:1rem 0; font-size:.875rem; }
+.m17-workspace dt { font-size:.75rem; color:#64748b; margin-bottom:.25rem; }
+.m17-workspace dd { margin:0; }
+.m17-processes, .m17-editor, .m17-audit { border-top:1px solid #e2e8f0; padding-top:1.25rem; margin-top:1.25rem; }
+.m17-processes p { font-size:.875rem; }
+.m17-json { margin:.75rem 0; border:1px solid #e2e8f0; border-radius:8px; background:#f8fafc; }
+.m17-workspace summary { padding:.75rem; min-height:44px; cursor:pointer; font-size:.875rem; font-weight:650; }
+.m17-workspace pre { margin:0; padding:.85rem; white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; font-size:.75rem; line-height:1.6; background:#f8fafc; border-radius:8px; }
+.m17-workspace label { display:block; font-size:.875rem; font-weight:650; margin-bottom:.5rem; }
+.m17-workspace textarea { width:100%; resize:vertical; border:1px solid #94a3b8; border-radius:8px; padding:.85rem; font-size:1rem; line-height:1.6; color:#172033; background:#fff; }
+.m17-workspace textarea:disabled { color:#475569; background:#f1f5f9; }
+.m17-warning, .m17-error, .m17-success { padding:.85rem 1rem; border-radius:8px; border:1px solid; font-size:.875rem; }
+.m17-warning { color:#854d0e; background:#fffbeb; border-color:#fde68a; }
+.m17-error { color:#991b1b; background:#fef2f2; border-color:#fecaca; }
+.m17-success { color:#166534; background:#f0fdf4; border-color:#bbf7d0; }
+.m17-workspace .m17-primary { color:white; background:#c2410c; border-color:#c2410c; }
+.m17-workspace .m17-primary:hover:not(:disabled) { color:white; background:#9a3412; }
+.m17-actions { display:flex; flex-wrap:wrap; gap:.75rem; margin:1rem 0; }
+.m17-review { padding:1rem; border:1px solid #cbd5e1; border-radius:8px; margin-top:1rem; }
+.m17-review legend { font-size:.875rem; font-weight:700; padding:0 .35rem; }
+.m17-workspace .m17-checkbox { display:flex; align-items:flex-start; gap:.75rem; font-weight:400; line-height:1.6; margin-bottom:1rem; }
+.m17-checkbox input { width:20px; height:20px; flex-shrink:0; margin-top:.2rem; accent-color:#c2410c; }
+.m17-conflict { padding:1rem; border:1px solid #fdba74; background:#fff7ed; border-radius:8px; }
+.m17-conflict > button { margin:.5rem 0; }
+.m17-audit ol { padding:0; margin:1rem 0 0; list-style:none; display:grid; gap:.75rem; }
+.m17-audit-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:.75rem; padding:.75rem; border:1px solid #e2e8f0; border-radius:8px; font-size:.8125rem; }
+@media (min-width:1280px) { .m17-layout { grid-template-columns:minmax(260px,340px) minmax(0,1fr); } }
+@media (max-width:639px) {
+  .m17-header { flex-direction:column; }
+  .m17-card { padding:1rem; }
+  .m17-contact, .m17-audit-row { grid-template-columns:minmax(0,1fr); }
+  .m17-toolbar > button, .m17-actions > button, .m17-review > button { width:100%; }
+  .m17-workspace h1 { font-size:1.6rem; }
+  .m17-pagination { column-gap:.4rem; }
+  .m17-pagination button { padding:.5rem .6rem; }
+}

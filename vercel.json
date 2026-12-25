@@ -4,6 +4,7 @@
   "cleanUrls": true,
   "git": {
     "deploymentEnabled": {
+      "feat/m17-herramientas-ia": false,
       "feat/pr25-clasificacion-memoria-20261215": false,
       "feat/pr25-clasificaciones-20261216": false,
       "feat/m8-m11-consumer": false,

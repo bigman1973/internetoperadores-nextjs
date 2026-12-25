@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { createServer, type Server } from 'node:http'
+import { createRequire } from 'node:module'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join, resolve, dirname } from 'node:path'
+import { chromium, type Browser, type Page } from '@playwright/test'
+
+// Este test no inicia Next ni modifica variables o configuración: prueba componentes
+// en un harness local. API siempre simulada, sin DB, correo, cobro ni terceros.
+const require = createRequire(import.meta.url)
+const esbuild = createRequire(require.resolve('tsx'))('esbuild')
+const postcss = require('postcss')
+const tailwindcss = require('tailwindcss')
+const ROOT = resolve(dirname(new URL(import.meta.url).pathname), '..')
+let directory: string
+let server: Server
+let browser: Browser
+let origin: string
+const failures: string[] = []
+
+async function setup() {
+  directory = await mkdtemp(join(tmpdir(), 'm17-public-browser-'))
+  await esbuild.build({
+    entryPoints: [join(ROOT, 'tests/m17-public.browser-entry.tsx')], bundle: true, splitting: true, format: 'esm', platform: 'browser',
+    outdir: directory, entryNames: 'app', chunkNames: 'chunk-[hash]', minify: true, sourcemap: false,
+    tsconfig: join(ROOT, 'tsconfig.json'), define: { 'process.env.NODE_ENV': '"production"', 'process.env': '{}' },
+    plugins: [{ name: 'test-next-link', setup(build: any) {
+      build.onResolve({ filter: /^next\/link$/ }, () => ({ path: 'next-link', namespace: 'm17-test' }))
+      build.onLoad({ filter: /.*/, namespace: 'm17-test' }, () => ({ contents: `import React from 'react';export default function Link({href,children,prefetch,replace,scroll,shallow,locale,...props}){return React.createElement('a',{...props,href:typeof href==='string'?href:href.pathname},children)}`, loader: 'js', resolveDir: ROOT }))
+    } }],
+  })
+  const css = await postcss([tailwindcss({ content: [join(ROOT, 'components/Header.tsx'), join(ROOT, 'components/EmpresaFooter.jsx')], corePlugins: { preflight: true }, theme: {} })]).process('@tailwind base;@tailwind components;@tailwind utilities;', { from: undefined })
+  await writeFile(join(directory, 'base.css'), css.css)
+  server = createServer(async (request, response) => {
+    try {
+      const path = new URL(request.url ?? '/', 'http://localhost').pathname
+      if (path === '/logo_transparent.png') { response.setHeader('Content-Type', 'image/png'); response.end(await readFile(join(ROOT, 'public/logo_transparent.png'))); return }
+      if (/^\/(?:app|chunk-[A-Z0-9]+)\.(?:js|css)$/.test(path) || path === '/base.css') {
+        response.setHeader('Content-Type', path.endsWith('.css') ? 'text/css' : 'text/javascript')
+        response.end(await readFile(join(directory, path.slice(1)))); return
+      }
+      if (path.startsWith('/api/')) { response.writeHead(501); response.end('API desactivada en harness'); return }
+      response.setHeader('Content-Type', 'text/html; charset=utf-8')
+      response.end('<!doctype html><html lang="es"><head><meta name="viewport" content="width=device-width,initial-scale=1"><title>M17 harness</title><link rel="stylesheet" href="/base.css"><link rel="stylesheet" href="/app.css"></head><body><div id="root"></div><script type="module" src="/app.js"></script></body></html>')
+    } catch { response.writeHead(404); response.end('No disponible') }
+  })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address(); assert.ok(address && typeof address !== 'string')
+  origin = `http://127.0.0.1:${address.port}`
+  browser = await chromium.launch({ executablePath: process.env.M17_TEST_CHROMIUM || '/usr/bin/chromium', headless: true, args: ['--no-sandbox'] })
+}
+async function pageAt(path: string, width = 390) {
+  const context = await browser.newContext({ viewport: { width, height: 844 }, locale: 'es-ES', acceptDownloads: true })
+  await context.route('**/*', async route => {
+    if (new URL(route.request().url()).origin !== origin) { failures.push(`Tercero bloqueado: ${route.request().url()}`); return route.abort() }
+    return route.continue()
+  })
+  const page = await context.newPage()
+  page.on('pageerror', error => failures.push(error.message))
+  await page.goto(origin + path)
+  await page.locator('h1').waitFor()
+  return page
+}
+async function noOverflow(page: Page, label: string) {
+  const sizes = await page.evaluate(() => ({ width: window.innerWidth, scroll: document.documentElement.scrollWidth }))
+  assert.ok(sizes.scroll <= sizes.width, `${label}: ${JSON.stringify(sizes)}`)
+}
+async function next(page: Page) { await page.getByRole('button', { name: 'Siguiente', exact: true }).click() }
+
+// Un único padre evita servidores abiertos si una comprobación falla.
+test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin backend real', { timeout: 120000 }, async t => {
+  try {
+    await setup()
+    await t.test('landing a 390 px y escritorio: sin overflow y enlaces propios', async () => {
+      for (const width of [390, 1280]) {
+        const page = await pageAt('/herramientas-gratis', width)
+        await noOverflow(page, `landing ${width}`)
+        assert.equal(await page.locator('main a[href="/herramientas-gratis/ahorro-ia"]').count(), 1)
+        await page.close()
+      }
+    })
+    await t.test('ahorro: procesos dinámicos, inventario, resultado, PDF sin email y reintentos estables', async () => {
+      const page = await pageAt('/herramientas-gratis/ahorro-ia')
+      let apiCalls = 0
+      const payloads: any[] = []
+      let pdfChunksBeforeClick = 0
+      page.on('request', request => { if (/chunk-/.test(request.url())) pdfChunksBeforeClick++ })
+      await noOverflow(page, 'ahorro paso 1')
+      await page.locator('#m17-employees').fill('2')
+      await page.getByLabel('No lo sé', { exact: true }).check()
+      await next(page)
+      assert.equal(await page.locator('h2:focus').count(), 1)
+      await page.getByRole('button', { name: 'Añadir proceso manual' }).click()
+      await page.locator('#m17-hours-0').fill('400')
+      await next(page)
+      assert.match(await page.getByRole('alert').innerText(), /Superan la capacidad/)
+      await page.locator('#m17-hours-0').fill('20')
+      await page.getByLabel('Excel', { exact: true }).check()
+      await page.getByLabel('Correo', { exact: true }).check()
+      await noOverflow(page, 'proceso 390')
+      await next(page)
+      await page.getByRole('button', { name: 'Añadir programa', exact: true }).click()
+      await page.locator('#m17-program-name-0').fill('Programa de prueba')
+      await page.locator('#m17-users-0').fill('4')
+      await page.locator('#m17-fee-0').fill('20')
+      await noOverflow(page, 'inventario 390')
+      await page.getByRole('button', { name: 'Ver mi estimación gratis' }).click()
+      await page.getByRole('heading', { name: 'Tu estimación está lista' }).waitFor()
+      assert.equal(await page.locator('h2:focus').count(), 1)
+      assert.equal(pdfChunksBeforeClick, 0, 'M11 no debe cargarse al calcular')
+      await noOverflow(page, 'resultado 390')
+      assert.equal(await page.locator('#m17-consent').isChecked(), false)
+      assert.equal(await page.getByRole('button', { name: 'Solicitar revisión con David' }).isDisabled(), true)
+      assert.equal(await page.locator('#m17-website').isVisible(), false)
+      assert.equal(await page.locator('#m17-website').getAttribute('tabindex'), '-1')
+      const downloadPromise = page.waitForEvent('download', { timeout: 45000 })
+      await page.getByRole('button', { name: 'Descargar PDF gratis' }).click()
+      const download = await downloadPromise
+      assert.match(download.suggestedFilename(), /\.pdf$/)
+      assert.equal(await page.locator('#m17-contact-email').inputValue(), '')
+      await page.route('**/api/public/diagnosticos', async route => {
+        apiCalls++; payloads.push(route.request().postDataJSON())
+        await route.fulfill({ status: apiCalls === 1 ? 500 : 200, contentType: 'application/json', body: JSON.stringify(apiCalls === 1 ? { error: 'Fallo sintético: reintenta' } : { ok: true, repeated: true }) })
+      })
+      await page.locator('#m17-contact-name').fill('Persona sintética')
+      await page.locator('#m17-contact-email').fill('sintetico@example.invalid')
+      await page.locator('#m17-contact-company').fill('Empresa sintética')
+      assert.equal(apiCalls, 0)
+      await page.locator('#m17-consent').check()
+      await page.getByRole('button', { name: 'Solicitar revisión con David' }).click()
+      await page.getByRole('alert').filter({ hasText: 'Fallo sintético' }).waitFor()
+      await page.getByRole('button', { name: 'Solicitar revisión con David' }).click()
+      await page.getByRole('status').waitFor()
+      assert.equal(payloads.length, 2)
+      assert.equal(payloads[0].requestId, payloads[1].requestId)
+      assert.equal(payloads[0].consent, true)
+      assert.equal(payloads[0].website, '')
+      assert.equal(payloads[0].answers.programs[0].monthlyFee, 20)
+      assert.equal(payloads[0].answers.processes[0].hoursPerMonth, 20)
+      assert.ok(!('score' in payloads[0]) && !('result' in payloads[0]))
+      await page.getByRole('button', { name: 'Editar respuestas' }).click()
+      assert.equal(await page.getByRole('status').filter({ hasText: 'Solicitud registrada' }).count(), 0)
+      assert.equal(await page.getByRole('button', { name: 'Descargar PDF gratis' }).count(), 0)
+      await page.close()
+    })
+    await t.test('ciber: 15 respuestas explícitas, avance, resultado y 3 recomendaciones', async () => {
+      const page = await pageAt('/herramientas-gratis/ciberseguridad')
+      assert.equal(await page.locator('input[type=radio]:checked').count(), 0)
+      for (let step = 0; step < 3; step++) {
+        await noOverflow(page, `ciber paso ${step + 1}`)
+        const fields = page.locator('fieldset.m17-question')
+        assert.equal(await fields.count(), 5)
+        for (let i = 0; i < 5; i++) await fields.nth(i).getByLabel('No lo sé', { exact: true }).check()
+        if (step < 2) await next(page)
+        else await page.getByRole('button', { name: 'Ver mis 3 recomendaciones' }).click()
+      }
+      await page.getByRole('heading', { name: 'Tu resultado está listo' }).waitFor()
+      assert.equal(await page.locator('.m17-recommendations li').count(), 3)
+      assert.match(await page.locator('main').innerText(), /Riesgo Crítico/)
+      await noOverflow(page, 'ciber resultado 390')
+      await page.close()
+    })
+    await t.test('diagnóstico: seis áreas, preguntas del sector, borrador y envío kind diagnostico', async () => {
+      const page = await pageAt('/herramientas-gratis/diagnostico')
+      await next(page); await next(page); await next(page)
+      assert.equal(await page.locator('select[id^="m17-maturity"]').count(), 18)
+      await noOverflow(page, 'madurez 390')
+      await next(page)
+      await page.locator('#m17-goal').fill('Reducir la dedicación a procesos repetitivos, sin datos personales')
+      assert.ok(await page.locator('textarea[id^="m17-sector-"]').count() >= 4)
+      await next(page)
+      await page.getByLabel('Información pública', { exact: true }).check()
+      const fields = page.locator('fieldset.m17-question')
+      assert.equal(await fields.count(), 8)
+      for (let i = 0; i < 8; i++) await fields.nth(i).locator('input[type=radio]').last().check()
+      await noOverflow(page, 'datos y control 390')
+      await page.getByRole('button', { name: 'Generar mi borrador sin enviar' }).click()
+      await page.getByRole('heading', { name: 'Borrador preparado, sin enviar' }).waitFor()
+      await noOverflow(page, 'diagnóstico resultado 390')
+      let payload: any
+      await page.route('**/api/public/diagnosticos', async route => { payload = route.request().postDataJSON(); await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, repeated: false }) }) })
+      await page.locator('#m17-contact-name').fill('Prueba sintética')
+      await page.locator('#m17-contact-email').fill('sintetico@example.invalid')
+      await page.locator('#m17-contact-company').fill('Empresa sintética')
+      await page.locator('#m17-consent').check()
+      await page.getByRole('button', { name: 'Solicitar diagnóstico con David', exact: true }).click()
+      await page.getByRole('status').waitFor()
+      assert.equal(payload.kind, 'diagnostico')
+      assert.equal(payload.answers.maturity.length, 18)
+      await page.close()
+    })
+    assert.deepEqual(failures, [], 'No debe haber errores de navegador ni peticiones a terceros')
+  } finally {
+    await browser?.close()
+    if (server) await new Promise<void>(resolve => server.close(() => resolve()))
+    if (directory) await rm(directory, { recursive: true, force: true })
+  }
+})
