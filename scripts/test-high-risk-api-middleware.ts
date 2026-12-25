@@ -11,6 +11,8 @@ import * as area4Policy from '../lib/area4/policy'
 import * as area4RequestPolicy from '../lib/area4/request-policy'
 import * as m365LegacyPolicy from '../lib/m365-legacy-policy'
 import * as area4Payroll from '../lib/area4/payroll-access'
+import * as area1M365 from '../lib/area1-m365'
+import * as reportsHistoryBoundary from '../lib/grandes-cuentas-informes/boundary'
 
 type Token = { id: string; userType: 'admin'; role?: string } | null
 
@@ -46,6 +48,8 @@ vm.runInNewContext(code, {
     if (name === './lib/finanzas/conciliar-runtime') return { conciliarRuntimeConfigured: () => null }
     if (name === './lib/high-risk-api-policy') return policy
     if (name === './lib/m365-legacy-policy') return m365LegacyPolicy
+    if (name === './lib/area1-m365') return area1M365
+    if (name === './lib/grandes-cuentas-informes/boundary') return reportsHistoryBoundary
     if (name === './lib/altas/contrato-access') return { hasAltaContractCapability }
     if (name === 'next-auth/jwt') return { getToken: async () => token }
     if (name === '@/lib/area4/section-registry') return area4Registry
