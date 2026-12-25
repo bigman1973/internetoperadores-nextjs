@@ -1,4 +1,4 @@
-import { notFound } from 'next/navigation'
+import { notFound, redirect } from 'next/navigation'
 import prisma from '@/lib/prisma'
 import { registrarArea } from '@/lib/permisos'
 import { requireAdminAreaRead } from '@/lib/admin-area-auth'
@@ -17,6 +17,7 @@ import { getDefaultEmailSender } from '@/lib/email'
 import { getOutlookConnectionStatus } from '@/lib/outlook-user-connection'
 import { verificarPermisoServer } from '@/lib/permisos'
 import { leerIdentidadIspEmpresa, identidadIspNoVerificable } from '@/lib/area1-isp-identidad'
+import { isM12Staging } from '@/lib/m12/policy'
 import '@/components/io-ui/io-ui.css'
 import { ioFontClasses } from '@/components/io-ui/fonts'
 import './area1-ficha.css'
@@ -25,6 +26,17 @@ export const dynamic = 'force-dynamic'
 
 export default async function CrmCompanyDetailPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams?: Promise<{ editar?: string }> }) {
   const session = await requireAdminAreaRead('admin.crm.empresas', ['MARKETING', 'VENTAS'])
+  const resolvedId = (await params).id
+  const editRequested = (await searchParams)?.editar === '1'
+  if (!editRequested && isM12Staging() && (await verificarPermisoServer(Number(session.user.id), 'admin.clientes.ficha')).lectura) {
+    // La misma cuenta enlazada llega a la misma URL; varias cuentas conservan el ámbito de empresa.
+    const linked = await prisma.crmEmpresa.findFirst({ where: { id: resolvedId, activo: true }, select: { id: true } })
+    if (!linked) notFound()
+    const canReadClient = (await verificarPermisoServer(Number(session.user.id), 'admin.clientes')).lectura
+    const clients = canReadClient ? await prisma.crmEmpresaCliente.findMany({ where: { empresaId: linked.id }, take: 2, select: { clienteId: true } }) : []
+    const key = clients.length === 1 ? String(clients[0].clienteId) : `crm-${linked.id}`
+    redirect(`/admin/clientes/${encodeURIComponent(key)}/ficha`)
+  }
   const relatedUser = { id: Number(session.user.id), name: session.user.name || '', role: session.user.role }
   const [canReadContacts, canReadClients] = await Promise.all([
     canAccessCrmRelated(relatedUser, 'admin.crm.contactos'), canAccessCrmRelated(relatedUser, 'admin.clientes'),
