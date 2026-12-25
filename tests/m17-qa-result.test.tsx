@@ -3,7 +3,7 @@ import test from 'node:test'
 import { readFileSync } from 'node:fs'
 import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import SavingsResult, { ProcessResults, QuickSummary, ScenarioCard } from '../components/m17/SavingsResult'
+import SavingsResult, { ProcessResults, QuickSummary, SavingsCalculationDetails, ScenarioCard, summaryHours, summaryRepetitiveHours } from '../components/m17/SavingsResult'
 import { decimal, euro } from '../components/m17/PublicParts'
 import { calculateSavings, createSavingsInput, savingsQuickSummary, type SavingsInput, type SavingsResult as ModelResult } from '../lib/m17/model'
 
@@ -12,10 +12,14 @@ import { calculateSavings, createSavingsInput, savingsQuickSummary, type Savings
 const render = (element: React.ReactElement) => renderToStaticMarkup(element)
 const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()
 const typicalNotice = 'Ejemplo con datos típicos de tu sector; añade tus procesos para afinar'
+const typicalWarning = 'Estimación con datos típicos del sector; no es una garantía. Ver cómo lo calculamos'
+const ownWarning = 'Estimación con las horas que habéis indicado; no es una garantía. Ver cómo lo calculamos'
 const typical = calculateSavings(createSavingsInput())
 const section = (html: string, id: string) => html.match(new RegExp(`<section[^>]*aria-labelledby="${id}"[^>]*>(.*?)<\\/section>`, 's'))?.[1] ?? ''
 const processRows = (html: string) => (html.match(/<tbody>(.*?)<\/tbody>/s)?.[1] ?? '').match(/<tr>.*?<\/tr>/gs) ?? []
 const occurrences = (html: string, needle: string) => html.split(needle).length - 1
+const statBlocks = (html: string) => [...html.matchAll(/<div class="m17-stat-block">(.*?)<\/div>/gs)].map(match => match[1])
+const stat = (html: string) => text(html.match(/<p class="m17-stat(?: m17-summary-range)?">(.*?)<\/p>/s)?.[1] ?? '')
 
 function measured(choices: SavingsInput['processes'][number]['automation'][]): ModelResult {
   const input = createSavingsInput()
@@ -36,28 +40,79 @@ test('QA resultado SSR: resumen → tabla de procesos → escenarios, con títul
   assert.doesNotMatch(html, /Víctor|Claude|Preferencia declarada|por decidir|h liberadas|h útiles|Tiempo útil|Valor útil:/i)
 })
 
-test('QA resumen: oportunidad de todos los procesos, horas del año 1 y valor solo reaprovechable', () => {
+test('QA resumen: cuatro cifras exactas y ordenadas, equivalencia anual de F en régimen y arranque del año 1', () => {
   const html = render(<QuickSummary result={typical} />)
   const content = text(html)
   const summary = savingsQuickSummary(typical)
-  assert.ok(content.includes(`${decimal(summary.repetitiveHoursMonthly)} h/equipo/mes`))
-  assert.ok(content.includes(`${decimal(summary.hoursMonthly.conservative)} – ${decimal(summary.hoursMonthly.likely)} h/equipo/mes`))
-  assert.ok(content.includes(`${decimal(summary.hoursYear1.conservative)} – ${decimal(summary.hoursYear1.likely)} h/equipo/año`))
-  assert.ok(content.includes(`${decimal(summary.averageHoursMonthlyYear1.conservative)} – ${decimal(summary.averageHoursMonthlyYear1.likely)} h/equipo/mes`))
-  assert.ok(content.includes(`${decimal(summary.reusableHoursMonthly.conservative)} – ${decimal(summary.reusableHoursMonthly.likely)} h/equipo/mes`))
-  assert.ok(content.includes(text(`${euro(summary.annualTimeValue.conservative)} – ${euro(summary.annualTimeValue.likely)}`)))
-  for (const label of ['Horas que hoy dedicáis a tareas repetitivas', 'ESTIMADO', 'Horas que podríais ahorrar · en régimen', 'Valor del tiempo · primer año', 'prudente al probable', 'Euros al año', 'arranque gradual', 'Primer paso', 'no es dinero en el banco', 'Antes de costes', 'todos los procesos cuantificados', 'fuera del plan de inversión', 'No es un plan aprobado', 'Son una parte de las horas anteriores, no se suman a ellas']) assert.ok(content.includes(label), label)
+  const blocks = statBlocks(html)
+  assert.equal(blocks.length, 4)
+  assert.deepEqual(blocks.map(stat), ['350 h al mes', '13 y 54 h al mes', text(`${euro(summary.annualRegimeTimeValue.conservative)} y ${euro(summary.annualRegimeTimeValue.likely)} al año`), '59 y 350 h'])
+  assert.deepEqual(blocks.map(text), [
+    'Dedicáis unas 350 h al mes a tareas repetitivas.',
+    'Podríais ahorrar entre 13 y 54 h al mes cuando esté en marcha.',
+    text(`Eso equivale a entre ${euro(summary.annualRegimeTimeValue.conservative)} y ${euro(summary.annualRegimeTimeValue.likely)} al año en horas ahorrables al coste de cada perfil.`),
+    'El primer año, con el arranque, ahorraríais entre 59 y 350 h de tiempo.',
+  ])
+  for (const [index, unit] of ['h al mes', 'h al mes', 'al año', 'h'].entries()) {
+    assert.equal(occurrences(blocks[index], '<p class="m17-stat-note">'), 1)
+    assert.equal(occurrences(blocks[index], `<small class="m17-stat-unit">${unit}</small>`), 1)
+    if (index > 0) assert.match(blocks[index], /<span>y<\/span>/)
+  }
+  assert.equal(occurrences(html, 'm17-summary-warning'), 1)
+  assert.ok(content.includes(typicalWarning))
+  assert.equal(occurrences(html, 'href="#m17-calculation-details"'), 1)
+  assert.doesNotMatch(html, /<table|<dl|<details|<aside|m17-calculation-breakdown/)
+  assert.doesNotMatch(content, /ESTIMADO|Mes 6|Mes 12|Media mensual|reaprovechables|Son una parte|Potencial técnico|fuera del plan de inversión|cuotas|software|ahorro de caja|caja ·|ROI/i)
+  assert.ok(Math.abs(summary.repetitiveHoursMonthly - 346.4) < 1e-9)
+  for (const [id, key] of [['pru', 'conservative'], ['pro', 'likely']] as const) {
+    const tasks = typical.scenarios[id].tasks.filter(task => task.automation !== 'sin-ia' && task.hoursMonthly > 0)
+    const annualF = tasks.reduce((sum, task) => sum + task.hoursFreedMonthly * task.hourlyCost * 12, 0)
+    assert.ok(Math.abs(summary.annualRegimeTimeValue[key] - annualF) < 1e-9)
+    assert.ok(summary.annualRegimeTimeValue[key] > summary.annualTimeValue[key])
+    assert.notEqual(stat(blocks[2]), text(`${euro(summary.annualTimeValue.conservative)} y ${euro(summary.annualTimeValue.likely)} al año`))
+  }
   assert.ok(content.includes(text(summary.firstStep)))
-  assert.doesNotMatch(content, /cuotas|software|ahorro de caja|caja ·|ROI/i)
+  assert.ok(content.includes('Primer paso'))
   assert.ok(Math.abs(summary.hoursMonthly.likely - typical.tasks.reduce((sum, task) => sum + task.hoursFreedMonthly, 0)) < 1e-9)
   assert.ok(summary.hoursMonthly.likely > typical.scenarios.pro.hoursMonthly)
-  assert.equal(occurrences(html, '<li>'), summary.startingProcesses.length)
-  assert.ok(summary.startingProcesses.length <= 3)
+  assert.equal(occurrences(html, '<li>'), 3)
+  assert.equal(summary.startingProcesses.length, 3)
+  const listed = [...html.matchAll(/<li>(.*?)<\/li>/gs)].map(match => text(match[1]))
+  assert.deepEqual(listed, summary.startingProcesses.map(process => process.name))
+})
+
+test('QA detalle separado: conserva F, U, valor del año 1, arranque y reservas sin recargar la tarjeta', () => {
+  const html = render(<SavingsCalculationDetails result={typical} />)
+  const content = text(html)
+  const summary = savingsQuickSummary(typical)
+  const range = (value: { conservative: number; likely: number }) => `${decimal(value.conservative, 2)} – ${decimal(value.likely, 2)} h al mes`
+  for (const value of [summary.technicalHoursMonthly, summary.hoursMonthly, summary.reusableHoursMonthly, summary.averageHoursMonthlyYear1]) assert.ok(content.includes(range(value)))
+  assert.ok(content.includes(text(`${euro(summary.annualTimeValue.conservative)} – ${euro(summary.annualTimeValue.likely)}`)))
+  for (const label of ['346,4 h al mes', 'ESTIMADO', '20 %', 'no una media española verificada', 'todos los procesos cuantificados', 'fuera del plan de inversión', 'doce meses, antes de costes', 'No es dinero en el banco', 'Son una parte de las horas anteriores, no se suman a ellas', 'primer año con arranque', 'separado del equivalente anual en régimen', 'arranque gradual de cada fase', 'Sin gasto evitable declarado, el ahorro de caja sigue siendo cero']) assert.ok(content.includes(label), label)
+  assert.equal(occurrences(html, 'm17-stat-block'), 0)
+  assert.doesNotMatch(html, /m17-summary-warning/)
+  for (const id of ['pru', 'pro'] as const) assert.equal(typical.scenarios[id].cashYear1, 0)
+})
+
+test('QA redondeo de cifras grandes: típicas a decenas, propias a enteros y subhora no convertida en cero', () => {
+  for (const [value, typical, expected] of [[346.4, true, '350'], [104.4, true, '100'], [99.4, true, '99'], [346.4, false, '346'], [37.4, false, '37'], [0, false, '0']] as const) assert.equal(summaryRepetitiveHours(value, typical), expected)
+  for (const [value, expected] of [[12.877, '13'], [53.896, '54'], [59.264, '59'], [349.52, '350'], [0.4, '0,4'], [1.4, '1'], [0, '0']] as const) assert.equal(summaryHours(value), expected)
+  const own = calculateSavings({ ...createSavingsInput(), processes: [{ taskId: 0, hoursPerMonth: 37.4, information: [], automation: 'mixta' }] })
+  const ownHtml = render(<QuickSummary result={own} />)
+  assert.equal(stat(statBlocks(ownHtml)[0]), '37 h al mes')
+  assert.ok(text(ownHtml).includes(ownWarning))
+  assert.doesNotMatch(text(statBlocks(ownHtml)[0]), /unas|ESTIMADO|típico/)
+  const fractional = calculateSavings({ ...createSavingsInput(), processes: [{ taskId: 0, hoursPerMonth: 2, information: [], automation: 'mixta' }] })
+  const fractionalSummary = savingsQuickSummary(fractional)
+  assert.ok(fractionalSummary.hoursMonthly.likely > 0 && fractionalSummary.hoursMonthly.likely < 1)
+  assert.match(stat(statBlocks(render(<QuickSummary result={fractional} />))[1]), /\d,\d/)
 })
 
 test('QA datos típicos: un solo aviso, sin ubicaciones pendientes por fila ni otro aviso equivalente', () => {
   const html = render(<SavingsResult result={typical} />)
-  assert.equal(occurrences(html, typicalNotice), 1)
+  assert.equal(occurrences(text(html), typicalWarning), 1)
+  assert.equal(occurrences(html, 'm17-summary-warning'), 1)
+  assert.equal(occurrences(html, typicalNotice), 0)
   assert.doesNotMatch(html, /Ubicación de los datos pendiente|Faltan horas medidas por proceso/)
   const rows = processRows(section(html, 'm17-process-results-title'))
   assert.equal(rows.length, typical.tasks.length)
@@ -78,6 +133,8 @@ test('QA procesos propios: uno o dos procesos de inicio, sin inventar un tercero
     assert.equal(occurrences(html, '<li>'), eligible.length)
     assert.doesNotMatch(html, /3 procesos|datos típicos/)
     assert.equal(occurrences(html, typicalNotice), 0)
+    assert.equal(occurrences(text(html), ownWarning), 1)
+    assert.equal(statBlocks(html).length, 4)
     for (const process of summary.startingProcesses) {
       assert.ok(text(html).includes(process.name))
       assert.ok(eligible.some(task => String(task.id) === String(process.id)))
@@ -155,7 +212,9 @@ test('QA inventario opcional: no altera ni invade el resumen de procesos', () =>
 
 test('QA conserva límites: presupuesto, tiempo distinto de caja y decisión de no invertir', () => {
   const html = render(<SavingsResult result={{ ...typical, belowThreshold: true }} />)
-  for (const label of ['no es dinero en el banco', 'Solo gasto en horas extra o contratación evitada', 'no se suma otra vez', 'Pendiente de presupuesto validado', 'No invertir también es una decisión válida', '2026-11-25']) assert.ok(text(html).includes(label), label)
+  const detail = render(<SavingsCalculationDetails result={typical} />)
+  assert.match(detail, /No es dinero en el banco/)
+  for (const label of ['Solo gasto en horas extra o contratación evitada', 'no se suma otra vez', 'Pendiente de presupuesto validado', 'No invertir también es una decisión válida', '2026-11-25']) assert.ok(text(html).includes(label), label)
   const scenario = render(<ScenarioCard scenario={typical.scenarios.pro} budgetKnown={false} />)
   assert.match(scenario, /Tiempo reaprovechable del plan/)
   assert.doesNotMatch(scenario, /Horas que podríais ahorrar/)
@@ -180,9 +239,9 @@ test('QA arranque: mes 6, mes 12 y régimen salen del helper para cada sector, n
   for (const sector of ['S2', 'S4', 'S6'] as const) {
     const result = calculateSavings({ ...createSavingsInput(), sector })
     const summary = savingsQuickSummary(result)
-    const content = text(render(<QuickSummary result={result} />))
-    assert.ok(content.includes(`Mes 6: ${decimal(summary.hoursMonth6.conservative)} – ${decimal(summary.hoursMonth6.likely)} h/equipo/mes.`))
-    assert.ok(content.includes(`Mes 12: ${decimal(summary.hoursMonth12.conservative)} – ${decimal(summary.hoursMonth12.likely)} h/equipo/mes.`))
+    const content = text(render(<SavingsCalculationDetails result={result} />))
+    assert.ok(content.includes(`Mes 6: ${decimal(summary.hoursMonth6.conservative, 2)} – ${decimal(summary.hoursMonth6.likely, 2)} h al mes.`))
+    assert.ok(content.includes(`Mes 12: ${decimal(summary.hoursMonth12.conservative, 2)} – ${decimal(summary.hoursMonth12.likely, 2)} h al mes.`))
     assert.ok(content.includes(`Probable: desde el mes ${decimal(summary.regimeFromMonth.likely, 0)}. Prudente: desde el mes ${decimal(summary.regimeFromMonth.conservative, 0)}.`))
     assert.ok(content.includes('Cada fase arranca por separado'))
     assert.doesNotMatch(content, /en 6[–-]12 meses|doce meses a pleno uso garantizados/i)
@@ -199,8 +258,16 @@ test('QA cero medido: no inventa horas, procesos de inicio ni un tercero típico
   assert.equal(summary.repetitiveHoursMonthly, 0)
   assert.equal(summary.hoursMonthly.conservative, 0)
   assert.equal(summary.hoursMonthly.likely, 0)
+  assert.deepEqual(summary.annualRegimeTimeValue, { conservative: 0, likely: 0 })
+  assert.deepEqual(summary.annualTimeValue, { conservative: 0, likely: 0 })
   assert.equal(summary.startingProcesses.length, 0)
   assert.equal(occurrences(html, '<li>'), 0)
+  assert.equal(statBlocks(html).length, 4)
+  assert.equal(stat(statBlocks(html)[0]), '0 h al mes')
+  assert.equal(occurrences(html, 'Pendiente de medir'), 3)
+  assert.ok(text(html).includes(ownWarning))
+  const detail = text(render(<SavingsCalculationDetails result={result} />))
+  assert.ok(detail.includes('Se conservan las horas que habéis aportado; no se reactivan valores típicos.'))
   assert.match(html, /Elegid un proceso para empezar/)
   assert.doesNotMatch(html, /datos típicos|ESTIMADO|3 procesos|desde el mes 0/)
 })
@@ -233,6 +300,9 @@ test('QA convencional: la tarjeta no convierte una medición pendiente en cero a
   const result = measured(['sin-ia'])
   const html = render(<QuickSummary result={result} />)
   assert.match(html, /Pendiente de medir/)
-  assert.doesNotMatch(html, /0 – 0 h|desde el mes 0|Un proceso por donde empezar/)
+  assert.equal(statBlocks(html).length, 4)
+  assert.equal(occurrences(html, 'Pendiente de medir'), 3)
+  assert.ok(text(html).includes(ownWarning))
+  assert.doesNotMatch(text(html), /0 [–y] 0 h|0 € y 0 €|desde el mes 0|Un proceso por donde empezar/)
   assert.equal(occurrences(html, '<li>'), 0)
 })

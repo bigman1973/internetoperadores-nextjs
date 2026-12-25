@@ -100,6 +100,13 @@
 .m17-summary-range{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
 .m17-summary-range>span{max-width:100%;overflow-wrap:anywhere}
 .m17-sources li{overflow-wrap:anywhere}
+.m17-stat-unit{font-size:.6em;font-weight:600;letter-spacing:normal}
+.m17-summary-figures .m17-stat-label{text-transform:none;letter-spacing:normal;font-size:.9rem}
+.m17-summary-figures .m17-stat-note{font-size:.9rem}
+.m17-method-details{scroll-margin-top:130px}
+.m17-method-details>summary{cursor:pointer}
+.m17-method-details>summary h2{display:inline;font-size:1.1rem}
+.m17-method-details[open]>summary{margin-bottom:16px}
 .m17-summary-step{display:grid;align-content:start;gap:12px}
 .m17-responsive-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:.875rem}
 .m17-responsive-table caption{text-align:left;margin:0 0 14px;color:var(--m17-muted)}

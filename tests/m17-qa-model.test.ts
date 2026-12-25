@@ -239,8 +239,13 @@ test('QA: aviso típico único; PDF y borrador comparten resumen y procesos ante
     const report = diagnosticReport(result, NOW), draft = diagnosisDraft(result), quick = savingsQuickSummary(savings)
     const summary = report.sections.find(section => section.title === 'Resumen para decidir')!
     assert.equal(count(draft, NOTICE), savings.usesTypicalProcesses ? 1 : 0)
-    assert.ok(summary.text.some(text => text.startsWith('Horas/mes estimadas:')))
-    assert.ok(summary.text.some(text => text.startsWith('Valor del tiempo €/año:')))
+    assert.ok(summary.text[0].startsWith('Horas que hoy dedicáis a tareas repetitivas:'))
+    assert.ok(summary.text[1].startsWith('Horas/mes que podríais ahorrar:'))
+    assert.ok(summary.text[2].startsWith('Valor anual del tiempo ahorrable en régimen:'))
+    assert.ok(summary.text[3].startsWith('Año 1 con arranque gradual:'))
+    assert.ok(summary.text[2].includes('Todas las horas ahorrables por el coste de su perfil'))
+    const detail = report.sections.find(section => section.title === 'Interpretación de importes, horas y puntuación')!
+    assert.ok(detail.text.some(text => text.startsWith('Valor reutilizable del tiempo en el año 1:')))
     assert.ok(summary.text.includes(`Primer paso: ${quick.firstStep}`))
     quick.startingProcesses.forEach(process => assert.ok(summary.text.some(text => text.includes(process.name))))
     assert.ok(draft.indexOf('Resumen para decidir') < draft.indexOf('Detalle de tareas'))

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  CALIBRATION_SOURCES, calculateSavings, createSavingsInput, diagnosticReport, savingsQuickSummary, SECTORS, typicalTaskHours,
+  CALIBRATION_SOURCES, calculateSavings, createSavingsInput, diagnosticPdfReport, diagnosticReport, savingsQuickSummary, SECTORS, typicalTaskHours,
   type SavingsInput, type SavingsResult, type ScenarioId, type SectorId,
 } from '../lib/m17/model'
 
@@ -243,4 +243,154 @@ test('Calibración: tres fuentes de contraste preservan sus denominadores y lleg
     assert.equal(Object.isFrozen(source), true)
     assert.ok(sources.text.some(text => text.includes(source.source) && text.includes(source.note)))
   }
+})
+
+// Independent workload, technical percentages and per-task profile costs from the unchanged snapshot.
+// Do not derive these expected costs from timeValueMonthly / U: U may be zero.
+const REGIME_CASES = [
+  { sector: 'S2', employees: 10, weights: [50, 20, 15, 12, 30, 20, 10, 4],
+    rates: [[0.2, 0.05, 0.1, 0.1, 0.05, 0.05, 0.05, 0.1], [0.4, 0.2, 0.25, 0.25, 0.15, 0.2, 0.15, 0.25]],
+    costs: [22.425455, 22.425455, 19.221818, 19.221818, 22.425455, 22.425455, 22.425455, 19.221818],
+    expected: [3375.538528933565, 14119.196932656894] },
+  { sector: 'S4', employees: 5, weights: [36, 16, 14, 8, 12, 10, 10, 6],
+    rates: [[0.1, 0.1, 0.2, 0.15, 0.15, 0.05, 0.05, 0.1], [0.2, 0.25, 0.3, 0.25, 0.3, 0.15, 0.15, 0.2]],
+    costs: [17.62, 17.62, 23.226364, 23.226364, 23.226364, 19.221818, 22.425455, 23.226364],
+    expected: [1695.8208978195003, 5737.5521368842865] },
+  { sector: 'S6', employees: 30, weights: [12, 10, 8, 6, 5, 4, 3, 4],
+    rates: [[0.2, 0.1, 0.15, 0.1, 0.1, 0.1, 0.05, 0.1], [0.35, 0.2, 0.3, 0.2, 0.2, 0.2, 0.15, 0.2]],
+    costs: [19.221818, 17.62, 19.221818, 22.425455, 24.922121, 19.221818, 22.824242, 19.221818],
+    expected: [11040.522148772308, 36686.355625827695] },
+] as const
+
+for (const fixture of REGIME_CASES) test(`Resumen cuatro cifras: ${fixture.sector} valora F anual en régimen con sumas independientes por perfil`, () => {
+  const result = calculateSavings(inputFor(fixture.sector, fixture.employees)), before = structuredClone(result)
+  const quick = savingsQuickSummary(result)
+  RANGE_SCENARIOS.forEach(([key, scenarioId], scenarioIndex) => {
+    const adoption = [0.35, 0.6][scenarioIndex]
+    const repetitive = fixture.employees * 40 * 4.33 * 0.20
+    const independentlyFreed = fixture.weights.map((weight, index) => repetitive * weight / sum([...fixture.weights]) * fixture.rates[scenarioIndex][index] * adoption)
+    const independentlyValued = sum(independentlyFreed.map((hours, index) => hours * fixture.costs[index] * 12))
+    close(quick.annualRegimeTimeValue[key], fixture.expected[scenarioIndex], `${fixture.sector}/${key}/literal`)
+    close(quick.annualRegimeTimeValue[key], independentlyValued, `${fixture.sector}/${key}/independent`)
+    const tasks = result.scenarios[scenarioId].tasks
+    tasks.forEach(task => {
+      assert.equal(task.hourlyCost, fixture.costs[task.id])
+      close(task.hoursFreedMonthly, independentlyFreed[task.id])
+      close(task.timeValueMonthly, task.hoursUsefulMonthly * fixture.costs[task.id])
+    })
+    close(quick.annualRegimeTimeValue[key], sum(tasks.map(task => task.hoursFreedMonthly * fixture.costs[task.id] * 12)))
+    assert.notEqual(quick.annualRegimeTimeValue[key], quick.annualTimeValue[key])
+    close(quick.annualTimeValue[key], sum(Array.from({ length: 12 }, (_, index) => monthly(result, scenarioId, index + 1, 'timeValueMonthly'))))
+    close(quick.planAnnualTimeValue[key], result.scenarios[scenarioId].timeValueYear1)
+  })
+  assert.deepEqual(result, before, 'El resumen no altera resultados ni finanzas')
+})
+
+test('Resumen cuatro cifras: override de 40 EUR/h se conserva con captura cero sin cambiar F ni su rampa', () => {
+  for (const fixture of REGIME_CASES) {
+    const input = inputFor(fixture.sector, fixture.employees), base = savingsQuickSummary(calculateSavings(input))
+    const adjusted = { ...input, advanced: { ...input.advanced, hourlyValue: 40 } }
+    const withCapture = savingsQuickSummary(calculateSavings(adjusted))
+    const zeroResult = calculateSavings({ ...adjusted, advanced: { ...adjusted.advanced, captureMax: 0 } })
+    const zero = savingsQuickSummary(zeroResult)
+    for (const field of ['technicalHoursMonthly', 'hoursMonthly', 'hoursYear1', 'averageHoursMonthlyYear1', 'hoursMonth6', 'hoursMonth12', 'regimeFromMonth'] as const) {
+      assert.deepEqual(withCapture[field], base[field], field)
+      assert.deepEqual(zero[field], base[field], field)
+    }
+    for (const [key, scenarioId] of RANGE_SCENARIOS) {
+      close(withCapture.annualRegimeTimeValue[key], base.hoursMonthly[key] * 40 * 12)
+      close(zero.annualRegimeTimeValue[key], withCapture.annualRegimeTimeValue[key])
+      assert.ok(zeroResult.scenarios[scenarioId].tasks.every(task => task.hourlyCost === 40 && task.timeValueMonthly === 0 && task.hoursUsefulMonthly === 0))
+    }
+    assert.deepEqual(zero.annualTimeValue, { conservative: 0, likely: 0 })
+    assert.deepEqual(zero.planAnnualTimeValue, { conservative: 0, likely: 0 })
+    assert.deepEqual(zero.startingProcesses, [])
+  }
+})
+
+test('Resumen cuatro cifras: captura cero conserva la equivalencia F con costes distintos por perfil', () => {
+  for (const fixture of REGIME_CASES) {
+    const input = inputFor(fixture.sector, fixture.employees), base = savingsQuickSummary(calculateSavings(input))
+    const quick = savingsQuickSummary(calculateSavings({ ...input, advanced: { ...input.advanced, captureMax: 0 } }))
+    assert.deepEqual(quick.annualRegimeTimeValue, base.annualRegimeTimeValue)
+    assert.deepEqual(quick.hoursMonthly, base.hoursMonthly)
+    assert.deepEqual(quick.hoursYear1, base.hoursYear1)
+    assert.deepEqual(quick.annualTimeValue, { conservative: 0, likely: 0 })
+  }
+})
+
+test('Resumen cuatro cifras: la equivalencia F fuera del plan no entra en curvas, caja, inversión ni retorno', () => {
+  for (const fixture of REGIME_CASES) {
+    const input = inputFor(fixture.sector, fixture.employees)
+    const baseResult = calculateSavings(input), base = savingsQuickSummary(baseResult)
+    const noPlan = calculateSavings({ ...input, budgetYear1: 1 }), before = structuredClone(noPlan)
+    const quick = savingsQuickSummary(noPlan)
+    assert.deepEqual(noPlan.selected, [])
+    assert.deepEqual(quick.annualRegimeTimeValue, base.annualRegimeTimeValue)
+    assert.deepEqual(quick.planAnnualTimeValue, { conservative: 0, likely: 0 })
+    assert.deepEqual(quick.planHoursMonthly, { conservative: 0, likely: 0 })
+    for (const scenarioId of SCENARIOS) {
+      const scenario = noPlan.scenarios[scenarioId]
+      for (const key of ['investmentYear1', 'timeValueYear1', 'cashYear1', 'netYear1', 'net36', 'hoursMonthly', 'hoursFreedMonthly'] as const) assert.equal(scenario[key], 0, key)
+      for (const key of ['roi12', 'roi36', 'payback', 'paybackCash'] as const) assert.equal(scenario[key], null, key)
+      assert.ok(scenario.curve.every(month => month.value === 0 && month.cost === 0 && month.net === 0 && month.cash === 0 && month.cumulative === 0 && month.cashCumulative === 0))
+    }
+    assert.deepEqual(noPlan, before)
+    const outOfPlan = baseResult.scenarios.pro.tasks.filter(task => !task.selected)
+    assert.ok(outOfPlan.some(task => task.hoursFreedMonthly > 0))
+    const selectedValue = sum(baseResult.scenarios.pro.tasks.filter(task => task.selected).map(task => task.hoursFreedMonthly * fixture.costs[task.id] * 12))
+    close(base.annualRegimeTimeValue.likely - selectedValue, sum(outOfPlan.map(task => task.hoursFreedMonthly * fixture.costs[task.id] * 12)))
+  }
+})
+
+test('Resumen cuatro cifras: horas propias, omitidas, cero y convencional no inventan equivalencia de IA', () => {
+  const input: SavingsInput = { ...inputFor('S2'), processes: [
+    { taskId: 0, hoursPerMonth: 30, information: ['Papel'], automation: 'sin-ia' },
+    { taskId: 2, hoursPerMonth: 80, information: ['Correo'], automation: 'mixta' },
+    { taskId: 7, hoursPerMonth: 0, information: [], automation: 'con-ia' },
+  ] }
+  const result = calculateSavings(input), quick = savingsQuickSummary(result)
+  assert.equal(quick.usesTypicalProcesses, false)
+  RANGE_SCENARIOS.forEach(([key, scenarioId], index) => {
+    const expected = 80 * [0.1, 0.25][index] * [0.35, 0.6][index] * 19.221818 * 12
+    close(quick.annualRegimeTimeValue[key], expected)
+    assert.ok(result.scenarios[scenarioId].tasks.filter(task => task.id !== 2).every(task => task.hoursFreedMonthly * task.hourlyCost * 12 === 0))
+  })
+  for (const processes of [[input.processes[0]], [input.processes[2]]]) {
+    const zero = savingsQuickSummary(calculateSavings({ ...input, processes }))
+    assert.equal(zero.usesTypicalProcesses, false)
+    assert.deepEqual(zero.annualRegimeTimeValue, { conservative: 0, likely: 0 })
+    assert.deepEqual(zero.hoursMonthly, { conservative: 0, likely: 0 })
+    assert.deepEqual(zero.hoursYear1, { conservative: 0, likely: 0 })
+    assert.deepEqual(zero.startingProcesses, [])
+  }
+})
+
+test('Resumen cuatro cifras: PDF empieza con R, F régimen, euros F régimen y F año 1; conserva método y primer paso', () => {
+  const result = calculateSavings(inputFor('S2')), before = structuredClone(result), quick = savingsQuickSummary(result)
+  const report = diagnosticPdfReport(result, '2026-12-25T08:00:00Z')
+  const summary = report.sections.find(section => section.title === 'Resumen para decidir')!
+  const interpretation = report.sections.find(section => section.title === 'Interpretación de importes, horas y puntuación')!
+  const formatNumber = (value: number) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 }).format(value)
+  const formatMoney = (value: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 2 }).format(value)
+  assert.match(summary.text[0], /^Horas que hoy dedicáis a tareas repetitivas:/)
+  assert.ok(summary.text[0].includes(formatNumber(quick.repetitiveHoursMonthly)))
+  assert.match(summary.text[1], /^Horas\/mes que podríais ahorrar:/)
+  assert.ok(summary.text[1].includes(`${formatNumber(quick.hoursMonthly.conservative)}–${formatNumber(quick.hoursMonthly.likely)}`))
+  assert.match(summary.text[2], /^Valor anual del tiempo ahorrable en régimen:/)
+  assert.ok(summary.text[2].includes(`${formatMoney(quick.annualRegimeTimeValue.conservative)}–${formatMoney(quick.annualRegimeTimeValue.likely)}`))
+  assert.match(summary.text[3], /^Año 1 con arranque gradual:/)
+  assert.ok(summary.text[3].includes(`${formatNumber(quick.hoursYear1.conservative)}–${formatNumber(quick.hoursYear1.likely)}`))
+  assert.ok(summary.text[4].startsWith('Procesos por los que empezar:'))
+  for (const process of quick.startingProcesses) assert.ok(summary.text[4].includes(process.name))
+  assert.ok(quick.startingProcesses.length <= 3)
+  assert.equal(summary.text[5], `Primer paso: ${quick.firstStep}`)
+  assert.ok(!summary.text.some(text => /Potencial técnico|tiempo reaprovechable:|Ritmo del mes 6|Plan de inversión seleccionado/.test(text)))
+  for (const prefix of ['Potencial técnico', 'De las horas ahorrables, tiempo reaprovechable', 'Año 1 con arranque gradual', 'Ritmo del mes 6', 'Régimen del conjunto', 'Valor reutilizable del tiempo en el año 1', 'Alcance:', 'Plan de inversión seleccionado']) {
+    assert.ok(interpretation.text.some(text => text.startsWith(prefix)), prefix)
+  }
+  assert.ok(interpretation.text.includes(result.summary))
+  assert.equal(report.audience, 'internal')
+  assert.ok(Object.isFrozen(report))
+  assert.deepEqual(result, before)
 })

@@ -51,7 +51,7 @@ export const paidDiagnosticSchema = z.object({
 })
 export type PaidDiagnosticInput = z.infer<typeof paidDiagnosticSchema>
 
-export type TaskResult = { id: number; name: string; profile: string; hoursWeekly: number; hoursMonthly: number; technicalRate: number; hoursFreedMonthly: number; hoursUsefulMonthly: number; timeValueMonthly: number; selected: boolean; initiativeId: string; automation: Automation; information: string[]; priority: 'alta' | 'media' | 'baja'; withoutAI: string; withAI: string }
+export type TaskResult = { id: number; name: string; profile: string; hourlyCost: number; hoursWeekly: number; hoursMonthly: number; technicalRate: number; hoursFreedMonthly: number; hoursUsefulMonthly: number; timeValueMonthly: number; selected: boolean; initiativeId: string; automation: Automation; information: string[]; priority: 'alta' | 'media' | 'baja'; withoutAI: string; withAI: string }
 export type InitiativeResult = { id: string; name: string; tool: string; phase: number; investmentYear1: number; valueCostRatio36: number; selected: boolean; recommended: boolean }
 export type MaturityResult = { score: number; complete: boolean; band: string; dimensions: { id: string; name: string; score: number | null; answered: number; recommendation: string }[] }
 export type SavingsScenario = {
@@ -82,6 +82,7 @@ export type SavingsQuickSummary = {
   hoursMonth6: SavingsRange;
   hoursMonth12: SavingsRange;
   regimeFromMonth: SavingsRange;
+  annualRegimeTimeValue: SavingsRange;
   annualTimeValue: SavingsRange;
   planHoursMonthly: SavingsRange;
   planAnnualTimeValue: SavingsRange;
@@ -2940,7 +2941,7 @@ function calculateSavingsModel(input: SavingsInput, assessedMaturity: MaturityRe
       const technicalRate = automation === 'sin-ia' ? 0 : task.pct[scenario.pctIdx]
       const hoursFreedMonthly = hoursMonthly * technicalRate * adoption, hoursUsefulMonthly = hoursFreedMonthly * capture
       const conventionalAlternative = withoutAI[initiative.type] ?? 'Ordenar datos, formularios y reglas del software actual; probar importación o integración convencional antes de comprar IA.'
-      return { id: task.i, name: task.name, profile: ORIGINAL.profiles.find(profile => profile.id === task.prof)!.name, hoursWeekly, hoursMonthly, technicalRate, hoursFreedMonthly, hoursUsefulMonthly, timeValueMonthly: hoursUsefulMonthly * costH(task.prof), selected: false, initiativeId: initiative.id, automation, information: process?.information.slice() ?? [], priority: (hoursMonthly >= 40 ? 'alta' : hoursMonthly >= 10 ? 'media' : 'baja') as TaskResult['priority'], withoutAI: conventionalAlternative, withAI: `${initiative.name}.` }
+      return { id: task.i, name: task.name, profile: ORIGINAL.profiles.find(profile => profile.id === task.prof)!.name, hourlyCost: costH(task.prof), hoursWeekly, hoursMonthly, technicalRate, hoursFreedMonthly, hoursUsefulMonthly, timeValueMonthly: hoursUsefulMonthly * costH(task.prof), selected: false, initiativeId: initiative.id, automation, information: process?.information.slice() ?? [], priority: (hoursMonthly >= 40 ? 'alta' : hoursMonthly >= 10 ? 'media' : 'baja') as TaskResult['priority'], withoutAI: conventionalAlternative, withAI: `${initiative.name}.` }
     })
     const activeTasks = tasks.filter(task => task.automation !== 'sin-ia' && task.hoursMonthly > 0)
     const eligibleHours = sum(activeTasks.map(task => task.hoursMonthly))
@@ -3020,11 +3021,11 @@ function calculateSavingsModel(input: SavingsInput, assessedMaturity: MaturityRe
     'Cálculo local por reglas del prototipo y XLSX facilitados, no IA generativa. Sin llamadas externas ni envío de respuestas; borrador pendiente de revisión humana.',
     'España y EUR exclusivamente. Precios, tipos de cambio (1 USD = 0,9121590805 EUR), costes por perfil y tarifa de implantador son referencias del 25-11-2026 del material original, no presupuestos ni precios vigentes verificados.',
     'Base temporal original: horas/mes = horas/semana × 4,33 (~52 semanas/año). Se conserva para reproducir el XLSX, no se sustituye por 46 semanas; usar una media anual representativa, no una semana pico. Valor por perfil según snapshot; no se leen datos de personas.',
-    'Horas que podríais ahorrar = dedicación × porcentaje técnico de la tarea × adopción. De ellas, tiempo reaprovechable = horas ahorradas × aprovechamiento; solo esa parte se valora en euros. No se suman las dos magnitudes. Adopción base prudente/probable/optimista 35/60/80 %, aprovechamiento 25/50/70 % y rampa 10/6/4 meses; adopción × (0,75 + 0,5 × madurez/100). Son hipótesis del prototipo, no coeficientes obtenidos de los estudios externos.',
+    'Horas que podríais ahorrar = dedicación × porcentaje técnico de la tarea × adopción (F). Su equivalencia anual en régimen suma F × coste-hora del perfil × 12 para todas las tareas cuantificadas, sin aprovechamiento ni rampa. El coste respeta el ajuste avanzado de valor/hora, también con captura cero. De ellas, tiempo reaprovechable = horas ahorradas × aprovechamiento (U); solo U se usa como valor del tiempo en las finanzas. F y U no se suman. Adopción base prudente/probable/optimista 35/60/80 %, aprovechamiento 25/50/70 % y rampa 10/6/4 meses; adopción × (0,75 + 0,5 × madurez/100). Son hipótesis del prototipo, no coeficientes obtenidos de los estudios externos.',
     'El resumen de oportunidad suma todos los procesos cuantificados, no solo las iniciativas elegidas para invertir. El plan financiero conserva sus propios costes, selección y resultados, incluidos los negativos. No se atribuye al plan el ahorro de procesos que quedan fuera de él ni se promete que compense implantar todos.',
-    'El año 1 suma las horas y el valor mes a mes con arranque gradual; no multiplica por doce el ritmo estable. La primera fase se estabiliza en el mes 6 probable y 10 prudente. Con fases posteriores el conjunto puede tardar hasta el mes 12 probable y 16 prudente: no se promete régimen completo entre los meses 6 y 12 para todos los casos.',
+    'El año 1 suma las horas F y el valor reutilizable U mes a mes con arranque gradual; no multiplica por doce el ritmo estable. Se distingue de la equivalencia anual F en régimen del resumen. La primera fase se estabiliza en el mes 6 probable y 10 prudente. Con fases posteriores el conjunto puede tardar hasta el mes 12 probable y 16 prudente: no se promete régimen completo entre los meses 6 y 12 para todos los casos.',
     'Implantación = paquete original × factor de tamaño (0,8–2) × tarifa según modo × 1,20 gestión del cambio × 1,15 contingencia; prudente añade 25 %. Se añaden formación, licencias incrementales, consumo, mantenimiento y gobierno. Fases originales: meses 1/4/7; el plazo para empezar expresa intención y no cambia el cálculo.',
-    'Las horas y su valor son capacidad, no dinero en caja ni reducción automática de plantilla. Solo extras/subcontratación o contratación evitada pueden activar caja: parte del mismo valor (5/20/45 %), limitada al gasto anual declarado, nunca sumada otra vez al valor del tiempo.',
+    'Las horas y su valor son capacidad, no dinero en caja ni reducción automática de plantilla. Solo extras/subcontratación o contratación evitada pueden activar caja: parte del valor U del plan seleccionado (5/20/45 %), limitada al gasto anual declarado, nunca sumada otra vez al valor del tiempo. La equivalencia F del resumen no amplía esa caja.',
     'La inversión, neto económico y recuperación de las curvas son simulaciones condicionales con costes de referencia; no son ROI definitivo, presupuesto, garantía ni ahorro neto contratado. Sin presupuesto positivo no se publica ROI. Impuestos, ayudas e ingresos adicionales no modelados.',
     'Selección original por valor/coste a 36 meses ≥1,2 en probable; con presupuesto positivo, prefijo por ratio mientras cabe año 1. Una selección que no supera el umbral se señala; tener dinero para ella no la convierte en recomendable.',
     'Inventario opcional: cuota TOTAL por programa/mes ×12, nunca por usuario; cada fila debe ser un contrato distinto sin duplicar facturas. Solo uso bajo aporta hipótesis suplementaria 20/40 % (regla propia prudente, no evidencia del original); no entra en curva, caja ni ROI.',
@@ -3070,6 +3071,7 @@ export function savingsQuickSummary(result: SavingsResult): SavingsQuickSummary 
       hoursYear1, averageHoursMonthlyYear1: hoursYear1 / 12,
       hoursMonth6: at(6, false), hoursMonth12: at(12, false),
       regimeFromMonth: Math.max(0, ...tasks.filter(task => task.hoursFreedMonthly > 0).map(task => start(task) + duration - 1)),
+      annualRegimeTimeValue: sum(tasks.map(task => task.hoursFreedMonthly * task.hourlyCost * 12)),
       annualTimeValue: sum(Array.from({ length: 12 }, (_, index) => at(index + 1, true))),
     }
   }
@@ -3085,6 +3087,7 @@ export function savingsQuickSummary(result: SavingsResult): SavingsQuickSummary 
     reusableHoursMonthly: range('reusableHoursMonthly'), hoursYear1: range('hoursYear1'),
     averageHoursMonthlyYear1: range('averageHoursMonthlyYear1'), hoursMonth6: range('hoursMonth6'), hoursMonth12: range('hoursMonth12'),
     regimeFromMonth: range('regimeFromMonth'), annualTimeValue: range('annualTimeValue'),
+    annualRegimeTimeValue: range('annualRegimeTimeValue'),
     planHoursMonthly: { conservative: result.scenarios.pru.hoursMonthly, likely: result.scenarios.pro.hoursMonthly },
     planAnnualTimeValue: { conservative: result.scenarios.pru.timeValueYear1, likely: result.scenarios.pro.timeValueYear1 },
     startingProcesses,
@@ -3184,31 +3187,34 @@ function resultContent(result: DiagnosticResult): { title: string; sections: Rep
     const quick = savingsQuickSummary(saving)
     section('Resumen para decidir', [
       `Horas que hoy dedicáis a tareas repetitivas: ${number(quick.repetitiveHoursMonthly)} h/mes (${quick.usesTypicalProcesses ? 'ESTIMADO; supuesto editable, no medición' : 'horas aportadas'}).`,
-      `Potencial técnico antes del uso: ${number(quick.technicalHoursMonthly.conservative)}–${number(quick.technicalHoursMonthly.likely)} h/mes. No es todavía tiempo ahorrado.`,
-      `Horas/mes estimadas: ${number(quick.hoursMonthly.conservative)}–${number(quick.hoursMonthly.likely)} (prudente–probable, en régimen).`,
-      `De ellas, tiempo reaprovechable: ${number(quick.reusableHoursMonthly.conservative)}–${number(quick.reusableHoursMonthly.likely)} h/mes; es parte del ahorro anterior, no se suma otra vez.`,
-      `Año 1 con arranque gradual: ${number(quick.hoursYear1.conservative)}–${number(quick.hoursYear1.likely)} horas en total; media ${number(quick.averageHoursMonthlyYear1.conservative)}–${number(quick.averageHoursMonthlyYear1.likely)} h/mes.`,
-      `Ritmo del mes 6: ${number(quick.hoursMonth6.conservative)}–${number(quick.hoursMonth6.likely)} h/mes; mes 12: ${number(quick.hoursMonth12.conservative)}–${number(quick.hoursMonth12.likely)} h/mes.`,
-      quick.regimeFromMonth.likely > 0 || quick.regimeFromMonth.conservative > 0 ? `Régimen del conjunto desde el mes ${quick.regimeFromMonth.likely} probable y ${quick.regimeFromMonth.conservative} prudente, según fases. La primera fase puede estabilizarse antes.` : 'Sin ahorro cuantificado no se asigna un mes de régimen.',
-      `Valor del tiempo €/año: ${money(quick.annualTimeValue.conservative)}–${money(quick.annualTimeValue.likely)} (prudente–probable, año 1 tras rampa). Valora solo la parte reaprovechable de todos los procesos cuantificados, antes de costes; no incluye programas ni es caja.`,
-      'Alcance: oportunidad de todos los procesos cuantificados, incluidos los que quedan fuera del plan de inversión. No es un plan aprobado ni una recomendación de implantarlo todo. El ahorro convencional no medido no se añade.',
-      `Plan de inversión seleccionado, separado de la oportunidad: ${number(quick.planHoursMonthly.conservative)}–${number(quick.planHoursMonthly.likely)} h/mes reaprovechables; valor del tiempo año 1 ${money(quick.planAnnualTimeValue.conservative)}–${money(quick.planAnnualTimeValue.likely)}, antes de costes.`,
+      `Horas/mes que podríais ahorrar: ${number(quick.hoursMonthly.conservative)}–${number(quick.hoursMonthly.likely)} (prudente–probable, en régimen).`,
+      `Valor anual del tiempo ahorrable en régimen: ${money(quick.annualRegimeTimeValue.conservative)}–${money(quick.annualRegimeTimeValue.likely)} (prudente–probable). Todas las horas ahorrables por el coste de su perfil, durante doce meses; capacidad antes de aprovechamiento, no caja ni ahorro neto.`,
+      `Año 1 con arranque gradual: ${number(quick.hoursYear1.conservative)}–${number(quick.hoursYear1.likely)} horas en total.`,
       quick.startingProcesses.length ? `Procesos por los que empezar: ${quick.startingProcesses.map(process => process.name).join('; ')}.` : 'No hay procesos con ahorro de tiempo cuantificado dentro del plan para recomendar un inicio.',
       `Primer paso: ${quick.firstStep}`,
       ...(quick.usesTypicalProcesses ? [TYPICAL_PROCESSES_NOTICE] : []),
-      result.summary,
     ])
   } else section('Resumen para decidir', [result.summary])
   section('Tres recomendaciones priorizadas', result.steps.map((step, index) => `${index + 1}. ${step}`))
   section(saving ? 'Cómo calculamos · Supuestos y método' : 'Supuestos y método', result.assumptions.slice())
   if (saving) section('Fuentes de contraste y alcance · no coeficientes directos', CALIBRATION_SOURCES.map(source => `${source.title} · ${source.asOf} · ${source.source} · ${source.note}`))
   if (saving) {
+    const quick = savingsQuickSummary(saving)
     if (result.kind === 'diagnostico') section('Resumen de procesos y ahorro de referencia', [saving.summary])
     section('Sector y riesgo propio', [saving.sector.name, saving.sector.risk])
     section('Casos del sector · referencias no revalidadas', saving.sector.cases.slice())
     const missing = saving.missingData.filter(item => item !== TYPICAL_PROCESSES_NOTICE && !result.assumptions.includes(item))
     if (missing.length) section('Datos que faltan antes de decidir', missing)
     section('Interpretación de importes, horas y puntuación', [
+      `Potencial técnico antes del uso: ${number(quick.technicalHoursMonthly.conservative)}–${number(quick.technicalHoursMonthly.likely)} h/mes. No es todavía tiempo ahorrado.`,
+      `De las horas ahorrables, tiempo reaprovechable: ${number(quick.reusableHoursMonthly.conservative)}–${number(quick.reusableHoursMonthly.likely)} h/mes; es parte del ahorro anterior, no se suma otra vez.`,
+      `Año 1 con arranque gradual: ${number(quick.hoursYear1.conservative)}–${number(quick.hoursYear1.likely)} horas en total; media ${number(quick.averageHoursMonthlyYear1.conservative)}–${number(quick.averageHoursMonthlyYear1.likely)} h/mes.`,
+      `Ritmo del mes 6: ${number(quick.hoursMonth6.conservative)}–${number(quick.hoursMonth6.likely)} h/mes; mes 12: ${number(quick.hoursMonth12.conservative)}–${number(quick.hoursMonth12.likely)} h/mes.`,
+      quick.regimeFromMonth.likely > 0 || quick.regimeFromMonth.conservative > 0 ? `Régimen del conjunto desde el mes ${quick.regimeFromMonth.likely} probable y ${quick.regimeFromMonth.conservative} prudente, según fases. La primera fase puede estabilizarse antes.` : 'Sin ahorro cuantificado no se asigna un mes de régimen.',
+      `Valor reutilizable del tiempo en el año 1: ${money(quick.annualTimeValue.conservative)}–${money(quick.annualTimeValue.likely)} (prudente–probable, tras rampa). Valora U de todos los procesos cuantificados, antes de costes; no incluye programas ni es caja. No es la equivalencia anual F en régimen del resumen.`,
+      'Alcance: oportunidad de todos los procesos cuantificados, incluidos los que quedan fuera del plan de inversión. No es un plan aprobado ni una recomendación de implantarlo todo. El ahorro convencional no medido no se añade.',
+      `Plan de inversión seleccionado, separado de la oportunidad: ${number(quick.planHoursMonthly.conservative)}–${number(quick.planHoursMonthly.likely)} h/mes reaprovechables; valor del tiempo año 1 ${money(quick.planAnnualTimeValue.conservative)}–${money(quick.planAnnualTimeValue.likely)}, antes de costes.`,
+      result.summary,
       `Índice de oportunidad/capacidad del plan seleccionado: ${saving.score}/100; no describe toda la oportunidad, no es madurez, scoring comercial ni probabilidad de éxito. Madurez: ${saving.maturity.band}.`,
       `Plan seleccionado: valor del tiempo año 1 + cuotas suplementarias sin verificar (no neto ni caja): prudente ${money(saving.annualConservative)}, probable ${money(saving.annualLikely)}. Cuotas potenciales brutas, separadas: ${money(saving.softwareConservative)} / ${money(saving.softwareLikely)}. Horas/año reaprovechables del plan en régimen: ${number(saving.hoursConservative)} / ${number(saving.hoursLikely)}. Valor del tiempo del plan año 1 tras rampa: ${money(saving.timeValueConservative)} / ${money(saving.timeValueLikely)}.`,
       `Selección: ${saving.selected.join(', ') || 'ninguna'}. Recomendadas por ratio de referencia: ${saving.recommended.join(', ') || 'ninguna'}. ${saving.belowThreshold ? 'El plan no supera el umbral de recomendación.' : 'Superar el umbral no autoriza contratación ni garantiza resultados.'} Presupuesto positivo declarado: ${saving.budgetKnown ? 'sí' : 'no'}. Estado: simulación de referencia; precios del ${saving.pricesAsOf}.`,

@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { chromium, type Browser, type Page } from '@playwright/test'
-import { calculateSavings, createSavingsInput, savingsQuickSummary, type SectorId } from '../lib/m17/model'
+import { CALIBRATION_SOURCES, calculateSavings, createSavingsInput, savingsQuickSummary, type SectorId } from '../lib/m17/model'
 
 // Este test no inicia Next ni modifica variables o configuración: prueba componentes
 // en un harness local. API siempre simulada, sin DB, correo, cobro ni terceros.
@@ -83,6 +83,46 @@ async function publicCopy(page: Page) {
 async function screenshot(page: Page, name: string) {
   await page.screenshot({ path: join(ARTIFACTS, `${name}.png`) })
 }
+async function calculationDetails(page: Page, label: string) {
+  const details = page.locator('details#m17-calculation-details')
+  const toggle = details.locator(':scope > summary')
+  const breakdown = details.locator('.m17-calculation-breakdown')
+  const links = details.locator('.m17-sources a')
+  assert.equal(await details.count(), 1)
+  assert.equal(await details.getAttribute('open'), null, `${label}: cerrado por defecto`)
+  assert.equal(await details.evaluate(element => (element as HTMLDetailsElement).open), false)
+  assert.equal(await toggle.getByRole('heading', { name: 'Cómo calculamos', exact: true }).isVisible(), true)
+  assert.equal(await breakdown.isVisible(), false)
+  assert.equal(await links.count(), 3, 'Las fuentes están en el DOM, no visibles mientras está plegado')
+  assert.equal(await details.locator('.m17-sources a:visible').count(), 0)
+  await noOverflow(page, `${label} detalle cerrado`)
+  const methodLink = page.locator('section[aria-labelledby="m17-quick-summary-title"]').getByRole('link', { name: 'Ver cómo lo calculamos', exact: true })
+  assert.equal(await methodLink.getAttribute('href'), '#m17-calculation-details')
+  await methodLink.click()
+  assert.equal(await details.evaluate(element => (element as HTMLDetailsElement).open), true)
+  assert.equal(await toggle.evaluate(element => element === document.activeElement), true, 'El enlace abre el detalle y enfoca su summary')
+  assert.equal(await breakdown.isVisible(), true)
+  const detailText = await breakdown.innerText()
+  assert.match(detailText, /Son una parte de las horas anteriores, no se suman a ellas/)
+  assert.match(detailText, /No es dinero en el banco/)
+  assert.match(detailText, /Sin gasto evitable declarado, el ahorro de caja sigue siendo cero/)
+  assert.equal(await details.locator('.m17-sources a:visible').count(), 3)
+  for (const [index, source] of CALIBRATION_SOURCES.entries()) {
+    const link = links.nth(index)
+    assert.equal(await link.innerText(), source.title)
+    assert.equal(await link.getAttribute('href'), String(source.source))
+    assert.match(String(source.source), /^https:\/\//)
+    assert.equal(await link.getAttribute('target'), '_blank')
+    assert.equal(await link.getAttribute('rel'), 'noopener noreferrer')
+    assert.ok((await details.locator('.m17-sources li').nth(index).innerText()).includes(`Referencia: ${source.asOf}. ${source.note}`))
+  }
+  await noOverflow(page, `${label} detalle abierto`)
+  await toggle.click()
+  assert.equal(await details.evaluate(element => (element as HTMLDetailsElement).open), false)
+  assert.equal(await breakdown.isVisible(), false)
+  assert.equal(await details.locator('.m17-sources a:visible').count(), 0)
+  await noOverflow(page, `${label} detalle vuelto a cerrar`)
+}
 async function downloadPdf(page: Page, name: string) {
   const pending = page.waitForEvent('download', { timeout: 45000 })
   await page.getByRole('button', { name: 'Descargar PDF gratis' }).click()
@@ -129,7 +169,7 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
         await page.close()
       }
     })
-    await t.test('QA referencia a 390 px: resumen antes de tabla, ejemplo único y PDF sin recortes', async () => {
+    await t.test('QA referencia a 390 px: resumen antes de tabla, aviso único y PDF sin recortes', async () => {
       const page = await pageAt('/herramientas-gratis/ahorro-ia')
       await publicCopy(page)
       await screenshot(page, 'ahorro-formulario-390')
@@ -142,7 +182,10 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
       await page.getByRole('heading', { name: 'Tu estimación está lista' }).waitFor()
       const order = await page.evaluate(() => Boolean(document.getElementById('m17-quick-summary-title')!.compareDocumentPosition(document.getElementById('m17-process-results-title')!) & Node.DOCUMENT_POSITION_FOLLOWING))
       assert.equal(order, true)
-      assert.equal(await page.getByText('Ejemplo con datos típicos de tu sector; añade tus procesos para afinar', { exact: true }).count(), 1)
+      assert.equal(await page.locator('.m17-summary-warning').count(), 1)
+      assert.equal(await page.locator('.m17-summary-warning').innerText(), 'Estimación con datos típicos del sector; no es una garantía. Ver cómo lo calculamos')
+      assert.equal(await page.getByText('Ejemplo con datos típicos de tu sector; añade tus procesos para afinar', { exact: true }).count(), 0)
+      assert.equal(await page.locator('section[aria-labelledby="m17-quick-summary-title"] .m17-stat-block').count(), 4)
       assert.equal(await page.locator('section[aria-labelledby="m17-quick-summary-title"] ol li').count(), 3)
       assert.equal(await page.getByText('Ubicación de los datos pendiente de confirmar', { exact: true }).count(), 0)
       for (const row of await page.locator('.m17-process-table tbody tr').all()) {
@@ -162,12 +205,19 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
       await page.close()
     })
     await t.test('recalibración: asesoría 10, comercio 5 y logística 30 a 390/1280 px, sin confundir oportunidad y plan', async () => {
-      const decimal = (value: number) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: 1 }).format(value)
+      const decimal = (value: number) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: value > 0 && value < 1 ? 1 : 0 }).format(value)
       const euro = (value: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(value)
       const compact = (text: string) => text.replace(/\s+/g, '')
       for (const [sector, employees] of [['S2', 10], ['S4', 5], ['S6', 30]] as [SectorId, number][]) for (const width of [390, 1280]) {
         const input = { ...createSavingsInput(sector), employees }
-        const expected = savingsQuickSummary(calculateSavings(input))
+        const result = calculateSavings(input)
+        const expected = savingsQuickSummary(result)
+        for (const [id, key] of [['pru', 'conservative'], ['pro', 'likely']] as const) {
+          const annualF = result.scenarios[id].tasks.filter(task => task.automation !== 'sin-ia' && task.hoursMonthly > 0).reduce((sum, task) => sum + task.hoursFreedMonthly * task.hourlyCost * 12, 0)
+          assert.ok(Math.abs(expected.annualRegimeTimeValue[key] - annualF) < 1e-9)
+          assert.ok(expected.annualRegimeTimeValue[key] > expected.annualTimeValue[key])
+          assert.equal(result.scenarios[id].cashYear1, 0)
+        }
         const page = await pageAt('/herramientas-gratis/ahorro-ia', width)
         await page.locator('#m17-sector').selectOption(sector)
         await page.locator('#m17-employees').fill(String(employees))
@@ -176,16 +226,23 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
         await page.getByRole('heading', { name: 'Tu estimación está lista' }).waitFor()
         const summary = page.locator('section[aria-labelledby="m17-quick-summary-title"]')
         const blocks = summary.locator('.m17-stat-block')
-        assert.equal(await blocks.nth(0).locator('.m17-stat').innerText(), `${decimal(expected.repetitiveHoursMonthly)} h/equipo/mes`)
-        for (const [index, range, unit] of [[1, expected.hoursMonthly, 'h/equipo/mes'], [2, expected.hoursYear1, 'h/equipo/año']] as const) {
-          assert.equal(compact(await blocks.nth(index).locator('.m17-stat').innerText()), compact(`${decimal(range.conservative)}–${decimal(range.likely)} ${unit}`))
+        assert.equal(await blocks.count(), 4)
+        assert.equal(await blocks.nth(0).locator('.m17-stat').innerText(), `${decimal(Math.round(expected.repetitiveHoursMonthly / 10) * 10)} h al mes`)
+        for (const [index, range, unit] of [[1, expected.hoursMonthly, 'h al mes'], [3, expected.hoursYear1, 'h']] as const) {
+          assert.equal(compact(await blocks.nth(index).locator('.m17-stat').innerText()), compact(`${decimal(range.conservative)} y ${decimal(range.likely)} ${unit}`))
         }
-        assert.equal(compact(await blocks.nth(3).locator('.m17-stat').innerText()), compact(`${euro(expected.annualTimeValue.conservative)}–${euro(expected.annualTimeValue.likely)}`))
-        assert.match(await summary.innerText(), /Son una parte de las horas anteriores, no se suman a ellas/)
-        assert.match(await summary.innerText(), new RegExp(`Probable: desde el mes ${expected.regimeFromMonth.likely}`))
-        assert.match(await summary.innerText(), new RegExp(`Prudente: desde el mes ${expected.regimeFromMonth.conservative}`))
+        assert.equal(compact(await blocks.nth(2).locator('.m17-stat').innerText()), compact(`${euro(expected.annualRegimeTimeValue.conservative)} y ${euro(expected.annualRegimeTimeValue.likely)} al año`))
+        assert.notEqual(compact(await blocks.nth(2).locator('.m17-stat').innerText()), compact(`${euro(expected.annualTimeValue.conservative)} y ${euro(expected.annualTimeValue.likely)} al año`))
+        assert.deepEqual(await blocks.locator('.m17-stat-label').allTextContents(), ['Dedicáis unas', 'Podríais ahorrar entre', 'Eso equivale a entre', 'El primer año, con el arranque, ahorraríais entre'])
+        assert.deepEqual(await blocks.locator('.m17-stat-note').allTextContents(), ['a tareas repetitivas.', 'cuando esté en marcha.', 'en horas ahorrables al coste de cada perfil.', 'de tiempo.'])
+        assert.deepEqual(await blocks.locator('small.m17-stat-unit').allTextContents(), ['h al mes', 'h al mes', 'al año', 'h'])
+        assert.equal(await summary.locator('.m17-summary-warning').count(), 1)
+        assert.equal(await summary.locator('.m17-summary-warning').innerText(), 'Estimación con datos típicos del sector; no es una garantía. Ver cómo lo calculamos')
+        assert.equal(await summary.locator('ol li').count(), 3)
+        assert.deepEqual(await summary.locator('ol li').allTextContents(), expected.startingProcesses.map(process => process.name))
+        assert.doesNotMatch(await summary.innerText(), /Son una parte|Mes 6|Mes 12|Probable: desde|Prudente: desde|Media mensual|Potencial técnico|Valor del tiempo · primer año/)
         assert.equal(await page.getByRole('heading', { name: 'Cómo calculamos', exact: true }).count(), 1)
-        assert.equal(await page.locator('.m17-sources a').count(), 3)
+        await calculationDetails(page, `${sector}/${employees}/${width}`)
         await publicCopy(page); await noOverflow(page, `${sector}/${employees}/${width}`)
         await summary.screenshot({ path: join(ARTIFACTS, `calibracion-${sector}-${employees}-${width}.png`) })
         await page.close()
@@ -226,6 +283,8 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
       assert.equal(await page.locator('#m17-website').isVisible(), false)
       assert.equal(await page.locator('#m17-website').getAttribute('tabindex'), '-1')
       await publicCopy(page)
+      assert.equal(await page.locator('.m17-summary-warning').innerText(), 'Estimación con las horas que habéis indicado; no es una garantía. Ver cómo lo calculamos')
+      await calculationDetails(page, 'horas propias 390')
       await downloadPdf(page, 'ahorro-propio-390')
       assert.equal(await page.locator('#m17-contact-email').inputValue(), '')
       await page.route('**/api/public/diagnosticos', async route => {
@@ -295,6 +354,7 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
       await page.getByRole('button', { name: 'Generar mi borrador sin enviar' }).click()
       await page.getByRole('heading', { name: 'Borrador preparado, sin enviar' }).waitFor()
       await noOverflow(page, 'diagnóstico resultado 390')
+      await calculationDetails(page, 'diagnóstico 390')
       let payload: any
       await page.route('**/api/public/diagnosticos', async route => { payload = route.request().postDataJSON(); await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, repeated: false }) }) })
       await page.locator('#m17-contact-name').fill('Prueba sintética')

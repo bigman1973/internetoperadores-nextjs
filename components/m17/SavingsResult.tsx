@@ -1,40 +1,61 @@
 import { savingsQuickSummary, type SavingsResult as SavingsModelResult, type SavingsScenario } from '@/lib/m17/model'
 import { decimal, euro } from './PublicParts'
+import type { MouseEvent } from 'react'
 
 const SCENARIOS = ['pru', 'pro', 'opt'] as const
 const TYPICAL_PROCESSES_NOTICE = 'Ejemplo con datos típicos de tu sector; añade tus procesos para afinar'
 const percent = (value: number) => new Intl.NumberFormat('es-ES', { style: 'percent', maximumFractionDigits: 0 }).format(value)
 const payback = (value: number | null) => value == null ? 'No recuperada en 36 meses' : `${decimal(value, 0)} meses`
 
+export const summaryRepetitiveHours = (value: number, typical: boolean) => decimal(typical && value >= 100 ? Math.round(value / 10) * 10 : value, 0)
+export const summaryHours = (value: number) => decimal(value, value > 0 && value < 1 ? 1 : 0)
+
 export function QuickSummary({ result }: { result: SavingsModelResult }) {
   const summary = savingsQuickSummary(result)
   const count = summary.startingProcesses.length
   const quantified = result.tasks.some(task => task.automation !== 'sin-ia' && task.hoursFreedMonthly > 0)
-  const range = (value: { conservative: number; likely: number }, unit: string) => <p className="m17-stat m17-summary-range"><span>{decimal(value.conservative)}</span><span>–</span><span>{decimal(value.likely)} {unit}</span></p>
+  const range = (value: { conservative: number; likely: number }, unit: string, currency = false) => <p className="m17-stat m17-summary-range"><span>{currency ? euro(value.conservative) : summaryHours(value.conservative)}</span><span>y</span><span>{currency ? euro(value.likely) : summaryHours(value.likely)} <small className="m17-stat-unit">{unit}</small></span></p>
+  const openMethod = (event: MouseEvent<HTMLAnchorElement>) => {
+    const details = document.getElementById('m17-calculation-details') as HTMLDetailsElement | null
+    if (details) {
+      event.preventDefault()
+      details.open = true
+      details.scrollIntoView({ block: 'start' })
+      details.querySelector('summary')?.focus()
+    }
+  }
   return <section className="m17-card m17-highlight" aria-labelledby="m17-quick-summary-title">
     <p className="m17-eyebrow">Tu estimación de ahorro de tiempo</p>
     <h2 id="m17-quick-summary-title">Cuánto tiempo podríais ahorrar y por dónde empezar</h2>
-    {summary.usesTypicalProcesses && <p className="m17-note">{TYPICAL_PROCESSES_NOTICE}</p>}
-    <p className="m17-muted m17-small">Rango del escenario prudente al probable, no una garantía.</p>
-    <p>Es la oportunidad de tiempo de todos los procesos cuantificados, también los que quedan fuera del plan de inversión. No es un plan aprobado ni una propuesta de compra.</p>
-    <div className="m17-grid">
-      <div className="m17-stat-block"><h3 className="m17-stat-label">Horas que hoy dedicáis a tareas repetitivas</h3><p className="m17-stat">{decimal(summary.repetitiveHoursMonthly)} h/equipo/mes</p><p className="m17-stat-note">{summary.usesTypicalProcesses ? 'ESTIMADO · no son horas medidas en vuestra empresa.' : 'Suma de las horas mensuales que habéis declarado.'}</p></div>
-      <div className="m17-stat-block"><h3 className="m17-stat-label">Horas que podríais ahorrar · en régimen</h3>{quantified ? range(summary.hoursMonthly, 'h/equipo/mes') : <p>Pendiente de medir</p>}<p className="m17-stat-note">Cuando todos los procesos cuantificados estén en marcha y su uso se haya estabilizado. Ya descuenta cuánto se usaría la solución. La parte que podríais reaprovechar se muestra aparte.</p></div>
-      <div className="m17-stat-block"><h3 className="m17-stat-label">Año 1 · horas totales con el arranque</h3>{quantified ? <>{range(summary.hoursYear1, 'h/equipo/año')}<p className="m17-stat-note">Media mensual del año 1: {decimal(summary.averageHoursMonthlyYear1.conservative)} – {decimal(summary.averageHoursMonthlyYear1.likely)} h/equipo/mes. Incluye el arranque gradual de cada fase; no son doce meses a pleno uso.</p></> : <p>Pendiente de medir</p>}</div>
-      <div className="m17-stat-block"><h3 className="m17-stat-label">Valor del tiempo · primer año</h3>{quantified ? <p className="m17-stat m17-summary-range"><span>{euro(summary.annualTimeValue.conservative)}</span><span>–</span><span>{euro(summary.annualTimeValue.likely)}</span></p> : <p>Pendiente de medir</p>}<p className="m17-stat-note">Euros al año: solo la parte reaprovechable, valorada al coste del perfil y con arranque gradual. Antes de costes; no es dinero en el banco ni implica reducir la plantilla.</p></div>
+    <div className="m17-grid m17-summary-figures">
+      <div className="m17-stat-block"><p className="m17-stat-label">Dedicáis{summary.usesTypicalProcesses ? ' unas' : ''}</p><p className="m17-stat">{summaryRepetitiveHours(summary.repetitiveHoursMonthly, summary.usesTypicalProcesses)} <small className="m17-stat-unit">h al mes</small></p><p className="m17-stat-note">a tareas repetitivas.</p></div>
+      <div className="m17-stat-block"><p className="m17-stat-label">Podríais ahorrar entre</p>{quantified ? range(summary.hoursMonthly, 'h al mes') : <p className="m17-stat-note">Pendiente de medir</p>}<p className="m17-stat-note">cuando esté en marcha.</p></div>
+      <div className="m17-stat-block"><p className="m17-stat-label">Eso equivale a entre</p>{quantified ? range(summary.annualRegimeTimeValue, 'al año', true) : <p className="m17-stat-note">Pendiente de medir</p>}<p className="m17-stat-note">en horas ahorrables al coste de cada perfil.</p></div>
+      <div className="m17-stat-block"><p className="m17-stat-label">El primer año, con el arranque, ahorraríais entre</p>{quantified ? range(summary.hoursYear1, 'h') : <p className="m17-stat-note">Pendiente de medir</p>}<p className="m17-stat-note">de tiempo.</p></div>
     </div>
-    {quantified && <>
-      <p className="m17-help">De las horas que podríais ahorrar en régimen, {decimal(summary.reusableHoursMonthly.conservative)} – {decimal(summary.reusableHoursMonthly.likely)} h/equipo/mes podrían reaprovecharse en otras tareas. Son una parte de las horas anteriores, no se suman a ellas.</p>
-      <div className="m17-grid">
-        <div className="m17-summary-step"><h3>Cómo avanza el ahorro de tiempo</h3><p>Mes 6: {decimal(summary.hoursMonth6.conservative)} – {decimal(summary.hoursMonth6.likely)} h/equipo/mes.</p><p>Mes 12: {decimal(summary.hoursMonth12.conservative)} – {decimal(summary.hoursMonth12.likely)} h/equipo/mes.</p></div>
-        <div className="m17-summary-step"><h3>Cuándo alcanza su ritmo el conjunto</h3><p>Probable: desde el mes {decimal(summary.regimeFromMonth.likely, 0)}. Prudente: desde el mes {decimal(summary.regimeFromMonth.conservative, 0)}.</p><p className="m17-help">Cuenta desde el inicio del proyecto. Cada fase arranca por separado; los primeros procesos pueden estabilizarse antes que el conjunto.</p></div>
-      </div>
-    </>}
+    <p className="m17-help m17-summary-warning">Estimación con {summary.usesTypicalProcesses ? 'datos típicos del sector' : 'las horas que habéis indicado'}; no es una garantía. <a className="m17-link" href="#m17-calculation-details" onClick={openMethod}>Ver cómo lo calculamos</a></p>
     <div className="m17-grid">
-      <div className="m17-summary-step"><h3>{count === 0 ? 'Elegid un proceso para empezar' : count === 1 ? 'Un proceso por donde empezar' : `${count} procesos por donde empezar`}</h3>{count > 0 && <ol className="m17-list">{summary.startingProcesses.map(process => <li key={process.id}>{process.name}</li>)}</ol>}</div>
+      <div className="m17-summary-step"><h3>{count === 0 ? 'Elegid un proceso para empezar' : count === 1 ? 'Un proceso por donde empezar' : `${count} procesos por donde empezar`}</h3>{count > 0 && <ol className="m17-list" aria-label="Procesos por donde empezar">{summary.startingProcesses.map(process => <li key={process.id}>{process.name}</li>)}</ol>}</div>
       <div className="m17-summary-step"><h3>Primer paso</h3><p>{summary.firstStep}</p></div>
     </div>
   </section>
+}
+
+export function SavingsCalculationDetails({ result }: { result: SavingsModelResult }) {
+  const summary = savingsQuickSummary(result)
+  const quantified = result.tasks.some(task => task.automation !== 'sin-ia' && task.hoursFreedMonthly > 0)
+  return <div className="m17-stack m17-calculation-breakdown">
+    <p>El resumen suma todos los procesos cuantificados, también los que quedan fuera del plan de inversión. El equivalente anual valora las horas ahorrables en régimen al coste de cada perfil durante doce meses, antes de costes. No es dinero en el banco ni una propuesta de compra.</p>
+    <p>Las cifras grandes se redondean para facilitar la lectura. Dedicación repetitiva calculada: {decimal(summary.repetitiveHoursMonthly, 2)} h al mes. {summary.usesTypicalProcesses ? 'ESTIMADO: el 20 % es un supuesto editable, no una media española verificada.' : 'Se conservan las horas que habéis aportado; no se reactivan valores típicos.'}</p>
+    {quantified && <>
+      <p>Potencial técnico antes del uso: {decimal(summary.technicalHoursMonthly.conservative, 2)} – {decimal(summary.technicalHoursMonthly.likely, 2)} h al mes. El ahorro tras uso es {decimal(summary.hoursMonthly.conservative, 2)} – {decimal(summary.hoursMonthly.likely, 2)} h al mes, del escenario prudente al probable.</p>
+      <p>De las horas ahorrables, {decimal(summary.reusableHoursMonthly.conservative, 2)} – {decimal(summary.reusableHoursMonthly.likely, 2)} h al mes podrían reaprovecharse en otras tareas. Son una parte de las horas anteriores, no se suman a ellas. Su valor del primer año con arranque es {euro(summary.annualTimeValue.conservative)} – {euro(summary.annualTimeValue.likely)}, separado del equivalente anual en régimen.</p>
+      <p>Media mensual del año 1: {decimal(summary.averageHoursMonthlyYear1.conservative, 2)} – {decimal(summary.averageHoursMonthlyYear1.likely, 2)} h al mes. Incluye el arranque gradual de cada fase.</p>
+      <p>Mes 6: {decimal(summary.hoursMonth6.conservative, 2)} – {decimal(summary.hoursMonth6.likely, 2)} h al mes. Mes 12: {decimal(summary.hoursMonth12.conservative, 2)} – {decimal(summary.hoursMonth12.likely, 2)} h al mes.</p>
+      <p>Probable: desde el mes {decimal(summary.regimeFromMonth.likely, 0)}. Prudente: desde el mes {decimal(summary.regimeFromMonth.conservative, 0)}. Cada fase arranca por separado; los primeros procesos pueden estabilizarse antes que el conjunto.</p>
+    </>}
+    <p>El plan financiero mantiene sus propios procesos, costes y resultados. Sus curvas valoran solo la parte reaprovechable con su arranque; no se sustituye por el equivalente anual de todas las horas ahorrables. Sin gasto evitable declarado, el ahorro de caja sigue siendo cero.</p>
+  </div>
 }
 
 export function ProcessResults({ result }: { result: SavingsModelResult }) {

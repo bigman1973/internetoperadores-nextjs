@@ -10,7 +10,7 @@ import PaidPage from '../app/herramientas-gratis/diagnostico/page'
 import { CyberQuestions, CyberResultSummary } from '../components/m17/CyberWizard'
 import { MaturityQuestions, MATURITY_UI } from '../components/m17/MaturityQuestions'
 import { OriginalSavingsQuestions, ProcessQuestions, ProgramsAndAdvanced } from '../components/m17/SavingsQuestions'
-import SavingsResult from '../components/m17/SavingsResult'
+import SavingsResult, { SavingsCalculationDetails } from '../components/m17/SavingsResult'
 import { PaidResult } from '../components/m17/PaidDiagnosticWizard'
 import OptionalReview, { retryDelay, sendReview, type ReviewPayload } from '../components/m17/OptionalReview'
 import { processCapacityError } from '../components/m17/SavingsWizard'
@@ -274,8 +274,17 @@ test('QA referencias: horas típicas visibles como estimado y horas propias edit
   assert.match(htmlInput(measured, 'm17-hours-0'), /value="37"/)
 })
 
-test('QA cálculo: tres fuentes primarias con alcance y enlaces seguros, solo ahorro y diagnóstico', () => {
-  const html = render(<Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} />)
+test('QA cálculo: detalle plegado por defecto con cifras y tres fuentes completas y seguras, sin afirmar visibilidad SSR', () => {
+  const detail = render(<SavingsCalculationDetails result={result} />)
+  const html = render(<Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} collapsed><SavingsCalculationDetails result={result} /></Assumptions>)
+  assert.equal((html.match(/<details\b/g) ?? []).length, 1)
+  const opening = html.match(/^<details\b[^>]*>/)?.[0] ?? ''
+  assert.match(opening, /id="m17-calculation-details"/)
+  assert.doesNotMatch(opening, /\bopen(?:=|\s|>)/)
+  assert.match(html, /<summary[^>]*><h2 id="m17-assumptions-title">Cómo calculamos<\/h2><\/summary>/)
+  assert.ok(html.includes(detail), 'El contenido numérico permanece en el DOM del detalle plegado; SSR no acredita que sea visible')
+  assert.ok(html.indexOf('</summary>') < html.indexOf('m17-calculation-breakdown'))
+  assert.ok(html.indexOf('m17-calculation-breakdown') < html.indexOf('Fuentes y alcance'))
   assert.equal(CALIBRATION_SOURCES.length, 3)
   assert.match(html, /Cómo calculamos/)
   assert.match(html, /20 % de trabajo repetitivo no es una media española validada/)
@@ -288,12 +297,19 @@ test('QA cálculo: tres fuentes primarias con alcance y enlaces seguros, solo ah
     assert.ok(html.includes(render(<a className="m17-link" href={String(item.source)} target="_blank" rel="noopener noreferrer">{item.title}</a>)))
     assert.ok(html.includes(render(<p className="m17-help">Referencia: {item.asOf}. {item.note}</p>)))
   }
-  for (const file of ['SavingsWizard.tsx', 'PaidDiagnosticWizard.tsx']) {
-    assert.match(source(`components/m17/${file}`), /<Assumptions items=\{result\.assumptions\} title="Cómo calculamos" sources=\{CALIBRATION_SOURCES\}/)
+  for (const assumption of result.assumptions) assert.ok(html.includes(render(<li>{assumption}</li>)), assumption)
+  for (const [file, childResult] of [['SavingsWizard.tsx', 'result'], ['PaidDiagnosticWizard.tsx', 'result.savings']] as const) {
+    const wizard = source(`components/m17/${file}`)
+    assert.match(wizard, /<Assumptions items=\{result\.assumptions\} title="Cómo calculamos" sources=\{CALIBRATION_SOURCES\} collapsed>/)
+    assert.ok(wizard.includes(`<SavingsCalculationDetails result={${childResult}} /></Assumptions>`), file)
   }
+  const expandedDefault = render(<Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} />)
+  assert.match(expandedDefault, /^<section/)
+  assert.doesNotMatch(expandedDefault, /<details/)
   const cyber = calculateCyber({ answers: Array(15).fill('si') })
   const cyberAssumptions = render(<Assumptions items={cyber.assumptions} />)
   assert.match(cyberAssumptions, /Supuestos y límites del cálculo/)
+  assert.doesNotMatch(cyberAssumptions, /<details|m17-calculation-details/)
   assert.doesNotMatch(cyberAssumptions, /Fuentes y alcance|media española|target="_blank"/)
   assert.doesNotMatch(source('components/m17/CyberWizard.tsx'), /CALIBRATION_SOURCES|sources=/)
 })
