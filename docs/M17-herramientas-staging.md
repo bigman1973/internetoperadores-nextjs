@@ -2,7 +2,7 @@
 
 ## Estado de entrega
 
-Desarrollo en `feat/m17-herramientas-ia`. La publicación requiere el perfil Preview exclusivo de M9, su recibo del SQL definitivo, el build final, el PR y la integración normal por A4. Este documento no acredita por sí mismo un despliegue READY ni acceso real de usuarios. Producción permanece cerrada por código.
+Desarrollo en `feat/m17-herramientas-ia`. El estado se consulta en el PR y en Vercel. La publicación se acredita con el perfil exclusivo de M9, el recibo del SQL definitivo, build/CI, fusión normal por A4 y SHA final READY real. Esta guía no sustituye esos recibos ni acredita acceso real de usuarios. Producción permanece cerrada por código.
 
 ## Rutas nuevas
 
@@ -52,11 +52,11 @@ El historial se cierra después de acreditar el SHA final realmente publicado. U
 
 ## Validación reproducible y límites
 
-- Pruebas unitarias M17 y regresiones M11: modelo contrastado con el JS original y XLSX, integridad de los tres informes, handler, SSR y editor. A la revisión previa al merge: 133 PASS.
+- Pruebas unitarias M17 y regresiones M11: 151 PASS. Modelo contrastado con el JS original y XLSX, integridad de los tres informes, handler, SSR, editor y negativas del guard/proxy/permisos. La prueba del proxy completo conserva un stub cerrado de M16 y no acredita QA autenticada.
 - PostgreSQL 16 local mediante socket Unix: 11 PASS, incluyendo borrador real mayor de 16K, atomicidad CRM, idempotencia, rollback, conflictos, revisión/reapertura y límite concurrente. El script `scripts/test-m17-database-local.mts` rechaza cualquier conexión remota.
 - Navegador público sintético: cinco pruebas, componentes reales, API simulada, móvil y escritorio, descarga PDF sin email y reintento estable. No equivale a Next desplegado ni a QA con sesión real.
 - Editor privado sintético: navegador a 390 px, carreras A-B-A, 409, adopción manual de versión, borrador largo, auditoría y revocación sin PII residual.
 - Inventario histórico de Área 4: normaliza solo import/spread literales nuevos. No modifica fixtures, hashes ni expectativas históricas.
-- `pnpm build` obligatorio antes de cada push. El proyecto heredado omite el typecheck global en Next; el chequeo estricto focal se informa por separado. ESLint global heredado presenta un error circular de FlatCompat; no se ha cambiado su configuración para ocultarlo.
+- `pnpm build` obligatorio antes de cada push. El proyecto heredado omite el typecheck global en Next. El chequeo estricto focal no presenta errores en M17; termina con dos errores transitivos preexistentes en `lib/area4/section-assignments.ts`, líneas 71 y 165. Se conservan y no se afirma typecheck global aprobado. ESLint global heredado presenta un error circular de FlatCompat; no se ha cambiado su configuración para ocultarlo.
 
 Los resultados financieros proceden de referencias históricas del material original, no de datos confirmados de IO. El caso IO no incluye cifras. El original aporta preguntas sectoriales ampliadas para cinco sectores; en los otros cinco se conservan preguntas de tarea y se declara la ampliación humana pendiente. No hay IA generativa ejecutándose, envío externo, correo automático ni pago online.

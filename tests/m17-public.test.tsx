@@ -232,3 +232,22 @@ test('POST simulado: errores y 429 respetan Retry-After sin afirmar éxito', asy
     assert.equal(retryDelay('Fri, 25 Dec 2026 09:01:00 GMT', Date.parse('2026-12-25T09:00:00Z')), 60)
   } finally { globalThis.fetch = original }
 })
+
+test('el proceso sin IA aparece primero con horas y prioridad, ahorro pendiente y no cero fingido', () => {
+  const conventional = calculateSavings({ ...input, processes: [{ taskId: 0, hoursPerMonth: 30, information: ['Excel'], automation: 'sin-ia' }] })
+  const html = render(<SavingsResult result={conventional} />)
+  const firstRow = html.match(/<tbody><tr>(.*?)<\/tr>/s)?.[1] ?? ''
+  assert.match(firstRow, /30(?:,0)? h actuales/)
+  assert.match(firstRow, /Excel/)
+  assert.match(firstRow, /Ahorro convencional pendiente de medición/)
+  assert.match(firstRow, /Alternativa convencional por medir/)
+  assert.match(firstRow, /Sin IA:/)
+  assert.match(firstRow, /data-label="Prioridad"/)
+  assert.doesNotMatch(firstRow, /h liberadas|Valor útil:/)
+})
+
+test('contacto opcional respeta nombre100 y teléfono30 que acepta el servidor', () => {
+  const html = render(<OptionalReview kind="ahorro" answers={input} startedAt={Date.now()} />)
+  assert.match(htmlInput(html, 'm17-contact-name'), /maxLength="100"/)
+  assert.match(htmlInput(html, 'm17-contact-phone'), /maxLength="30"/)
+})
