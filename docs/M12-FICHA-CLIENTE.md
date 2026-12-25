@@ -4,9 +4,11 @@ La ficha se abre desde **Clientes → Ver ficha** y desde una empresa del CRM. L
 
 ## Publicación
 
-M12 se habilita únicamente en un deployment `preview` cuya rama sea `staging`. Producción y previews sin esa marca quedan cerrados. El desarrollo local permite la ficha para pruebas. No se han cambiado variables de Vercel, Azure, usuarios ni permisos concedidos.
+M12 se habilita en el deployment `preview` de `staging` y en su rama propia `feat/m12-ficha-cliente`, esta última sólo con el perfil aislado de staging: base y rol `io_staging_finanzas`, `FINANCE_STAGING_SANDBOX=1` y acciones externas de Finanzas deshabilitadas. Producción, otras ramas y perfiles incompletos quedan cerrados. El desarrollo local permite la ficha para pruebas. No se modifican Azure, usuarios, permisos ni variables de producción.
 
-La publicación exige turno explícito de la integradora WEB después de M11. La dependencia M11 recibida por ZIP se utiliza sólo para compilar y probar en local. Sus siete archivos no forman parte de los commits de M12. Tras publicarse M11, se incorpora su SHA real desde `origin/staging` y se repiten pruebas y `pnpm build`.
+Las normas v2 permiten trabajar y probar en la rama y Preview propias sin turno, con build, pruebas propias y revisión rápida. Sólo la fusión en staging requiere turno: WEB revisa conflictos y CI y fusiona. M12 incorpora M11 desde su Git remoto real; sus siete archivos temporales del ZIP se han retirado y sus desarrollos no se incluyen como commits propios M12.
+
+Antes del primer despliegue M12, se publica su referencia Git con una inhibición exclusiva de esta rama en `vercel.json`. M9 configura sólo las tres variables del perfil existente para ese Preview y comprueba la identidad de base/rol sin compartir valores. Tras el recibo, M12 retira sólo su inhibición, verifica `pnpm build` y publica su rama. Esta preparación no equivale a fusión en staging, QA autenticada ni historial actualizado. El acceso privado o las credenciales que falten se comunican como límite; no se eluden.
 
 ## Qué comprobar en escritorio y a 390 px
 
@@ -54,4 +56,4 @@ El build completo se ejecuta con `pnpm build` y PostgreSQL local vacío por sock
 
 ## Historial de desarrollos
 
-Los commits son convencionales y se publican sólo en staging. El workflow histórico puede omitir la escritura si falta su secreto staging. En ese caso, se entrega a la integradora SQL idempotente para las unidades completadas, con guardia de base y usuario `io_staging_finanzas`. Sólo un recibo de inserción y una lectura posterior acreditan que el historial se ha actualizado.
+Los commits son convencionales y se publican en la rama propia; WEB integra en staging. El workflow histórico puede omitir la escritura si falta su secreto staging. En ese caso, el canal M9 autorizado recibe SQL idempotente de las unidades completadas, con guardia de base y usuario `io_staging_finanzas`, después de READY y QA. Sólo un recibo de inserción y una lectura posterior acreditan que el historial se ha actualizado; no se duplican registros por los ajustes temporales de despliegue.

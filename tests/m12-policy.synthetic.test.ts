@@ -15,6 +15,18 @@ test('M12 nunca abre Production ni previews sin rama staging positiva', () => {
   assert.equal(isM12Staging({ NODE_ENV: 'production' }), false)
 })
 
+test('Preview de rama M12 exige perfil aislado, sin spoof de staging ni fallback a Production', () => {
+  const profile = {
+    VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'feat/m12-ficha-cliente',
+    FINANCE_STAGING_SANDBOX: '1', FINANCE_EXTERNAL_ACTIONS_DISABLED: '1',
+    DATABASE_URL: 'postgresql://io_staging_finanzas@db.example.test/io_staging_finanzas',
+  }
+  assert.equal(isM12Staging(profile), true)
+  assert.equal(isM12Staging({ ...profile, DATABASE_URL: undefined }), false)
+  assert.equal(isM12Staging({ ...profile, VERCEL_ENV: 'production' }), false)
+  assert.equal(isM12Staging({ ...profile, VERCEL_GIT_COMMIT_REF: 'feat/m11-informes-pdf-excel' }), false)
+})
+
 test('el permiso de ficha no inventa acceso a áreas relacionadas', () => {
   for (const b of ['datos','contratos','facturas','margen','renovaciones','actividad','correos'] as const) assert.equal(m12BlockAllowed(denied, b), false)
   const customer = { ...denied, clientes: true }

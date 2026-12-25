@@ -4,10 +4,22 @@ export const M12_BLOCKS: readonly M12Block[] = ['datos', 'contratos', 'facturas'
 export const M12_LIMIT = 200
 export const M12_LINK_LIMIT = 500
 
-/** Preview de staging o desarrollo local; nunca despliegues Production. */
+/** Staging o Preview propia aislada; nunca se falsea la rama ni se abre Production. */
 export function m12StageEnabled(env: Record<string, string | undefined> = process.env): boolean {
   if (env.VERCEL_ENV === 'production') return false
-  if (env.VERCEL_ENV === 'preview') return env.VERCEL_GIT_COMMIT_REF === 'staging'
+  if (env.VERCEL_ENV === 'preview') {
+    if (env.VERCEL_GIT_COMMIT_REF === 'staging') return true
+    if (env.VERCEL_GIT_COMMIT_REF !== 'feat/m12-ficha-cliente'
+      || env.FINANCE_STAGING_SANDBOX !== '1' || env.FINANCE_EXTERNAL_ACTIONS_DISABLED !== '1'
+      || env.IO_PRODUCTION_READ_ONLY === '1' || env.FINANCE_DEPLOYMENT_READ_ONLY === '1'
+      || [env.FINANCE_EASY_PRODUCTION_ENABLED, env.FINANCE_MODEL_PRODUCTION_ENABLED]
+        .some(value => value !== undefined && value !== '0')) return false
+    try {
+      const url = new URL(env.DATABASE_URL || '')
+      return ['postgres:', 'postgresql:'].includes(url.protocol)
+        && url.username === 'io_staging_finanzas' && url.pathname === '/io_staging_finanzas'
+    } catch { return false }
+  }
   return env.NODE_ENV === 'development' && !env.VERCEL && !env.VERCEL_ENV
 }
 
