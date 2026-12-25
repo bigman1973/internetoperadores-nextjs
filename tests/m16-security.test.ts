@@ -85,6 +85,7 @@ function rig(options: RigOptions = {}) {
   const actualFiles = new Set([CORE, DATA, PROVIDER, AUTH, AUDIT, API, AUDIT_API, LIVE, POLICY,
     'lib/m16/diagnostics.ts',
     'lib/asistente/guard.ts', 'lib/asistente/text.ts', 'lib/asistente/pii.ts', 'lib/asistente/http.ts', 'lib/finanzas/bank-invoicing-core.ts',
+    'lib/renovaciones/core.ts',
     'lib/m16/boundary.ts', 'lib/m16/registry.ts'])
   const boundaries: Record<string, any> = {
     'lib/prisma.ts': { prisma: db }, 'lib/auth.ts': { authOptions: Object.freeze({ synthetic: true }) },
@@ -721,4 +722,110 @@ test('REGRESIÓN enero API source-real: PREGUNTA y RESPUESTA reales en fixture, 
   assert.equal(r.writes.filter(call => call.sql.startsWith('INSERT INTO m16_preguntas_auditoria')).length, 2)
   assert.ok(r.events.indexOf('audit-write') < r.events.indexOf('bank'))
   assert.equal(r.diagnostics.length, 0); assert.equal(r.counts.provider, 0); assert.equal(r.counts.network, 0)
+})
+
+// Nuevo fallo QA 13:58: M5 FACTURA contractual no es RENOVACION ni factura emitida.
+function avisoCalendario(patch: Record<string, unknown> = {}) {
+  return { id: 'fixture-quarterly:FACTURA:2027-01-01', servicioId: 'fixture-quarterly', cliente: 'Cliente trimestral fixture', producto: 'Servicio fixture', contrato: 'fixture-contract',
+    tipo: 'FACTURA', fecha: '2027-01-01', periodoInicio: '2027-01-01', periodoFin: '2027-03-31', estado: 'PENDIENTE', importeCentimos: null, facturas: [], ...patch }
+}
+function servicioCalendario(patch: Record<string, unknown> = {}) {
+  return { id: 'fixture-quarterly', contrato: 'fixture-contract', cliente: 'Cliente trimestral fixture', clienteClave: 'fixture-client', nif: null,
+    producto: 'Servicio fixture', cantidad: null, proveedor: null, inicio: '2019-04-01', fin: null, renovacionProveedor: null,
+    periodicidadOrigen: 'TRIMESTRAL', periodicidad: 'TRIMESTRAL', cambioDesde: null, ventaCentimos: null, costeCentimos: null,
+    importePrevistoCentimos: null, primeraFactura: '2027-01-01', fuente: 'Calendario sintético para regresión', notas: [], ...patch }
+}
+const calendario = (avisos: unknown[], completa = true) => ({ avisos, cobertura: { completa } })
+
+test('REGRESIÓN calendario enero: pregunta exacta y FACTURA trimestral nativa se muestran como planificación, no renovación', async () => {
+  const consulta = pure.interpretarPregunta('¿Qué vence en enero?', NOW)
+  assert.deepEqual(plain(consulta), { intencion: 'VENCIMIENTOS', mes: '2027-01', cliente: null })
+  const native = rig().actual('lib/renovaciones/core.ts').construirAvisos([servicioCalendario()], [], '2027-01-01', true)
+  assert.equal(native.length, 1); assert.equal(native[0].tipo, 'FACTURA'); assert.equal(native[0].estado, 'PENDIENTE')
+  const r = rig({ query: () => [], invoices: [], renovation: calendario(native) })
+  const result = await r.actual(DATA).leerRespuestaM16(r.db, consulta)
+  assert.match(result.respuesta, /1 avisos de próxima facturación contractual/)
+  assert.match(result.respuesta, /2027-01-01.*periodo 2027-01-01 a 2027-03-31.*previsión sin IVA: sin dato/)
+  assert.match(result.respuesta, /0 avisos de renovación/); assert.match(result.respuesta, /0 facturas con vencimiento registrado/)
+  assert.match(result.fuentes[1].detalle, /no acredita una factura emitida, deuda ni cobro/)
+  assert.deepEqual(r.calls.at(-1)?.args, ['2027-01-01']); assert.equal(r.writes.length, 0)
+})
+test('REGRESIÓN tres categorías: facturas documentales, próxima facturación y proveedor no se suman ni se reclasifican', async () => {
+  const r = rig({ query: () => [], invoices: [invoice(10000, { fechaVencimientoISO: '2027-01-15' })],
+    renovation: calendario([avisoCalendario({ importeCentimos: 12345 }), avisoCalendario({ id: 'fixture-provider', tipo: 'RENOVACION', fecha: '2027-01-20', cliente: 'Proveedor fixture', importeCentimos: null })]) })
+  const result = await r.actual(DATA).leerRespuestaM16(r.db, queryMonth('VENCIMIENTOS', '2027-01'))
+  assert.ok(result.respuesta.includes(`Pendiente documental: ${pure.dinero(10000)}`))
+  assert.ok(result.respuesta.includes(`previsión sin IVA: ${pure.dinero(12345)}`))
+  assert.match(result.respuesta, /1 facturas con vencimiento registrado/); assert.match(result.respuesta, /1 avisos de próxima facturación/); assert.match(result.respuesta, /1 avisos de renovación/)
+  assert.equal(result.fuentes.length, 2); assert.equal(result.fuentes[1].url, '/admin/renovaciones'); assert.equal(r.writes.length, 0)
+})
+test('REGRESIÓN FACTURADO no aparece como próxima emisión, REVISAR conserva límites aunque existan líneas', async () => {
+  const r = rig({ query: () => [], invoices: [], renovation: calendario([
+    avisoCalendario({ id: 'fixture-done', cliente: 'Ya facturado fixture', estado: 'FACTURADO' }),
+    avisoCalendario({ id: 'fixture-review', estado: 'REVISAR', facturas: [{ id: 'fixture-line', numero: 'FIX', origen: 'Fixture' }] }),
+  ]) })
+  const result = await r.actual(DATA).leerRespuestaM16(r.db, queryMonth('VENCIMIENTOS', '2027-01'))
+  assert.match(result.respuesta, /1 avisos de próxima facturación/); assert.doesNotMatch(result.respuesta, /Ya facturado fixture/)
+  assert.match(result.respuesta, /revisar Facturación; puede haber líneas sin confirmar/); assert.doesNotMatch(result.respuesta, /emite|emitir|envía|enviar/)
+})
+for (const [name, patch] of [
+  ['id ausente', { id: undefined }], ['servicio vacío', { servicioId: '' }], ['cliente vacío', { cliente: '' }], ['producto ausente', { producto: undefined }],
+  ['estado ausente', { estado: undefined }], ['estado desconocido', { estado: 'OTRO' }], ['inicio distinto', { periodoInicio: '2027-01-02' }],
+  ['fin ausente', { periodoFin: null }], ['fin anterior', { periodoFin: '2026-12-31' }], ['fin imposible', { periodoFin: '2027-03-32' }],
+  ['fecha imposible', { fecha: '2027-01-32', periodoInicio: '2027-01-32' }], ['fecha con hora', { fecha: '2027-01-01T00:00:00Z', periodoInicio: '2027-01-01T00:00:00Z' }],
+] as const) test(`REGRESIÓN FACTURA incompleta excluida sin presentar ausencia de obligaciones: ${name}`, async () => {
+  const r = rig({ query: () => [], invoices: [], renovation: calendario([avisoCalendario({ cliente: 'No mostrar fixture inválida', ...patch })]) })
+  const result = await r.actual(DATA).leerRespuestaM16(r.db, queryMonth('VENCIMIENTOS', '2027-01'))
+  assert.match(result.respuesta, /0 avisos de próxima facturación/); assert.match(result.respuesta, /sin dato fiable/)
+  assert.doesNotMatch(result.respuesta, /No mostrar fixture inválida/); assert.match(result.respuesta, /ausencia de obligaciones/); assert.equal(r.writes.length, 0)
+})
+test('REGRESIÓN rango mensual semiabierto: excluye diciembre y febrero; diciembre no incorpora enero siguiente', () => {
+  const select = rig().actual(DATA).seleccionarCalendarioM16
+  const rows = [avisoCalendario(), avisoCalendario({ fecha: '2026-12-31', periodoInicio: '2026-12-31' }), avisoCalendario({ fecha: '2027-02-01', periodoInicio: '2027-02-01', periodoFin: '2027-04-30' })]
+  assert.equal(select(rows, '2027-01').facturacion.length, 1)
+  assert.equal(select([avisoCalendario()], '2026-12').facturacion.length, 0)
+  assert.throws(() => select(rows, '2027-13'), /M16_MES_INVALIDO/)
+})
+test('REGRESIÓN importes previstos desconocidos no se rellenan con venta o coste ni se convierten en cero', async () => {
+  const r = rig({ query: () => [], invoices: [], renovation: calendario([avisoCalendario({ ventaCentimos: 12345, costeCentimos: 12345, importeCentimos: null })]) })
+  const result = await r.actual(DATA).leerRespuestaM16(r.db, queryMonth('VENCIMIENTOS', '2027-01'))
+  assert.match(result.respuesta, /previsión sin IVA: sin dato/); assert.doesNotMatch(result.respuesta, /123,45|0,00/)
+})
+test('REGRESIÓN calendario mensual fin de mes conserva periodo calculado por M5, no lo reconstruye M16', async () => {
+  const native = rig().actual('lib/renovaciones/core.ts').construirAvisos([servicioCalendario({ periodicidad: 'MENSUAL', primeraFactura: '2026-10-31' })], [], '2027-01-01', true)
+  const january = native.filter((a:any) => a.fecha.slice(0,7)==='2027-01')
+  assert.equal(january.length, 1)
+  const r = rig({ query: () => [], invoices: [], renovation: calendario(native) })
+  const result = await r.actual(DATA).leerRespuestaM16(r.db, queryMonth('VENCIMIENTOS', '2027-01'))
+  assert.ok(result.respuesta.includes(`periodo ${january[0].periodoInicio} a ${january[0].periodoFin}`))
+  assert.match(result.respuesta, /1 avisos de próxima facturación/); assert.equal(r.writes.length, 0)
+})
+test('REGRESIÓN servicio sin aviso no recibe fecha o importe inventado aunque cobertura completa', async () => {
+  const r = rig({ query: () => [], invoices: [], renovation: { ...calendario([]), servicios: [servicioCalendario()] } })
+  const result = await r.actual(DATA).leerRespuestaM16(r.db, queryMonth('VENCIMIENTOS', '2027-01'))
+  assert.match(result.respuesta, /0 avisos de próxima facturación/); assert.doesNotMatch(result.respuesta, /Cliente trimestral fixture/)
+  assert.match(result.respuesta, /ausencia de obligaciones/)
+})
+test('REGRESIÓN cobertura incompleta y periodo en revisión no confirman ausencia de factura emitida', async () => {
+  const r = rig({ query: () => [], invoices: [], renovation: calendario([avisoCalendario({ estado: 'REVISAR' })], false) })
+  const result = await r.actual(DATA).leerRespuestaM16(r.db, queryMonth('VENCIMIENTOS', '2027-01'))
+  assert.match(result.respuesta, /1 avisos de próxima facturación/); assert.match(result.respuesta, /sin dato/); assert.match(result.respuesta, /ausencia de obligaciones/)
+  assert.match(result.fuentes[1].detalle, /incompleta; revisar pantalla/)
+})
+test('REGRESIÓN enero API: calendario contractual source-real sólo se entrega tras ambos recibos de auditoría', async () => {
+  const r = rig({ invoices: [], renovation: calendario([avisoCalendario()]), query: (sql) => {
+    if (sql.includes('pg_advisory_xact_lock')) return [{ lock_result: '' }]
+    if (sql.includes("estado='PREGUNTA'")) return [{ minute: 0, day: 0 }]
+    if (sql.startsWith('SELECT fixture')) return []
+    throw Error('Unexpected synthetic SQL')
+  } })
+  const body = await privateResponse(await r.actual(API).POST(request({ body: { pregunta: '¿Qué vence en enero?' } })), 200)
+  assert.match(body.respuesta, /1 avisos de próxima facturación contractual/); assert.match(body.respuesta, /periodo 2027-01-01 a 2027-03-31/)
+  const receipts = r.writes.filter(call => call.sql.startsWith('INSERT INTO m16_preguntas_auditoria'))
+  assert.equal(receipts.length, 2); assert.equal(receipts[0].args[1], OWNER); assert.equal(receipts[1].args[2], OWNER)
+  assert.equal(receipts[1].args[1], receipts[0].args[0]); assert.equal(body.auditoriaId, receipts[0].args[0])
+  assert.equal(receipts[1].args[4], 'RESPUESTA'); assert.equal(JSON.parse(receipts[1].args[6] as string).length, 2)
+  assert.ok(r.events.indexOf('audit-write')<r.events.indexOf('bank'))
+  assert.equal(r.counts.provider, 0); assert.equal(r.counts.network, 0); assert.equal(r.counts.acl, 0); assert.equal(r.diagnostics.length, 0)
+  assert.ok(r.writes.every(call=>call.sql==='SET TRANSACTION READ ONLY' || call.sql.startsWith('INSERT INTO m16_preguntas_auditoria')))
 })
