@@ -9,7 +9,7 @@ import { resolverAccesoPersonal } from '@/lib/area5/personal-acceso';
 
 export const maxDuration = 120;
 
-async function authorize(capability: 'lectura' | 'escritura') {
+async function authorize(capability: 'lectura' | 'escritura', onAuthorized?: (superAdmin: boolean) => void) {
   try {
     const session = await getServerSession(authOptions);
     if (!session?.user || session.user.userType !== 'admin') return NextResponse.json({ error: 'No autenticado' }, { status: 401 });
@@ -22,6 +22,7 @@ async function authorize(capability: 'lectura' | 'escritura') {
       if (auth.response.status !== 401) return auth.response;
       return NextResponse.json({ error: 'Sin permisos de nóminas' }, { status: 403 });
     }
+    onAuthorized?.(principal.rol === 'SUPER_ADMIN');
     return null;
   } catch {
     return NextResponse.json({ error: 'No se pudo comprobar el acceso a nóminas' }, { status: 500 });
@@ -58,7 +59,8 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const error = await authorize('escritura');
+  let superAdmin = false;
+  const error = await authorize('escritura', allowed => { superAdmin = allowed; });
   if (error) return error;
   let anio: number, meses: number[], dryRun = false;
   try {
@@ -75,7 +77,7 @@ export async function POST(req: NextRequest) {
   try {
     // Descubrir únicamente el mes solicitado. El botón general del cliente lo procesa mes a mes.
     const files = await findCostesFiles(anio, meses);
-    const result = await syncPayrollMonth(anio, meses[0], files, dryRun);
+    const result = await syncPayrollMonth(anio, meses[0], files, dryRun, { diagnosticoSinImportes: dryRun && superAdmin });
     return NextResponse.json({ success: result.success, dryRun, anio, resultados: [{ mes: result.mes, success: result.success, summary: { empleados: result.empleados }, error: result.error, documentos: result.documentos, liquidacionesEnResumen: result.liquidacionesEnResumen, sinReciboIndividual: result.sinReciboIndividual, empleadosFueraResumen: result.empleadosFueraResumen, davidSeparadoVerificado: result.davidSeparadoVerificado, incidencias: result.incidencias }], resumen: { totalArchivos: files.length, exitosos: result.success ? 1 : 0, fallidos: result.success ? 0 : 1, documentosVinculados: result.documentos } }, { status: result.success ? 200 : 422 });
   } catch (e) {
     console.error('Error de sincronización de nóminas', e);

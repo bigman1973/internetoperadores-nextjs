@@ -33,18 +33,28 @@ const MOTIVOS_PDF: readonly [RegExp, string][] = [
   [/no se ha podido leer|No se han podido leer l[íi]neas|No hay PDF reconocibles|No se extrajeron importes|Resumen no verificable/i, 'No se ha podido leer o verificar el contenido del PDF. Revisa el documento con la gestoría.'],
 ];
 
-function motivosSeguros(data: unknown): string[] {
+function motivosSeguros(data: unknown, permitirDiagnostico = false): string[] {
   if (!esObjetoNominas(data)) return [];
   const errores = [data.error, ...(Array.isArray(data.resultados) ? data.resultados.slice(0, 12).map(row => esObjetoNominas(row) ? row.error : undefined) : [])];
   const detalles = new Set<string>();
   for (const error of errores) {
     if (typeof error !== 'string' || error.length > 1200 || /[<>]|\b(?:SQLSTATE|Prisma|Postgres|SELECT|INSERT|UPDATE|DELETE|syntax error)\b/i.test(error)) continue;
+    if (permitirDiagnostico && data.dryRun === true) {
+      const match = /^Los importes de un PDF individual no concuerdan con el resumen de costes\. No se ha contabilizado el mes\. Fichero: (.{1,240})\. Campos: (.+)\.$/u.exec(error);
+      const labels = new Set(['bruto', 'líquido', 'IRPF', 'Seguridad Social trabajador', 'Seguridad Social empresa', 'base IRPF', 'coste total empresa']);
+      // Nombre convencional IO: solo el año puede contener dígitos; no copiar NIF/cifras incrustados.
+      const safeName = match && /^N[ÓO]MINAS? (?:IO|INTERNET OPERADORES) (?:ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE) 20\d{2}_+[\p{L} .'-]+\.pdf$/iu.test(match[1]);
+      const fields = match?.[2].split(', ') || [];
+      if (safeName && fields.length > 0 && fields.length <= 7 && fields.every(field => labels.has(field))) {
+        detalles.add(`${match![1]}: ${fields.join(', ')}.`);
+      }
+    }
     for (const [patron, mensaje] of MOTIVOS_PDF) if (patron.test(error)) detalles.add(mensaje);
   }
   return [...detalles].slice(0, 4);
 }
 
-/** Solo metadatos de diagnóstico: nunca conserva cuerpos, PDF, importes ni errores originales. */
+/** Solo diagnóstico filtrado (incluido fichero autorizado), nunca cuerpos, PDF ni importes. */
 export class ErrorRespuestaNominas extends Error {
   readonly name = 'ErrorRespuestaNominas';
   constructor(
@@ -105,7 +115,7 @@ function errorNominas(response: Response | undefined, data: unknown, operacion: 
   if ((operacion === 'importar' || operacion === 'pdf') && ['conexion', 'respuesta', 'servidor'].includes(tipo)) {
     message = `${message.split('. ')[0]}. Comprueba el estado del mes antes de repetir la importación.`;
   }
-  return new ErrorRespuestaNominas(message, tipo, estado, codigo, referenciaSegura(response), tipo === 'pdf' ? motivosSeguros(data) : []);
+  return new ErrorRespuestaNominas(message, tipo, estado, codigo, referenciaSegura(response), tipo === 'pdf' ? motivosSeguros(data, operacion === 'comprobar' && estado === 422) : []);
 }
 
 /** Un solo intento. Lee el cuerpo una vez; nunca muestra ni registra su contenido. */

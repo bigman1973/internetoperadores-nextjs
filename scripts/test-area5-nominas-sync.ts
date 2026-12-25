@@ -313,6 +313,22 @@ async function main() {
     assert.equal(result.success, false); assert.match(result.error || '', /importes de un PDF individual/);
     assert.equal(h.state.downloads.get('payslip'), 1); noWrites(h);
   });
+  await test('octubre sintético: detalle opcional sólo Comprobar, fichero y campos sin cifras', async () => {
+    const generic = 'Los importes de un PDF individual no concuerdan con el resumen de costes. No se ha contabilizado el mes.';
+    for (const [dryRun, enabled, expected] of [[true, true, true], [true, false, false], [false, true, false], [false, false, false]] as const) {
+      const h = harness();
+      const individual = { ...file('payslip', 'nomina_individual', 10), name: 'NÓMINAS IO OCTUBRE 2026_PERSONA PRUEBA.pdf' };
+      // Líquido +0,02 y coste empresa +0,03: no modificar el validador para aceptar el caso.
+      const text = monthlyText('RECIBO MENSUAL', 'OCT').replace('900,00', '900,02').replace('1.200,00', '1.200,03');
+      const result = await h.sync.syncPayrollMonth(2026, 10, [h.add(file('bulk', 'costes_io', 10), bulkText(10)), h.add(individual, text)], dryRun, { diagnosticoSinImportes: enabled });
+      assert.equal(result.success, false); noWrites(h);
+      if (expected) {
+        assert.equal(result.error, `${generic} Fichero: ${individual.name}. Campos: líquido, Seguridad Social empresa, coste total empresa.`);
+        assert(!/900|1200|1\.200|00000000|PERSONA PRUEBA.*NIF/.test(result.error));
+      } else assert.equal(result.error, generic);
+      assert.equal(h.state.downloads.get('payslip'), 1, 'discrepancia no se reintenta');
+    }
+  });
   await test('clasificación explícita de finiquito no puede entrar como nómina mensual', async () => {
     const h = harness();
     const result = await h.sync.syncPayrollMonth(2026, 8, [h.add(file('payslip'), monthlyText('FINIQUITO'))], true);
