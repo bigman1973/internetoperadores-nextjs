@@ -6,6 +6,7 @@ import { M15_SECTIONS } from '@/lib/m15/registry'
 import { M13_SECTIONS } from '@/lib/m13/registry'
 import { M12_SECTIONS } from '@/lib/m12/sections'
 import { M16_SECTIONS } from '@/lib/m16/registry'
+import { M10_SECTIONS } from '@/lib/m10/registry'
 import { M17_SECTIONS } from '@/lib/m17/registry'
 
 /** Canonical metadata only. Registration describes a surface; it never grants access.
@@ -126,6 +127,7 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
   ...M13_SECTIONS,
   ...M12_SECTIONS,
   ...M16_SECTIONS,
+  ...M10_SECTIONS,
   ...M17_SECTIONS,
   {
     key: 'crm-revision-vinculos', areaCode: 'admin.crm.isp.revision_vinculos',

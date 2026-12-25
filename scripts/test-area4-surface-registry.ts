@@ -309,12 +309,18 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   assert.deepEqual(area4RequestCapabilities({ path: '/api/admin/finanzas/facturas/entrada-auto', method: 'GET' }), ['lectura'])
   assert.deepEqual(area4RequestCapabilities({ path: '/api/admin/finanzas/facturas/entrada-auto', method: 'POST', action: 'LEER' }), ['lectura', 'escritura'])
   assert.deepEqual(area4RequestCapabilities({ path: '/api/admin/finanzas/facturas/entrada-auto/exportar', method: 'POST', action: 'DESCARGAR' }), ['lectura', 'escritura', 'exportar'])
+  // M10 añade solo import + spread; retirarlos restaura el texto anterior exacto.
+  const m10Import = "import { M10_SECTIONS } from '@/lib/m10/registry'\n"
+  const m10Spread = '  ...M10_SECTIONS,\n'
+  assert.equal(registryText.split(m10Import).length, 2)
+  assert.equal(registryText.split(m10Spread).length, 2)
+  const registryWithoutM10 = registryWithoutM9.replace(m10Import, '').replace(m10Spread, '')
   // M13: excluir únicamente sus dos adiciones literales; el oráculo M3 sigue intacto.
   const m13Import = "import { M13_SECTIONS } from '@/lib/m13/registry'\n"
   const m13Spread = '  ...M13_SECTIONS,\n'
   assert.equal(registryText.split(m13Import).length, 2)
   assert.equal(registryText.split(m13Spread).length, 2)
-  const registryWithoutM13 = registryWithoutM9.replace(m13Import, '').replace(m13Spread, '')
+  const registryWithoutM13 = registryWithoutM10.replace(m13Import, '').replace(m13Spread, '')
   // M12: retirar sólo sus dos adiciones, una vez, antes del oráculo histórico.
   const m12Import = "import { M12_SECTIONS } from '@/lib/m12/sections'\n"
   const m12Spread = '  ...M12_SECTIONS,\n'
