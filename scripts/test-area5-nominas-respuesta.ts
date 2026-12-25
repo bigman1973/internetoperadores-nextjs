@@ -148,6 +148,34 @@ test('422: HTML, errores SQL y causas desconocidas no se muestran ni se copian a
   }
 });
 
+const diagnosticName = 'NÓMINAS IO OCTUBRE 2026_PERSONA PRUEBA.pdf';
+const diagnosticError = (name = diagnosticName, fields = 'líquido, coste total empresa') =>
+  `Los importes de un PDF individual no concuerdan con el resumen de costes. No se ha contabilizado el mes. Fichero: ${name}. Campos: ${fields}.`;
+
+test('Comprobar 422: conserva sólo fichero IO y etiquetas permitidas, nunca cifras', async () => {
+  const error = await expectError(json({ dryRun: true, resultados: [{ error: diagnosticError() }] }, 422), 'pdf');
+  assert(error.detalles.includes(`${diagnosticName}: líquido, coste total empresa.`));
+  assert.doesNotMatch(JSON.stringify(error), /900[,.]02|1200|00000000T/);
+  for (const [name, fields] of [
+    ['NÓMINA SOTIC XXI OCTUBRE 2026_PERSONA.pdf', 'líquido'],
+    [diagnosticName.replace('PERSONA PRUEBA', '00000000T'), 'líquido'],
+    [diagnosticName.replace('PERSONA PRUEBA', '900,02'), 'líquido'],
+    [diagnosticName, 'líquido 900,02'], [diagnosticName, '<script>'],
+    [diagnosticName, 'campo desconocido'],
+  ]) {
+    const denied = await expectError(json({ dryRun: true, resultados: [{ error: diagnosticError(name, fields) }] }, 422), 'pdf');
+    assert(!denied.detalles.some(detail => detail.includes('.pdf:')));
+  }
+  for (const op of ['importar', 'pdf', 'estado'] as const) {
+    const denied = await expectError(json({ dryRun: true, resultados: [{ error: diagnosticError() }] }, 422), 'pdf', op);
+    assert(!denied.detalles.some(detail => detail.includes(diagnosticName)));
+  }
+  for (const dryRun of [false, undefined, 'true']) {
+    const denied = await expectError(json({ dryRun, resultados: [{ error: diagnosticError() }] }, 422), 'pdf');
+    assert(!denied.detalles.some(detail => detail.includes(diagnosticName)));
+  }
+});
+
 test('red interrumpida: error accionable y sin mensaje original, sin reintentar', async () => {
   let calls = 0;
   await assert.rejects(() => fetchRespuestaNominas(async () => {
@@ -454,4 +482,14 @@ test('UI: los motivos 422 de cada mes se conservan plegados sin revelar SQL ni H
   assert.doesNotMatch(h.text(h.render()), /synthetic-private-marker/);
   assert.ok(h.nodes(h.render()).filter(node => node.type === 'details').every(node => !node.props!.open));
   assert.ok(h.buttons('Importar').every(button => button.props!.disabled));
+});
+
+test('UI real sintética: Comprobar muestra fichero y campos del diagnóstico sin habilitar Importar', async () => {
+  const h = pageHarness();
+  await h.mount();
+  h.enqueue(json({ dryRun: true, resultados: [{ mes: 8, success: false, error: diagnosticError() }] }, 422));
+  await h.buttons('Comprobar')[0].props!.onClick();
+  assert(h.text(h.render()).includes(`${diagnosticName}: líquido, coste total empresa.`));
+  assert.ok(h.buttons('Importar').every(button => button.props!.disabled));
+  assert.equal(h.requests.length, 2, 'un Comprobar, ningún POST adicional ni importación');
 });
