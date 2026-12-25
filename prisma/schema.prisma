@@ -6342,3 +6342,53 @@ model RentabilidadInvoiceAudit {
   actor UsuarioAdmin @relation(fields:[actorId], references:[id], onDelete:Restrict)
   @@map("rentabilidad_invoice_audit")
 }
+
+// M17: exclusivamente staging. Sin envíos, cobros ni conversión automática.
+model M17Diagnostico {
+  id            String   @id @default(uuid()) @db.Uuid
+  contactoId    String   @map("contacto_id")
+  kind          String
+  answers       Json     @db.JsonB
+  result        Json     @db.JsonB
+  score         Int
+  summary       String
+  draft         String
+  status        String   @default("BORRADOR")
+  version       Int      @default(1)
+  reviewedAt    DateTime? @map("reviewed_at") @db.Timestamptz(6)
+  reviewedBy    Int?      @map("reviewed_by")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  // FK SQL a crm_registros_hubspot; no se amplía el modelo compartido del CRM.
+  revisions     M17Revision[]
+
+  @@index([createdAt(sort: Desc), id])
+  @@index([contactoId])
+  @@map("m17_diagnosticos")
+}
+
+model M17Revision {
+  id            String @id @default(uuid()) @db.Uuid
+  diagnosticoId String @map("diagnostico_id") @db.Uuid
+  actorId       Int @map("actor_id")
+  action        String
+  version       Int
+  previousDraft String @map("previous_draft")
+  nextDraft     String @map("next_draft")
+  previousStatus String @map("previous_status")
+  nextStatus    String @map("next_status")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  diagnostico   M17Diagnostico @relation(fields: [diagnosticoId], references: [id], onDelete: Restrict)
+
+  @@unique([diagnosticoId, version])
+  @@map("m17_revision_auditoria")
+}
+
+model M17RateLimit {
+  key       String @id
+  count     Int @default(1)
+  expiresAt DateTime @map("expires_at") @db.Timestamptz(6)
+
+  @@index([expiresAt])
+  @@map("m17_rate_limits")
+}
