@@ -13,6 +13,7 @@ import * as catalogoReport from '../lib/m10/catalogo-report'
 // Client-provider CSS/navigation are not Node SSR artifacts. These UI-only mocks
 // make no exports or ACL decisions; real projection/permission tests run separately.
 const reportsUi = { usePanelReport: () => {}, TableExportActions: () => null, focusPanelReportActions: () => {} }
+const roleUi = { useRole: () => ({ hasAreaAccess: () => false }) }
 const initialModule = { exports: {} as any }
 vm.runInNewContext(ts.transpileModule(readFileSync('components/admin/m10/CatalogoPanel.tsx', 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
@@ -21,6 +22,7 @@ vm.runInNewContext(ts.transpileModule(readFileSync('components/admin/m10/Catalog
   if (name === '@/lib/m10/catalogo') return core
   if (name === '@/lib/m10/catalogo-report') return catalogoReport
   if (name === '@/components/admin/m11/PanelReports') return reportsUi
+  if (name === '@/components/admin/RoleContext') return roleUi
   if (name === 'react/jsx-runtime' || name === '@heroicons/react/24/outline') return require(name)
   throw new Error(`Import inesperado: ${name}`)
 }, Date, URLSearchParams, AbortController })
@@ -67,6 +69,7 @@ function loadedCatalog(proposal: Partial<core.CatalogoTarifa> = {}) {
     if (name === '@/lib/m10/catalogo') return core
     if (name === '@/lib/m10/catalogo-report') return catalogoReport
     if (name === '@/components/admin/m11/PanelReports') return reportsUi
+    if (name === '@/components/admin/RoleContext') return roleUi
     if (name === 'react/jsx-runtime' || name === '@heroicons/react/24/outline') return require(name)
     throw new Error(`Import inesperado: ${name}`)
   }, Date, URLSearchParams, AbortController })
@@ -113,6 +116,7 @@ function loadedBilling(comparison: core.CatalogoComparison, identidadCliente: bo
     if (name === '@/lib/m10/catalogo') return core
     if (name === '@/lib/m10/catalogo-report') return catalogoReport
     if (name === '@/components/admin/m11/PanelReports') return reportsUi
+    if (name === '@/components/admin/RoleContext') return roleUi
     if (name === 'react/jsx-runtime' || name === '@heroicons/react/24/outline') return require(name)
     throw new Error(`Import inesperado: ${name}`)
   }, Date, URLSearchParams, AbortController })

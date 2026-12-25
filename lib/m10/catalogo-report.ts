@@ -3,6 +3,11 @@ import type { CatalogoResult } from './catalogo'
 
 export type CatalogoReportFilters = { q: string; categoria: string; estado: string; coste: string; mes: string }
 
+/** M11 page permission is additional, never a substitute for the catalog's own V/X. */
+export function catalogoReportExportAllowed(hasAreaAccess: (code: string, capability: 'lectura' | 'exportar') => boolean): boolean {
+  return hasAreaAccess('admin.tarifas.catalogo', 'lectura') === true && hasAreaAccess('admin.tarifas.catalogo', 'exportar') === true
+}
+
 /** Pure view adapter. It never fetches other pages or substitutes unknown values with zero. */
 export function buildCatalogoPanelReport(data: CatalogoResult, filters: CatalogoReportFilters): PanelReportData {
   return {

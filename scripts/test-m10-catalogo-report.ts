@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { buildCatalogoPanelReport } from '../lib/m10/catalogo-report'
+import { buildCatalogoPanelReport, catalogoReportExportAllowed } from '../lib/m10/catalogo-report'
 import { buildSafeReport, REPORT_LIMITS } from '../lib/m11/report-model'
 import type { CatalogoResult, CatalogoTarifa } from '../lib/m10/catalogo'
 
@@ -49,11 +49,25 @@ test('SINTÉTICO · M11 rechaza excesos sin recortar silenciosamente las filas',
 })
 test('CONTRATO · UI memoizada, null durante carga/error y firma exacta contra filtros obsoletos', () => {
   const source = readFileSync('components/admin/m10/CatalogoPanel.tsx', 'utf8')
-  assert.match(source, /useMemo\(\(\) => !loading && !error && data && loadedKey === requestKey/)
+  assert.match(source, /useMemo\(\(\) => canExport && !loading && !error && data && loadedKey === requestKey/)
   assert.match(source, /usePanelReport\(report\)/)
   assert.match(source, /setLoadedKey\(requestKey\)/)
   assert.match(source, /TableExportActions table=\{report.tables\[0\]\}/)
   assert.match(source, /onClick=\{focusPanelReportActions\}/)
   assert.match(source, /\/api\/admin\/tarifas\/catalogo\/excel/)
   assert.doesNotMatch(source, /allowClientVersion:\s*true/)
+})
+
+test('SINTÉTICO · X del padre no abre exportación M11 sin V/X propios del catálogo', () => {
+  const queries: string[] = []
+  const parentOnly = (code: string, capability: string) => { queries.push(`${code}:${capability}`); return code === 'admin.tarifas' || (code === 'admin.tarifas.catalogo' && capability === 'lectura') }
+  assert.equal(catalogoReportExportAllowed(parentOnly), false)
+  assert.deepEqual(queries, ['admin.tarifas.catalogo:lectura', 'admin.tarifas.catalogo:exportar'])
+  assert.equal(catalogoReportExportAllowed((code, capability) => code === 'admin.tarifas.catalogo' && capability === 'exportar'), false)
+  assert.equal(catalogoReportExportAllowed(() => false), false)
+  assert.equal(catalogoReportExportAllowed(code => code === 'admin.tarifas.catalogo'), true)
+  const source = readFileSync('components/admin/m10/CatalogoPanel.tsx', 'utf8')
+  assert.match(source, /catalogoReportExportAllowed\(role.hasAreaAccess\)/)
+  assert.match(source, /if \(!canExport\).*No tienes permiso de exportación del catálogo/)
+  assert.match(source, /disabled=\{!canExport \|\| exporting/)
 })

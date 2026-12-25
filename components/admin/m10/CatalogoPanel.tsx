@@ -4,7 +4,8 @@ import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ArrowDownTrayIcon, ArrowPathIcon, MagnifyingGlassIcon, XMarkIcon, ChevronLeftIcon, ChevronRightIcon, ShieldCheckIcon, CircleStackIcon } from '@heroicons/react/24/outline'
 import { catalogoPeriod, type CatalogoDetail, type CatalogoFilters, type CatalogoResult, type CatalogoTarifa } from '@/lib/m10/catalogo'
 import { usePanelReport, TableExportActions, focusPanelReportActions } from '@/components/admin/m11/PanelReports'
-import { buildCatalogoPanelReport } from '@/lib/m10/catalogo-report'
+import { buildCatalogoPanelReport, catalogoReportExportAllowed } from '@/lib/m10/catalogo-report'
+import { useRole } from '@/components/admin/RoleContext'
 
 const eur = (value: number | null) => value === null ? 'Sin dato' : value.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' })
 const day = (value: string | null) => value ? new Date(value).toLocaleDateString('es-ES', { timeZone: 'UTC' }) : 'Sin fecha'
@@ -74,7 +75,9 @@ export default function CatalogoPanel() {
   const [exporting, setExporting] = useState(false), [exportError, setExportError] = useState('')
   const [loadedKey, setLoadedKey] = useState('')
   const requestKey = `${query(filters as Partial<CatalogoFilters>)}#${attempt}`
-  const report = useMemo(() => !loading && !error && data && loadedKey === requestKey ? buildCatalogoPanelReport(data, filters) : null, [loading, error, data, loadedKey, requestKey, filters])
+  const role = useRole()
+  const canExport = catalogoReportExportAllowed(role.hasAreaAccess)
+  const report = useMemo(() => canExport && !loading && !error && data && loadedKey === requestKey ? buildCatalogoPanelReport(data, filters) : null, [canExport, loading, error, data, loadedKey, requestKey, filters])
   usePanelReport(report)
   useEffect(() => {
     const controller = new AbortController()
@@ -87,6 +90,7 @@ export default function CatalogoPanel() {
   const submit = (event: FormEvent) => { event.preventDefault(); setFilters(f => ({ ...f, q: search.trim(), page: 1 })) }
   const change = (key: string, value: string) => setFilters(f => ({ ...f, [key]: value, page: 1 }))
   const excel = async () => {
+    if (!canExport) { setExportError('No tienes permiso de exportación del catálogo.'); return }
     setExporting(true); setExportError('')
     try {
       const response = await fetch(`/api/admin/tarifas/catalogo/excel?${query(filters as Partial<CatalogoFilters>)}`, { cache: 'no-store', credentials: 'same-origin' })
@@ -100,7 +104,7 @@ export default function CatalogoPanel() {
     <header className="overflow-hidden rounded-2xl bg-slate-900 p-6 text-white shadow-sm sm:p-8"><div className="flex flex-wrap items-start justify-between gap-5"><div><div className="mb-3 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.16em] text-indigo-200"><CircleStackIcon className="h-4 w-4" />M10 · Catálogo de tarifas<span className="rounded bg-white/10 px-2 py-1 tracking-normal">STAGING</span></div><h1 className="text-2xl font-semibold tracking-tight sm:text-3xl">Cada producto, con sus cifras claras.</h1><p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-300">Venta, coste, margen y clientes en una sola consulta. Revisa el historial y contrasta las líneas facturadas sin modificar los datos de origen.</p></div><span className="flex items-center gap-2 rounded-full border border-white/15 px-3 py-2 text-xs text-slate-200"><ShieldCheckIcon className="h-4 w-4 text-emerald-300" />ISP manda · solo lectura</span></div></header>
     <section aria-label="Resumen del catálogo" className="grid gap-3 sm:grid-cols-3">{[{ title: 'Productos en catálogo', value: data?.resumen.total, note: 'Recuento real de tarifas' }, { title: 'Tarifas activas', value: data?.resumen.activas, note: 'Estado actual en origen' }, { title: 'Sin coste documentado', value: data?.resumen.sinCoste, note: 'Sin coste no significa coste cero' }].map(c => <div key={c.title} className="rounded-xl border border-slate-200 bg-white p-5"><p className="text-sm text-slate-500">{c.title}</p><p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900">{error ? '—' : c.value?.toLocaleString('es-ES') ?? '—'}</p><p className="mt-2 text-xs text-slate-500">{c.note}</p></div>)}</section>
     <section className="rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Lista de productos">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4"><div><h2 className="font-semibold">Catálogo de productos</h2><p className="mt-1 text-xs text-slate-500">Importes sin IVA · márgenes orientativos de la ficha de tarifa</p></div><div className="flex gap-2"><button className={button} disabled={loading} onClick={() => setAttempt(n => n + 1)} aria-label="Actualizar catálogo"><ArrowPathIcon className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /></button><button className={button} onClick={excel} disabled={exporting || loading || !!error}><ArrowDownTrayIcon className="h-4 w-4" />{exporting ? 'Preparando…' : 'Exportar Excel'}</button></div></div>
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4"><div><h2 className="font-semibold">Catálogo de productos</h2><p className="mt-1 text-xs text-slate-500">Importes sin IVA · márgenes orientativos de la ficha de tarifa</p></div><div className="flex gap-2"><button className={button} disabled={loading} onClick={() => setAttempt(n => n + 1)} aria-label="Actualizar catálogo"><ArrowPathIcon className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /></button><button className={button} onClick={excel} disabled={!canExport || exporting || loading || !!error}><ArrowDownTrayIcon className="h-4 w-4" />{exporting ? 'Preparando…' : 'Exportar Excel'}</button></div></div>
       <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-5 py-3"><button className={button} onClick={focusPanelReportActions} disabled={!report}>Informe de la página</button><p className="text-xs text-slate-500">M11 exporta solo la página actual; el Excel del catálogo incluye todos los resultados de los filtros.</p>{report && <TableExportActions table={report.tables[0]} title={report.title} filters={report.filters} />}</div>
       <form onSubmit={submit} className="grid items-end gap-3 border-b border-slate-200 p-5 sm:grid-cols-2 xl:grid-cols-[minmax(220px,2fr)_1fr_1fr_1fr_160px]">
         <label className="text-xs font-medium text-slate-600">Buscar producto o ID ISP<div className="relative mt-1"><MagnifyingGlassIcon className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" /><input value={search} onChange={e => setSearch(e.target.value)} maxLength={100} placeholder="Nombre, producto, ID…" className={`${control} w-full pl-9 pr-16`} /><button type="submit" className="absolute right-2 top-2 rounded px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">Buscar</button></div></label>
