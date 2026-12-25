@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": true,
+    "incremental": false,
+    "noEmit": true
+  },
+  "include": [
+    "next-env.d.ts",
+    "types/**/*.d.ts",
+    "lib/m17/**/*.ts",
+    "components/m17/**/*.tsx",
+    "components/admin/m17/**/*.ts",
+    "components/admin/m17/**/*.tsx",
+    "app/herramientas-gratis/**/*.tsx",
+    "app/admin/crm/diagnosticos/**/*.tsx",
+    "app/api/public/diagnosticos/**/*.ts",
+    "app/api/admin/crm/diagnosticos/**/*.ts"
+  ],
+  "exclude": ["node_modules"]
+}

@@ -7,6 +7,7 @@ import { isM365LegacyLocalActivity, m365LegacyLocalSandboxEnabled, m365LegacyMai
 import { m365FichaLecturaRequestAllowed } from './lib/area1-m365';
 import { reportsHistoryStagePostAllowed } from './lib/grandes-cuentas-informes/boundary';
 import { m9StagePostAllowed } from './lib/finanzas/m9-stage-boundary';
+import { m17StageWriteAllowed } from './lib/m17/boundary';
 
 const SAFE_API_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const IMPERSONATION_HEADER = 'x-io-impersonation-context';
@@ -505,6 +506,7 @@ function financeAreas(pathname) {
       ? ['admin.finanzas.ggcc_draxton'] : [],
     'cobros-pendientes': ['admin.finanzas.cobros_pendientes'],
     tesoreria: pathname === '/api/admin/finanzas/tesoreria' ? ['admin.finanzas.tesoreria'] : [],
+    'cierre-mes': ['admin.finanzas.cierre_mes'],
     conciliacion: ['admin.finanzas.conciliacion'],
     'conciliacion-v2': ['admin.finanzas.conciliacion'],
     'conciliacion-propuestas': ['admin.finanzas.conciliacion'],
@@ -975,10 +977,18 @@ export async function proxy(request) {
   // No early return: the profile and financial middleware below must evaluate
   // every acting request with its effective target JWT.
   const trustedHeaders = actingBoundary.headers;
+  // M17: two local commands only; no session/scope/consent bypass or global opt-in.
+  const m17LocalWriteAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
+    && m17StageWriteAllowed(request, process.env);
   const conciliarRuntime = conciliarRuntimeConfigured();
   // Presentation only: replace any browser value with the exact URL/flag. This
   // hint cannot bypass the live profile, authorization or runtime checks below.
   trustedHeaders.set(ADMIN_RENDER_SURFACE_HEADER, adminRenderSurface(request.nextUrl.pathname, conciliarRuntime !== null));
+  // M10 only routes two exact local Stage operations; this is not authentication.
+  const m10LocalStageAllowed = process.env.FINANCE_STAGING_SANDBOX === '1'
+    && ['/api/admin/finanzas/cierre-mes', '/api/cron/cierre-mes'].includes(request.nextUrl.pathname)
+    && !trustedHeaders.has(IMPERSONATION_HEADER)
+    && (await import('./lib/m10/boundary')).m10StageRequestAllowed(request, process.env);
   if (process.env.FINANCE_STAGING_SANDBOX === '1' && request.nextUrl.pathname.startsWith('/api/')) {
     const path = request.nextUrl.pathname;
     const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
@@ -1017,7 +1027,9 @@ export async function proxy(request) {
     const allowed = path === '/api/admin/finanzas/sincronizar-onedrive'
       || reportsHistoryAllowed
       || m9ReadOnlyPostAllowed
+      || m10LocalStageAllowed
       || m16QuestionAllowed
+      || m17LocalWriteAllowed
       // Only these registered POSTs pass the sandbox; live owner, V/E/C,
       // confirmation and durable audit are mandatory below, before dispatch.
       || confirmingFolderReadAllowed
@@ -1079,7 +1091,7 @@ export async function proxy(request) {
       || (/^\/api\/admin\/asistente\/(leads|escalados|aprendizaje|huecos|informes\/propuestas)\/[^/]{1,100}$/.test(path) && request.method === 'PATCH')
       || path.startsWith('/api/auth/')
       || draxtonNativeMutationAllowed;
-    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET')) || (mutating && !allowed)) {
+    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET') && !m10LocalStageAllowed) || (mutating && !allowed)) {
       if (request.method === 'POST' && (m365LegacyMailRouteFromPath(path) || crmActivityPath)) {
         return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
       }
@@ -1176,7 +1188,7 @@ export async function proxy(request) {
     const crmOutlookReadAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
       && !request.headers.has(EXPECTED_IMPERSONATION_SESSION_HEADER)
       && m365FichaLecturaRequestAllowed(request);
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed) return blockedBoundary(
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
     );
@@ -1208,10 +1220,10 @@ export async function proxy(request) {
         'FINANCE_DEPLOYMENT_READ_ONLY',
       );
     }
-    // The narrowly approved permissions POST remains reachable.  All other
-    // writes are stopped before their route handlers can authenticate, mutate,
-    // send mail, or call external providers.
-    if (isMutatingApiMethod && !(path === '/api/admin/permisos' && request.method === 'POST')) {
+    // Existing permissions POST and the two exact isolated M17 local commands
+    // remain reachable. All live permissions/consent checks continue below.
+    // Every other API write remains stopped before its handler.
+    if (isMutatingApiMethod && !(path === '/api/admin/permisos' && request.method === 'POST') && !m17LocalWriteAllowed) {
       return blockedBoundary(
         'Las escrituras API están bloqueadas durante la ventana de solo lectura financiera.',
         'FINANCE_DEPLOYMENT_READ_ONLY',
