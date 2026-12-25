@@ -1,16 +1,13 @@
 import { Suspense, type ReactNode } from 'react';
 import { requireRentabilidadPage } from '@/lib/rentabilidad/auth';
-import { getRentabilidadReport } from '@/lib/rentabilidad/report';
 import { INITIAL_PRODUCTS } from '@/lib/rentabilidad/types';
 import { rentabilidadAutomationStatus } from '@/lib/rentabilidad/status';
 import RentabilidadClient from './RentabilidadClient';
 import FastSummaryClient from './FastSummaryClient';
-import { checkedMonth } from '@/lib/rentabilidad/report';
 import { getStagingCostReview } from '@/lib/rentabilidad/cost-review';
 import { notFound } from 'next/navigation';
 import { parsePublishedPeriodQuery } from './published-period-query';
 import PublishedPeriodClient from './PublishedPeriodClient';
-import { detailCacheEnvironment, readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
 import { RentabilidadError } from '@/lib/rentabilidad/types';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -52,6 +49,8 @@ async function readRentabilidadContent({ params, year, publicationReadOnly, star
     const { summary, publicationStatus } = await readPublishedPeriodSummaryWithStatus(year);
     return <PublishedPeriodClient initialSummary={summary} publicationStatus={publicationStatus} publicationReadOnly={publicationReadOnly} />;
   }
+  const { getRentabilidadReport, checkedMonth } = await import('@/lib/rentabilidad/report');
+  const { detailCacheEnvironment, readDetailCache } = await import('@/lib/rentabilidad/detail-cache-store');
   const costReview = await getStagingCostReview();
   const month = typeof params.month === 'string' && /^20\d{2}-(0[1-9]|1[0-2])$/.test(params.month) ? params.month : undefined;
   const mode = params.mode === 'contratado' ? 'contratado' : 'real';

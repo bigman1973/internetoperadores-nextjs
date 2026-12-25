@@ -1,4 +1,8 @@
 export const dynamic = "force-dynamic";
+import { Suspense } from 'react'
+import { headers } from 'next/headers'
+import { ADMIN_RENDER_SURFACE_HEADER, RENTABILIDAD_LOADING_SURFACE } from '@/lib/admin-render-surface'
+import LoadingRentabilidad from './rentabilidad/loading'
 import { requireAuth } from '../../lib/middleware/auth'
 import { redirect } from 'next/navigation'
 import AdminSidebar from '../../components/admin/AdminSidebar'
@@ -171,11 +175,18 @@ function stagingHomeItems(navigation: readonly SidebarNavigationEntry[]): { name
   return [...items.values()]
 }
 
-export default async function AdminLayout({
-  children,
-}: {
-  children: React.ReactNode
-}) {
+export default async function AdminLayout({ children }: { children: React.ReactNode }) {
+  if (process.env.VERCEL_ENV === 'preview' && process.env.VERCEL_GIT_COMMIT_REF === 'staging') {
+    const requestHeaders = await headers()
+    // Presentation hint only: no session, menu, links, amounts or authority.
+    if (requestHeaders.get(ADMIN_RENDER_SURFACE_HEADER) === RENTABILIDAD_LOADING_SURFACE) {
+      return <Suspense fallback={<LoadingRentabilidad />}><AuthorizedAdminLayout>{children}</AuthorizedAdminLayout></Suspense>
+    }
+  }
+  return AuthorizedAdminLayout({ children })
+}
+
+async function AuthorizedAdminLayout({ children }: { children: React.ReactNode }) {
   const start = performance.now()
   const trace = (phase: string) => {
     if (process.env.FINANCE_STAGING_SANDBOX === '1') console.info('conciliar-layout-timing', { phase, elapsedMs: Math.round(performance.now() - start) })
