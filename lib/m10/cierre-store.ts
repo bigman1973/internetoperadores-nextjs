@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client'
 import { randomUUID } from 'node:crypto'
 import { configuredArea4OwnerId } from '../area4/policy'
 import { sourceHash } from '../rentabilidad/types'
-import { assertM10StageConfiguration, assertM10StageIdentity, requireM10Access, m10Read, M10Error } from './runtime'
+import { assertM10StageConfiguration, assertM10CronConfiguration, assertM10StageIdentity, requireM10Access, m10Read, M10Error } from './runtime'
 import { assertExactCierre, cierrePeriod, dueMonthlyClosePeriod, reviewInput, CIERRE_SCHEMA, type SavedCierre } from './cierre'
 import { prepareCierreSnapshot } from './cierre-sources'
 
@@ -93,7 +93,7 @@ export async function reviewMonthlyClose(input: unknown) {
 }
 /** Status-only GET support: no lock, snapshot, audit or source generation. */
 export async function getDueMonthlyCloseStatus(now = new Date()) {
-  assertM10StageConfiguration()
+  assertM10CronConfiguration()
   const configured = process.env.RENTABILIDAD_SYSTEM_ACTOR_ID
   if (configured !== '3') throw new M10Error('M10_SYSTEM_ACTOR_REQUIRED', 503)
   // Prove real stage DB identity and active owner even when no month is due.

@@ -8,7 +8,23 @@ import * as React from 'react'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import * as core from '../lib/m10/catalogo'
-import CatalogoPanel from '../components/admin/m10/CatalogoPanel'
+import * as catalogoReport from '../lib/m10/catalogo-report'
+
+// Client-provider CSS/navigation are not Node SSR artifacts. These UI-only mocks
+// make no exports or ACL decisions; real projection/permission tests run separately.
+const reportsUi = { usePanelReport: () => {}, TableExportActions: () => null, focusPanelReportActions: () => {} }
+const initialModule = { exports: {} as any }
+vm.runInNewContext(ts.transpileModule(readFileSync('components/admin/m10/CatalogoPanel.tsx', 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+}).outputText, { module: initialModule, exports: initialModule.exports, require: (name: string) => {
+  if (name === 'react') return React
+  if (name === '@/lib/m10/catalogo') return core
+  if (name === '@/lib/m10/catalogo-report') return catalogoReport
+  if (name === '@/components/admin/m11/PanelReports') return reportsUi
+  if (name === 'react/jsx-runtime' || name === '@heroicons/react/24/outline') return require(name)
+  throw new Error(`Import inesperado: ${name}`)
+}, Date, URLSearchParams, AbortController })
+const CatalogoPanel = initialModule.exports.default
 
 const test = (name: string, fn: () => void | Promise<void>) => syntheticTest(`SINTÉTICAS · ${name}`, fn)
 
@@ -49,6 +65,8 @@ function loadedCatalog(proposal: Partial<core.CatalogoTarifa> = {}) {
   vm.runInNewContext(output, { module: mod, exports: mod.exports, require: (name: string) => {
     if (name === 'react') return react
     if (name === '@/lib/m10/catalogo') return core
+    if (name === '@/lib/m10/catalogo-report') return catalogoReport
+    if (name === '@/components/admin/m11/PanelReports') return reportsUi
     if (name === 'react/jsx-runtime' || name === '@heroicons/react/24/outline') return require(name)
     throw new Error(`Import inesperado: ${name}`)
   }, Date, URLSearchParams, AbortController })
@@ -93,6 +111,8 @@ function loadedBilling(comparison: core.CatalogoComparison, identidadCliente: bo
   vm.runInNewContext(output, { module: mod, exports: mod.exports, require: (name: string) => {
     if (name === 'react') return react
     if (name === '@/lib/m10/catalogo') return core
+    if (name === '@/lib/m10/catalogo-report') return catalogoReport
+    if (name === '@/components/admin/m11/PanelReports') return reportsUi
     if (name === 'react/jsx-runtime' || name === '@heroicons/react/24/outline') return require(name)
     throw new Error(`Import inesperado: ${name}`)
   }, Date, URLSearchParams, AbortController })

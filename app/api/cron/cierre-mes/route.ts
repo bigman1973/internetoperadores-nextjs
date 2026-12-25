@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server'
-import { assertM10StageConfiguration, m10Failure, m10Json, M10Error } from '@/lib/m10/runtime'
+import { assertM10CronConfiguration, m10Failure, m10Json, M10Error } from '@/lib/m10/runtime'
 import { authorizeCierreCron } from '@/lib/m10/cierre-http'
 import { getDueMonthlyCloseStatus, runDueMonthlyClose } from '@/lib/m10/cierre-store'
 export const dynamic = 'force-dynamic'
@@ -8,13 +8,13 @@ export const maxDuration = 180
 /** GET is deliberately status-only. Stage scheduler must POST, never use a Vercel production GET cron. */
 export async function GET(request: NextRequest) {
   try {
-    assertM10StageConfiguration(); authorizeCierreCron(request)
+    assertM10CronConfiguration(); authorizeCierreCron(request)
     return m10Json({ ...await getDueMonthlyCloseStatus(), executionMethod: 'POST', readOnly: true })
   } catch (error) { return m10Failure(error) }
 }
 export async function POST(request: NextRequest) {
   try {
-    assertM10StageConfiguration(); authorizeCierreCron(request)
+    assertM10CronConfiguration(); authorizeCierreCron(request)
     if (request.body) {
       const reader = request.body.getReader()
       try {

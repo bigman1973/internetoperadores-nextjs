@@ -8,22 +8,35 @@ export class M10Error extends Error {
   }
 }
 
-/** No host header, request flag or production fallback can enable this module. */
+/** Isolated stage/local reads or the exact, explicitly read-only M10 preview. Never a routing or write grant. */
 export function isM10StageConfigured(env: Record<string, string | undefined> = process.env): boolean {
   try {
     const url = new URL(env.DATABASE_URL ?? '')
+    const stageBranch = !env.VERCEL_GIT_COMMIT_REF || env.VERCEL_GIT_COMMIT_REF === 'staging'
+    const readOnlyPreview = env.VERCEL_ENV === 'preview'
+      && env.VERCEL_GIT_COMMIT_REF === 'feat/m10-cierre-catalogo-20261225'
+      && env.FINANCE_DEPLOYMENT_READ_ONLY === '1'
+      && env.RENTABILIDAD_STAGING_ONLY === '1'
     return ['postgres:', 'postgresql:'].includes(url.protocol)
       && url.pathname === '/io_staging_finanzas'
       && decodeURIComponent(url.username) === 'io_staging_finanzas'
       && env.FINANCE_STAGING_SANDBOX === '1'
       && env.VERCEL_ENV !== 'production'
-      && (!env.VERCEL_GIT_COMMIT_REF || env.VERCEL_GIT_COMMIT_REF === 'staging')
+      && (stageBranch || readOnlyPreview)
       && env.IO_PRODUCTION_READ_ONLY !== '1'
   } catch { return false }
 }
 
 export function assertM10StageConfiguration(env: Record<string, string | undefined> = process.env): void {
   if (!isM10StageConfigured(env)) throw new M10Error('M10_STAGING_REQUIRED', 404, 'M10 solo está disponible en staging aislado.')
+}
+
+/** Both cron status and execution require the real staging branch, never the catalog preview or local fallback. */
+export function assertM10CronConfiguration(env: Record<string, string | undefined> = process.env): void {
+  if (env.VERCEL_ENV !== 'preview' || env.VERCEL_GIT_COMMIT_REF !== 'staging'
+    || env.FINANCE_DEPLOYMENT_READ_ONLY === '1' || !isM10StageConfigured(env)) {
+    throw new M10Error('M10_STAGING_REQUIRED', 404, 'El cron M10 solo está disponible en la rama staging aislada.')
+  }
 }
 
 export async function assertM10StageIdentity(tx: Pick<Prisma.TransactionClient, '$queryRaw'>): Promise<void> {

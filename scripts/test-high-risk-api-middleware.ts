@@ -13,6 +13,7 @@ import * as m365LegacyPolicy from '../lib/m365-legacy-policy'
 import * as area4Payroll from '../lib/area4/payroll-access'
 import * as area1M365 from '../lib/area1-m365'
 import * as reportsHistoryBoundary from '../lib/grandes-cuentas-informes/boundary'
+import * as m9StageBoundary from '../lib/finanzas/m9-stage-boundary'
 
 type Token = { id: string; userType: 'admin'; role?: string } | null
 
@@ -50,6 +51,7 @@ vm.runInNewContext(code, {
     if (name === './lib/m365-legacy-policy') return m365LegacyPolicy
     if (name === './lib/area1-m365') return area1M365
     if (name === './lib/grandes-cuentas-informes/boundary') return reportsHistoryBoundary
+    if (name === './lib/finanzas/m9-stage-boundary') return m9StageBoundary
     if (name === './lib/altas/contrato-access') return { hasAltaContractCapability }
     if (name === 'next-auth/jwt') return { getToken: async () => token }
     if (name === '@/lib/area4/section-registry') return area4Registry

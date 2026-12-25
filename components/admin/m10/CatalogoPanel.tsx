@@ -1,8 +1,10 @@
 'use client'
 
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ArrowDownTrayIcon, ArrowPathIcon, MagnifyingGlassIcon, XMarkIcon, ChevronLeftIcon, ChevronRightIcon, ShieldCheckIcon, CircleStackIcon } from '@heroicons/react/24/outline'
 import { catalogoPeriod, type CatalogoDetail, type CatalogoFilters, type CatalogoResult, type CatalogoTarifa } from '@/lib/m10/catalogo'
+import { usePanelReport, TableExportActions, focusPanelReportActions } from '@/components/admin/m11/PanelReports'
+import { buildCatalogoPanelReport } from '@/lib/m10/catalogo-report'
 
 const eur = (value: number | null) => value === null ? 'Sin dato' : value.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' })
 const day = (value: string | null) => value ? new Date(value).toLocaleDateString('es-ES', { timeZone: 'UTC' }) : 'Sin fecha'
@@ -70,14 +72,18 @@ export default function CatalogoPanel() {
   const [loading, setLoading] = useState(true), [error, setError] = useState(''), [attempt, setAttempt] = useState(0)
   const [selected, setSelected] = useState<CatalogoTarifa | null>(null)
   const [exporting, setExporting] = useState(false), [exportError, setExportError] = useState('')
+  const [loadedKey, setLoadedKey] = useState('')
+  const requestKey = `${query(filters as Partial<CatalogoFilters>)}#${attempt}`
+  const report = useMemo(() => !loading && !error && data && loadedKey === requestKey ? buildCatalogoPanelReport(data, filters) : null, [loading, error, data, loadedKey, requestKey, filters])
+  usePanelReport(report)
   useEffect(() => {
     const controller = new AbortController()
     setLoading(true); setError(''); setSelected(null)
     json<CatalogoResult>(`/api/admin/tarifas/catalogo?${query(filters as Partial<CatalogoFilters>)}`, controller.signal)
-      .then(setData).catch(e => { if (!controller.signal.aborted) setError(e.message) })
+      .then(result => { if (!controller.signal.aborted) { setData(result); setLoadedKey(requestKey) } }).catch(e => { if (!controller.signal.aborted) setError(e.message) })
       .finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
-  }, [filters, attempt])
+  }, [filters, attempt, requestKey])
   const submit = (event: FormEvent) => { event.preventDefault(); setFilters(f => ({ ...f, q: search.trim(), page: 1 })) }
   const change = (key: string, value: string) => setFilters(f => ({ ...f, [key]: value, page: 1 }))
   const excel = async () => {
@@ -95,6 +101,7 @@ export default function CatalogoPanel() {
     <section aria-label="Resumen del catálogo" className="grid gap-3 sm:grid-cols-3">{[{ title: 'Productos en catálogo', value: data?.resumen.total, note: 'Recuento real de tarifas' }, { title: 'Tarifas activas', value: data?.resumen.activas, note: 'Estado actual en origen' }, { title: 'Sin coste documentado', value: data?.resumen.sinCoste, note: 'Sin coste no significa coste cero' }].map(c => <div key={c.title} className="rounded-xl border border-slate-200 bg-white p-5"><p className="text-sm text-slate-500">{c.title}</p><p className="mt-2 text-3xl font-semibold tracking-tight text-slate-900">{error ? '—' : c.value?.toLocaleString('es-ES') ?? '—'}</p><p className="mt-2 text-xs text-slate-500">{c.note}</p></div>)}</section>
     <section className="rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Lista de productos">
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-5 py-4"><div><h2 className="font-semibold">Catálogo de productos</h2><p className="mt-1 text-xs text-slate-500">Importes sin IVA · márgenes orientativos de la ficha de tarifa</p></div><div className="flex gap-2"><button className={button} disabled={loading} onClick={() => setAttempt(n => n + 1)} aria-label="Actualizar catálogo"><ArrowPathIcon className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} /></button><button className={button} onClick={excel} disabled={exporting || loading || !!error}><ArrowDownTrayIcon className="h-4 w-4" />{exporting ? 'Preparando…' : 'Exportar Excel'}</button></div></div>
+      <div className="flex flex-wrap items-center gap-3 border-b border-slate-200 px-5 py-3"><button className={button} onClick={focusPanelReportActions} disabled={!report}>Informe de la página</button><p className="text-xs text-slate-500">M11 exporta solo la página actual; el Excel del catálogo incluye todos los resultados de los filtros.</p>{report && <TableExportActions table={report.tables[0]} title={report.title} filters={report.filters} />}</div>
       <form onSubmit={submit} className="grid items-end gap-3 border-b border-slate-200 p-5 sm:grid-cols-2 xl:grid-cols-[minmax(220px,2fr)_1fr_1fr_1fr_160px]">
         <label className="text-xs font-medium text-slate-600">Buscar producto o ID ISP<div className="relative mt-1"><MagnifyingGlassIcon className="pointer-events-none absolute left-3 top-3 h-4 w-4 text-slate-400" /><input value={search} onChange={e => setSearch(e.target.value)} maxLength={100} placeholder="Nombre, producto, ID…" className={`${control} w-full pl-9 pr-16`} /><button type="submit" className="absolute right-2 top-2 rounded px-2 py-1 text-xs font-semibold text-indigo-700 hover:bg-indigo-50">Buscar</button></div></label>
         <label className="text-xs font-medium text-slate-600">Categoría<select className={`${control} mt-1 w-full`} value={filters.categoria} onChange={e => change('categoria', e.target.value)}><option value="">Todas las categorías</option>{data?.categorias.map(c => <option key={c} value={c}>{c}</option>)}</select></label>
@@ -111,7 +118,7 @@ export default function CatalogoPanel() {
           <Pagination page={data.page} pages={data.pages} total={data.total} loading={loading} change={page => setFilters(f => ({ ...f, page }))} />
         </>}
       </div>
-      <div className="border-t border-slate-200 bg-slate-50 px-5 py-4 text-xs leading-relaxed text-slate-500"><p>{data?.escenario ? `Propuesta 2027: «${data.escenario.nombre}», resultado aprobado congelado con efecto ${day(data.escenario.fechaEfecto)}. Cobertura sobre contratos nativos exactos (última versión), no sobre contratos locales activos. Un rango puede ser parcial. No se aplica ningún cambio.` : 'Precio 2027: no hay resultado aprobado de 2027 disponible. No se calculan ni se presentan propuestas inventadas.'}</p><p className="mt-1">Proveedor y propuesta: contratos nativos con código acreditado y tarifa exacta única global; no se presume que estén activos. Clientes: universo local separado. El Excel incluye todos los resultados de los filtros aplicados, hasta 5.000 tarifas. Coste y margen de ficha; no representan el margen real de cada cliente.</p></div>
+      <div className="border-t border-slate-200 bg-slate-50 px-5 py-4 text-xs leading-relaxed text-slate-500"><p>{data?.escenario ? `Propuesta 2027: «${data.escenario.nombre}», resultado aprobado congelado con efecto ${day(data.escenario.fechaEfecto)}. Cobertura sobre contratos nativos exactos (última versión), no sobre contratos locales activos. Un rango puede ser parcial. No se aplica ningún cambio.` : 'Precio 2027: no hay resultado aprobado de 2027 disponible. No se calculan ni se presentan propuestas inventadas.'}</p><p className="mt-1">Proveedor y propuesta: contratos nativos con código acreditado y tarifa exacta única global; no se presume que estén activos. Clientes: universo local separado. El Excel incluye todos los resultados autorizados de los filtros aplicados; la pantalla muestra solo la página actual y no se exporta otra página como si fuera completa. Coste y margen de ficha; no representan el margen real de cada cliente.</p></div>
     </section>
     {selected && <Detail key={selected.id} item={selected} mes={filters.mes} close={() => setSelected(null)} />}
   </main>

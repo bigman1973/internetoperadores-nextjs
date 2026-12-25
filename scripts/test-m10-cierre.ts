@@ -182,7 +182,7 @@ test('PDF paginates all content and caveats without truncating the final invoice
   const parse = (await import('pdf-parse/lib/pdf-parse.js')).default
   const text = (await parse(Buffer.from(bytes))).text
   assert.match(text, /FULL-CONTENT-219/); assert.match(text, /FINAL-CAVEAT-SENTINEL-no-truncation/)
-  assert.match(text, /ENVÍO DESHABILITADO/); assert.match(text, /No se incluyen nombres ni salarios/)
+  assert.match(text, /ENVÍO DESHABILITADO/); assert.doesNotMatch(text, /nombres ni salarios/)
 })
 test('schema is additive, immutable and keyed exactly; no existing users/ISP/financial writes', () => {
   const sql = readFileSync('prisma/migrations/20261225000500_m10_cierre_mes/migration.sql', 'utf8')
