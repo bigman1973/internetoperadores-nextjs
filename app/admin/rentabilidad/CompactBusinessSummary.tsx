@@ -28,13 +28,14 @@ export interface CompactSummaryRow<Metric> {
  * Los adaptadores conservan la validación y el formato de su DTO, sin un shape numérico impuesto.
  * Detalle y subgrupos quedan ocultos también en SSR hasta una acción explícita de React.
  */
-export default function CompactBusinessSummary<Metric>({ rows, label, value, classForValue, zero, personalNote = true }: {
+export default function CompactBusinessSummary<Metric>({ rows, label, value, classForValue, zero, personalNote = true, deferDetails = false }: {
   rows: CompactSummaryRow<Metric>[];
   label: string;
   value: (metric: Metric | null | undefined, field: CompactSummaryField) => ReactNode;
   classForValue?: (metric: Metric | null | undefined, field: CompactSummaryField) => string | undefined;
   zero?: (metric: Metric | null | undefined) => boolean;
   personalNote?: boolean;
+  deferDetails?: boolean;
 }) {
   const instanceId = useId();
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -67,8 +68,8 @@ export default function CompactBusinessSummary<Metric>({ rows, label, value, cla
         </th>
         {COMPACT_SUMMARY_COLUMNS.map(([field]) => <td className={['n', classForValue?.(row.metric, field)].filter(Boolean).join(' ')} key={field} data-summary-field={field}>{value(row.metric, field)}</td>)}
       </tr>
-      {hasDetail && <tr id={detailId} className="compact-summary-detail" hidden={!visible || !open} data-summary-detail={row.id}><td colSpan={COMPACT_SUMMARY_COLUMNS.length + 1}>{row.detail}</td></tr>}
-      {row.subgroups?.map(subgroup => renderRow(subgroup, row, visible, rowKey, root, depth + 1))}
+      {hasDetail && <tr id={detailId} className="compact-summary-detail" hidden={!visible || !open} data-summary-detail={row.id}><td colSpan={COMPACT_SUMMARY_COLUMNS.length + 1}>{!deferDetails || (visible && open) ? row.detail : null}</td></tr>}
+      {(!deferDetails || (visible && open)) && row.subgroups?.map(subgroup => renderRow(subgroup, row, visible, rowKey, root, depth + 1))}
     </Fragment>;
   }
   return <>
