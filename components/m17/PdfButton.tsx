@@ -9,10 +9,10 @@ export default function PdfButton({ result }: { result: DiagnosticResult }) {
   async function download() {
     setBusy(true); setError('')
     try {
-      const [{ diagnosticReport }, { downloadReportPdf }] = await Promise.all([
+      const [{ diagnosticPdfReport }, { downloadReportPdf }] = await Promise.all([
         import('@/lib/m17/model'), import('@/lib/m11/report-pdf'),
       ])
-      await downloadReportPdf(diagnosticReport(result), '/logo_transparent.png')
+      await downloadReportPdf(diagnosticPdfReport(result), '/logo_transparent.png')
     } catch {
       setError('No se ha podido generar el PDF. Tu resultado sigue visible; vuelve a intentarlo sin introducir ningún correo.')
     } finally { setBusy(false) }

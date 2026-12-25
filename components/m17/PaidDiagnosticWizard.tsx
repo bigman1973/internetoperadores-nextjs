@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { calculatePaidDiagnostic, createSavingsInput, paidDiagnosticSchema, PAID_BLOCKERS, PAID_SECTOR_QUESTIONS, type PaidDiagnosticInput, type PaidDiagnosticResult, type SavingsInput } from '@/lib/m17/model'
+import { CALIBRATION_SOURCES, calculatePaidDiagnostic, createSavingsInput, paidDiagnosticSchema, PAID_BLOCKERS, PAID_SECTOR_QUESTIONS, type PaidDiagnosticInput, type PaidDiagnosticResult, type SavingsInput } from '@/lib/m17/model'
 import { Assumptions, IoStory, MethodNotice, Recommendations, StepProgress, decimal } from './PublicParts'
 import { OriginalSavingsQuestions, ProcessQuestions, ProgramsAndAdvanced } from './SavingsQuestions'
 import { MaturityQuestions } from './MaturityQuestions'
@@ -71,7 +71,7 @@ export default function PaidDiagnosticWizard() {
     <MethodNotice />
     {result && submitted ? <>
       <div className="m17-result-header"><h2 className="m17-focus-title" ref={title} tabIndex={-1}>Borrador preparado, sin enviar</h2><button type="button" className="m17-button m17-secondary" onClick={() => { setResult(null); setSubmitted(null); move(0) }}>Editar respuestas</button></div>
-      <PaidResult result={result} /><Assumptions items={result.assumptions} /><Recommendations steps={result.steps} /><PdfButton result={result} />
+      <PaidResult result={result} /><Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} /><Recommendations steps={result.steps} /><PdfButton result={result} />
       <OptionalReview kind="diagnostico" answers={submitted} startedAt={startedAt.current} detailed /><IoStory />
     </> : <section className="m17-card">
       <StepProgress current={step} labels={LABELS} /><h2 className="m17-focus-title" ref={title} tabIndex={-1}>{LABELS[step]}</h2><p className="m17-help">Paso {step + 1} de {LABELS.length} · avance solo en memoria de esta página; no se guarda al salir.</p>

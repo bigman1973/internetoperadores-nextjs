@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { calculateSavings, createSavingsInput, savingSchema, type SavingsInput, type SavingsResult as SavingsModelResult } from '@/lib/m17/model'
+import { CALIBRATION_SOURCES, calculateSavings, createSavingsInput, savingSchema, type SavingsInput, type SavingsResult as SavingsModelResult } from '@/lib/m17/model'
 import { Assumptions, IoStory, MethodNotice, Recommendations, ReviewOffer, StepProgress } from './PublicParts'
 import { OriginalSavingsQuestions, ProcessQuestions, ProgramsAndAdvanced } from './SavingsQuestions'
 import SavingsResult from './SavingsResult'
@@ -44,7 +44,7 @@ export default function SavingsWizard() {
     <MethodNotice />
     {result && input ? <>
       <div className="m17-result-header"><h2 className="m17-focus-title" ref={title} tabIndex={-1}>Tu estimación está lista</h2><button type="button" className="m17-button m17-secondary" onClick={() => { setResult(null); setInput(null); move(0) }}>Editar respuestas</button></div>
-      <SavingsResult result={result} /><Assumptions items={result.assumptions} /><Recommendations steps={result.steps} /><PdfButton result={result} />
+      <SavingsResult result={result} /><Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} /><Recommendations steps={result.steps} /><PdfButton result={result} />
       <ReviewOffer /><OptionalReview kind="ahorro" answers={input} startedAt={startedAt.current} /><IoStory />
     </> : <section className="m17-card">
       <StepProgress current={step} labels={LABELS} /><h2 className="m17-focus-title" ref={title} tabIndex={-1}>{LABELS[step]}</h2>

@@ -98,7 +98,8 @@
 .m17-stat-block{display:grid;gap:10px;padding:18px;border:1px solid var(--m17-line);border-radius:8px;background:#faf9f7}
 .m17-savings-result{overflow-wrap:anywhere}
 .m17-summary-range{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline}
-.m17-summary-range>span{max-width:100%}
+.m17-summary-range>span{max-width:100%;overflow-wrap:anywhere}
+.m17-sources li{overflow-wrap:anywhere}
 .m17-summary-step{display:grid;align-content:start;gap:12px}
 .m17-responsive-table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:.875rem}
 .m17-responsive-table caption{text-align:left;margin:0 0 14px;color:var(--m17-muted)}

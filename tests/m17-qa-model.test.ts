@@ -25,10 +25,14 @@ function paid(savings = createSavingsInput()): PaidDiagnosticInput {
 }
 function assertQuickMatchesPlan(result: SavingsResult) {
   const quick = savingsQuickSummary(result)
-  close(quick.hoursMonthly.conservative, result.scenarios.pru.hoursMonthly)
-  close(quick.hoursMonthly.likely, result.scenarios.pro.hoursMonthly)
-  close(quick.annualTimeValue.conservative, sum(result.scenarios.pru.curve.slice(0, 12).map(month => month.value)))
-  close(quick.annualTimeValue.likely, sum(result.scenarios.pro.curve.slice(0, 12).map(month => month.value)))
+  close(quick.hoursMonthly.conservative, sum(result.scenarios.pru.tasks.map(task => task.hoursFreedMonthly)))
+  close(quick.hoursMonthly.likely, sum(result.scenarios.pro.tasks.map(task => task.hoursFreedMonthly)))
+  close(quick.reusableHoursMonthly.conservative, sum(result.scenarios.pru.tasks.map(task => task.hoursUsefulMonthly)))
+  close(quick.reusableHoursMonthly.likely, sum(result.scenarios.pro.tasks.map(task => task.hoursUsefulMonthly)))
+  close(quick.planHoursMonthly.conservative, result.scenarios.pru.hoursMonthly)
+  close(quick.planHoursMonthly.likely, result.scenarios.pro.hoursMonthly)
+  close(quick.planAnnualTimeValue.conservative, sum(result.scenarios.pru.curve.slice(0, 12).map(month => month.value)))
+  close(quick.planAnnualTimeValue.likely, sum(result.scenarios.pro.curve.slice(0, 12).map(month => month.value)))
   assert.equal(quick.usesTypicalProcesses, result.usesTypicalProcesses)
   assert.ok(quick.startingProcesses.length <= 3)
   assert.equal(new Set(quick.startingProcesses.map(process => process.id)).size, quick.startingProcesses.length)
@@ -51,35 +55,37 @@ test('QA: diez sectores y ochenta referencias típicas centrales, sin mutación 
     assert.equal(result.tasks.length, 8)
     for (const task of sector.tasks) {
       close(typicalTaskHours(input, task.id), task.hoursPerWeek * 4.33)
+      close(typicalTaskHours(input, task.id), input.employees * 40 * 4.33 * 0.20 * ORIGINAL_WEEKLY[sector.id][task.id] / sum(ORIGINAL_WEEKLY[sector.id]))
       close(result.tasks.find(item => item.id === task.id)!.hoursMonthly, typicalTaskHours(input, task.id))
     }
     assert.equal(typicalTaskHours(input, 8), 0)
     assert.equal(typicalTaskHours(input, -1), 0)
     assert.deepEqual(input, before)
     assert.equal(input.processes.length, 0, 'La referencia visible no se convierte en mediciones')
-    assert.match(result.assumptions.join(' '), /Supuesto ilustrativo, no dato empírico/)
+    assert.match(result.assumptions.join(' '), /El 20 % es un supuesto visible y editable/)
+    assert.match(result.assumptions.join(' '), /no una media sectorial española verificada/)
     assert.equal(Object.isFrozen(sector), true)
     assertQuickMatchesPlan(result)
   }
 })
 
-test('QA: captura de asesoría diez personas prudente, 43,3 y no 216,5 h/mes de equipo', () => {
+test('QA: asesoría diez personas reparte 346,4 h/mes repetitivas según los pesos históricos', () => {
   const input = createSavingsInput('S2'), result = calculateSavings(input)
-  close(typicalTaskHours(input, 0), 43.3)
-  close(result.tasks.find(task => task.id === 0)!.hoursMonthly, 43.3)
-  assert.ok(typicalTaskHours(input, 0) < 60)
-  close(sum(result.tasks.map(task => task.hoursMonthly)), 139.426)
-  const capture = SECTORS.find(sector => sector.id === 'S2')!.tasks.find(task => task.id === 0)!
-  close(capture.typicalVolume, 200)
-  close(capture.typicalVolume * capture.minutesPerUnit / 60 * 4.33, typicalTaskHours(input, 0))
+  const repetitiveHours = 10 * 40 * 4.33 * 0.20
+  close(typicalTaskHours(input, 0), repetitiveHours * 50 / 161)
+  close(result.tasks.find(task => task.id === 0)!.hoursMonthly, repetitiveHours * 50 / 161)
+  close(sum(result.tasks.map(task => task.hoursMonthly)), 346.4)
+  close(savingsQuickSummary(result).repetitiveHoursMonthly, 346.4)
+  assert.ok(result.tasks.every(task => task.hoursMonthly > 0))
 })
 
 test('QA: ejemplos por nombre real S2 asesorías y S1 clínicas para 1/5/10/25 personas', () => {
   assert.match(SECTORS.find(sector => sector.id === 'S2')!.name, /Asesorías y despachos/)
   assert.match(SECTORS.find(sector => sector.id === 'S1')!.name, /Clínicas privadas/)
-  for (const [employees, captureS2, invoicesS1] of [[1, 4.33, 0.6928], [5, 21.65, 3.464], [10, 43.3, 6.928], [25, 108.25, 17.32]]) {
-    close(typicalTaskHours({ ...createSavingsInput('S2'), employees }, 0), captureS2)
-    close(typicalTaskHours({ ...createSavingsInput('S1'), employees }, 5), invoicesS1)
+  for (const employees of [1, 5, 10, 25]) {
+    const repetitiveHours = employees * 40 * 4.33 * 0.20
+    close(typicalTaskHours({ ...createSavingsInput('S2'), employees }, 0), repetitiveHours * 50 / 161)
+    close(typicalTaskHours({ ...createSavingsInput('S1'), employees }, 5), repetitiveHours * 8 / 85)
   }
 })
 
@@ -98,18 +104,19 @@ test('QA: monotonía de cada referencia típica para 1/5/10/25 personas en diez 
       })
       const total = sum(current)
       assert.ok(total > previousTotal)
-      assert.ok(total <= employees * 40 * 4.33 * 0.1 + 1e-8)
+      close(total, employees * 40 * 4.33 * Math.min(1, 0.20 * intensity))
       previous = current; previousTotal = total
     }
   }
 })
 
-test('QA: techo conjunto ilustrativo y físico, incluidos extremos 1/250 y 0,5/1,5', () => {
+test('QA: hipótesis común de capacidad repetitiva y límite físico, extremos 1/250 y 0,5/1,5', () => {
   for (const sector of SECTORS) for (const employees of [1, 5, 10, 25, 250]) for (const intensity of [0.5, 1, 1.5]) {
     const input = { ...createSavingsInput(sector.id), employees, intensity }
     const result = calculateSavings(input), capacity = employees * 40 * 4.33
     const base = sum(result.tasks.map(task => task.hoursMonthly))
-    assert.ok(base <= capacity * 0.1 + 1e-8)
+    close(base, capacity * Math.min(1, 0.20 * intensity))
+    assert.ok(base <= capacity + 1e-8)
     for (const id of SCENARIOS) {
       const scenario = result.scenarios[id]
       const included = scenario.tasks.filter(task => task.selected)
@@ -119,8 +126,8 @@ test('QA: techo conjunto ilustrativo y físico, incluidos extremos 1/250 y 0,5/1
       assert.ok(scenario.hoursMonthly <= capacity + 1e-8)
     }
   }
-  const capped = calculateSavings({ ...createSavingsInput('S2'), intensity: 1.5 })
-  close(sum(capped.tasks.map(task => task.hoursMonthly)), 10 * 40 * 4.33 * 0.1)
+  const intense = calculateSavings({ ...createSavingsInput('S2'), intensity: 1.5 })
+  close(sum(intense.tasks.map(task => task.hoursMonthly)), 10 * 40 * 4.33 * 0.30)
 })
 
 test('QA: procesos aportados sustituyen defaults, sin recorte ni multiplicación por empleados/intensidad', () => {
@@ -155,7 +162,7 @@ test('QA: medición a cero no reactiva defaults y capacidad física inválida se
   assert.throws(() => calculateSavings({ ...onePerson, processes: [{ ...onePerson.processes[0], hoursPerMonth: 174 }] }), /capacidad de la plantilla/)
 })
 
-test('QA: resumen usa capacidad cuantificada y valor del tiempo año uno tras rampa, nunca software/caja/bruto', () => {
+test('QA: resumen usa todas las horas cuantificadas y valor del tiempo año uno tras rampa, sin software ni caja', () => {
   const input = measured(300)
   input.timeDestinations = ['overtime']
   input.advanced.paidOvertimeAnnual = 10000
@@ -166,8 +173,9 @@ test('QA: resumen usa capacidad cuantificada y valor del tiempo año uno tras ra
   assert.ok(inventoried.annualLikely > quick.annualTimeValue.likely)
   assert.ok(result.scenarios.pro.cashYear1 > 0)
   assert.notEqual(quick.annualTimeValue.likely, result.scenarios.pro.cashYear1)
-  assert.notEqual(quick.hoursMonthly.likely, result.scenarios.pro.hoursFreedMonthly)
-  assert.ok(quick.annualTimeValue.likely < sum(result.tasks.filter(task => task.selected).map(task => task.timeValueMonthly)) * 12)
+  close(quick.hoursMonthly.likely, result.scenarios.pro.hoursFreedMonthly)
+  assert.notEqual(quick.hoursMonthly.likely, quick.reusableHoursMonthly.likely)
+  assert.ok(quick.annualTimeValue.likely < sum(result.tasks.map(task => task.timeValueMonthly)) * 12)
   assert.equal(quick.startingProcesses.length, 1)
   assert.equal(quick.startingProcesses[0].id, '2')
   const before = structuredClone(result)
@@ -190,7 +198,9 @@ test('QA: máximo tres procesos, prioridad, plan, fase y capacidad sin inventar 
   assert.ok(quick.firstStep.includes(quick.startingProcesses[0].name))
   for (const empty of [calculateSavings(measured(0)), calculateSavings({ ...measured(100), budgetYear1: 1 }), calculateSavings({ ...measured(100), advanced: { ...input.advanced, captureMax: 0 } })]) {
     assert.deepEqual(savingsQuickSummary(empty).startingProcesses, [])
-    assert.equal(savingsQuickSummary(empty).hoursMonthly.likely, 0)
+    assert.equal(savingsQuickSummary(empty).planHoursMonthly.likely, 0)
+    if (empty.tasks.some(task => task.hoursFreedMonthly > 0)) assert.ok(savingsQuickSummary(empty).hoursMonthly.likely > 0)
+    else assert.equal(savingsQuickSummary(empty).hoursMonthly.likely, 0)
   }
 })
 
@@ -245,9 +255,16 @@ test('QA: aviso típico único; PDF y borrador comparten resumen y procesos ante
       const table = report.tables.find(table => table.title === `Detalle de tareas · ${savings.scenarios[id].name}`)!
       assert.equal(table.rows.length, savings.tasks.filter(task => task.hoursMonthly > 0).length)
       assert.equal(table.columns.find(column => column.key === 'hoursMonthly')!.label, savings.usesTypicalProcesses ? 'Horas que dedicáis (h/mes estimadas)' : 'Horas que dedicáis (h/mes aportadas)')
-      assert.equal(table.columns.find(column => column.key === 'hoursUsefulMonthly')!.label, 'Horas que podríais ahorrar (h/mes)')
-      for (const row of table.rows) close(row.hoursMonthly as number, savings.tasks.find(task => task.name === row.name)!.hoursMonthly)
+      assert.equal(table.columns.find(column => column.key === 'hoursFreedMonthly')!.label, 'Horas que podríais ahorrar (h/mes)')
+      assert.equal(table.columns.find(column => column.key === 'hoursUsefulMonthly')!.label, 'De ellas, parte reaprovechable (h/mes)')
+      for (const row of table.rows) {
+        const task = savings.scenarios[id].tasks.find(task => task.name === row.name)!
+        close(row.hoursMonthly as number, task.hoursMonthly)
+        close(row.hoursFreedMonthly as number, task.hoursFreedMonthly)
+        close(row.hoursUsefulMonthly as number, task.hoursUsefulMonthly)
+      }
     }
+    assert.ok(report.tables.some(table => table.title === 'Tres escenarios · plan financiero seleccionado, simulación histórica, no presupuesto ni garantía'))
   }
 })
 

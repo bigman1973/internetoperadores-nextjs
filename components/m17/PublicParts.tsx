@@ -54,11 +54,16 @@ export function IoStory() {
   </section>
 }
 
-export function Assumptions({ items }: { items: string[] }) {
+export function Assumptions({ items, title = 'Supuestos y límites del cálculo', sources = [] }: { items: string[]; title?: string; sources?: readonly { title: string; asOf: string; source: string | URL; note: string }[] }) {
   return <section className="m17-card" aria-labelledby="m17-assumptions-title">
-    <h2 id="m17-assumptions-title">Supuestos y límites del cálculo</h2>
+    <h2 id="m17-assumptions-title">{title}</h2>
     <p className="m17-muted m17-small">Siempre visibles: no son resultados medidos en tu empresa.</p>
     <ul className="m17-list">{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
+    {sources.length > 0 && <>
+      <p className="m17-help">La referencia del 20 % de trabajo repetitivo no es una media española validada. Tus horas medidas sustituyen los datos típicos. Las fuentes aportan contexto, no coeficientes de ahorro por sector; la automatización sin IA queda pendiente de medir.</p>
+      <h3>Fuentes y alcance</h3>
+      <ul className="m17-list m17-sources">{sources.map(item => <li key={String(item.source)}><a className="m17-link" href={String(item.source)} target="_blank" rel="noopener noreferrer">{item.title}</a><p className="m17-help">Referencia: {item.asOf}. {item.note}</p></li>)}</ul>
+    </>}
   </section>
 }
 

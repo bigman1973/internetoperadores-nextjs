@@ -71,9 +71,20 @@ export type SavingsResult = {
   belowThreshold: boolean; budgetKnown: boolean; missingData: string[]; pricesAsOf: '2026-11-25'; financialStatus: 'reference-simulation'; maturity: MaturityResult;
   usesTypicalProcesses: boolean;
 }
+export type SavingsRange = { conservative: number; likely: number }
 export type SavingsQuickSummary = {
-  hoursMonthly: { conservative: number; likely: number };
-  annualTimeValue: { conservative: number; likely: number };
+  repetitiveHoursMonthly: number;
+  technicalHoursMonthly: SavingsRange;
+  hoursMonthly: SavingsRange;
+  reusableHoursMonthly: SavingsRange;
+  hoursYear1: SavingsRange;
+  averageHoursMonthlyYear1: SavingsRange;
+  hoursMonth6: SavingsRange;
+  hoursMonth12: SavingsRange;
+  regimeFromMonth: SavingsRange;
+  annualTimeValue: SavingsRange;
+  planHoursMonthly: SavingsRange;
+  planAnnualTimeValue: SavingsRange;
   startingProcesses: { id: string; name: string }[];
   firstStep: string;
   usesTypicalProcesses: boolean;
@@ -2834,18 +2845,14 @@ function freeze<T>(value: T): T {
   return value
 }
 freeze(ORIGINAL)
-// Editorial, illustrative team assumption, NOT empirical sector data. The historical snapshot stays intact.
-const TYPICAL_REFERENCE_SHARE = 0.2
-const TYPICAL_CAPACITY_SHARE = 0.1
+// Explicit workload hypothesis, NOT an observed Spanish sector average. Keep the frozen snapshot unchanged.
+const TYPICAL_REPETITIVE_SHARE = 0.2
 const TYPICAL_PROCESSES_NOTICE = 'Ejemplo con datos típicos de tu sector; añade tus procesos para afinar'
 const CONVENTIONAL_NOTICE = 'Ahorro convencional pendiente de medición; no se ha cuantificado. Cero en el escenario de IA no implica ausencia de ahorro sin IA.'
 function typicalTeamHoursWeekly(sector: ReferenceSector, employees: number, intensity: number): number[] {
-  const scale = TYPICAL_REFERENCE_SHARE * (employees / 10) * intensity
-  const weekly = sector.tasks.map(task => task.h * scale)
-  const total = weekly.reduce((value, hours) => value + hours, 0)
-  const cap = employees * 40 * TYPICAL_CAPACITY_SHARE
-  const capacityScale = total > cap ? cap / total : 1
-  return weekly.map(hours => hours * capacityScale)
+  const totalWeight = sector.tasks.reduce((value, task) => value + task.h, 0)
+  const repetitiveWeekly = employees * 40 * Math.min(1, TYPICAL_REPETITIVE_SHARE * intensity)
+  return sector.tasks.map(task => totalWeight > 0 ? repetitiveWeekly * task.h / totalWeight : 0)
 }
 /** Estimated team hours/month, not a measurement. UI may show/edit this reference without submitting it automatically. */
 export function typicalTaskHours(input: Pick<SavingsInput, 'sector' | 'employees' | 'intensity'>, taskId: number): number {
@@ -2856,7 +2863,7 @@ export function typicalTaskHours(input: Pick<SavingsInput, 'sector' | 'employees
 export const SECTORS = freeze((Object.keys(ORIGINAL.sectors) as SectorId[]).map(id => {
   const sector = ORIGINAL.sectors[id]
   const weekly = typicalTeamHoursWeekly(sector, 10, 1)
-  return { id, name: sector.name, short: sector.short, cases: sector.cases.slice(), risk: sector.risk, tasks: sector.tasks.map((task, index) => ({ id: task.i, name: task.name, hoursPerWeek: weekly[index], question: task.q || `¿Cuántas horas mensuales dedica el equipo a ${task.name.toLowerCase()}?`, unit: task.unit || 'horas/mes', typicalVolume: task.vol * TYPICAL_REFERENCE_SHARE, minutesPerUnit: task.min })) }
+  return { id, name: sector.name, short: sector.short, cases: sector.cases.slice(), risk: sector.risk, tasks: sector.tasks.map((task, index) => ({ id: task.i, name: task.name, hoursPerWeek: weekly[index], question: task.q || `¿Cuántas horas mensuales dedica el equipo a ${task.name.toLowerCase()}?`, unit: task.unit || 'horas/mes', typicalVolume: task.h > 0 ? task.vol * weekly[index] / task.h : 0, minutesPerUnit: task.min })) }
 }))
 export const MATURITY_DIMENSIONS = freeze(ORIGINAL.dimensions.map(dimension => ({ id: dimension.id, name: dimension.name, questions: dimension.q.map(question => ({ id: question.id, text: question.q })), recommendation: dimension.fix })))
 export const PAID_BLOCKERS = freeze(ORIGINAL.blockers.slice())
@@ -2870,6 +2877,11 @@ export const REFERENCE_SOURCES = freeze([
   { title: 'Microsoft Copilot: enlace consignado en el informe de referencia', asOf: '2026-11-25', source: 'https://www.microsoft.com/en-us/copilot/pricing/business' },
   { title: 'Google Workspace: enlace consignado en el informe de referencia', asOf: '2026-11-25', source: 'https://workspace.google.com/pricing/' },
   { title: 'ChatGPT Business: enlace consignado en el informe de referencia', asOf: '2026-11-25', source: 'https://help.openai.com/en/articles/8792828-chatgpt-business-overview' },
+])
+export const CALIBRATION_SOURCES = freeze([
+  { title: 'Humlum y Vestergaard · Large Language Models, Small Labor Market Effects', asOf: '2025-05', source: 'https://www.nber.org/system/files/working_papers/w33777/revisions/w33777.rev0.pdf', note: 'Encuestas en Dinamarca: ahorro declarado medio del 2,8 % de la jornada entre usuarios, con diferencias por ocupación y apoyo empresarial. No es una media de pymes españolas ni un porcentaje de tareas repetitivas.' },
+  { title: 'Bick, Blandin y Deming · The State of Generative AI Adoption in 2025', asOf: '2025-11-13', source: 'https://www.stlouisfed.org/on-the-economy/2025/nov/state-generative-ai-adoption-2025', note: 'Encuestas estadounidenses de 2025: ahorro declarado del 1,6 % de todas las horas, incluyendo no usuarios. Su denominador ya incorpora adopción; no se multiplica otra vez ni se usa como coeficiente de cada tarea.' },
+  { title: 'Government Digital Service · Microsoft 365 Copilot Experiment', asOf: '2025-06', source: 'https://assets.publishing.service.gov.uk/media/683db42bd23a62e5d32680d0/M365_Copilot_Experiment_Findings_Report.pdf', note: 'Piloto británico con 20.000 empleados públicos y 7.115 respuestas: 26 minutos diarios declarados. No determina cómo se reutilizó el tiempo ni demuestra ahorro de caja o resultados transferibles a una pyme española.' },
 ])
 const SCENARIOS: ScenarioId[] = ['pru', 'pro', 'opt']
 const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
@@ -3008,14 +3020,17 @@ function calculateSavingsModel(input: SavingsInput, assessedMaturity: MaturityRe
     'Cálculo local por reglas del prototipo y XLSX facilitados, no IA generativa. Sin llamadas externas ni envío de respuestas; borrador pendiente de revisión humana.',
     'España y EUR exclusivamente. Precios, tipos de cambio (1 USD = 0,9121590805 EUR), costes por perfil y tarifa de implantador son referencias del 25-11-2026 del material original, no presupuestos ni precios vigentes verificados.',
     'Base temporal original: horas/mes = horas/semana × 4,33 (~52 semanas/año). Se conserva para reproducir el XLSX, no se sustituye por 46 semanas; usar una media anual representativa, no una semana pico. Valor por perfil según snapshot; no se leen datos de personas.',
-    'Horas estimadas de capacidad = horas × porcentaje técnico específico de tarea/escenario × adopción × aprovechamiento. Prudente/probable/optimista: adopción base 35/60/80 %, captura 25/50/70 %, rampa 10/6/4 meses; adopción × (0,75 + 0,5 × madurez/100).',
+    'Horas que podríais ahorrar = dedicación × porcentaje técnico de la tarea × adopción. De ellas, tiempo reaprovechable = horas ahorradas × aprovechamiento; solo esa parte se valora en euros. No se suman las dos magnitudes. Adopción base prudente/probable/optimista 35/60/80 %, aprovechamiento 25/50/70 % y rampa 10/6/4 meses; adopción × (0,75 + 0,5 × madurez/100). Son hipótesis del prototipo, no coeficientes obtenidos de los estudios externos.',
+    'El resumen de oportunidad suma todos los procesos cuantificados, no solo las iniciativas elegidas para invertir. El plan financiero conserva sus propios costes, selección y resultados, incluidos los negativos. No se atribuye al plan el ahorro de procesos que quedan fuera de él ni se promete que compense implantar todos.',
+    'El año 1 suma las horas y el valor mes a mes con arranque gradual; no multiplica por doce el ritmo estable. La primera fase se estabiliza en el mes 6 probable y 10 prudente. Con fases posteriores el conjunto puede tardar hasta el mes 12 probable y 16 prudente: no se promete régimen completo entre los meses 6 y 12 para todos los casos.',
     'Implantación = paquete original × factor de tamaño (0,8–2) × tarifa según modo × 1,20 gestión del cambio × 1,15 contingencia; prudente añade 25 %. Se añaden formación, licencias incrementales, consumo, mantenimiento y gobierno. Fases originales: meses 1/4/7; el plazo para empezar expresa intención y no cambia el cálculo.',
     'Las horas y su valor son capacidad, no dinero en caja ni reducción automática de plantilla. Solo extras/subcontratación o contratación evitada pueden activar caja: parte del mismo valor (5/20/45 %), limitada al gasto anual declarado, nunca sumada otra vez al valor del tiempo.',
     'La inversión, neto económico y recuperación de las curvas son simulaciones condicionales con costes de referencia; no son ROI definitivo, presupuesto, garantía ni ahorro neto contratado. Sin presupuesto positivo no se publica ROI. Impuestos, ayudas e ingresos adicionales no modelados.',
     'Selección original por valor/coste a 36 meses ≥1,2 en probable; con presupuesto positivo, prefijo por ratio mientras cabe año 1. Una selección que no supera el umbral se señala; tener dinero para ella no la convierte en recomendable.',
     'Inventario opcional: cuota TOTAL por programa/mes ×12, nunca por usuario; cada fila debe ser un contrato distinto sin duplicar facturas. Solo uso bajo aporta hipótesis suplementaria 20/40 % (regla propia prudente, no evidencia del original); no entra en curva, caja ni ROI.',
     'Uso bajo significa candidato a revisión, no recomendación de baja. Antes de dejar un programa: verificación humana de dependencias, permanencias, exportar información y comprobar recuperación, obligaciones de conservación contable y RGPD. Ningún programa se retira automáticamente.',
-    hasMeasurements ? 'Los procesos declarados sustituyen por completo la base típica; tareas no declaradas son cero. Sus horas no se escalan por plantilla ni intensidad. No duplicar horas entre tareas ni comprar de nuevo una función ya incluida.' : 'Supuesto ilustrativo, no dato empírico: horas semanales del snapshot × 20 % × (personas / 10) × intensidad, con un techo conjunto del 10 % de la capacidad de equipo (personas × 40 h/semana). La plantilla se aplica una sola vez; no son horas por empleado. Validar procesos, volumen y excepciones antes de decidir.',
+    hasMeasurements ? 'Los procesos declarados sustituyen por completo la base típica; tareas no declaradas son cero. Sus horas no se escalan por plantilla ni intensidad. No duplicar horas entre tareas ni comprar de nuevo una función ya incluida.' : 'ESTIMADO: dedicación repetitiva mensual = personas × 40 h/semana × 4,33 × min(1, 20 % × multiplicador de trabajo repetitivo). El 20 % es un supuesto visible y editable mediante el multiplicador o las horas propias, no una media sectorial española verificada. Se reparte entre tareas según sus pesos históricos; la plantilla se aplica una sola vez. Los estudios sirven de contraste, no validan este porcentaje. Medir volumen, revisión y excepciones antes de decidir.',
+    'Las fuentes externas distinguen ahorro declarado de tiempo, productividad y efecto económico. Se usa su alcance original y no se convierten en porcentajes de ahorro garantizado para toda la plantilla. Los rangos cuantifican la ruta con IA del prototipo; la alternativa convencional se compara, pero su ahorro no se suma sin medirlo.',
     CONVENTIONAL_NOTICE,
     'Todas las opciones con IA requieren propuestas revisadas por una persona, sin decisiones autónomas ni acciones irreversibles.',
     'Los casos de sector se transcriben del material de referencia y conservan sus reservas (proveedor/estimación/ensayo); no han sido revalidados ni garantizan resultados transferibles. No es asesoramiento legal ni auditoría de cumplimiento.',
@@ -3028,7 +3043,7 @@ function calculateSavingsModel(input: SavingsInput, assessedMaturity: MaturityRe
   return { kind: 'ahorro', annualConservative: conservative.timeValueYear1 + softwareConservative, annualLikely: likely.timeValueYear1 + softwareLikely, softwareConservative, softwareLikely,
     hoursConservative: conservative.hoursMonthly * 12, hoursLikely: likely.hoursMonthly * 12, timeValueConservative: conservative.timeValueYear1, timeValueLikely: likely.timeValueYear1,
     candidates, steps: ['Medir procesos manuales y dispersos: horas mensuales, datos en Excel/correo/papel/varios programas, responsable y alternativa sin IA antes de comprar.', 'Probar una tarea de prioridad alta en modo propuesta revisada; comparar tiempo y errores incluidos revisión, excepciones y protección de datos.', 'Revisar con un consultor de Internet Operadores presupuesto, precios actuales, dependencias y resultados; ampliar lo que funciona o parar. No cancelar programas sin exportación y verificación humana.'],
-    assumptions, score, summary: `Estimación, no garantía. ${belowThreshold ? 'El plan no supera el umbral de recomendación con los supuestos de referencia.' : 'Hay iniciativas candidatas para un piloto, pendientes de medición y presupuesto.'} Escenario probable: ${number(likely.hoursMonthly)} horas/mes; valor del tiempo año 1 ${money(likely.timeValueYear1)}; caja separada ${money(likely.cashYear1)}. Las cuotas potenciales del inventario (${money(softwareLikely)}/año) son brutas y no están incluidas en el neto de la curva. Índice de oportunidad ${score}/100: porcentaje de capacidad de las tareas que el plan IA cuantificado permite aprovechar, no madurez ni probabilidad de éxito.`,
+    assumptions, score, summary: `Estimación, no garantía. ${belowThreshold ? 'El plan no supera el umbral de recomendación con los supuestos de referencia.' : 'Hay iniciativas candidatas para un piloto, pendientes de medición y presupuesto.'} Plan de inversión seleccionado, escenario probable: ${number(likely.hoursMonthly)} horas/mes reaprovechables; valor del tiempo año 1 ${money(likely.timeValueYear1)}; caja separada ${money(likely.cashYear1)}. Estas cifras del plan no describen toda la oportunidad de tiempo de los procesos. Las cuotas potenciales del inventario (${money(softwareLikely)}/año) son brutas y no están incluidas en el neto de la curva. Índice de oportunidad ${score}/100: porcentaje de capacidad de las tareas que el plan IA cuantificado permite aprovechar, no madurez ni probabilidad de éxito.`,
     sector: { id: input.sector, name: sector.name, cases: sector.cases.slice(), risk: sector.risk }, scenarios, tasks: likely.tasks,
     initiatives: ranked.map(item => ({ id: item.flow.initiative.id, name: item.flow.initiative.name, tool: `${item.flow.tool} [referencia 25-11-2026; confirmar precio actual]`, phase: item.flow.initiative.phase, investmentYear1: item.cost, valueCostRatio36: item.ratio, selected: selected.includes(item.flow.initiative.id), recommended: recommended.includes(item.flow.initiative.id) })),
     selected, recommended, belowThreshold, budgetKnown: !!input.budgetYear1, missingData, pricesAsOf: '2026-11-25', financialStatus: 'reference-simulation', maturity: assessedMaturity, usesTypicalProcesses: !hasMeasurements,
@@ -3038,17 +3053,40 @@ export function calculateSavings(input: SavingsInput): SavingsResult {
   return calculateSavingsModel(savingSchema.parse(input), maturity(Array.from({ length: 18 }, () => null)))
 }
 
-/** Shared UI/PDF summary: selected capacity after adoption/capture; year-one time value after ramp, never inventory/cash. */
+/** Shared UI/PDF opportunity: all quantified processes, with effort, reusable capacity and investment plan kept distinct. */
 export function savingsQuickSummary(result: SavingsResult): SavingsQuickSummary {
   const priority = { alta: 0, media: 1, baja: 2 }
   const phase = (task: TaskResult) => result.initiatives.find(initiative => initiative.id === task.initiativeId)?.phase ?? 4
+  function opportunity(id: ScenarioId) {
+    const tasks = result.scenarios[id].tasks.filter(task => task.automation !== 'sin-ia' && task.hoursMonthly > 0)
+    const duration = ORIGINAL.scen[id].K
+    const start = (task: TaskResult) => ORIGINAL.global.phaseStart[String(phase(task))] ?? ORIGINAL.global.phaseStart['3']
+    const at = (month: number, value: boolean) => sum(tasks.map(task => (value ? task.timeValueMonthly : task.hoursFreedMonthly) * ramp(month - start(task) + 1, duration)))
+    const hoursYear1 = sum(Array.from({ length: 12 }, (_, index) => at(index + 1, false)))
+    return {
+      technicalHoursMonthly: sum(tasks.map(task => task.hoursMonthly * task.technicalRate)),
+      hoursMonthly: sum(tasks.map(task => task.hoursFreedMonthly)),
+      reusableHoursMonthly: sum(tasks.map(task => task.hoursUsefulMonthly)),
+      hoursYear1, averageHoursMonthlyYear1: hoursYear1 / 12,
+      hoursMonth6: at(6, false), hoursMonth12: at(12, false),
+      regimeFromMonth: Math.max(0, ...tasks.filter(task => task.hoursFreedMonthly > 0).map(task => start(task) + duration - 1)),
+      annualTimeValue: sum(Array.from({ length: 12 }, (_, index) => at(index + 1, true))),
+    }
+  }
+  const conservative = opportunity('pru'), likely = opportunity('pro')
+  const range = (key: keyof typeof conservative): SavingsRange => ({ conservative: conservative[key], likely: likely[key] })
   const startingProcesses = result.tasks
     .filter(task => task.selected && result.selected.includes(task.initiativeId) && task.hoursMonthly > 0 && task.hoursUsefulMonthly > 0)
     .slice().sort((a, b) => priority[a.priority] - priority[b.priority] || phase(a) - phase(b) || b.hoursUsefulMonthly - a.hoursUsefulMonthly || a.id - b.id)
     .slice(0, 3).map(task => ({ id: String(task.id), name: task.name }))
   return {
-    hoursMonthly: { conservative: result.scenarios.pru.hoursMonthly, likely: result.scenarios.pro.hoursMonthly },
-    annualTimeValue: { conservative: result.scenarios.pru.timeValueYear1, likely: result.scenarios.pro.timeValueYear1 },
+    repetitiveHoursMonthly: sum(result.tasks.map(task => task.hoursMonthly)),
+    technicalHoursMonthly: range('technicalHoursMonthly'), hoursMonthly: range('hoursMonthly'),
+    reusableHoursMonthly: range('reusableHoursMonthly'), hoursYear1: range('hoursYear1'),
+    averageHoursMonthlyYear1: range('averageHoursMonthlyYear1'), hoursMonth6: range('hoursMonth6'), hoursMonth12: range('hoursMonth12'),
+    regimeFromMonth: range('regimeFromMonth'), annualTimeValue: range('annualTimeValue'),
+    planHoursMonthly: { conservative: result.scenarios.pru.hoursMonthly, likely: result.scenarios.pro.hoursMonthly },
+    planAnnualTimeValue: { conservative: result.scenarios.pru.timeValueYear1, likely: result.scenarios.pro.timeValueYear1 },
     startingProcesses,
     firstStep: startingProcesses.length
       ? `Mide durante una semana «${startingProcesses[0].name}»: tiempo, errores y revisión; compara la alternativa sin IA antes de iniciar un piloto.`
@@ -3145,8 +3183,16 @@ function resultContent(result: DiagnosticResult): { title: string; sections: Rep
   if (saving) {
     const quick = savingsQuickSummary(saving)
     section('Resumen para decidir', [
+      `Horas que hoy dedicáis a tareas repetitivas: ${number(quick.repetitiveHoursMonthly)} h/mes (${quick.usesTypicalProcesses ? 'ESTIMADO; supuesto editable, no medición' : 'horas aportadas'}).`,
+      `Potencial técnico antes del uso: ${number(quick.technicalHoursMonthly.conservative)}–${number(quick.technicalHoursMonthly.likely)} h/mes. No es todavía tiempo ahorrado.`,
       `Horas/mes estimadas: ${number(quick.hoursMonthly.conservative)}–${number(quick.hoursMonthly.likely)} (prudente–probable, en régimen).`,
-      `Valor del tiempo €/año: ${money(quick.annualTimeValue.conservative)}–${money(quick.annualTimeValue.likely)} (prudente–probable, año 1 tras rampa; no incluye programas ni es caja).`,
+      `De ellas, tiempo reaprovechable: ${number(quick.reusableHoursMonthly.conservative)}–${number(quick.reusableHoursMonthly.likely)} h/mes; es parte del ahorro anterior, no se suma otra vez.`,
+      `Año 1 con arranque gradual: ${number(quick.hoursYear1.conservative)}–${number(quick.hoursYear1.likely)} horas en total; media ${number(quick.averageHoursMonthlyYear1.conservative)}–${number(quick.averageHoursMonthlyYear1.likely)} h/mes.`,
+      `Ritmo del mes 6: ${number(quick.hoursMonth6.conservative)}–${number(quick.hoursMonth6.likely)} h/mes; mes 12: ${number(quick.hoursMonth12.conservative)}–${number(quick.hoursMonth12.likely)} h/mes.`,
+      quick.regimeFromMonth.likely > 0 || quick.regimeFromMonth.conservative > 0 ? `Régimen del conjunto desde el mes ${quick.regimeFromMonth.likely} probable y ${quick.regimeFromMonth.conservative} prudente, según fases. La primera fase puede estabilizarse antes.` : 'Sin ahorro cuantificado no se asigna un mes de régimen.',
+      `Valor del tiempo €/año: ${money(quick.annualTimeValue.conservative)}–${money(quick.annualTimeValue.likely)} (prudente–probable, año 1 tras rampa). Valora solo la parte reaprovechable de todos los procesos cuantificados, antes de costes; no incluye programas ni es caja.`,
+      'Alcance: oportunidad de todos los procesos cuantificados, incluidos los que quedan fuera del plan de inversión. No es un plan aprobado ni una recomendación de implantarlo todo. El ahorro convencional no medido no se añade.',
+      `Plan de inversión seleccionado, separado de la oportunidad: ${number(quick.planHoursMonthly.conservative)}–${number(quick.planHoursMonthly.likely)} h/mes reaprovechables; valor del tiempo año 1 ${money(quick.planAnnualTimeValue.conservative)}–${money(quick.planAnnualTimeValue.likely)}, antes de costes.`,
       quick.startingProcesses.length ? `Procesos por los que empezar: ${quick.startingProcesses.map(process => process.name).join('; ')}.` : 'No hay procesos con ahorro de tiempo cuantificado dentro del plan para recomendar un inicio.',
       `Primer paso: ${quick.firstStep}`,
       ...(quick.usesTypicalProcesses ? [TYPICAL_PROCESSES_NOTICE] : []),
@@ -3154,7 +3200,8 @@ function resultContent(result: DiagnosticResult): { title: string; sections: Rep
     ])
   } else section('Resumen para decidir', [result.summary])
   section('Tres recomendaciones priorizadas', result.steps.map((step, index) => `${index + 1}. ${step}`))
-  section('Supuestos y método', result.assumptions.slice())
+  section(saving ? 'Cómo calculamos · Supuestos y método' : 'Supuestos y método', result.assumptions.slice())
+  if (saving) section('Fuentes de contraste y alcance · no coeficientes directos', CALIBRATION_SOURCES.map(source => `${source.title} · ${source.asOf} · ${source.source} · ${source.note}`))
   if (saving) {
     if (result.kind === 'diagnostico') section('Resumen de procesos y ahorro de referencia', [saving.summary])
     section('Sector y riesgo propio', [saving.sector.name, saving.sector.risk])
@@ -3162,17 +3209,17 @@ function resultContent(result: DiagnosticResult): { title: string; sections: Rep
     const missing = saving.missingData.filter(item => item !== TYPICAL_PROCESSES_NOTICE && !result.assumptions.includes(item))
     if (missing.length) section('Datos que faltan antes de decidir', missing)
     section('Interpretación de importes, horas y puntuación', [
-      `Índice de oportunidad/capacidad: ${saving.score}/100; no es madurez, scoring comercial ni probabilidad de éxito. Madurez: ${saving.maturity.band}.`,
-      `Potencial bruto año 1 (valor del tiempo + cuotas, no neto ni caja): prudente ${money(saving.annualConservative)}, probable ${money(saving.annualLikely)}. Cuotas potenciales brutas, separadas: ${money(saving.softwareConservative)} / ${money(saving.softwareLikely)}. Horas/año estimadas en régimen: ${number(saving.hoursConservative)} / ${number(saving.hoursLikely)}. Valor del tiempo año 1 tras rampa: ${money(saving.timeValueConservative)} / ${money(saving.timeValueLikely)}.`,
+      `Índice de oportunidad/capacidad del plan seleccionado: ${saving.score}/100; no describe toda la oportunidad, no es madurez, scoring comercial ni probabilidad de éxito. Madurez: ${saving.maturity.band}.`,
+      `Plan seleccionado: valor del tiempo año 1 + cuotas suplementarias sin verificar (no neto ni caja): prudente ${money(saving.annualConservative)}, probable ${money(saving.annualLikely)}. Cuotas potenciales brutas, separadas: ${money(saving.softwareConservative)} / ${money(saving.softwareLikely)}. Horas/año reaprovechables del plan en régimen: ${number(saving.hoursConservative)} / ${number(saving.hoursLikely)}. Valor del tiempo del plan año 1 tras rampa: ${money(saving.timeValueConservative)} / ${money(saving.timeValueLikely)}.`,
       `Selección: ${saving.selected.join(', ') || 'ninguna'}. Recomendadas por ratio de referencia: ${saving.recommended.join(', ') || 'ninguna'}. ${saving.belowThreshold ? 'El plan no supera el umbral de recomendación.' : 'Superar el umbral no autoriza contratación ni garantiza resultados.'} Presupuesto positivo declarado: ${saving.budgetKnown ? 'sí' : 'no'}. Estado: simulación de referencia; precios del ${saving.pricesAsOf}.`,
       'El neto económico de referencia descuenta costes hipotéticos del valor de capacidad, no de efectivo. La caja de extras/contratación evitada es una parte del mismo valor, no una suma adicional. El ahorro potencial de cuotas no está en el neto ni en la curva, pues aún no se ha verificado que pueda materializarse.',
-      'Las horas por proceso describen capacidad mensual en régimen tras adopción y aprovechamiento. Las filas fuera del plan no aportan al resumen. No sumar su valor mensual a las cifras año 1, ya ajustadas por rampa y calendario.',
+      'Las horas que podríais ahorrar por proceso incluyen el uso previsto; la parte reaprovechable aplica además el aprovechamiento y es un subconjunto, no otra suma. Las filas cuantificadas fuera del plan aportan a la oportunidad total de tiempo, pero no al plan financiero. No sumar el valor mensual a las cifras del año 1, ya ajustadas por rampa y calendario.',
     ])
     for (const id of SCENARIOS) {
       const scenario = saving.scenarios[id]
-      table(`Detalle de tareas · ${scenario.name}`, [{ key: 'name', label: 'Proceso' }, { key: 'hoursMonthly', label: saving.usesTypicalProcesses ? 'Horas que dedicáis (h/mes estimadas)' : 'Horas que dedicáis (h/mes aportadas)' }, { key: 'technicalRate', label: 'Parte automatizable' }, { key: 'hoursUsefulMonthly', label: 'Horas que podríais ahorrar (h/mes)' }, { key: 'timeValueMonthly', label: 'Valor del tiempo (EUR/mes)' }, { key: 'selected', label: 'Plan' }], scenario.tasks.filter(task => task.hoursMonthly > 0).map(task => ({ name: task.name, hoursMonthly: task.hoursMonthly, technicalRate: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.technicalRate, hoursUsefulMonthly: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.hoursUsefulMonthly, timeValueMonthly: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.timeValueMonthly, selected: task.selected ? 'Incluida' : 'Fuera del plan' })))
+      table(`Detalle de tareas · ${scenario.name}`, [{ key: 'name', label: 'Proceso' }, { key: 'hoursMonthly', label: saving.usesTypicalProcesses ? 'Horas que dedicáis (h/mes estimadas)' : 'Horas que dedicáis (h/mes aportadas)' }, { key: 'technicalRate', label: 'Parte automatizable' }, { key: 'hoursFreedMonthly', label: 'Horas que podríais ahorrar (h/mes)' }, { key: 'hoursUsefulMonthly', label: 'De ellas, parte reaprovechable (h/mes)' }, { key: 'timeValueMonthly', label: 'Valor reaprovechable (EUR/mes)' }, { key: 'selected', label: 'Plan de inversión' }], scenario.tasks.filter(task => task.hoursMonthly > 0).map(task => ({ name: task.name, hoursMonthly: task.hoursMonthly, technicalRate: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.technicalRate, hoursFreedMonthly: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.hoursFreedMonthly, hoursUsefulMonthly: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.hoursUsefulMonthly, timeValueMonthly: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.timeValueMonthly, selected: task.selected ? 'Incluida' : 'Fuera del plan' })))
     }
-    table('Tres escenarios · simulación histórica, no presupuesto ni garantía', [{ key: 'metric', label: 'Indicador' }, ...SCENARIOS.map(id => ({ key: id, label: saving.scenarios[id].name }))], [
+    table('Tres escenarios · plan financiero seleccionado, simulación histórica, no presupuesto ni garantía', [{ key: 'metric', label: 'Indicador' }, ...SCENARIOS.map(id => ({ key: id, label: saving.scenarios[id].name }))], [
       ['Inversión año 1 (EUR)', 'investmentYear1'], ['Valor del tiempo año 1 (EUR)', 'timeValueYear1'], ['De ello, caja año 1 (EUR)', 'cashYear1'], ['Neto económico hipotético año 1 (EUR)', 'netYear1'], ['Neto económico hipotético 36 meses (EUR)', 'net36'], ['ROI 12 meses (ratio, no definitivo)', 'roi12'], ['ROI 36 meses (ratio, no definitivo)', 'roi36'], ['Recuperación económica (mes, null=no en 36)', 'payback'], ['Recuperación de caja (mes, null=no en 36)', 'paybackCash'], ['Horas/mes estimadas en régimen', 'hoursMonthly'], ['Horas/mes antes del aprovechamiento', 'hoursFreedMonthly'], ['Adopción (ratio)', 'adoption'], ['Aprovechamiento (ratio)', 'capture'], ['Parte del valor elegible para caja (ratio)', 'cashShare'],
     ].map(([metric, key]) => ({ metric, ...Object.fromEntries(SCENARIOS.map(id => [id, saving.scenarios[id][key as keyof SavingsScenario] as number | null])) })))
     for (const id of SCENARIOS) {
@@ -3183,7 +3230,7 @@ function resultContent(result: DiagnosticResult): { title: string; sections: Rep
     for (const task of saving.tasks.filter(task => task.hoursMonthly > 0)) section(`Proceso ${task.id + 1} · ${task.name}`, [
       `Perfil: ${task.profile}. ${saving.usesTypicalProcesses ? 'Base estimada' : 'Base aportada'} ${number(task.hoursMonthly)} h/mes.${task.information.length ? ` Datos: ${task.information.join(', ')}.` : ''} Prioridad ${task.priority}; ${task.selected ? 'en plan' : 'fuera del plan'}.`,
       `Sin IA: ${task.withoutAI}`, `Con IA: ${task.withAI}`,
-      task.automation === 'sin-ia' ? 'Horas que podríais ahorrar sin IA: pendiente de medir.' : `Estimación probable: ${number(task.hoursUsefulMonthly)} h/mes; valor del tiempo ${money(task.timeValueMonthly)}/mes en régimen.`,
+      task.automation === 'sin-ia' ? 'Horas que podríais ahorrar sin IA: pendiente de medir.' : `Estimación probable: ${number(task.hoursFreedMonthly)} h/mes que podríais ahorrar; de ellas ${number(task.hoursUsefulMonthly)} h/mes reaprovechables, con valor del tiempo ${money(task.timeValueMonthly)}/mes en régimen.`,
     ])
     section('Iniciativas, fases y precios de referencia', saving.initiatives.map(initiative => `${initiative.id}. ${initiative.name} · fase ${initiative.phase} · ${initiative.tool}. Inversión hipotética año 1 ${money(initiative.investmentYear1)}; valor/coste 36 meses ${number(initiative.valueCostRatio36)}. ${initiative.selected ? 'Incluida en simulación' : 'No incluida'}. ${initiative.recommended ? 'Supera umbral de referencia, sujeto a validación' : 'No alcanza umbral; no recomendar inversión sin revisar'}.`))
     section('Inventario opcional · programas de uso bajo', saving.candidates.length ? saving.candidates.map(name => `${name}: verificar uso real, dependencias y contrato con una persona antes de dejar el programa; exportar y probar la información, respetando conservación contable y RGPD.`) : ['No se han identificado programas de uso bajo en el inventario facilitado. No se propone ninguna baja automática.'])
@@ -3215,4 +3262,11 @@ export function diagnosticReport(result: DiagnosticResult, now: string = new Dat
   // Do not silently export a partial report when arbitrary user labels trigger payroll heuristics.
   if (report.sections.length !== sections.length || report.tables.length !== tables.length || report.sections.some((section, index) => section.text.length !== sections[index].text.length) || report.tables.some((table, index) => table.columns.length !== tables[index].columns.length || table.rows.length !== tables[index].rows.length)) throw new ReportError('INVALID_REPORT', 'M11 ha bloqueado texto que requiere una clasificación distinta. No se ha generado un informe parcial. Usa nombres genéricos de programas sin información de personas y solicita revisión humana.')
   return report
+}
+
+/** PDF-only display copy: preserve full-precision results/draft/DTO, and run the same safe boundary first. */
+export function diagnosticPdfReport(result: DiagnosticResult, now: string = new Date().toISOString()): ReportDocument {
+  const report = diagnosticReport(result, now)
+  const display = new Intl.NumberFormat('es-ES', { maximumFractionDigits: 2 })
+  return freeze({ ...report, tables: report.tables.map(table => ({ ...table, rows: table.rows.map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, typeof value === 'number' ? display.format(value) : value]))) })) })
 }

@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { chromium, type Browser, type Page } from '@playwright/test'
+import { calculateSavings, createSavingsInput, savingsQuickSummary, type SectorId } from '../lib/m17/model'
 
 // Este test no inicia Next ni modifica variables o configuración: prueba componentes
 // en un harness local. API siempre simulada, sin DB, correo, cobro ni terceros.
@@ -98,6 +99,8 @@ async function downloadPdf(page: Page, name: string) {
   assert.match(text, /Internet Operadores/)
   assert.match(text, /Estimación, no garantía/)
   assert.match(text, /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
+  const detailStart = text.indexOf('Detalle de tareas')
+  if (detailStart >= 0) assert.doesNotMatch(text.slice(detailStart), /\d+,\d{3,}/, 'Las tablas PDF deben usar dos decimales de presentación, sin solapes por precisión interna')
   const bbox = execFileSync('pdftotext', ['-bbox', file, '-'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
   const pages = [...bbox.matchAll(/<page width="([\d.]+)" height="([\d.]+)">([\s\S]*?)<\/page>/g)]
   assert.ok(pages.length > 0)
@@ -146,8 +149,8 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
         assert.equal(await row.getByText('Sin IA:', { exact: true }).count(), 1)
         assert.equal(await row.getByText('Con IA:', { exact: true }).count(), 1)
       }
-      assert.ok(await page.getByText('Incluido en el resumen', { exact: true }).count() > 0)
-      assert.ok(await page.getByText('Fuera del plan; no se suma al resumen', { exact: true }).count() > 0)
+      assert.ok(await page.getByText('Incluido en el plan de inversión', { exact: true }).count() > 0)
+      assert.ok(await page.getByText('Fuera del plan de inversión; incluido en la oportunidad de tiempo', { exact: true }).count() > 0)
       await publicCopy(page)
       await noOverflow(page, 'resumen típico 390')
       await page.locator('section[aria-labelledby="m17-quick-summary-title"]').screenshot({ path: join(ARTIFACTS, 'ahorro-tarjeta-completa-390.png') })
@@ -157,6 +160,36 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
       const pdf = await downloadPdf(page, 'ahorro-referencia-390')
       assert.ok(pdf.indexOf('Primer paso') >= 0 && pdf.indexOf('Detalle de tareas') > pdf.indexOf('Primer paso'), 'PDF: resumen y primer paso antes de tabla')
       await page.close()
+    })
+    await t.test('recalibración: asesoría 10, comercio 5 y logística 30 a 390/1280 px, sin confundir oportunidad y plan', async () => {
+      const decimal = (value: number) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: 1 }).format(value)
+      const euro = (value: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(value)
+      const compact = (text: string) => text.replace(/\s+/g, '')
+      for (const [sector, employees] of [['S2', 10], ['S4', 5], ['S6', 30]] as [SectorId, number][]) for (const width of [390, 1280]) {
+        const input = { ...createSavingsInput(sector), employees }
+        const expected = savingsQuickSummary(calculateSavings(input))
+        const page = await pageAt('/herramientas-gratis/ahorro-ia', width)
+        await page.locator('#m17-sector').selectOption(sector)
+        await page.locator('#m17-employees').fill(String(employees))
+        await next(page); await next(page)
+        await page.getByRole('button', { name: 'Ver mi estimación gratis' }).click()
+        await page.getByRole('heading', { name: 'Tu estimación está lista' }).waitFor()
+        const summary = page.locator('section[aria-labelledby="m17-quick-summary-title"]')
+        const blocks = summary.locator('.m17-stat-block')
+        assert.equal(await blocks.nth(0).locator('.m17-stat').innerText(), `${decimal(expected.repetitiveHoursMonthly)} h/equipo/mes`)
+        for (const [index, range, unit] of [[1, expected.hoursMonthly, 'h/equipo/mes'], [2, expected.hoursYear1, 'h/equipo/año']] as const) {
+          assert.equal(compact(await blocks.nth(index).locator('.m17-stat').innerText()), compact(`${decimal(range.conservative)}–${decimal(range.likely)} ${unit}`))
+        }
+        assert.equal(compact(await blocks.nth(3).locator('.m17-stat').innerText()), compact(`${euro(expected.annualTimeValue.conservative)}–${euro(expected.annualTimeValue.likely)}`))
+        assert.match(await summary.innerText(), /Son una parte de las horas anteriores, no se suman a ellas/)
+        assert.match(await summary.innerText(), new RegExp(`Probable: desde el mes ${expected.regimeFromMonth.likely}`))
+        assert.match(await summary.innerText(), new RegExp(`Prudente: desde el mes ${expected.regimeFromMonth.conservative}`))
+        assert.equal(await page.getByRole('heading', { name: 'Cómo calculamos', exact: true }).count(), 1)
+        assert.equal(await page.locator('.m17-sources a').count(), 3)
+        await publicCopy(page); await noOverflow(page, `${sector}/${employees}/${width}`)
+        await summary.screenshot({ path: join(ARTIFACTS, `calibracion-${sector}-${employees}-${width}.png`) })
+        await page.close()
+      }
     })
     await t.test('ahorro: procesos dinámicos, inventario, resultado, PDF sin email y reintentos estables', async () => {
       const page = await pageAt('/herramientas-gratis/ahorro-ia')

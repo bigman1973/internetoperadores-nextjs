@@ -9,16 +9,27 @@ const payback = (value: number | null) => value == null ? 'No recuperada en 36 m
 export function QuickSummary({ result }: { result: SavingsModelResult }) {
   const summary = savingsQuickSummary(result)
   const count = summary.startingProcesses.length
+  const quantified = result.tasks.some(task => task.automation !== 'sin-ia' && task.hoursFreedMonthly > 0)
+  const range = (value: { conservative: number; likely: number }, unit: string) => <p className="m17-stat m17-summary-range"><span>{decimal(value.conservative)}</span><span>–</span><span>{decimal(value.likely)} {unit}</span></p>
   return <section className="m17-card m17-highlight" aria-labelledby="m17-quick-summary-title">
     <p className="m17-eyebrow">Tu estimación de ahorro de tiempo</p>
     <h2 id="m17-quick-summary-title">Cuánto tiempo podríais ahorrar y por dónde empezar</h2>
     {summary.usesTypicalProcesses && <p className="m17-note">{TYPICAL_PROCESSES_NOTICE}</p>}
     <p className="m17-muted m17-small">Rango del escenario prudente al probable, no una garantía.</p>
+    <p>Es la oportunidad de tiempo de todos los procesos cuantificados, también los que quedan fuera del plan de inversión. No es un plan aprobado ni una propuesta de compra.</p>
     <div className="m17-grid">
-      <div className="m17-stat-block"><h3 className="m17-stat-label">Horas que podríais ahorrar</h3><p className="m17-stat m17-summary-range"><span>{decimal(summary.hoursMonthly.conservative)}</span><span>–</span><span>{decimal(summary.hoursMonthly.likely)} h/mes</span></p></div>
-      <div className="m17-stat-block"><h3 className="m17-stat-label">Valor del tiempo · primer año</h3><p className="m17-stat m17-summary-range"><span>{euro(summary.annualTimeValue.conservative)}</span><span>–</span><span>{euro(summary.annualTimeValue.likely)}</span></p><p className="m17-stat-note">Euros al año, con el arranque gradual del primer año.</p></div>
+      <div className="m17-stat-block"><h3 className="m17-stat-label">Horas que hoy dedicáis a tareas repetitivas</h3><p className="m17-stat">{decimal(summary.repetitiveHoursMonthly)} h/equipo/mes</p><p className="m17-stat-note">{summary.usesTypicalProcesses ? 'ESTIMADO · no son horas medidas en vuestra empresa.' : 'Suma de las horas mensuales que habéis declarado.'}</p></div>
+      <div className="m17-stat-block"><h3 className="m17-stat-label">Horas que podríais ahorrar · en régimen</h3>{quantified ? range(summary.hoursMonthly, 'h/equipo/mes') : <p>Pendiente de medir</p>}<p className="m17-stat-note">Cuando todos los procesos cuantificados estén en marcha y su uso se haya estabilizado. Ya descuenta cuánto se usaría la solución. La parte que podríais reaprovechar se muestra aparte.</p></div>
+      <div className="m17-stat-block"><h3 className="m17-stat-label">Año 1 · horas totales con el arranque</h3>{quantified ? <>{range(summary.hoursYear1, 'h/equipo/año')}<p className="m17-stat-note">Media mensual del año 1: {decimal(summary.averageHoursMonthlyYear1.conservative)} – {decimal(summary.averageHoursMonthlyYear1.likely)} h/equipo/mes. Incluye el arranque gradual de cada fase; no son doce meses a pleno uso.</p></> : <p>Pendiente de medir</p>}</div>
+      <div className="m17-stat-block"><h3 className="m17-stat-label">Valor del tiempo · primer año</h3>{quantified ? <p className="m17-stat m17-summary-range"><span>{euro(summary.annualTimeValue.conservative)}</span><span>–</span><span>{euro(summary.annualTimeValue.likely)}</span></p> : <p>Pendiente de medir</p>}<p className="m17-stat-note">Euros al año: solo la parte reaprovechable, valorada al coste del perfil y con arranque gradual. Antes de costes; no es dinero en el banco ni implica reducir la plantilla.</p></div>
     </div>
-    <p className="m17-help">Las horas descuentan la adopción y cuánto tiempo se puede aprovechar. Su valor no es dinero en el banco ni implica reducir la plantilla.</p>
+    {quantified && <>
+      <p className="m17-help">De las horas que podríais ahorrar en régimen, {decimal(summary.reusableHoursMonthly.conservative)} – {decimal(summary.reusableHoursMonthly.likely)} h/equipo/mes podrían reaprovecharse en otras tareas. Son una parte de las horas anteriores, no se suman a ellas.</p>
+      <div className="m17-grid">
+        <div className="m17-summary-step"><h3>Cómo avanza el ahorro de tiempo</h3><p>Mes 6: {decimal(summary.hoursMonth6.conservative)} – {decimal(summary.hoursMonth6.likely)} h/equipo/mes.</p><p>Mes 12: {decimal(summary.hoursMonth12.conservative)} – {decimal(summary.hoursMonth12.likely)} h/equipo/mes.</p></div>
+        <div className="m17-summary-step"><h3>Cuándo alcanza su ritmo el conjunto</h3><p>Probable: desde el mes {decimal(summary.regimeFromMonth.likely, 0)}. Prudente: desde el mes {decimal(summary.regimeFromMonth.conservative, 0)}.</p><p className="m17-help">Cuenta desde el inicio del proyecto. Cada fase arranca por separado; los primeros procesos pueden estabilizarse antes que el conjunto.</p></div>
+      </div>
+    </>}
     <div className="m17-grid">
       <div className="m17-summary-step"><h3>{count === 0 ? 'Elegid un proceso para empezar' : count === 1 ? 'Un proceso por donde empezar' : `${count} procesos por donde empezar`}</h3>{count > 0 && <ol className="m17-list">{summary.startingProcesses.map(process => <li key={process.id}>{process.name}</li>)}</ol>}</div>
       <div className="m17-summary-step"><h3>Primer paso</h3><p>{summary.firstStep}</p></div>
@@ -31,14 +42,14 @@ export function ProcessResults({ result }: { result: SavingsModelResult }) {
   return <section className="m17-card" aria-labelledby="m17-process-results-title">
     <p className="m17-eyebrow">Primero los procesos, después las herramientas</p>
     <h2 id="m17-process-results-title">Dónde está el trabajo manual y qué puedes automatizar</h2>
-    <p className="m17-muted">Horas de un mes medio, con adopción y aprovechamiento descontados. Compara una solución sin IA con la alternativa con IA y revisión humana.</p>
+    <p className="m17-muted">Horas del equipo en un mes con el uso estabilizado. El ahorro ya descuenta cuánto se usaría la solución y se suma en la tarjeta de arriba. La parte reaprovechable indica cuánto de ese tiempo podría destinarse a otras tareas: no se suma otra vez. Compara una solución sin IA con la alternativa con IA y revisión humana.</p>
     <table className="m17-responsive-table m17-process-table">
       <caption className="m17-help">Procesos · escenario probable · {result.sector.name}</caption>
       <thead><tr><th scope="col">Proceso e información</th><th scope="col">Horas que dedicáis</th><th scope="col">Horas que podríais ahorrar</th><th scope="col">Alternativas</th><th scope="col">Prioridad</th></tr></thead>
       <tbody>{result.tasks.map(task => <tr key={task.id}>
-        <th scope="row"><strong>{task.name}</strong>{task.information.length > 0 && <p className="m17-small m17-muted">{task.information.join(' · ')}</p>}{task.automation !== 'sin-ia' && <p className="m17-help">{task.selected ? 'Incluido en el resumen' : 'Fuera del plan; no se suma al resumen'}</p>}</th>
+        <th scope="row"><strong>{task.name}</strong>{task.information.length > 0 && <p className="m17-small m17-muted">{task.information.join(' · ')}</p>}{task.automation !== 'sin-ia' && <p className="m17-help">{task.selected ? 'Incluido en el plan de inversión' : task.hoursFreedMonthly > 0 ? 'Fuera del plan de inversión; incluido en la oportunidad de tiempo' : 'Fuera del plan de inversión; sin horas de ahorro cuantificadas'}</p>}</th>
         <td data-label="Horas que dedicáis"><strong>{decimal(task.hoursMonthly)} h/mes</strong></td>
-        <td data-label="Horas que podríais ahorrar" aria-describedby={task.automation === 'sin-ia' ? 'm17-conventional-note' : undefined}>{task.automation === 'sin-ia' ? 'Pendiente de medir' : `${decimal(task.hoursUsefulMonthly)} h/mes`}</td>
+        <td data-label="Horas que podríais ahorrar" aria-describedby={task.automation === 'sin-ia' ? 'm17-conventional-note' : undefined}>{task.automation === 'sin-ia' ? 'Pendiente de medir' : <><strong>{decimal(task.hoursFreedMonthly)} h/mes</strong><p className="m17-help">De ellas, {decimal(task.hoursUsefulMonthly)} h/mes reaprovechables.</p></>}</td>
         <td data-label="Alternativas"><p><strong>Sin IA:</strong> {task.withoutAI}</p><p><strong>Con IA:</strong> {task.withAI}</p></td>
         <td data-label="Prioridad"><span className="m17-badge">{task.priority}</span></td>
       </tr>)}</tbody>
@@ -52,7 +63,7 @@ export function ScenarioCard({ scenario, budgetKnown }: { scenario: SavingsScena
     <h3>{scenario.name}</h3><p className="m17-help">Simulación histórica, no oferta actual</p>
     <dl className="m17-kv">
       <dt>Inversión año 1</dt><dd>{euro(scenario.investmentYear1)}</dd>
-      <dt>Horas que podríais ahorrar</dt><dd>{decimal(scenario.hoursMonthly)} h/mes</dd>
+      <dt>Tiempo reaprovechable del plan</dt><dd>{decimal(scenario.hoursMonthly)} h/mes</dd>
       <dt>Valor del tiempo año 1</dt><dd>{euro(scenario.timeValueYear1)}</dd>
       <dt>Ahorro de caja año 1</dt><dd>{euro(scenario.cashYear1)}</dd>
       <dt>Valor del tiempo menos costes · año 1</dt><dd>{euro(scenario.netYear1)}</dd>
@@ -103,13 +114,13 @@ export default function SavingsResult({ result }: { result: SavingsModelResult }
     <QuickSummary result={result} />
     <ProcessResults result={result} />
     <section className="m17-card"><p className="m17-eyebrow">Estimación, no garantía</p><h2>Tu resultado, sin mezclar capacidad con caja</h2><p>Ahorrar tiempo permite atender otras tareas; solo se convierte en ahorro de caja cuando evita un gasto real.</p>
-      <div className="m17-stat-block"><p className="m17-stat-label">Caja · escenario probable · año 1</p><p className="m17-stat">{euro(probable.cashYear1)}</p><p className="m17-stat-note">Solo gasto en horas extra o contratación evitada que hayas declarado. Es parte del valor del tiempo, no se suma otra vez.</p></div>
-      <p className="m17-help">Índice de oportunidad: {decimal(result.score, 0)} de 100. Expresa qué parte del tiempo de estos procesos podríais ahorrar; no es una probabilidad de éxito ni una garantía de rentabilidad.</p>
+      <div className="m17-stat-block"><p className="m17-stat-label">Caja del plan de inversión · escenario probable · año 1</p><p className="m17-stat">{euro(probable.cashYear1)}</p><p className="m17-stat-note">Solo gasto en horas extra o contratación evitada que hayas declarado. Es parte del valor del tiempo, no se suma otra vez.</p></div>
+      <p className="m17-help">Índice del plan seleccionado: {decimal(result.score, 0)} de 100. Solo tiene en cuenta el tiempo reaprovechable de los procesos incluidos en el plan de inversión; no mide toda la oportunidad de tiempo ni es una probabilidad de éxito o una garantía de rentabilidad.</p>
     </section>
     {result.softwareLikely > 0 && <section className="m17-card" aria-labelledby="m17-software-result-title"><p className="m17-eyebrow">Revisión opcional, aparte de los procesos</p><h2 id="m17-software-result-title">Cuotas de programas que conviene revisar</h2><p>Entre {euro(result.softwareConservative)} y {euro(result.softwareLikely)} al año, importes brutos antes de sustitución e implantación. No están incluidos en el ahorro de tiempo, las curvas ni el ahorro de caja confirmado.</p><p className="m17-help">Uso bajo no significa dar de baja: antes hay que comprobar dependencias, contratos y exportación de la información.</p></section>}
     <section className="m17-note" aria-labelledby="m17-reference-title"><h3 id="m17-reference-title">Precios y supuestos de referencia, no presupuesto vigente</h3><p>Base del prototipo: {result.pricesAsOf}. Las inversiones, resultados y curvas son una simulación con precios históricos. Antes de decidir hay que confirmar licencias, impuestos, dedicación interna y presupuesto actual. No se promete ningún retorno.</p>{!result.budgetKnown && <p><strong>Presupuesto sin definir:</strong> retorno y recuperación quedan pendientes de un presupuesto validado. Las demás cifras describen únicamente los escenarios históricos.</p>}</section>
     {missingData.length > 0 && <section className="m17-card"><h2>Datos pendientes antes de invertir</h2><ul className="m17-list">{missingData.map((item, index) => <li key={index}>{item}</li>)}</ul></section>}
-    <section className="m17-stack" aria-labelledby="m17-scenarios-title"><h2 id="m17-scenarios-title">Tres escenarios con los mismos límites a la vista</h2><div className="m17-grid-three">{SCENARIOS.map(id => <ScenarioCard key={id} scenario={result.scenarios[id]} budgetKnown={result.budgetKnown} />)}</div></section>
+    <section className="m17-stack" aria-labelledby="m17-scenarios-title"><h2 id="m17-scenarios-title">Tres escenarios del plan de inversión</h2><p>Solo incluyen los procesos del plan de inversión, no toda la oportunidad de tiempo de arriba. Las horas son la parte reaprovechable del plan. También la cascada y las curvas usan este alcance; los resultados negativos se mantienen a la vista.</p><div className="m17-grid-three">{SCENARIOS.map(id => <ScenarioCard key={id} scenario={result.scenarios[id]} budgetKnown={result.budgetKnown} />)}</div></section>
     <Cascade scenario={probable} /><CashFlowChart result={result} />
     <section className="m17-card"><h2>Qué implantar primero, y qué dejar fuera</h2><p className="m17-muted">Primero medir, después comparar herramientas. Sus nombres y precios son referencias del prototipo, pendientes de validar hoy.</p><div className="m17-stack">{result.initiatives.map(initiative => <article key={initiative.id} className="m17-row-card"><h3>Fase {initiative.phase} · {initiative.name}</h3><p>{initiative.tool}</p><p className="m17-small">Inversión de referencia año 1: {euro(initiative.investmentYear1)} · {initiative.selected ? 'Incluida en el plan de referencia' : 'No incluida por ahora'}.</p></article>)}</div>{result.belowThreshold && <p className="m17-note">Con estas hipótesis no se alcanza el umbral de rentabilidad del modelo. No invertir también es una decisión válida; empieza por medir y por lo ya contratado.</p>}</section>
     <section className="m17-card"><h2>Referencias del sector: {result.sector.name}</h2><p className="m17-help">Casos recogidos en el prototipo original, no resultados de IO ni una previsión para tu empresa. Las cifras de proveedores no son una garantía independiente.</p><ul className="m17-list">{result.sector.cases.map((item, index) => <li key={index}>{item}</li>)}</ul><p className="m17-note">{result.sector.risk}</p></section>
