@@ -69,6 +69,14 @@ export type SavingsResult = {
   sector: { id: SectorId; name: string; cases: string[]; risk: string }; scenarios: Record<ScenarioId, SavingsScenario>;
   tasks: TaskResult[]; initiatives: InitiativeResult[]; selected: string[]; recommended: string[];
   belowThreshold: boolean; budgetKnown: boolean; missingData: string[]; pricesAsOf: '2026-11-25'; financialStatus: 'reference-simulation'; maturity: MaturityResult;
+  usesTypicalProcesses: boolean;
+}
+export type SavingsQuickSummary = {
+  hoursMonthly: { conservative: number; likely: number };
+  annualTimeValue: { conservative: number; likely: number };
+  startingProcesses: { id: string; name: string }[];
+  firstStep: string;
+  usesTypicalProcesses: boolean;
 }
 export type CyberResult = { kind: 'ciberseguridad'; score: number; risk: 'bajo' | 'medio' | 'alto' | 'critico'; steps: string[]; assumptions: string[]; summary: string }
 export type PaidDiagnosticResult = { kind: 'diagnostico'; score: number; summary: string; steps: string[]; assumptions: string[]; savings: SavingsResult; maturity: MaturityResult; phases: { phase: 1 | 2 | 3; title: string; actions: string[] }[]; risks: string[]; stopCriteria: string[]; missingData: string[]; status: 'borrador-sin-cobro' }
@@ -2826,9 +2834,29 @@ function freeze<T>(value: T): T {
   return value
 }
 freeze(ORIGINAL)
+// Editorial, illustrative team assumption, NOT empirical sector data. The historical snapshot stays intact.
+const TYPICAL_REFERENCE_SHARE = 0.2
+const TYPICAL_CAPACITY_SHARE = 0.1
+const TYPICAL_PROCESSES_NOTICE = 'Ejemplo con datos típicos de tu sector; añade tus procesos para afinar'
+const CONVENTIONAL_NOTICE = 'Ahorro convencional pendiente de medición; no se ha cuantificado. Cero en el escenario de IA no implica ausencia de ahorro sin IA.'
+function typicalTeamHoursWeekly(sector: ReferenceSector, employees: number, intensity: number): number[] {
+  const scale = TYPICAL_REFERENCE_SHARE * (employees / 10) * intensity
+  const weekly = sector.tasks.map(task => task.h * scale)
+  const total = weekly.reduce((value, hours) => value + hours, 0)
+  const cap = employees * 40 * TYPICAL_CAPACITY_SHARE
+  const capacityScale = total > cap ? cap / total : 1
+  return weekly.map(hours => hours * capacityScale)
+}
+/** Estimated team hours/month, not a measurement. UI may show/edit this reference without submitting it automatically. */
+export function typicalTaskHours(input: Pick<SavingsInput, 'sector' | 'employees' | 'intensity'>, taskId: number): number {
+  const sector = ORIGINAL.sectors[input.sector]
+  const index = sector.tasks.findIndex(task => task.i === taskId)
+  return index < 0 ? 0 : typicalTeamHoursWeekly(sector, input.employees, input.intensity)[index] * ORIGINAL.global.weeksMonth
+}
 export const SECTORS = freeze((Object.keys(ORIGINAL.sectors) as SectorId[]).map(id => {
   const sector = ORIGINAL.sectors[id]
-  return { id, name: sector.name, short: sector.short, cases: sector.cases.slice(), risk: sector.risk, tasks: sector.tasks.map(task => ({ id: task.i, name: task.name, hoursPerWeek: task.h, question: task.q || `¿Cuántas horas mensuales dedica el equipo a ${task.name.toLowerCase()}?`, unit: task.unit || 'horas/mes', typicalVolume: task.vol, minutesPerUnit: task.min })) }
+  const weekly = typicalTeamHoursWeekly(sector, 10, 1)
+  return { id, name: sector.name, short: sector.short, cases: sector.cases.slice(), risk: sector.risk, tasks: sector.tasks.map((task, index) => ({ id: task.i, name: task.name, hoursPerWeek: weekly[index], question: task.q || `¿Cuántas horas mensuales dedica el equipo a ${task.name.toLowerCase()}?`, unit: task.unit || 'horas/mes', typicalVolume: task.vol * TYPICAL_REFERENCE_SHARE, minutesPerUnit: task.min })) }
 }))
 export const MATURITY_DIMENSIONS = freeze(ORIGINAL.dimensions.map(dimension => ({ id: dimension.id, name: dimension.name, questions: dimension.q.map(question => ({ id: question.id, text: question.q })), recommendation: dimension.fix })))
 export const PAID_BLOCKERS = freeze(ORIGINAL.blockers.slice())
@@ -2877,7 +2905,7 @@ function calculateSavingsModel(input: SavingsInput, assessedMaturity: MaturityRe
   const hasMeasurements = input.processes.length > 0
   const taskHours = sector.tasks.map(task => {
     const declared = input.processes.find(process => process.taskId === task.i)
-    return declared ? declared.hoursPerMonth / G.weeksMonth : hasMeasurements ? 0 : task.h * input.employees / 10 * input.intensity
+    return declared ? declared.hoursPerMonth / G.weeksMonth : hasMeasurements ? 0 : typicalTaskHours(input, task.i) / G.weeksMonth
   })
   // Keep the original size, readiness, user, training and phase formulas; no intermediate rounding.
   const costH = (profile: ProfileId) => input.advanced.hourlyValue ?? country.costH[profile]
@@ -2900,8 +2928,7 @@ function calculateSavingsModel(input: SavingsInput, assessedMaturity: MaturityRe
       const technicalRate = automation === 'sin-ia' ? 0 : task.pct[scenario.pctIdx]
       const hoursFreedMonthly = hoursMonthly * technicalRate * adoption, hoursUsefulMonthly = hoursFreedMonthly * capture
       const conventionalAlternative = withoutAI[initiative.type] ?? 'Ordenar datos, formularios y reglas del software actual; probar importación o integración convencional antes de comprar IA.'
-      const conventionalNotice = 'Ahorro convencional pendiente de medición; no se ha cuantificado. Cero en el escenario de IA no implica ausencia de ahorro sin IA.'
-      return { id: task.i, name: task.name, profile: ORIGINAL.profiles.find(profile => profile.id === task.prof)!.name, hoursWeekly, hoursMonthly, technicalRate, hoursFreedMonthly, hoursUsefulMonthly, timeValueMonthly: hoursUsefulMonthly * costH(task.prof), selected: false, initiativeId: initiative.id, automation, information: process?.information.slice() ?? [], priority: (hoursMonthly >= 40 ? 'alta' : hoursMonthly >= 10 ? 'media' : 'baja') as TaskResult['priority'], withoutAI: `${conventionalAlternative} ${conventionalNotice}`, withAI: `${initiative.name}: propuesta revisada por una persona, sin decisiones autónomas ni acciones irreversibles.` }
+      return { id: task.i, name: task.name, profile: ORIGINAL.profiles.find(profile => profile.id === task.prof)!.name, hoursWeekly, hoursMonthly, technicalRate, hoursFreedMonthly, hoursUsefulMonthly, timeValueMonthly: hoursUsefulMonthly * costH(task.prof), selected: false, initiativeId: initiative.id, automation, information: process?.information.slice() ?? [], priority: (hoursMonthly >= 40 ? 'alta' : hoursMonthly >= 10 ? 'media' : 'baja') as TaskResult['priority'], withoutAI: conventionalAlternative, withAI: `${initiative.name}.` }
     })
     const activeTasks = tasks.filter(task => task.automation !== 'sin-ia' && task.hoursMonthly > 0)
     const eligibleHours = sum(activeTasks.map(task => task.hoursMonthly))
@@ -2973,41 +3000,61 @@ function calculateSavingsModel(input: SavingsInput, assessedMaturity: MaturityRe
   const softwareLikely = sum(programs.filter(program => program.usage === 'bajo').map(program => program.monthlyFee * 12 * 0.4))
   const missingData = ['Precios, disponibilidad, elegibilidad de suites e integración actuales: confirmar con presupuesto; snapshot histórico 25-11-2026, no oferta vigente.']
   if (!input.budgetYear1) missingData.push('No hay presupuesto positivo declarado ni oferta de implantación aprobada: ROI no emitido; inversión, netos y recuperación son solo simulaciones de referencia, no beneficio realizable.')
-  if (!hasMeasurements) missingData.push('Faltan horas medidas por proceso: se usan las ocho tareas típicas del sector, escaladas por personas e intensidad; no son mediciones de esta empresa.')
+  if (!hasMeasurements) missingData.push(TYPICAL_PROCESSES_NOTICE)
   if (cashAction && annualCashCap === 0) missingData.push('Falta importe real de extras o contratación evitable: caja estimada cero aunque se haya elegido ese destino.')
   if (!assessedMaturity.complete) missingData.push('Madurez no evaluada por completo: referencia 50/100, no una puntuación de la empresa.')
   if (!ORIGINAL.sectorQuestions[input.sector]) missingData.push('El original no contiene cuestionario sectorial ampliado para este sector: se reutilizan sus preguntas de tarea y hará falta ampliación humana.')
   const assumptions = [
-    'Cálculo local por reglas del prototipo y XLSX facilitados, no IA generativa. Sin llamadas externas ni envío de respuestas; borrador pendiente de revisión humana de Víctor/David.',
+    'Cálculo local por reglas del prototipo y XLSX facilitados, no IA generativa. Sin llamadas externas ni envío de respuestas; borrador pendiente de revisión humana.',
     'España y EUR exclusivamente. Precios, tipos de cambio (1 USD = 0,9121590805 EUR), costes por perfil y tarifa de implantador son referencias del 25-11-2026 del material original, no presupuestos ni precios vigentes verificados.',
     'Base temporal original: horas/mes = horas/semana × 4,33 (~52 semanas/año). Se conserva para reproducir el XLSX, no se sustituye por 46 semanas; usar una media anual representativa, no una semana pico. Valor por perfil según snapshot; no se leen datos de personas.',
-    'Horas útiles = horas × porcentaje técnico específico de tarea/escenario × adopción × aprovechamiento. Prudente/probable/optimista: adopción base 35/60/80 %, captura 25/50/70 %, rampa 10/6/4 meses; adopción × (0,75 + 0,5 × madurez/100).',
+    'Horas estimadas de capacidad = horas × porcentaje técnico específico de tarea/escenario × adopción × aprovechamiento. Prudente/probable/optimista: adopción base 35/60/80 %, captura 25/50/70 %, rampa 10/6/4 meses; adopción × (0,75 + 0,5 × madurez/100).',
     'Implantación = paquete original × factor de tamaño (0,8–2) × tarifa según modo × 1,20 gestión del cambio × 1,15 contingencia; prudente añade 25 %. Se añaden formación, licencias incrementales, consumo, mantenimiento y gobierno. Fases originales: meses 1/4/7; el plazo para empezar expresa intención y no cambia el cálculo.',
     'Las horas y su valor son capacidad, no dinero en caja ni reducción automática de plantilla. Solo extras/subcontratación o contratación evitada pueden activar caja: parte del mismo valor (5/20/45 %), limitada al gasto anual declarado, nunca sumada otra vez al valor del tiempo.',
     'La inversión, neto económico y recuperación de las curvas son simulaciones condicionales con costes de referencia; no son ROI definitivo, presupuesto, garantía ni ahorro neto contratado. Sin presupuesto positivo no se publica ROI. Impuestos, ayudas e ingresos adicionales no modelados.',
     'Selección original por valor/coste a 36 meses ≥1,2 en probable; con presupuesto positivo, prefijo por ratio mientras cabe año 1. Una selección que no supera el umbral se señala; tener dinero para ella no la convierte en recomendable.',
     'Inventario opcional: cuota TOTAL por programa/mes ×12, nunca por usuario; cada fila debe ser un contrato distinto sin duplicar facturas. Solo uso bajo aporta hipótesis suplementaria 20/40 % (regla propia prudente, no evidencia del original); no entra en curva, caja ni ROI.',
     'Uso bajo significa candidato a revisión, no recomendación de baja. Antes de dejar un programa: verificación humana de dependencias, permanencias, exportar información y comprobar recuperación, obligaciones de conservación contable y RGPD. Ningún programa se retira automáticamente.',
-    hasMeasurements ? 'Los procesos declarados sustituyen la base típica; tareas no declaradas son cero. No duplicar horas entre tareas. La alternativa «sin IA» se muestra pero no recibe ahorro ni costes de IA hasta medirla; no se compra de nuevo una función ya incluida.' : 'La base típica es orientativa y no describe todas las empresas. Validar volumen, excepciones, permisos y duplicados antes de decidir; comparar automatización convencional, funciones ya pagadas y no hacer nada.',
+    hasMeasurements ? 'Los procesos declarados sustituyen por completo la base típica; tareas no declaradas son cero. Sus horas no se escalan por plantilla ni intensidad. No duplicar horas entre tareas ni comprar de nuevo una función ya incluida.' : 'Supuesto ilustrativo, no dato empírico: horas semanales del snapshot × 20 % × (personas / 10) × intensidad, con un techo conjunto del 10 % de la capacidad de equipo (personas × 40 h/semana). La plantilla se aplica una sola vez; no son horas por empleado. Validar procesos, volumen y excepciones antes de decidir.',
+    CONVENTIONAL_NOTICE,
+    'Todas las opciones con IA requieren propuestas revisadas por una persona, sin decisiones autónomas ni acciones irreversibles.',
     'Los casos de sector se transcriben del material de referencia y conservan sus reservas (proveedor/estimación/ensayo); no han sido revalidados ni garantizan resultados transferibles. No es asesoramiento legal ni auditoría de cumplimiento.',
     'Un Copilot/asistente ya pagado solo evita la licencia incremental de la iniciativa asistente compatible; no convierte todas las herramientas ni todos sus consumos en gratuitos. Confirmar planes, permisos y cobertura contractual.',
-    ...missingData,
+    ...missingData.filter(item => item !== TYPICAL_PROCESSES_NOTICE),
   ]
   const likely = scenarios.pro, conservative = scenarios.pru
   const totalHours = sum(taskHours) * G.weeksMonth
   const score = totalHours > 0 ? Math.round(Math.min(100, likely.hoursMonthly / totalHours * 100)) : 0
-  const conventionalSummary = input.processes.some(process => process.automation === 'sin-ia') ? ' Ahorro convencional pendiente de medición: las tareas sin IA mantienen horas, prioridad y alternativa; su cero en el escenario IA no significa ausencia de ahorro sin IA.' : ''
   return { kind: 'ahorro', annualConservative: conservative.timeValueYear1 + softwareConservative, annualLikely: likely.timeValueYear1 + softwareLikely, softwareConservative, softwareLikely,
     hoursConservative: conservative.hoursMonthly * 12, hoursLikely: likely.hoursMonthly * 12, timeValueConservative: conservative.timeValueYear1, timeValueLikely: likely.timeValueYear1,
-    candidates, steps: ['Medir procesos manuales y dispersos: horas mensuales, datos en Excel/correo/papel/varios programas, responsable y alternativa sin IA antes de comprar.', 'Probar una tarea de prioridad alta en modo propuesta revisada; comparar tiempo y errores incluidos revisión, excepciones y protección de datos.', 'Revisar con Víctor/David presupuesto, precios actuales, dependencias y resultados; ampliar lo que funciona o parar. No cancelar programas sin exportación y verificación humana.'],
-    assumptions, score, summary: `Estimación, no garantía. ${belowThreshold ? 'El plan no supera el umbral de recomendación con los supuestos de referencia.' : 'Hay iniciativas candidatas para un piloto, pendientes de medición y presupuesto.'} Escenario probable: ${number(likely.hoursMonthly)} horas útiles/mes; valor del tiempo año 1 ${money(likely.timeValueYear1)}; caja separada ${money(likely.cashYear1)}. Las cuotas potenciales del inventario (${money(softwareLikely)}/año) son brutas y no están incluidas en el neto de la curva. Índice de oportunidad ${score}/100: porcentaje de capacidad de las tareas que el plan IA cuantificado libera, no madurez ni probabilidad de éxito.${conventionalSummary}`,
+    candidates, steps: ['Medir procesos manuales y dispersos: horas mensuales, datos en Excel/correo/papel/varios programas, responsable y alternativa sin IA antes de comprar.', 'Probar una tarea de prioridad alta en modo propuesta revisada; comparar tiempo y errores incluidos revisión, excepciones y protección de datos.', 'Revisar con un consultor de Internet Operadores presupuesto, precios actuales, dependencias y resultados; ampliar lo que funciona o parar. No cancelar programas sin exportación y verificación humana.'],
+    assumptions, score, summary: `Estimación, no garantía. ${belowThreshold ? 'El plan no supera el umbral de recomendación con los supuestos de referencia.' : 'Hay iniciativas candidatas para un piloto, pendientes de medición y presupuesto.'} Escenario probable: ${number(likely.hoursMonthly)} horas/mes; valor del tiempo año 1 ${money(likely.timeValueYear1)}; caja separada ${money(likely.cashYear1)}. Las cuotas potenciales del inventario (${money(softwareLikely)}/año) son brutas y no están incluidas en el neto de la curva. Índice de oportunidad ${score}/100: porcentaje de capacidad de las tareas que el plan IA cuantificado permite aprovechar, no madurez ni probabilidad de éxito.`,
     sector: { id: input.sector, name: sector.name, cases: sector.cases.slice(), risk: sector.risk }, scenarios, tasks: likely.tasks,
     initiatives: ranked.map(item => ({ id: item.flow.initiative.id, name: item.flow.initiative.name, tool: `${item.flow.tool} [referencia 25-11-2026; confirmar precio actual]`, phase: item.flow.initiative.phase, investmentYear1: item.cost, valueCostRatio36: item.ratio, selected: selected.includes(item.flow.initiative.id), recommended: recommended.includes(item.flow.initiative.id) })),
-    selected, recommended, belowThreshold, budgetKnown: !!input.budgetYear1, missingData, pricesAsOf: '2026-11-25', financialStatus: 'reference-simulation', maturity: assessedMaturity,
+    selected, recommended, belowThreshold, budgetKnown: !!input.budgetYear1, missingData, pricesAsOf: '2026-11-25', financialStatus: 'reference-simulation', maturity: assessedMaturity, usesTypicalProcesses: !hasMeasurements,
   }
 }
 export function calculateSavings(input: SavingsInput): SavingsResult {
   return calculateSavingsModel(savingSchema.parse(input), maturity(Array.from({ length: 18 }, () => null)))
+}
+
+/** Shared UI/PDF summary: selected capacity after adoption/capture; year-one time value after ramp, never inventory/cash. */
+export function savingsQuickSummary(result: SavingsResult): SavingsQuickSummary {
+  const priority = { alta: 0, media: 1, baja: 2 }
+  const phase = (task: TaskResult) => result.initiatives.find(initiative => initiative.id === task.initiativeId)?.phase ?? 4
+  const startingProcesses = result.tasks
+    .filter(task => task.selected && result.selected.includes(task.initiativeId) && task.hoursMonthly > 0 && task.hoursUsefulMonthly > 0)
+    .slice().sort((a, b) => priority[a.priority] - priority[b.priority] || phase(a) - phase(b) || b.hoursUsefulMonthly - a.hoursUsefulMonthly || a.id - b.id)
+    .slice(0, 3).map(task => ({ id: String(task.id), name: task.name }))
+  return {
+    hoursMonthly: { conservative: result.scenarios.pru.hoursMonthly, likely: result.scenarios.pro.hoursMonthly },
+    annualTimeValue: { conservative: result.scenarios.pru.timeValueYear1, likely: result.scenarios.pro.timeValueYear1 },
+    startingProcesses,
+    firstStep: startingProcesses.length
+      ? `Mide durante una semana «${startingProcesses[0].name}»: tiempo, errores y revisión; compara la alternativa sin IA antes de iniciar un piloto.`
+      : 'Mide un proceso real y compara la alternativa sin IA antes de invertir; con estos datos no hay procesos con ahorro de tiempo cuantificado dentro del plan.',
+    usesTypicalProcesses: result.usesTypicalProcesses,
+  }
 }
 
 export const CYBER_QUESTIONS = freeze([
@@ -3043,7 +3090,7 @@ export function calculateCyber(input: CyberInput): CyberResult {
     'Copias, restauración y MFA son críticos: un no/no sé fija al menos 50 (alto); dos fijan al menos 75 (crítico). Se priorizan estas carencias antes de otras recomendaciones para no diluirlas en la media.',
     'Umbrales: bajo <25; medio 25–49; alto 50–74; crítico 75–100. No son probabilidades de sufrir un ataque ni una certificación; incluso un riesgo bajo no asegura seguridad.',
     'Solo se usan respuestas declaradas, no comprobación técnica ni búsqueda de vulnerabilidades. El resultado no es una auditoría de seguridad ni acredita cumplimiento legal global o RGPD.',
-    'Las tres recomendaciones requieren revisión humana de Víctor/David o un responsable competente; si todos los controles se declaran cubiertos, son comprobaciones de mantenimiento, no nuevas carencias.',
+    'Las tres recomendaciones requieren revisión humana de un consultor de Internet Operadores o un responsable competente; si todos los controles se declaran cubiertos, son comprobaciones de mantenimiento, no nuevas carencias.',
   ], summary: `Riesgo orientativo ${risk}: ${score}/100. ${answers.includes('no-se') ? 'Hay controles desconocidos que requieren verificación humana. ' : ''}Estimación, no garantía. Riesgo bajo no asegura seguridad; este test no es una auditoría ni una certificación.` }
 }
 export function calculatePaidDiagnostic(input: PaidDiagnosticInput): PaidDiagnosticResult {
@@ -3068,7 +3115,7 @@ export function calculatePaidDiagnostic(input: PaidDiagnosticInput): PaidDiagnos
   const phases: PaidDiagnosticResult['phases'] = [
     { phase: 1, title: 'Fundamentos y victorias rápidas · meses 1–3', actions: [`Objetivo declarado, pendiente de validación humana: ${validated.goal}`, 'Medir una línea base representativa de tiempos, errores y excepciones; definir responsable y objetivo de negocio.', 'Comparar funciones ya pagadas, automatización convencional y no hacer nada antes de añadir IA.', 'Resolver bloqueos, aprobar política de uso, cuentas empresariales, permisos, conservación y exportación.', ...assessed.dimensions.filter(dimension => dimension.score === null || dimension.score < 50).map(dimension => `${dimension.name}: ${dimension.recommendation}`)] },
     { phase: 2, title: 'Piloto controlado · meses 4–6', actions: ['Probar una tarea con datos ficticios o anonimizados en modo propuesta revisada; una persona valida cada salida relevante.', 'Registrar minutos antes/después incluyendo revisión humana, errores, excepciones y todos los costes incrementales.', ...savings.initiatives.filter(initiative => initiative.selected).map(initiative => `Validar la iniciativa ${initiative.id}: ${initiative.name}; confirmar elegibilidad, integración y precio actual antes de contratar.`)] },
-    { phase: 3, title: 'Ampliar, corregir o parar · meses 7–12', actions: ['Revisar resultados y presupuesto con Víctor/David; escalar únicamente tareas con calidad y capacidad útil demostradas.', 'Actualizar precios y TCO; no presentar capacidad como efectivo ni duplicar extras y contratación evitada.', 'Antes de retirar programas, verificar dependencias, permanencias, exportación/restauración y obligaciones contables y RGPD.'] },
+    { phase: 3, title: 'Ampliar, corregir o parar · meses 7–12', actions: ['Revisar resultados y presupuesto con un consultor de Internet Operadores; escalar únicamente tareas con calidad y capacidad demostradas.', 'Actualizar precios y TCO; no presentar capacidad como efectivo ni duplicar extras y contratación evitada.', 'Antes de retirar programas, verificar dependencias, permanencias, exportación/restauración y obligaciones contables y RGPD.'] },
   ]
   const stopCriteria = [
     'Parar o restringir el piloto ante pérdida de datos, salida sensible no autorizada, errores relevantes no detectados o falta de posibilidad de recuperación.',
@@ -3076,15 +3123,15 @@ export function calculatePaidDiagnostic(input: PaidDiagnosticInput): PaidDiagnos
     'Si el tiempo total incluida revisión no mejora, la calidad cae o no hay uso suficiente, volver al proceso anterior y revisar la alternativa sin IA.',
     'No ampliar sin presupuesto actualizado, responsable, permisos y revisión humana; ningún ahorro o plazo de recuperación se garantiza.',
   ]
-  const steps = ['Completar y revisar con Víctor/David las respuestas, horas reales y las seis áreas de madurez; este documento no está revisado ni firmado.', risks.length > 1 ? 'Resolver los bloqueos y riesgos antes de desplegar; limitar el piloto a datos ficticios/anonimizados y salidas revisadas.' : 'Preparar una tarea de bajo riesgo con línea base, revisión humana y vuelta atrás documentada.', 'Aprobar presupuesto y KPI de continuar/parar; solicitar el diagnóstico sin cobro automático y decidir la implantación solo con evidencia.']
+  const steps = ['Completar y revisar con un consultor de Internet Operadores las respuestas, horas reales y las seis áreas de madurez; este documento no está revisado ni firmado.', risks.length > 1 ? 'Resolver los bloqueos y riesgos antes de desplegar; limitar el piloto a datos ficticios/anonimizados y salidas revisadas.' : 'Preparar una tarea de bajo riesgo con línea base, revisión humana y vuelta atrás documentada.', 'Aprobar presupuesto y KPI de continuar/parar; solicitar el diagnóstico sin cobro automático y decidir la implantación solo con evidencia.']
   return { kind: 'diagnostico', status: 'borrador-sin-cobro', score: Math.round(assessed.score), maturity: assessed, savings, phases, risks, stopCriteria, missingData, steps,
-    summary: `Solicitud de diagnóstico · borrador sin cobro, no entrega profesional revisada. Cuestionario orientativo de unos 25 minutos: seis áreas de madurez y preguntas del sector. ${assessed.band}. Plan en tres fases condicionado a revisión humana de Víctor/David, presupuesto, calidad y protección de datos.`,
+    summary: `Solicitud de diagnóstico · borrador sin cobro, no entrega profesional revisada. Cuestionario orientativo de unos 25 minutos: seis áreas de madurez y preguntas del sector. ${assessed.band}. Plan en tres fases condicionado a revisión humana, presupuesto, calidad y protección de datos.`,
     assumptions: [...savings.assumptions, 'La puntuación de este diagnóstico es madurez declarada (0–100), no riesgo ciber ni ahorro esperado. Una dimensión se evalúa con al menos 2 de sus 3 preguntas (0–4); solo se promedian las seis si todas están evaluadas, en otro caso se usa referencia 50 sin atribuirla a la empresa.', 'Las respuestas sectoriales libres guían la revisión humana y no generan automáticamente nuevos costes, horas ni promesas. No se requieren nombres de terceros, identificadores fiscales, documentos, claves ni información sensible.', 'El cuestionario y la generación de borrador no son una compra, no crean obligación de contratar y no activan pago, cobro, correo ni llamadas externas.'],
   }
 }
 
-const MODEL_NOTICE = 'Autoinforme local generado por reglas y borrador automático, no por IA generativa. No se han leído fuentes internas ni información de terceros. Revisión humana de Víctor/David antes de utilizarlo para decidir. La revisión profesional prevista corresponde a Víctor con apoyo de Claude, siempre bajo supervisión humana; este cálculo local no llama a Claude ni acredita una revisión ya realizada. Estimación, no garantía; no es auditoría de seguridad ni acredita cumplimiento legal global.'
-const OFFER = 'Solicitar revisión con David es opcional: diagnóstico de 100 € + IVA, descontable si se contrata la implantación en los 60 días siguientes a la entrega del diagnóstico. Incluye una sesión de 30 minutos con David para explicar el diagnóstico, previa revisión de Víctor con apoyo de Claude y bajo responsabilidad humana. El test y este autoinforme son gratuitos, no obligan a contratar y no activan cobro automático ni envío de correos. La solicitud no equivale a un diagnóstico profesional revisado.'
+const MODEL_NOTICE = 'Autoinforme local generado por reglas y borrador automático, no por IA generativa. No se han leído fuentes internas ni información de terceros. Requiere revisión humana antes de utilizarlo para decidir y no acredita una revisión ya realizada. Estimación, no garantía; no es auditoría de seguridad ni acredita cumplimiento legal global.'
+const OFFER = 'Solicitar revisión con David es opcional: diagnóstico de 100 € + IVA, descontable si se contrata la implantación en los 60 días siguientes a la entrega del diagnóstico. Incluye una sesión de 30 minutos con David para explicar el diagnóstico. Un consultor de Internet Operadores revisa tu caso antes de la sesión. El test y este autoinforme son gratuitos, no obligan a contratar y no activan cobro automático ni envío de correos. La solicitud no equivale a un diagnóstico profesional revisado.'
 const IO_CASE = 'Caso IO · relato sin cifras: el enfoque para Internet Operadores parte de inventariar procesos y programas, ordenar información dispersa y probar cambios con revisión humana antes de ampliar. No se atribuyen métricas ni se presenta este relato como prueba de resultados transferibles a otra empresa.'
 function resultContent(result: DiagnosticResult): { title: string; sections: ReportSection[]; tables: ReportTable[] } {
   if (!result || !['ahorro', 'ciberseguridad', 'diagnostico'].includes(result.kind)) throw new ReportError('INVALID_REPORT', 'Tipo de diagnóstico no válido.')
@@ -3093,37 +3140,53 @@ function resultContent(result: DiagnosticResult): { title: string; sections: Rep
   const tables: ReportTable[] = []
   const section = (title: string, text: string[]) => sections.push({ title, text, sensitivity: 'public' })
   const table = (title: string, labels: { key: string; label: string }[], rows: Record<string, string | number | null>[]) => tables.push({ title, columns: labels.map(column => ({ ...column, sensitivity: 'public' })), rows })
-  section('Aviso y alcance del autoinforme', [MODEL_NOTICE])
-  section('Resumen para decidir', [result.summary])
+  const saving = result.kind === 'ahorro' ? result : result.kind === 'diagnostico' ? result.savings : null
+  section('Aviso y alcance del autoinforme', ['Estimación, no garantía.', 'No metas datos personales ni contraseñas.'])
+  if (saving) {
+    const quick = savingsQuickSummary(saving)
+    section('Resumen para decidir', [
+      `Horas/mes estimadas: ${number(quick.hoursMonthly.conservative)}–${number(quick.hoursMonthly.likely)} (prudente–probable, en régimen).`,
+      `Valor del tiempo €/año: ${money(quick.annualTimeValue.conservative)}–${money(quick.annualTimeValue.likely)} (prudente–probable, año 1 tras rampa; no incluye programas ni es caja).`,
+      quick.startingProcesses.length ? `Procesos por los que empezar: ${quick.startingProcesses.map(process => process.name).join('; ')}.` : 'No hay procesos con ahorro de tiempo cuantificado dentro del plan para recomendar un inicio.',
+      `Primer paso: ${quick.firstStep}`,
+      ...(quick.usesTypicalProcesses ? [TYPICAL_PROCESSES_NOTICE] : []),
+      result.summary,
+    ])
+  } else section('Resumen para decidir', [result.summary])
   section('Tres recomendaciones priorizadas', result.steps.map((step, index) => `${index + 1}. ${step}`))
   section('Supuestos y método', result.assumptions.slice())
-  const saving = result.kind === 'ahorro' ? result : result.kind === 'diagnostico' ? result.savings : null
   if (saving) {
-    if (result.kind === 'diagnostico') { section('Resumen de procesos y ahorro de referencia', [saving.summary]); section('Supuestos del motor de ahorro', saving.assumptions.slice()) }
+    if (result.kind === 'diagnostico') section('Resumen de procesos y ahorro de referencia', [saving.summary])
     section('Sector y riesgo propio', [saving.sector.name, saving.sector.risk])
     section('Casos del sector · referencias no revalidadas', saving.sector.cases.slice())
-    section('Datos que faltan antes de decidir', saving.missingData.slice())
-    section('Programas de uso bajo · solo candidatos a revisión', saving.candidates.length ? saving.candidates.map(name => `${name}: verificar uso real, dependencias y contrato con una persona antes de dejar el programa; exportar y probar la información, respetando conservación contable y RGPD.`) : ['No se han identificado programas de uso bajo en el inventario facilitado. No se propone ninguna baja automática.'])
+    const missing = saving.missingData.filter(item => item !== TYPICAL_PROCESSES_NOTICE && !result.assumptions.includes(item))
+    if (missing.length) section('Datos que faltan antes de decidir', missing)
     section('Interpretación de importes, horas y puntuación', [
       `Índice de oportunidad/capacidad: ${saving.score}/100; no es madurez, scoring comercial ni probabilidad de éxito. Madurez: ${saving.maturity.band}.`,
-      `Potencial bruto año 1 (valor del tiempo + cuotas, no neto ni caja): prudente ${money(saving.annualConservative)}, probable ${money(saving.annualLikely)}. Cuotas potenciales brutas, separadas: ${money(saving.softwareConservative)} / ${money(saving.softwareLikely)}. Horas útiles anuales en régimen: ${number(saving.hoursConservative)} / ${number(saving.hoursLikely)}. Valor del tiempo año 1 tras rampa: ${money(saving.timeValueConservative)} / ${money(saving.timeValueLikely)}.`,
+      `Potencial bruto año 1 (valor del tiempo + cuotas, no neto ni caja): prudente ${money(saving.annualConservative)}, probable ${money(saving.annualLikely)}. Cuotas potenciales brutas, separadas: ${money(saving.softwareConservative)} / ${money(saving.softwareLikely)}. Horas/año estimadas en régimen: ${number(saving.hoursConservative)} / ${number(saving.hoursLikely)}. Valor del tiempo año 1 tras rampa: ${money(saving.timeValueConservative)} / ${money(saving.timeValueLikely)}.`,
       `Selección: ${saving.selected.join(', ') || 'ninguna'}. Recomendadas por ratio de referencia: ${saving.recommended.join(', ') || 'ninguna'}. ${saving.belowThreshold ? 'El plan no supera el umbral de recomendación.' : 'Superar el umbral no autoriza contratación ni garantiza resultados.'} Presupuesto positivo declarado: ${saving.budgetKnown ? 'sí' : 'no'}. Estado: simulación de referencia; precios del ${saving.pricesAsOf}.`,
       'El neto económico de referencia descuenta costes hipotéticos del valor de capacidad, no de efectivo. La caja de extras/contratación evitada es una parte del mismo valor, no una suma adicional. El ahorro potencial de cuotas no está en el neto ni en la curva, pues aún no se ha verificado que pueda materializarse.',
+      'Las horas por proceso describen capacidad mensual en régimen tras adopción y aprovechamiento. Las filas fuera del plan no aportan al resumen. No sumar su valor mensual a las cifras año 1, ya ajustadas por rampa y calendario.',
     ])
+    for (const id of SCENARIOS) {
+      const scenario = saving.scenarios[id]
+      table(`Detalle de tareas · ${scenario.name}`, [{ key: 'name', label: 'Proceso' }, { key: 'hoursMonthly', label: saving.usesTypicalProcesses ? 'Horas que dedicáis (h/mes estimadas)' : 'Horas que dedicáis (h/mes aportadas)' }, { key: 'technicalRate', label: 'Parte automatizable' }, { key: 'hoursUsefulMonthly', label: 'Horas que podríais ahorrar (h/mes)' }, { key: 'timeValueMonthly', label: 'Valor del tiempo (EUR/mes)' }, { key: 'selected', label: 'Plan' }], scenario.tasks.filter(task => task.hoursMonthly > 0).map(task => ({ name: task.name, hoursMonthly: task.hoursMonthly, technicalRate: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.technicalRate, hoursUsefulMonthly: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.hoursUsefulMonthly, timeValueMonthly: task.automation === 'sin-ia' ? 'Pendiente de medir' : task.timeValueMonthly, selected: task.selected ? 'Incluida' : 'Fuera del plan' })))
+    }
     table('Tres escenarios · simulación histórica, no presupuesto ni garantía', [{ key: 'metric', label: 'Indicador' }, ...SCENARIOS.map(id => ({ key: id, label: saving.scenarios[id].name }))], [
-      ['Inversión año 1 (EUR)', 'investmentYear1'], ['Valor del tiempo año 1 (EUR)', 'timeValueYear1'], ['De ello, caja año 1 (EUR)', 'cashYear1'], ['Neto económico hipotético año 1 (EUR)', 'netYear1'], ['Neto económico hipotético 36 meses (EUR)', 'net36'], ['ROI 12 meses (ratio, no definitivo)', 'roi12'], ['ROI 36 meses (ratio, no definitivo)', 'roi36'], ['Recuperación económica (mes, null=no en 36)', 'payback'], ['Recuperación de caja (mes, null=no en 36)', 'paybackCash'], ['Horas útiles/mes en régimen', 'hoursMonthly'], ['Horas liberadas/mes antes de captura', 'hoursFreedMonthly'], ['Adopción (ratio)', 'adoption'], ['Aprovechamiento (ratio)', 'capture'], ['Parte del valor elegible para caja (ratio)', 'cashShare'],
+      ['Inversión año 1 (EUR)', 'investmentYear1'], ['Valor del tiempo año 1 (EUR)', 'timeValueYear1'], ['De ello, caja año 1 (EUR)', 'cashYear1'], ['Neto económico hipotético año 1 (EUR)', 'netYear1'], ['Neto económico hipotético 36 meses (EUR)', 'net36'], ['ROI 12 meses (ratio, no definitivo)', 'roi12'], ['ROI 36 meses (ratio, no definitivo)', 'roi36'], ['Recuperación económica (mes, null=no en 36)', 'payback'], ['Recuperación de caja (mes, null=no en 36)', 'paybackCash'], ['Horas/mes estimadas en régimen', 'hoursMonthly'], ['Horas/mes antes del aprovechamiento', 'hoursFreedMonthly'], ['Adopción (ratio)', 'adoption'], ['Aprovechamiento (ratio)', 'capture'], ['Parte del valor elegible para caja (ratio)', 'cashShare'],
     ].map(([metric, key]) => ({ metric, ...Object.fromEntries(SCENARIOS.map(id => [id, saving.scenarios[id][key as keyof SavingsScenario] as number | null])) })))
     for (const id of SCENARIOS) {
       const scenario = saving.scenarios[id]
       table(`Cascada potencial a neto · ${scenario.name}`, [{ key: 'label', label: 'Concepto' }, { key: 'value', label: 'EUR año 1' }, { key: 'type', label: 'Base / variación' }], scenario.cascade.map(item => ({ label: item.label, value: item.value, type: item.type })))
       table(`Curva de 36 meses · ${scenario.name}`, [{ key: 'month', label: 'Mes' }, { key: 'value', label: 'Valor EUR' }, { key: 'cost', label: 'Coste EUR' }, { key: 'net', label: 'Neto EUR' }, { key: 'cumulative', label: 'Acumulado EUR' }, { key: 'cash', label: 'Caja EUR' }, { key: 'cashCumulative', label: 'Caja acumulada EUR' }], scenario.curve.map(month => ({ ...month })))
-      table(`Detalle de tareas · ${scenario.name}`, [{ key: 'name', label: 'Tarea' }, { key: 'hoursMonthly', label: 'h/mes base' }, { key: 'technicalRate', label: 'Fracción técnica' }, { key: 'hoursUsefulMonthly', label: 'h útiles/mes' }, { key: 'timeValueMonthly', label: 'Valor EUR/mes' }, { key: 'selected', label: 'Plan' }], scenario.tasks.map(task => ({ name: task.name, hoursMonthly: task.hoursMonthly, technicalRate: task.technicalRate, hoursUsefulMonthly: task.hoursUsefulMonthly, timeValueMonthly: task.timeValueMonthly, selected: task.selected ? 'Incluida' : 'Fuera del plan' })))
     }
-    for (const task of saving.tasks) section(`Proceso ${task.id + 1} · ${task.name}`, [
-      `Perfil: ${task.profile}. Base ${number(task.hoursWeekly)} h/semana y ${number(task.hoursMonthly)} h/mes; datos: ${task.information.join(', ') || 'sin origen declarado'}. Prioridad ${task.priority}. Modalidad declarada ${task.automation}. Iniciativa ${task.initiativeId}; ${task.selected ? 'en plan' : 'fuera de plan'}.`,
-      `Sin IA: ${task.withoutAI}`, `Con IA: ${task.withAI}`, `En probable: fracción técnica ${number(task.technicalRate)}, liberadas ${number(task.hoursFreedMonthly)} h/mes, útiles ${number(task.hoursUsefulMonthly)} h/mes, valor ${money(task.timeValueMonthly)}/mes en régimen. No sumar este valor estable a las cifras año 1 ya ajustadas por rampa.`,
+    for (const task of saving.tasks.filter(task => task.hoursMonthly > 0)) section(`Proceso ${task.id + 1} · ${task.name}`, [
+      `Perfil: ${task.profile}. ${saving.usesTypicalProcesses ? 'Base estimada' : 'Base aportada'} ${number(task.hoursMonthly)} h/mes.${task.information.length ? ` Datos: ${task.information.join(', ')}.` : ''} Prioridad ${task.priority}; ${task.selected ? 'en plan' : 'fuera del plan'}.`,
+      `Sin IA: ${task.withoutAI}`, `Con IA: ${task.withAI}`,
+      task.automation === 'sin-ia' ? 'Horas que podríais ahorrar sin IA: pendiente de medir.' : `Estimación probable: ${number(task.hoursUsefulMonthly)} h/mes; valor del tiempo ${money(task.timeValueMonthly)}/mes en régimen.`,
     ])
     section('Iniciativas, fases y precios de referencia', saving.initiatives.map(initiative => `${initiative.id}. ${initiative.name} · fase ${initiative.phase} · ${initiative.tool}. Inversión hipotética año 1 ${money(initiative.investmentYear1)}; valor/coste 36 meses ${number(initiative.valueCostRatio36)}. ${initiative.selected ? 'Incluida en simulación' : 'No incluida'}. ${initiative.recommended ? 'Supera umbral de referencia, sujeto a validación' : 'No alcanza umbral; no recomendar inversión sin revisar'}.`))
+    section('Inventario opcional · programas de uso bajo', saving.candidates.length ? saving.candidates.map(name => `${name}: verificar uso real, dependencias y contrato con una persona antes de dejar el programa; exportar y probar la información, respetando conservación contable y RGPD.`) : ['No se han identificado programas de uso bajo en el inventario facilitado. No se propone ninguna baja automática.'])
     section('Fuentes y fecha del snapshot', REFERENCE_SOURCES.map(source => `${source.title} · ${source.asOf} · ${source.source}`))
   }
   if (result.kind === 'diagnostico') {
@@ -3132,10 +3195,10 @@ function resultContent(result: DiagnosticResult): { title: string; sections: Rep
     for (const phase of result.phases) section(`Fase ${phase.phase} · ${phase.title}`, phase.actions.slice())
     section('Riesgos y bloqueos antes de desplegar', result.risks.slice())
     section('Piloto: cómo medir y cuándo parar', result.stopCriteria.slice())
-    section('Pendientes del diagnóstico profesional', result.missingData.slice())
+    section('Pendientes del diagnóstico profesional', result.missingData.filter(item => !result.assumptions.includes(item) && !saving!.missingData.includes(item)))
   }
   if (result.kind === 'ciberseguridad') section('Riesgo y límites de seguridad', [`Índice de riesgo ${result.score}/100; nivel ${result.risk}. Riesgo bajo no asegura seguridad. No se han ejecutado pruebas técnicas ni buscado vulnerabilidades.`, 'Revisión complementaria: Informe Cero Riesgos, ruta existente /cero-riesgos. No constituye certificación ni garantía de ausencia de incidentes.'])
-  section('Límites y protección de la información', ['No introducir documentos de clientes o empleados, datos sensibles ni claves. Los datos declarados no han sido comprobados. No se leen fuentes internas para este autoinforme, no se otorga acceso a información de personas y no se transmite nada a terceros al calcular o exportar.', 'Las decisiones sobre cumplimiento, conservación contable, contratos, RGPD y uso de herramientas requieren revisión competente. Mantener exportación, recuperación, permisos mínimos y supervisión humana antes de cualquier cambio.'])
+  section('Límites y protección de la información', [MODEL_NOTICE, 'No introducir documentos de clientes o empleados, datos sensibles ni claves. Los datos declarados no han sido comprobados. No se leen fuentes internas para este autoinforme, no se otorga acceso a información de personas y no se transmite nada a terceros al calcular o exportar.', 'Las decisiones sobre cumplimiento, conservación contable, contratos, RGPD y uso de herramientas requieren revisión competente. Mantener exportación, recuperación, permisos mínimos y supervisión humana antes de cualquier cambio.'])
   section('Revisión opcional con David · sin cobro automático', [OFFER])
   section('Caso IO · sin cifras', [IO_CASE])
   return { title: result.kind === 'ciberseguridad' ? 'Test de ciberseguridad · autoinforme' : result.kind === 'diagnostico' ? 'Diagnóstico de procesos e IA · borrador' : 'Test de ahorro con IA y programas', sections, tables }

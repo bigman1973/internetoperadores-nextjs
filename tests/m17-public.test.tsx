@@ -14,7 +14,7 @@ import SavingsResult from '../components/m17/SavingsResult'
 import { PaidResult } from '../components/m17/PaidDiagnosticWizard'
 import OptionalReview, { retryDelay, sendReview, type ReviewPayload } from '../components/m17/OptionalReview'
 import { processCapacityError } from '../components/m17/SavingsWizard'
-import { Assumptions, Recommendations, StepProgress, PRIVACY_PATH, ZERO_RISK_PATH, euro } from '../components/m17/PublicParts'
+import { Assumptions, Recommendations, StepProgress, MethodNotice, ReviewOffer, PRIVACY_PATH, ZERO_RISK_PATH, euro } from '../components/m17/PublicParts'
 import { calculateCyber, calculateSavings, calculatePaidDiagnostic, createSavingsInput, diagnosticReport, CYBER_QUESTIONS, SECTORS, type PaidDiagnosticInput } from '../lib/m17/model'
 
 // SSR y HTTP simulado exclusivamente: no acreditan despliegue, DB, gate HTTP o autorización real.
@@ -139,8 +139,8 @@ test('diagnóstico: 6 áreas originales, 18 preguntas sin evaluar, oferta sin co
   const page = render(<PaidPage />)
   assert.match(page, /25 minutos/)
   assert.match(page, /30 minutos con David/)
-  assert.match(page, /Víctor/)
-  assert.match(page, /Claude/)
+  assert.doesNotMatch(page, /Víctor|Victor|Claude/i)
+  assert.match(page, /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
   assert.match(page, /no contrata ni cobra/)
 })
 
@@ -237,17 +237,39 @@ test('el proceso sin IA aparece primero con horas y prioridad, ahorro pendiente 
   const conventional = calculateSavings({ ...input, processes: [{ taskId: 0, hoursPerMonth: 30, information: ['Excel'], automation: 'sin-ia' }] })
   const html = render(<SavingsResult result={conventional} />)
   const firstRow = html.match(/<tbody><tr>(.*?)<\/tr>/s)?.[1] ?? ''
-  assert.match(firstRow, /30(?:,0)? h actuales/)
+  assert.match(firstRow, /30(?:,0)? h\/mes/)
   assert.match(firstRow, /Excel/)
-  assert.match(firstRow, /Ahorro convencional pendiente de medición/)
-  assert.match(firstRow, /Alternativa convencional por medir/)
+  assert.match(firstRow, /Pendiente de medir/)
+  assert.match(firstRow, /aria-describedby="m17-conventional-note"/)
   assert.match(firstRow, /Sin IA:/)
   assert.match(firstRow, /data-label="Prioridad"/)
-  assert.doesNotMatch(firstRow, /h liberadas|Valor útil:/)
+  assert.doesNotMatch(firstRow, /h liberadas|Valor útil:|Ahorro convencional pendiente de medición|no significa que sea cero/)
+  assert.equal(html.split('El ahorro sin IA está pendiente de medir; no significa que sea cero.').length - 1, 1)
 })
 
 test('contacto opcional respeta nombre100 y teléfono30 que acepta el servidor', () => {
   const html = render(<OptionalReview kind="ahorro" answers={input} startedAt={Date.now()} />)
   assert.match(htmlInput(html, 'm17-contact-name'), /maxLength="100"/)
   assert.match(htmlInput(html, 'm17-contact-phone'), /maxLength="30"/)
+})
+
+test('QA público: aviso superior de dos frases claras, sin nombres privados ni jerga técnica', () => {
+  const html = render(<MethodNotice />)
+  assert.equal((html.match(/<p>/g) ?? []).length, 2)
+  assert.match(html, /Estimación, no garantía/)
+  assert.match(html, /No metas datos personales ni contraseñas/)
+  assert.doesNotMatch(html, /Víctor|Victor|Claude|Reglas claras|generativa|navegador|modelos/i)
+  for (const element of [<SavingsPage />, <CyberPage />, <PaidPage />, <ReviewOffer />, <OptionalReview kind="ciberseguridad" answers={{ answers: Array(15).fill('no-se') }} startedAt={123} />]) assert.doesNotMatch(render(element), /Víctor|Victor|Claude/i)
+  assert.match(render(<ReviewOffer />), /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
+  assert.match(render(<OptionalReview kind="ciberseguridad" answers={{ answers: Array(15).fill('no-se') }} startedAt={123} />), /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
+})
+
+test('QA referencias: horas típicas visibles como estimado y horas propias editables sin reemplazarlas', () => {
+  const html = render(<ProcessQuestions value={{ ...input, employees: 10 }} onChange={noop} />)
+  assert.match(html, /ESTIMADO/)
+  assert.match(html, /h\/mes estimadas/)
+  assert.match(html, /no horas medidas/)
+  assert.match(html, /introduce tus horas mensuales/)
+  const measured = render(<ProcessQuestions value={{ ...input, processes: [{ taskId: 0, hoursPerMonth: 37, information: ['Excel'], automation: 'mixta' }] }} onChange={noop} />)
+  assert.match(htmlInput(measured, 'm17-hours-0'), /value="37"/)
 })
