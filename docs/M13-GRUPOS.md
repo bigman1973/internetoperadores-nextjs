@@ -85,6 +85,8 @@ M13 trabaja en su rama `feat/m13-grupos-empresas` y prueba en su propio Preview 
 
 Los archivos temporales de QA suministrados por M11 no pertenecen a los commits M13. Antes del Preview se utiliza la dependencia real en Git, con el mismo contrato del puente. Una dependencia temporal validada no se presenta como M11 publicado en staging.
 
+El arranque crea primero la referencia remota con el despliegue automático desactivado solo para la rama M13. El canal seguro asigna después su perfil financiero aislado. Se retira únicamente el bloqueo M13 y se publica con build y pruebas aprobados. Las demás claves y los crons de Vercel se conservan.
+
 La migración y los registros de `desarrollo_historial` utilizan exclusivamente el canal aislado de staging. El historial registra los commits finales y se comprueba que los desarrollos estén realmente insertados, sin duplicados. Una Action omitida no equivale a historial registrado. Si falta `STAGING_DATABASE_URL`, nunca se utiliza un secreto alternativo de producción.
 
-**Estado de esta guía:** rama propia preparada; Preview pendiente de la dependencia Git M11, y fusión, migración real e historial aún pendientes. El mensaje «M13 en staging» requiere fusión real, despliegue READY y comprobación de la página publicada.
+**Estado de esta guía:** dependencia M11 real incorporada desde Git y migración staging aplicada una vez, con las cuatro tablas vacías y los índices verificados. La rama M13 prepara su referencia remota protegida. El perfil Preview, el despliegue, la fusión y el historial siguen pendientes. El mensaje «M13 en staging» requiere fusión real, despliegue READY y comprobación de la página publicada.
