@@ -3,6 +3,8 @@ export const revalidate = 0
 import { requireAuth } from '@/lib/middleware/auth'
 import { readDashboardForSession } from '@/lib/area4/dashboard-server'
 import DashboardClient from '@/components/admin/DashboardClient'
+import DashboardStatusClient from '@/components/admin/estado-panel/DashboardStatusClient'
+import { panelStatusStagingEnabled } from '@/lib/estado-panel/access'
 import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import prisma from '@/lib/prisma'
@@ -18,5 +20,8 @@ export default async function AdminDashboard({ searchParams }: { searchParams: P
   if (home.kind === 'home') return <ProductionHome items={home.items} />
   const params = await searchParams
   const model = await readDashboardForSession(session, new Date(), params.dashboardPersona)
+  if (panelStatusStagingEnabled() && model.owner && model.role === 'superadmin' && !model.acting && !model.previewingPerson) {
+    return <DashboardStatusClient model={model} />
+  }
   return <DashboardClient model={model} />
 }
