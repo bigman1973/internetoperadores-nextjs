@@ -11,7 +11,6 @@ import { summarizeBankInvoicing, type BankInvoicingSummary, type InvoiceSettleme
 import { buildPaidInvoicesReport } from '@/lib/finanzas/paid-invoices-report';
 import { readPaidInvoiceCollectionEvidence } from '@/lib/finanzas/paid-invoices-collection-db';
 import { parsePaidInvoicesHttpQuery, paidInvoicesJsonResponse, PaidInvoicesHttpError } from '@/lib/finanzas/paid-invoices-http';
-import { writePaidInvoicesXlsx, paidInvoicesXlsxFilename, PAID_INVOICES_XLSX_CONTENT_TYPE } from '@/lib/finanzas/paid-invoices-xlsx';
 
 export const dynamic = 'force-dynamic';
 const privateHeaders = { 'Cache-Control': 'private, no-store' };
@@ -133,6 +132,8 @@ async function paidInvoicesGet(searchParams: URLSearchParams, sessionUserId: unk
       return { population, report: buildPaidInvoicesReport(population, query.filters, evidence) };
     }, { isolationLevel: 'RepeatableRead', maxWait: 10_000, timeout: 60_000 });
     if (query.formato === 'xlsx') {
+      // El listado JSON no necesita evaluar XLSX durante el primer acceso.
+      const { writePaidInvoicesXlsx, paidInvoicesXlsxFilename, PAID_INVOICES_XLSX_CONTENT_TYPE } = await import('@/lib/finanzas/paid-invoices-xlsx');
       return new NextResponse(new Uint8Array(writePaidInvoicesXlsx(report)), {
         headers: {
           ...privateHeaders,

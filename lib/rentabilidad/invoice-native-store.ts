@@ -142,9 +142,14 @@ export async function getInvoiceMatrix(year:number,actorId:number):Promise<Invoi
     JOIN rentabilidad_intake_native.invoice_receipts r ON r.id=p.receipt_id LEFT JOIN rentabilidad_intake_native.invoice_annulments a ON a.receipt_id=r.id
     WHERE p.service_month>=$1 AND p.service_month<=$2 ORDER BY p.provider_key,p.service_month,p.version DESC LIMIT 2401`,[`${year}-01`,`${year}-12`]);
   if(periods.length>2400)throw new InvoiceIntakeError('INVOICE_MATRIX_COVERAGE_REQUIRED',409);
+  const periodsByCell=new Map<string,typeof periods>();
+  for(const p of periods){
+   const key=`${p.provider_key}:${p.service_month}`,bucket=periodsByCell.get(key)??[];
+   bucket.push(p);periodsByCell.set(key,bucket);
+  }
   const rows:InvoiceMatrixResponse['rows']=[];
   for(const providerKey of INVOICE_PROVIDER_KEYS)for(let m=1;m<=12;m++){
-   const serviceMonth=`${year}-${String(m).padStart(2,'0')}`,own=periods.filter(p=>p.provider_key===providerKey&&p.service_month===serviceMonth);
+   const serviceMonth=`${year}-${String(m).padStart(2,'0')}`,own=periodsByCell.get(`${providerKey}:${serviceMonth}`)??[];
    rows.push({providerKey,providerLabel:INVOICE_PROVIDER_LABELS[providerKey],serviceMonth,status:own.length?'PENDIENTE_PUBLICACION':'ESTIMADO',version:own[0]?.version??0,
     estimatedAmountCents:null,estimateBasis:null,missing:!own.length,notice:own.length?'Recepción documental; consultar publicación financiera nativa':'Requisitos/cobertura pendientes',
     invoices:own.map(p=>({id:p.invoice_id,number:p.number,date:p.date,imputable:false,version:p.version,receiptId:p.receipt_id,authenticatedWebUrl:p.web_url,
