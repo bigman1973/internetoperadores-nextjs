@@ -9,22 +9,12 @@ import { effectiveInstallationRule, type InstallationRuleVersion } from './insta
 import { validateMaterialPlan } from './instalaciones-material-core';
 import { readHumanInvoiceMaterial, projectHumanInvoiceMaterial } from './invoice-financial-material';
 import { sourceHash } from './types';
+import { businessBlocksStageConfigured, assertBusinessBlocksSelect } from './bloques-guards';
+export { businessBlocksStageConfigured, assertBusinessBlocksSelect } from './bloques-guards';
 export type { BusinessBlocks } from './bloques';
 export type { BusinessInstallationSubgroup, BusinessInstallationSubgroupId } from './bloques';
 
-/** No connection/client import before this proof. NODE_ENV alone is never sufficient. */
-export function businessBlocksStageConfigured(env: Record<string, string | undefined> = process.env): boolean {
-  if (env.FINANCE_STAGING_SANDBOX !== '1' || env.VERCEL_ENV !== 'preview' || env.VERCEL_GIT_COMMIT_REF !== 'staging' || env.IO_PRODUCTION_READ_ONLY === '1') return false;
-  try {
-    const url = new URL(env.DATABASE_URL ?? '');
-    return ['postgres:', 'postgresql:'].includes(url.protocol) && url.hostname === 'yamanote.proxy.rlwy.net' && url.port === '34880'
-      && url.pathname === '/io_staging_finanzas' && decodeURIComponent(url.username) === 'io_staging_finanzas';
-  } catch { return false; }
-}
 export type BusinessBlocksReadQuery = (sql: string, args?: unknown[]) => Promise<any[]>;
-export function assertBusinessBlocksSelect(sql: string): void {
-  if (!/^SELECT\b/i.test(sql.trim()) || !/\bLIMIT\s+\d+/i.test(sql) || /;|\b(INSERT|UPDATE|DELETE|CREATE|ALTER|DROP|TRUNCATE|COPY|CALL)\b/i.test(sql) || /SELECT\s+\*/i.test(sql)) throw Error('BUSINESS_BLOCKS_SELECT_ONLY');
-}
 async function pages(query: BusinessBlocksReadQuery, sql: string, args: unknown[] = []) {
   const all: any[] = [];
   for (let offset = 0; offset < 100000; offset += 500) {

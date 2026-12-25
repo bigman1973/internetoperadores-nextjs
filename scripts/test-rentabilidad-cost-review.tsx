@@ -111,7 +111,7 @@ async function main() {
   globalThis.fetch = (() => { networkCalls++; throw Error('SYNTH_NETWORK_FORBIDDEN'); }) as typeof fetch;
   try {
     // Guard parity without importing bloques-reader or its transitive graph.
-    const originalGuard = exportedFunction(source('lib/rentabilidad/bloques-reader.ts'), 'businessBlocksStageConfigured')
+    const originalGuard = exportedFunction(source('lib/rentabilidad/bloques-guards.ts'), 'businessBlocksStageConfigured')
       .replace('businessBlocksStageConfigured', 'costReviewStageConfigured').replace('Record<string, string | undefined>', 'Environment');
     assert.equal(exportedFunction(serverSource, 'costReviewStageConfigured'), originalGuard);
     assert.equal(costReviewStageConfigured(stage), true);
