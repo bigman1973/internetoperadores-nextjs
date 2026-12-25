@@ -5,8 +5,7 @@
   "git": {
     "deploymentEnabled": {
       "feat/pr25-clasificacion-memoria-20261215": false,
-      "feat/pr25-clasificaciones-20261216": false,
-      "feat/m13-grupos-empresas": false
+      "feat/pr25-clasificaciones-20261216": false
     }
   },
   "crons": [
