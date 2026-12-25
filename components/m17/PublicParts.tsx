@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import type { ReactNode } from 'react'
 
 export const PRIVACY_PATH = '/politica-privacidad'
 // Ruta comprobada en app/cero-riesgos/page.js. /informe-cero-riesgos no existe.
@@ -22,9 +23,8 @@ export function PageIntro({ title, description, current, eyebrow = 'Herramientas
 
 export function MethodNotice() {
   return <aside className="m17-note" aria-label="Cómo funciona y límites">
-    <p><strong>Reglas claras, no IA generativa.</strong> El cálculo y el borrador automático se generan por reglas en tu navegador. No se consultan modelos de IA ni se envían tus respuestas a terceros para calcular.</p>
-    <p>Es una estimación, no una garantía ni una auditoría de seguridad o de cumplimiento legal. El diagnóstico requiere revisión de Víctor, con apoyo de Claude, antes de la sesión con David. Este test no utiliza Claude ni otro modelo generativo.</p>
-    <p>No introduzcas datos personales de clientes o empleados, contraseñas ni información confidencial. Solo se comparte el cuestionario con IO si solicitas expresamente la revisión.</p>
+    <p><strong>Estimación, no garantía.</strong></p>
+    <p>No metas datos personales ni contraseñas.</p>
   </aside>
 }
 
@@ -41,7 +41,7 @@ export function ReviewOffer() {
     <p className="m17-eyebrow">Solo si quieres dar el siguiente paso</p>
     <h2 id="m17-offer-title">Tus datos, un plan y una conversación con David</h2>
     <p className="m17-price">{euro(100)} <small>+ IVA</small></p>
-    <p className="m17-muted">Diagnóstico con cuestionario detallado, borrador de informe y sesión de 30 minutos con David. Revisión de Víctor, con apoyo de Claude. Los 100 € se descuentan de la implantación si contratas en los 60 días siguientes a la entrega del informe.</p>
+    <p className="m17-muted">Diagnóstico con cuestionario detallado, borrador de informe y sesión de 30 minutos con David. Un consultor de Internet Operadores revisa tu caso antes de la sesión. Los 100 € se descuentan de la implantación si contratas en los 60 días siguientes a la entrega del informe.</p>
     <p className="m17-small">El test y el PDF son gratuitos. Solicitar información no contrata el diagnóstico: aquí no se cobra ni se envían correos automáticos.</p>
     <Link href="/herramientas-gratis/diagnostico" className="m17-button m17-secondary">Ver el diagnóstico detallado</Link>
   </section>
@@ -55,12 +55,20 @@ export function IoStory() {
   </section>
 }
 
-export function Assumptions({ items }: { items: string[] }) {
-  return <section className="m17-card" aria-labelledby="m17-assumptions-title">
-    <h2 id="m17-assumptions-title">Supuestos y límites del cálculo</h2>
-    <p className="m17-muted m17-small">Siempre visibles: no son resultados medidos en tu empresa.</p>
+export function Assumptions({ items, title = 'Supuestos y límites del cálculo', sources = [], collapsed = false, children }: { items: string[]; title?: string; sources?: readonly { title: string; asOf: string; source: string | URL; note: string }[]; collapsed?: boolean; children?: ReactNode }) {
+  const content = <>
+    {children}
+    <p className="m17-muted m17-small">{collapsed ? 'Supuestos y referencias del cálculo.' : 'Siempre visibles: no son resultados medidos en tu empresa.'}</p>
     <ul className="m17-list">{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
-  </section>
+    {sources.length > 0 && <>
+      <p className="m17-help">La referencia del 20 % de trabajo repetitivo no es una media española validada. Tus horas medidas sustituyen los datos típicos. Las fuentes aportan contexto, no coeficientes de ahorro por sector; la automatización sin IA queda pendiente de medir.</p>
+      <h3>Fuentes y alcance</h3>
+      <ul className="m17-list m17-sources">{sources.map(item => <li key={String(item.source)}><a className="m17-link" href={String(item.source)} target="_blank" rel="noopener noreferrer">{item.title}</a><p className="m17-help">Referencia: {item.asOf}. {item.note}</p></li>)}</ul>
+    </>}
+  </>
+  return collapsed
+    ? <details id="m17-calculation-details" className="m17-card m17-method-details"><summary className="m17-link"><h2 id="m17-assumptions-title">{title}</h2></summary><div className="m17-stack">{content}</div></details>
+    : <section className="m17-card" aria-labelledby="m17-assumptions-title"><h2 id="m17-assumptions-title">{title}</h2>{content}</section>
 }
 
 export function Recommendations({ steps }: { steps: string[] }) {

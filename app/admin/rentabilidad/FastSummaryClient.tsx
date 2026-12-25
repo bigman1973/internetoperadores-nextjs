@@ -1,5 +1,5 @@
 'use client';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import dynamic from 'next/dynamic';
 import { IoShell, Kpis, Note, TopBar, monthLabel } from '@/components/io-ui/kit';
 import type { FastSummary, FastMaterial } from '@/lib/rentabilidad/fast-summary';
@@ -8,12 +8,20 @@ import CostReviewPanel, { CostReviewLink } from './CostReviewPanel';
 import CompactBusinessSummary, { COMPACT_SUMMARY_COLUMNS, type CompactSummaryRow } from './CompactBusinessSummary';
 import { summaryValue, summaryMetricClass, summaryZeroMetric } from './summary-format';
 import PeriodModeSelector from './PeriodModeSelector';
-import StructureGroupPanel from './StructureGroupPanel';
 import DerivedPublicationNotice from './DerivedPublicationNotice';
 import InvoiceMissingPanel from './InvoiceMissingPanel';
 import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
 
 export const SUMMARY_PLAIN_UI_STYLES = `.io-ui .summary-plain-kpis .kpis{grid-template-columns:repeat(4,minmax(0,1fr))}.io-ui .summary-plain-intro{padding-block:10px;margin-block:0}.io-ui .summary-plain-kpis .kpi .s{white-space:normal}@media(max-width:760px){.io-ui .summary-plain-kpis .kpis{grid-template-columns:repeat(2,minmax(0,1fr))}.io-ui .summary-plain-kpis .kpi .v{font-size:20px}}`;
+
+const StructureGroupPanel = dynamic(() => import('./StructureGroupPanel'), { loading: () => <p role="status">Cargando costes de estructura…</p> });
+
+function DeferredSummaryDetails({ title, children }: { title: string; children: ReactNode }) {
+  const [open, setOpen] = useState(false);
+  return <details className="fold" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{title}</summary>{open && <div className="foldbody">{children}</div>}
+  </details>;
+}
 
 const LegacyClient = dynamic(() => import('./RentabilidadClient'), { loading: () => <p role="status">Cargando el detalle…</p> });
 const labels: Record<string, string> = {
@@ -81,16 +89,17 @@ export function FastSummaryTables({ summary, annualOnly = false }: { summary: Fa
     <h2>{title}</h2>
     {period.periodState?.state === 'ABIERTO' && <p role="status"><strong>Mes abierto.</strong> Margen y resultado pendientes; los costes disponibles no indican una pérdida definitiva.</p>}
     <CompactBusinessSummary<SummaryMetric> label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => row?.summaryCostPart && field !== 'cost' ? '—' : compactFormat(row?.[field], field)} classForValue={summaryMetricClass} zero={summaryZeroMetric} />
-    <details className="fold"><summary>Ver material y conciliación</summary><div className="foldbody">
+    <p className="small">Incluye costes pendientes y estimados. La falta de datos no significa cero.</p>
+    <DeferredSummaryDetails title="Ver material y conciliación">
       <Material value={material} />
       <p className="small">Conciliación fiscal pendiente. {period.reconciliation.overlap === 'VERIFIED_DISJOINT' ? 'Se ha comprobado que no hay ingresos duplicados entre los grupos.' : 'Falta comprobar si hay ingresos duplicados entre los grupos.'} Diferencia con el libro de facturas: {format(period.reconciliation.ledgerToAnalyticalDifference)}. Los ingresos con coste pendiente se muestran, pero no se incluyen en el margen. La falta de datos no significa cero.</p>
       <p className="small">El margen y su porcentaje usan sólo los ingresos con coste confirmado, no toda la facturación. Se mantienen los importes negativos, los grupos incluidos y el personal estimado. No es cierre fiscal ni beneficio definitivo.</p>
       {period.periodState && <p className="small">{period.periodState.state === 'ABIERTO' ? 'Mes abierto' : 'Acumulado de meses cerrados'} · datos a {period.periodState.asOf}.</p>}
       {period.bridge && <><h3>Ajuste de conciliación · no se suma al total</h3><MetricDetail row={period.bridge} /><dl>{COMPACT_SUMMARY_COLUMNS.map(([field, label]) => <div key={field}><dt>{label}</dt><dd>{format(period.bridge?.[field], field)}</dd></div>)}</dl></>}
-    </div></details>
-    {summary.structure && <details className="fold"><summary>Ver costes de estructura</summary><div className="foldbody"><StructureGroupPanel report={summary.structure} period={period.month ?? summary.period} annual={annualOnly} /></div></details>}
+    </DeferredSummaryDetails>
+    {summary.structure && <DeferredSummaryDetails title="Ver costes de estructura"><StructureGroupPanel report={summary.structure} period={period.month ?? summary.period} annual={annualOnly} /></DeferredSummaryDetails>}
   </section>;
-    return !annualOnly && index === 1 ? <details className="fold" key={title}><summary>Ver acumulado del año</summary><div className="foldbody">{content}</div></details> : content;
+    return !annualOnly && index === 1 ? <DeferredSummaryDetails key={title} title="Ver acumulado del año">{content}</DeferredSummaryDetails> : content;
   })}</>;
 }
 /** The first SSR contains only this public DTO. No legacy fetch until an explicit view/action/hash. */

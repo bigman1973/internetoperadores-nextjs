@@ -94,8 +94,9 @@ test('periodos anuales completos y bisiestos; no multiplicar mensual por 12 inve
   assert.equal(core.compareCatalogoLine({ ...line, desde: '2024-02-01', hasta: '2024-02-29', contratoInicio: '2020-01-01', tarifa: { ...tariff, fechaInicio: '2020-01-01', updatedAt: '2020-01-01' } }).estado, 'COINCIDE')
 })
 
-function probe(total = 1, optional = false, patch: { scenario?: boolean; proposed?: any; natives?: number; localContracts?: number; history?: any[]; clients?: any[]; lines?: any[]; tariffRow?: Record<string, unknown> } = {}) {
+function probe(total = 1, optional = false, patch: { scenario?: boolean; proposed?: any; natives?: number; localContracts?: number; history?: any[]; clients?: any[]; lines?: any[]; tariffRow?: Record<string, unknown>; summary?: core.CatalogoResult['resumen']; categories?: string[]; totals?: number[]; duplicateIds?: boolean } = {}) {
   const calls: { sql: string; values: unknown[] }[] = []
+  let countReads = 0
   const tx = { $queryRaw: async (sql: Prisma.Sql) => {
     const text = sql.text.replace(/\s+/g, ' ').trim(), values = sql.values
     calls.push({ sql: text, values })
@@ -103,12 +104,12 @@ function probe(total = 1, optional = false, patch: { scenario?: boolean; propose
     assert(text.includes('LIMIT'), 'toda consulta devuelta debe estar limitada')
     if (text.includes("to_regclass('public.rentabilidad_versiones')")) return [{ versiones: optional, lineas: optional, escenarios: optional }]
     if (text.startsWith('SELECT id, nombre, fecha_efecto')) return patch.scenario ? [{ id: 'SYN-SCENARIO', nombre: 'Propuesta sintética', fechaEfecto: '2027-01-01' }] : []
-    if (text.startsWith('SELECT count(*)::int AS total FROM tarifas t')) return [{ total }]
-    if (text.startsWith('SELECT count(*)::int AS total,')) return [{ total, activas: total, sinCoste: total }]
-    if (text.startsWith('SELECT DISTINCT categoria')) return [{ categoria: 'Categoría sintética' }]
+    if (text.startsWith('SELECT count(*)::int AS total FROM tarifas t')) return [{ total: patch.totals?.[countReads++] ?? total }]
+    if (text.startsWith('SELECT count(*) FILTER (WHERE')) return [{ total: patch.totals?.[countReads++] ?? total,
+      globalTotal: patch.summary?.total ?? total, activas: patch.summary?.activas ?? total, sinCoste: patch.summary?.sinCoste ?? total, categorias: patch.categories ?? ['Categoría sintética'] }]
     if (text.startsWith('SELECT t.id, t.nombre')) {
       const offset = Number(values.at(-1)), take = Number(values.at(-2))
-      return Array.from({ length: Math.max(0, Math.min(take, total - offset)) }, (_, i) => ({ ...raw, ...patch.tariffRow, contratos: patch.localContracts ?? raw.contratos, id: offset + i + 1 }))
+      return Array.from({ length: Math.max(0, Math.min(take, total - offset)) }, (_, i) => ({ ...raw, ...patch.tariffRow, contratos: patch.localContracts ?? raw.contratos, id: patch.duplicateIds ? 1 : offset + i + 1 }))
     }
     if (text.includes('AS proveedores')) return [{ id: 1, contratosNativos: patch.natives ?? 2, proveedores: ['Proveedor sintético'], minimo: patch.proposed?.min ?? null, maximo: patch.proposed?.max ?? null, propuestas: patch.proposed?.count ?? 0 }]
     if (text.includes('SELECT count(*)::int AS n ')) return [{ n: patch.history?.length ?? patch.clients?.length ?? patch.lines?.length ?? 0 }]
@@ -140,6 +141,92 @@ test('exportación incluye todas las páginas filtradas, no solo la visible, y l
   assert(pages.every(p => p.sql.includes('t.coste_operador IS NULL')))
   await assert.rejects(readCatalogoExport(probe(5001).tx, filters()), /exportación admite/)
 })
+test('metadata agregada mantiene filtros sólo en total y categorías/resumen GLOBAL con límite independiente', async () => {
+  const p = probe(2, false, { summary: { total: 205, activas: 120, sinCoste: 15 }, categories: ['', 'Otra', 'SINTETICA'] })
+  const actual = await readCatalogo(p.tx, filters('q=SINTETICA&categoria=SINTETICA&estado=activas&coste=sin'))
+  assert.equal(actual.total, 2); assert.deepEqual(actual.resumen, { total: 205, activas: 120, sinCoste: 15 })
+  assert.deepEqual(actual.categorias, ['', 'Otra', 'SINTETICA'])
+  const metadata = p.calls.filter(c => c.sql.startsWith('SELECT count(*) FILTER (WHERE'))
+  assert.equal(metadata.length, 1)
+  assert(metadata[0].sql.includes('ARRAY(SELECT DISTINCT categoria FROM tarifas ORDER BY categoria LIMIT 501)'))
+  assert(metadata[0].sql.endsWith('AS categorias FROM tarifas t LIMIT 1'), 'no WHERE global ni JOIN que multiplique conteos')
+  assert(metadata[0].sql.includes('t.coste_operador IS NULL')); assert(metadata[0].values.includes('SINTETICA'))
+})
+test('metadata existe con filtro vacío o página fuera de rango, sin enriquecimiento de filas ausentes', async () => {
+  for (const [total, query] of [[0, 'q=SIN_RESULTADO'], [105, 'page=9']] as const) {
+    const p = probe(total, true, { summary: { total: 205, activas: 120, sinCoste: 15 }, categories: ['Otra'] })
+    const actual = await readCatalogo(p.tx, filters(query))
+    assert.equal(actual.total, total); assert.equal(actual.resumen.total, 205); assert.deepEqual(actual.categorias, ['Otra'])
+    assert.deepEqual(actual.items, []); assert.equal(p.calls.filter(c => c.sql.includes('AS proveedores')).length, 0)
+  }
+})
+test('categorías 501 mantienen error409 antes de filas y de límite export; 500 sigue admitido', async () => {
+  const categories = Array.from({ length: 501 }, (_, i) => `SYN-${i}`)
+  for (const exportAll of [false, true]) {
+    const p = probe(5001, true, { categories })
+    await assert.rejects(exportAll ? readCatalogoExport(p.tx, filters()) : readCatalogo(p.tx, filters()),
+      (e: any) => e instanceof M10Error && e.code === 'CATALOGO_CATEGORIES_LIMIT' && e.status === 409)
+    assert.equal(p.calls.filter(c => c.sql.startsWith('SELECT t.id, t.nombre')).length, 0)
+  }
+  assert.equal((await readCatalogo(probe(0, false, { categories: categories.slice(0, 500) }).tx, filters())).categorias.length, 500)
+})
+test('Excel multipágina equivale al listado completo: una metadata, conteo FRESCO por página y enrich único GLOBAL/latest', async () => {
+  const f = filters('coste=sin&estado=activas'), options = { scenario: true, proposed: { min: '33', max: '33', count: 2 } }
+  const p = probe(205, true, options), actual = await readCatalogoExport(p.tx, f)
+  const pages: core.CatalogoResult[] = []
+  for (const page of [1, 2, 3]) pages.push(await readCatalogo(probe(205, true, options).tx, { ...f, page, pageSize: 100 }))
+  const expected = { ...pages[0], items: pages.flatMap(r => r.items), page: 1, pageSize: 205, pages: 1 }
+  assert.deepEqual(actual, expected)
+  assert.equal(p.calls.filter(c => c.sql.startsWith('SELECT count(*) FILTER (WHERE')).length, 1)
+  const counts = p.calls.filter(c => c.sql.startsWith('SELECT count(*)::int AS total FROM tarifas t'))
+  assert.equal(counts.length, 2); assert(counts.every(c => c.sql.includes('t.coste_operador IS NULL') && c.sql.includes('t.activa =')))
+  const native = p.calls.filter(c => c.sql.includes('AS proveedores'))
+  assert.equal(native.length, 1); assert.equal(native[0].values.at(-1), 205)
+  assert.deepEqual(native[0].values.slice(-206, -1), actual.items.map(t => t.id))
+  assert(native[0].sql.includes('alias_counts.n = 1')); assert(native[0].sql.includes('ORDER BY stable_key, version DESC'))
+  const sheets = (r: core.CatalogoResult) => {
+    const book = XLSX.read(buildCatalogoExcel(r, f), { type: 'buffer', cellStyles: true })
+    book.Sheets['Cómo leerlo'].B2.v = 'GENERATED_UTC_VOLATILE'; delete book.Sheets['Cómo leerlo'].B2.w; delete book.Sheets['Cómo leerlo'].B2.h
+    return { names: book.SheetNames, sheets: book.Sheets }
+  }
+  assert.deepEqual(sheets(actual), sheets(expected), 'todas las celdas y metadata Excel salvo fecha de generación')
+})
+test('export conserva error snapshot409 por conteo independiente cambiado, sin enrich ni total tautológico', async () => {
+  const p = probe(205, true, { totals: [205, 204] })
+  await assert.rejects(readCatalogoExport(p.tx, filters()), (e: any) => e.code === 'CATALOGO_SNAPSHOT_CHANGED' && e.status === 409)
+  assert.equal(p.calls.filter(c => c.sql.startsWith('SELECT count(*)::int AS total FROM tarifas t')).length, 1)
+  assert.equal(p.calls.filter(c => c.sql.includes('AS proveedores')).length, 0)
+})
+test('export conserva error integridad409 para IDs duplicados y filas incompletas, antes de enrich', async () => {
+  for (const duplicates of [false, true]) {
+    const p = probe(205, true, { duplicateIds: duplicates })
+    if (!duplicates) {
+      const query = p.tx.$queryRaw
+      p.tx.$queryRaw = async (sql: Prisma.Sql) => {
+        const rows = await query(sql)
+        return sql.text.trim().startsWith('SELECT t.id, t.nombre') ? rows.slice(0, -1) : rows
+      }
+    }
+    await assert.rejects(readCatalogoExport(p.tx, filters()), (e: any) => e.code === 'CATALOGO_EXPORT_INCOMPLETE' && e.status === 409)
+    assert.equal(p.calls.filter(c => c.sql.includes('AS proveedores')).length, 0)
+  }
+})
+test('metadata y enriquecimiento se vuelven a leer entre exportaciones, no hay caché de negocio ni autoridad', async () => {
+  for (const total of [205, 206]) {
+    const p = probe(total, true, { summary: { total: total + 10, activas: total - 1, sinCoste: 4 }, categories: [`SYN-${total}`], natives: total })
+    const actual = await readCatalogoExport(p.tx, filters())
+    assert.equal(actual.total, total); assert.equal(actual.resumen.total, total + 10)
+    assert.deepEqual(actual.categorias, [`SYN-${total}`]); assert.equal(actual.items[0].contratosNativos, total)
+    assert.equal(p.calls.filter(c => c.sql.includes('to_regclass')).length, 1)
+    assert.equal(p.calls.filter(c => c.sql.startsWith('SELECT count(*) FILTER (WHERE')).length, 1)
+  }
+})
+test('export vacío conserva metadata global, pageSize0 y una página, sin consulta enrich', async () => {
+  const p = probe(0, true, { summary: { total: 205, activas: 120, sinCoste: 15 } })
+  const actual = await readCatalogoExport(p.tx, filters('q=SIN_RESULTADO'))
+  assert.equal(actual.total, 0); assert.deepEqual(actual.items, []); assert.equal(actual.pageSize, 0); assert.equal(actual.pages, 1)
+  assert.equal(actual.resumen.total, 205); assert.equal(p.calls.filter(c => c.sql.includes('AS proveedores')).length, 0)
+})
 test('sin tablas opcionales no se consultan tablas inexistentes ni se inventa proveedor/propuesta', async () => {
   const p = probe()
   const actual = await readCatalogo(p.tx, filters())
@@ -151,7 +238,8 @@ test('propuesta congelada nativa sin FK local: código acreditado y tarifa exact
   const actual = await readCatalogo(p.tx, filters())
   assert.equal(actual.escenario?.estado, 'APROBADO'); assert.equal(actual.items[0].precio2027, 33)
   const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
-  assert(sql.includes('FROM tarifas t JOIN native ON')); assert(!sql.includes('JOIN contratos_servicio')); assert(sql.includes('all_t.nombre = native.tarifa'))
+  assert(sql.includes('FROM tarifas t JOIN aliases ON aliases.id = t.id')); assert(!sql.includes('JOIN contratos_servicio'))
+  assert(sql.includes('JOIN catalogo_native AS native ON native.tarifa = aliases.alias')); assert(sql.includes('alias_counts.alias = aliases.alias AND alias_counts.n = 1'))
   assert(sql.includes("x->>'contrato' = native.stable_key")); assert(sql.includes("x->>'tarifa' = native.tarifa"))
   const partial = await readCatalogo(probe(1, true, { scenario: true, proposed: { min: '33', max: '33', count: 1 } }).tx, filters())
   assert.equal(partial.items[0].precio2027, null); assert.equal(partial.items[0].propuestaMin, 33)
@@ -254,7 +342,58 @@ test('proveedor nativo se obtiene sin contratos locales ni FK y solo de provider
   const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
   assert(sql.includes("native.payload->>'provider'")); assert(sql.includes("native.payload->>'proveedor'"))
   assert(!sql.includes('resolvedSupplier'), 'no convertir un proveedor resuelto analítico en evidencia nativa')
-  assert(sql.includes('FROM tarifas all_t WHERE all_t.nombre = native.tarifa OR all_t.nombre_comercial = native.tarifa'))
+  assert(sql.includes('SELECT all_t.id, all_t.nombre AS alias FROM tarifas all_t'))
+  assert(sql.includes('SELECT all_t.id, all_t.nombre_comercial AS alias FROM tarifas all_t'))
+  assert(sql.includes('SELECT alias, count(*)::int AS n FROM aliases GROUP BY alias'))
+  assert(sql.includes('alias_counts.alias = aliases.alias AND alias_counts.n = 1'))
+})
+test('rendimiento nativo: unicidad GLOBAL no se limita a IDs, actividad, categoría o coste visibles', async () => {
+  const p = probe(1, true)
+  await readCatalogo(p.tx, filters('tarifaId=1&estado=activas&coste=sin&categoria=SINTETICA&q=SINTETICA'))
+  const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
+  const map = sql.slice(sql.indexOf('aliases AS MATERIALIZED ('), sql.indexOf('SELECT t.id, count(*)'))
+  assert(map.includes('FROM tarifas all_t'))
+  assert(!/activa|categoria|coste_operador|WHERE t.id|\$\d+/.test(map), 'los filtros nunca desambiguan el alias global')
+  assert(sql.includes('WHERE t.id IN ('), 'IDs solo limitan la salida después del mapa global')
+})
+test('rendimiento nativo: UNION deduplica nombre igual a comercial y mantiene IDs distintos ambiguos', async () => {
+  const p = probe(1, true)
+  await readCatalogo(p.tx, filters())
+  const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
+  assert(sql.includes("WHERE all_t.nombre <> '' UNION SELECT all_t.id, all_t.nombre_comercial"))
+  assert(!sql.includes('UNION ALL'), 'un nombre repetido en la misma tarifa no duplica contratos nativos')
+  assert(sql.includes("WHERE all_t.nombre_comercial <> ''"))
+  assert(!/SELECT count\(\*\) FROM tarifas all_t/.test(sql), 'no repetir recuento global por cada contrato')
+  assert(sql.includes('JOIN catalogo_native AS native ON native.tarifa = aliases.alias'))
+  assert(!/\b(lower|trim|ILIKE|similarity)\b/.test(sql), 'no normalizar identidad ni aplicar fuzzy')
+})
+test('rendimiento nativo: materialización sólo después de latest/gates y con campos autorizados', async () => {
+  const p = probe(1, true)
+  await readCatalogo(p.tx, filters())
+  const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
+  assert(sql.indexOf("FROM rv WHERE stable_key <> ''") < sql.indexOf('catalogo_native AS MATERIALIZED ('))
+  const projection = sql.slice(sql.indexOf('catalogo_native AS MATERIALIZED ('), sql.indexOf('SELECT t.id, count(*)'))
+  assert(projection.includes('SELECT native.stable_key, native.tarifa,'))
+  assert(projection.includes("NULLIF(native.payload->>'provider', '')"))
+  assert(projection.includes("NULLIF(native.payload->>'proveedor', '')"))
+  assert(projection.includes('FROM native'))
+  assert(!/SELECT native\.\*|AS payload|clientCode|salario|cif|rawFields/.test(projection))
+})
+test('rendimiento nativo: cada lectura conserva fuentes y datos frescos sin cachear entre solicitudes', async () => {
+  const first = probe(1, true, { natives: 2 }), second = probe(1, true, { natives: 3 })
+  assert.equal((await readCatalogo(first.tx, filters())).items[0].contratosNativos, 2)
+  assert.equal((await readCatalogo(second.tx, filters())).items[0].contratosNativos, 3)
+  for (const p of [first, second]) {
+    assert.equal(p.calls.filter(c => c.sql.includes('to_regclass')).length, 1)
+    assert.equal(p.calls.filter(c => c.sql.includes('AS proveedores')).length, 1)
+  }
+})
+test('rendimiento nativo: página vacía no consulta enriquecimiento ni presume fuente ausente', async () => {
+  const p = probe(0, true)
+  const result = await readCatalogo(p.tx, filters('q=SINTETICA_SIN_RESULTADO'))
+  assert.equal(result.total, 0); assert.deepEqual(result.items, [])
+  assert.equal(p.calls.filter(c => c.sql.includes('AS proveedores')).length, 0)
+  assert.equal(p.calls.filter(c => c.sql.includes('to_regclass')).length, 1)
 })
 test('precio2027 usa denominador nativo: cobertura completa aunque los contratos locales sean cero o distintos', async () => {
   for (const localContracts of [0, 2, 99]) {

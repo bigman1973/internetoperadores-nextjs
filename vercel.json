@@ -9,7 +9,8 @@
       "feat/pr25-clasificaciones-20261216": false,
       "feat/m8-m11-consumer": false,
       "feat/m16-preguntale-al-panel": false,
-      "feat/m10-cierre-catalogo-20261225": false
+      "feat/m10-cierre-catalogo-20261225": false,
+      "perf/m10-catalogo-r2-20261225": false
     }
   },
   "crons": [

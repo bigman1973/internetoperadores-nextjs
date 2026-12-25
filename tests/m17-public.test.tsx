@@ -10,12 +10,12 @@ import PaidPage from '../app/herramientas-gratis/diagnostico/page'
 import { CyberQuestions, CyberResultSummary } from '../components/m17/CyberWizard'
 import { MaturityQuestions, MATURITY_UI } from '../components/m17/MaturityQuestions'
 import { OriginalSavingsQuestions, ProcessQuestions, ProgramsAndAdvanced } from '../components/m17/SavingsQuestions'
-import SavingsResult from '../components/m17/SavingsResult'
+import SavingsResult, { SavingsCalculationDetails } from '../components/m17/SavingsResult'
 import { PaidResult } from '../components/m17/PaidDiagnosticWizard'
 import OptionalReview, { retryDelay, sendReview, type ReviewPayload } from '../components/m17/OptionalReview'
 import { processCapacityError } from '../components/m17/SavingsWizard'
-import { Assumptions, Recommendations, StepProgress, PRIVACY_PATH, ZERO_RISK_PATH, euro } from '../components/m17/PublicParts'
-import { calculateCyber, calculateSavings, calculatePaidDiagnostic, createSavingsInput, diagnosticReport, CYBER_QUESTIONS, SECTORS, type PaidDiagnosticInput } from '../lib/m17/model'
+import { Assumptions, Recommendations, StepProgress, MethodNotice, ReviewOffer, PRIVACY_PATH, ZERO_RISK_PATH, euro } from '../components/m17/PublicParts'
+import { CALIBRATION_SOURCES, calculateCyber, calculateSavings, calculatePaidDiagnostic, createSavingsInput, diagnosticReport, CYBER_QUESTIONS, SECTORS, type PaidDiagnosticInput } from '../lib/m17/model'
 
 // SSR y HTTP simulado exclusivamente: no acreditan despliegue, DB, gate HTTP o autorización real.
 const render = (element: React.ReactElement) => renderToStaticMarkup(element)
@@ -139,8 +139,8 @@ test('diagnóstico: 6 áreas originales, 18 preguntas sin evaluar, oferta sin co
   const page = render(<PaidPage />)
   assert.match(page, /25 minutos/)
   assert.match(page, /30 minutos con David/)
-  assert.match(page, /Víctor/)
-  assert.match(page, /Claude/)
+  assert.doesNotMatch(page, /Víctor|Victor|Claude/i)
+  assert.match(page, /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
   assert.match(page, /no contrata ni cobra/)
 })
 
@@ -171,7 +171,7 @@ test('PDF solo importa renderer al click y no requiere API, datos de contacto ni
   const pdf = source('components/m17/PdfButton.tsx')
   assert.match(pdf, /async function download\(\)/)
   assert.match(pdf, /import\('@\/lib\/m11\/report-pdf'\)/)
-  assert.match(pdf, /downloadReportPdf\(diagnosticReport\(result\)/)
+  assert.match(pdf, /downloadReportPdf\(diagnosticPdfReport\(result\)/)
   assert.match(pdf, /onClick=\{download\}/)
   assert.doesNotMatch(pdf, /fetch\(|email|consent:|localStorage/)
   const report = diagnosticReport(result, '2026-12-25T09:00:00.000Z')
@@ -237,17 +237,79 @@ test('el proceso sin IA aparece primero con horas y prioridad, ahorro pendiente 
   const conventional = calculateSavings({ ...input, processes: [{ taskId: 0, hoursPerMonth: 30, information: ['Excel'], automation: 'sin-ia' }] })
   const html = render(<SavingsResult result={conventional} />)
   const firstRow = html.match(/<tbody><tr>(.*?)<\/tr>/s)?.[1] ?? ''
-  assert.match(firstRow, /30(?:,0)? h actuales/)
+  assert.match(firstRow, /30(?:,0)? h\/mes/)
   assert.match(firstRow, /Excel/)
-  assert.match(firstRow, /Ahorro convencional pendiente de medición/)
-  assert.match(firstRow, /Alternativa convencional por medir/)
+  assert.match(firstRow, /Pendiente de medir/)
+  assert.match(firstRow, /aria-describedby="m17-conventional-note"/)
   assert.match(firstRow, /Sin IA:/)
   assert.match(firstRow, /data-label="Prioridad"/)
-  assert.doesNotMatch(firstRow, /h liberadas|Valor útil:/)
+  assert.doesNotMatch(firstRow, /h liberadas|Valor útil:|Ahorro convencional pendiente de medición|no significa que sea cero/)
+  assert.equal(html.split('El ahorro sin IA está pendiente de medir; no significa que sea cero.').length - 1, 1)
 })
 
 test('contacto opcional respeta nombre100 y teléfono30 que acepta el servidor', () => {
   const html = render(<OptionalReview kind="ahorro" answers={input} startedAt={Date.now()} />)
   assert.match(htmlInput(html, 'm17-contact-name'), /maxLength="100"/)
   assert.match(htmlInput(html, 'm17-contact-phone'), /maxLength="30"/)
+})
+
+test('QA público: aviso superior de dos frases claras, sin nombres privados ni jerga técnica', () => {
+  const html = render(<MethodNotice />)
+  assert.equal((html.match(/<p>/g) ?? []).length, 2)
+  assert.match(html, /Estimación, no garantía/)
+  assert.match(html, /No metas datos personales ni contraseñas/)
+  assert.doesNotMatch(html, /Víctor|Victor|Claude|Reglas claras|generativa|navegador|modelos/i)
+  for (const element of [<SavingsPage />, <CyberPage />, <PaidPage />, <ReviewOffer />, <OptionalReview kind="ciberseguridad" answers={{ answers: Array(15).fill('no-se') }} startedAt={123} />]) assert.doesNotMatch(render(element), /Víctor|Victor|Claude/i)
+  assert.match(render(<ReviewOffer />), /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
+  assert.match(render(<OptionalReview kind="ciberseguridad" answers={{ answers: Array(15).fill('no-se') }} startedAt={123} />), /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
+})
+
+test('QA referencias: horas típicas visibles como estimado y horas propias editables sin reemplazarlas', () => {
+  const html = render(<ProcessQuestions value={{ ...input, employees: 10 }} onChange={noop} />)
+  assert.match(html, /ESTIMADO/)
+  assert.match(html, /h\/mes estimadas/)
+  assert.match(html, /no horas medidas/)
+  assert.match(html, /introduce tus horas mensuales/)
+  const measured = render(<ProcessQuestions value={{ ...input, processes: [{ taskId: 0, hoursPerMonth: 37, information: ['Excel'], automation: 'mixta' }] }} onChange={noop} />)
+  assert.match(htmlInput(measured, 'm17-hours-0'), /value="37"/)
+})
+
+test('QA cálculo: detalle plegado por defecto con cifras y tres fuentes completas y seguras, sin afirmar visibilidad SSR', () => {
+  const detail = render(<SavingsCalculationDetails result={result} />)
+  const html = render(<Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} collapsed><SavingsCalculationDetails result={result} /></Assumptions>)
+  assert.equal((html.match(/<details\b/g) ?? []).length, 1)
+  const opening = html.match(/^<details\b[^>]*>/)?.[0] ?? ''
+  assert.match(opening, /id="m17-calculation-details"/)
+  assert.doesNotMatch(opening, /\bopen(?:=|\s|>)/)
+  assert.match(html, /<summary[^>]*><h2 id="m17-assumptions-title">Cómo calculamos<\/h2><\/summary>/)
+  assert.ok(html.includes(detail), 'El contenido numérico permanece en el DOM del detalle plegado; SSR no acredita que sea visible')
+  assert.ok(html.indexOf('</summary>') < html.indexOf('m17-calculation-breakdown'))
+  assert.ok(html.indexOf('m17-calculation-breakdown') < html.indexOf('Fuentes y alcance'))
+  assert.equal(CALIBRATION_SOURCES.length, 3)
+  assert.match(html, /Cómo calculamos/)
+  assert.match(html, /20 % de trabajo repetitivo no es una media española validada/)
+  assert.match(html, /Tus horas medidas sustituyen los datos típicos/)
+  assert.match(html, /no coeficientes de ahorro por sector/)
+  assert.match(html, /automatización sin IA queda pendiente de medir/)
+  assert.equal((html.match(/target="_blank" rel="noopener noreferrer"/g) ?? []).length, CALIBRATION_SOURCES.length)
+  for (const item of CALIBRATION_SOURCES) {
+    assert.ok(String(item.source).startsWith('https://'))
+    assert.ok(html.includes(render(<a className="m17-link" href={String(item.source)} target="_blank" rel="noopener noreferrer">{item.title}</a>)))
+    assert.ok(html.includes(render(<p className="m17-help">Referencia: {item.asOf}. {item.note}</p>)))
+  }
+  for (const assumption of result.assumptions) assert.ok(html.includes(render(<li>{assumption}</li>)), assumption)
+  for (const [file, childResult] of [['SavingsWizard.tsx', 'result'], ['PaidDiagnosticWizard.tsx', 'result.savings']] as const) {
+    const wizard = source(`components/m17/${file}`)
+    assert.match(wizard, /<Assumptions items=\{result\.assumptions\} title="Cómo calculamos" sources=\{CALIBRATION_SOURCES\} collapsed>/)
+    assert.ok(wizard.includes(`<SavingsCalculationDetails result={${childResult}} /></Assumptions>`), file)
+  }
+  const expandedDefault = render(<Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} />)
+  assert.match(expandedDefault, /^<section/)
+  assert.doesNotMatch(expandedDefault, /<details/)
+  const cyber = calculateCyber({ answers: Array(15).fill('si') })
+  const cyberAssumptions = render(<Assumptions items={cyber.assumptions} />)
+  assert.match(cyberAssumptions, /Supuestos y límites del cálculo/)
+  assert.doesNotMatch(cyberAssumptions, /<details|m17-calculation-details/)
+  assert.doesNotMatch(cyberAssumptions, /Fuentes y alcance|media española|target="_blank"/)
+  assert.doesNotMatch(source('components/m17/CyberWizard.tsx'), /CALIBRATION_SOURCES|sources=/)
 })

@@ -175,6 +175,7 @@ function harness() {
     ['lib/rentabilidad/status', { rentabilidadAutomationStatus: () => ({}) }],
     ...['RentabilidadClient', 'FastSummaryClient', 'PublishedPeriodClient'].map(name => [`app/admin/rentabilidad/${name}`, { __esModule: true, default: function OfflineClient() {} }] as [string, any]),
   ]);
+  mocks.set('lib/rentabilidad/bloques-guards', mocks.get('lib/rentabilidad/bloques-reader'));
   function load(relative: string): any {
     const absolute = path.resolve(root, relative); if (cache.has(absolute)) return cache.get(absolute).exports;
     const module = { exports: {} as any }; cache.set(absolute, module);

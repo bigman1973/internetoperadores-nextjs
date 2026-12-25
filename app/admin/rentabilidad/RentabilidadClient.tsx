@@ -390,9 +390,9 @@ function Clientes({ report, mode, preset, abrir }: { report: Report; mode: Mode;
   const all = useMemo(() => reconciliationDisplayClients(report, array(report.clients), mode).map((c, index) => {
     const selected = visibleContracts(array(c.contracts), { product: prod, category }, array(report.productCatalog));
     const contracts = selected.map(x => x.contract), visibleClient = { ...c, contracts };
-    const presentation = selectionPresentation(contracts, mode);
     const monthlyKnown = mode === 'real' && !contracts.some(k => k.financialProjection === 'NATIVE_INVOICE_LEDGER_ONCE');
-    const t = scoped ? presentation : monthlyKnown ? clientPresentation(c, mode) : rowTotals(c, mode);
+    const presentation = !scoped && monthlyKnown ? clientPresentation(c, mode) : selectionPresentation(contracts, mode);
+    const t = scoped || monthlyKnown ? presentation : rowTotals(c, mode);
     const hasRed = mode === 'real' && contracts.some(k => k.product === 'Red propia');
     const group = clientCostInDraxtonGroup(report, visibleClient, mode);
     return { c, selected, code: String(c.clientCode ?? `sin-codigo-${index}`), name: String(c.clientName), tipo: clientTipo(c), n: contracts.length,

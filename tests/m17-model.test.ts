@@ -259,7 +259,8 @@ test('tres autoinformes M11 conservan texto, recomendaciones, oferta y caso IO s
     const plain = diagnosisDraft(result)
     for (const section of report.sections) { assert.ok(plain.includes(section.title)); for (const line of section.text) assert.ok(plain.includes(line)) }
     assert.match(plain, /100 € \+ IVA/); assert.match(plain, /60 días/); assert.match(plain, /no activan cobro automático/)
-    assert.match(plain, /no por IA generativa/); assert.match(plain, /Víctor\/David/)
+    assert.match(plain, /no por IA generativa/); assert.match(plain, /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
+    assert.doesNotMatch(plain, /\b(?:Víctor|Victor|Claude)\b/i)
     const io = report.sections.find(section => section.title === 'Caso IO · sin cifras')!
     assert.doesNotMatch(io.text.join(''), /\d|%|€/)
     if (result.kind === 'ciberseguridad') assert.match(plain, /MFA/)
@@ -307,7 +308,21 @@ test('PDF real M11: secciones, tres recomendaciones, escenario y límites ínteg
   }
 })
 
-// Frozen oracle from the supplied original JS engine, Spain, N=10, intensity=1, M365.
+// Frozen inputs and oracle from the supplied original JS engine, Spain, N=10,
+// intensity=1, M365. These are historical team hours, NOT current UI defaults.
+// QA 25/12 changes only the illustrative defaults; the financial oracle stays literal.
+const originalWeeklyHoursAtTen: Record<SectorId, number[]> = {
+  S2: [50, 20, 15, 12, 30, 20, 10, 4],
+  S9: [24, 18, 16, 16, 12, 12, 14, 8],
+  S10: [20, 24, 18, 20, 24, 12, 10, 12],
+  S3: [32, 8, 10, 12, 14, 8, 10, 6],
+  S4: [36, 16, 14, 8, 12, 10, 10, 6],
+  S8: [18, 8, 12, 6, 10, 8, 6, 4],
+  S1: [18, 8, 30, 10, 4, 8, 4, 3],
+  S6: [12, 10, 8, 6, 5, 4, 3, 4],
+  S5: [20, 8, 3, 4, 5, 3, 4, 3],
+  S7: [8, 8, 10, 6, 6, 6, 5, 5],
+}
 const originalOracle = {
   "S2": {
     "selected": [
@@ -594,9 +609,10 @@ const originalOracle = {
   }
 } as const
 
-test("equivalencia con motor original: diez sectores y tres escenarios", () => {
+test("equivalencia financiera con motor original: diez sectores y tres escenarios, mismas horas históricas", () => {
   for (const [id, expected] of Object.entries(originalOracle)) {
-    const actual = calculateSavings(createSavingsInput(id as SectorId))
+    const initial = createSavingsInput(id as SectorId)
+    const actual = calculateSavings({ ...initial, processes: originalWeeklyHoursAtTen[id as SectorId].map((hours, taskId) => ({ taskId, hoursPerMonth: hours * 4.33, information: [], automation: 'mixta' })) })
     assert.deepEqual(actual.selected, [...expected.selected])
     for (const scenarioId of scenarioIds) {
       for (const [key, value] of Object.entries(expected.scenarios[scenarioId])) {
@@ -664,16 +680,19 @@ test('score superior entero compatible BD; madurez conserva precisión de cálcu
   for (const result of [calculateSavings(measured()), calculateCyber({ answers: Array(15).fill('parcial') }), calculatePaidDiagnostic(paid())]) assert.equal(Number.isInteger(result.score), true)
 })
 
-test('oferta final conserva sesión David30min y revisión Víctor con apoyo Claude, sin fingir ejecución', () => {
+test('oferta final conserva sesión David30min y revisión de un consultor, sin fingir ejecución', () => {
   for (const result of [calculateSavings(measured()), calculateCyber({ answers: Array(15).fill('si') }), calculatePaidDiagnostic(paid())]) {
     const report = diagnosticReport(result, NOW), draft = diagnosisDraft(result)
-    const notice = report.sections.find(section => section.title === 'Aviso y alcance del autoinforme')!.text.join(' ')
+    const notice = report.sections.find(section => section.title === 'Aviso y alcance del autoinforme')!.text
     const offer = report.sections.find(section => section.title === 'Revisión opcional con David · sin cobro automático')!.text.join(' ')
-    assert.match(notice, /Víctor con apoyo de Claude/)
-    assert.match(notice, /este cálculo local no llama a Claude/)
+    assert.deepEqual(notice, ['Estimación, no garantía.', 'No metas datos personales ni contraseñas.'])
+    assert.match(draft, /No se han leído fuentes internas ni información de terceros/)
+    assert.match(draft, /no acredita una revisión ya realizada/)
     assert.match(offer, /sesión de 30 minutos con David/)
-    assert.match(offer, /previa revisión de Víctor con apoyo de Claude/)
-    assert.ok(draft.includes(notice)); assert.ok(draft.includes(offer))
+    assert.match(offer, /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
+    assert.doesNotMatch(draft, /\b(?:Víctor|Victor|Claude)\b/i)
+    for (const line of notice) assert.ok(draft.includes(line))
+    assert.ok(draft.includes(offer))
   }
 })
 
@@ -684,14 +703,21 @@ test('proceso sin IA sigue siendo oportunidad visible y cuantificación pendient
   const result = calculateSavings(input), task = result.tasks.find(task => task.id === 2)!
   assert.equal(task.hoursMonthly, 160); assert.equal(task.priority, 'alta')
   assert.deepEqual(task.information, ['Papel', 'Varios programas'])
-  assert.match(task.withoutAI, /Ahorro convencional pendiente de medición/)
-  assert.match(task.withoutAI, /no implica ausencia de ahorro sin IA/)
-  assert.match(result.summary, /Ahorro convencional pendiente de medición/)
+  assert.ok(task.withoutAI.length > 0)
+  assert.doesNotMatch(task.withoutAI, /Ahorro convencional pendiente|no implica ausencia/)
+  assert.equal(result.assumptions.filter(text => text.includes('Ahorro convencional pendiente de medición')).length, 1)
+  assert.match(result.assumptions.join(' '), /no implica ausencia de ahorro sin IA/)
   const report = diagnosticReport(result, NOW)
   const processSection = report.sections.find(section => section.title === `Proceso ${task.id + 1} · ${task.name}`)!
   assert.ok(processSection.text.includes(`Sin IA: ${task.withoutAI}`))
   assert.match(processSection.text.join(' '), /160 h\/mes/)
   assert.match(processSection.text.join(' '), /Papel, Varios programas/)
+  assert.match(processSection.text.join(' '), /Horas que podríais ahorrar sin IA: pendiente de medir/)
+  for (const table of report.tables.filter(table => table.title.startsWith('Detalle de tareas'))) {
+    const row = table.rows.find(row => row.name === task.name)!
+    assert.equal(row.hoursUsefulMonthly, 'Pendiente de medir')
+    assert.equal(row.timeValueMonthly, 'Pendiente de medir')
+  }
   const paidInput = paid(input), professional = calculatePaidDiagnostic(paidInput)
   assert.ok(professional.phases[0].actions.some(action => action.includes(paidInput.goal)))
 })

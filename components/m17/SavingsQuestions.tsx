@@ -1,6 +1,6 @@
 'use client'
 
-import { SECTORS, type SavingsInput } from '@/lib/m17/model'
+import { SECTORS, typicalTaskHours, type SavingsInput } from '@/lib/m17/model'
 import { decimal } from './PublicParts'
 
 type Props = { value: SavingsInput; onChange: (value: SavingsInput) => void }
@@ -34,7 +34,7 @@ export function ProcessQuestions({ value, onChange }: Props) {
   return <div className="m17-stack">
     <p className="m17-lead">Antes de comprar IA, localiza el trabajo manual y la información dispersa.</p>
     <p className="m17-note">Si no añades procesos, usamos las 8 tareas típicas del sector y lo indicamos como referencia. Si añades al menos uno, solo cuentan tus horas declaradas; las tareas no añadidas quedan a cero. No dupliques horas entre procesos.</p>
-    {value.processes.length === 0 && <p className="m17-muted">Aún no has declarado procesos propios. Puedes añadirlos o continuar con las medias explícitas del sector.</p>}
+    {value.processes.length === 0 && <p className="m17-muted">Aún no has declarado procesos propios. Puedes añadirlos o continuar con los ejemplos estimados del sector.</p>}
     {value.processes.map((process, index) => <fieldset className="m17-row-card" key={index}>
       <legend>Proceso {index + 1}</legend>
       <div className="m17-field"><label htmlFor={`m17-process-${index}`}>Trabajo que se repite</label><select className="m17-input" id={`m17-process-${index}`} value={process.taskId} onChange={event => update(index, { taskId: Number(event.target.value) })}>{sector.tasks.map((task, taskId) => <option key={taskId} value={taskId} disabled={value.processes.some((item, i) => i !== index && item.taskId === taskId)}>{task.name}</option>)}</select></div>
@@ -49,7 +49,7 @@ export function ProcessQuestions({ value, onChange }: Props) {
       const taskId = sector.tasks.findIndex((_, index) => !value.processes.some(process => process.taskId === index))
       if (taskId >= 0) onChange({ ...value, processes: [...value.processes, { taskId, hoursPerMonth: 0, information: [], automation: 'no-se' }] })
     }}>Añadir proceso manual</button><span className="m17-help">{value.processes.length} de 8 procesos</span></div>
-    <div className="m17-card"><h3>Tareas del sector que se pueden revisar</h3><ul className="m17-list m17-small">{sector.tasks.map((task, index) => <li key={index}>{task.name}</li>)}</ul></div>
+    <div className="m17-card"><h3>Tareas del sector que se pueden revisar</h3><p className="m17-help"><strong>ESTIMADO:</strong> ejemplo orientativo para un equipo de {value.employees} personas, no horas medidas en tu empresa. Para ajustar una tarea, pulsa «Añadir proceso manual» e introduce tus horas mensuales. Las horas que aportes sustituyen este ejemplo; no las multiplicamos por personas.</p><ul className="m17-list m17-small">{sector.tasks.map((task, index) => <li key={index}>{task.name} · {decimal(typicalTaskHours(value, index))} h/mes estimadas</li>)}</ul></div>
   </div>
 }
 

@@ -79,6 +79,7 @@ export default function OptionalReview({ kind, answers, startedAt, detailed = fa
   return <section className="m17-card" aria-labelledby="m17-contact-title">
     <p className="m17-eyebrow">Opcional · separado de tu resultado y PDF</p>
     <h2 id="m17-contact-title">{detailed ? 'Solicitar diagnóstico y revisión con David' : '¿Quieres que David revise tu caso?'}</h2>
+    {kind === 'ciberseguridad' && <p className="m17-muted">Un consultor de Internet Operadores revisa tu caso antes de la sesión.</p>}
     <p className="m17-muted">El diagnóstico cuesta 100 € + IVA, descontables de la implantación si contratas en 60 días. Esta solicitud no es una compra ni autoriza ningún cobro. No te suscribe a una newsletter.</p>
     {status === 'sent' ? <div className="m17-success" role="status"><strong>Solicitud registrada.</strong> IO puede revisar tus respuestas y contactar contigo para concretar el diagnóstico. No se ha realizado ningún cobro ni enviado correo automático.</div> : <form onSubmit={submit} className="m17-form">
       <fieldset className="m17-fieldset m17-stack" disabled={status === 'sending'}>
