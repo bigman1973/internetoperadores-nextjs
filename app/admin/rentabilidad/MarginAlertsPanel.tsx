@@ -1,6 +1,8 @@
 'use client';
 
 import { useMemo, useState } from 'react';
+import { usePanelReport } from '@/components/admin/m11/PanelReports';
+import { buildM8MarginPanelReport, M8_MARGIN_PAGE_SIZE } from './m8-margin-panel-report';
 import {
   buildMarginAlerts, filterMarginAlerts, knownMarginAmount, MARGIN_ALERT_LABELS,
   type MarginAlertCandidate, type MarginAlertFilters, type MarginAlertScope, type MarginAlertType,
@@ -100,19 +102,23 @@ export function marginAlertCandidatesOf(report: Report): MarginAlertCandidate[] 
   return result;
 }
 
-type Props = { report: Report; initialFilters?: MarginAlertFilters };
-const PAGE_SIZE = 25;
+type Props = { report: Report | null; initialFilters?: MarginAlertFilters };
+const PAGE_SIZE = M8_MARGIN_PAGE_SIZE;
 /** No mutations, fetches, server actions, forms or automatic persistence. */
 export default function MarginAlertsPanel({ report, initialFilters = {} }: Props) {
-  const candidates = useMemo(() => marginAlertCandidatesOf(report), [report]);
+  const candidates = useMemo(() => report ? marginAlertCandidatesOf(report) : [], [report]);
   const alerts = useMemo(() => buildMarginAlerts(candidates), [candidates]);
   const [filters, setFilters] = useState<MarginAlertFilters>(initialFilters);
   const [page, setPage] = useState(0);
-  const rows = useMemo(() => filterMarginAlerts(alerts, { ...filters, period: filters.period || report.period }), [alerts, filters, report.period]);
+  const period = report?.period ?? '';
+  const rows = useMemo(() => filterMarginAlerts(alerts, { ...filters, period: filters.period || period }), [alerts, filters, period]);
   const lastPage = Math.max(0, Math.ceil(rows.length / PAGE_SIZE) - 1), visiblePage = Math.min(page, lastPage);
-  const visible = rows.slice(visiblePage * PAGE_SIZE, (visiblePage + 1) * PAGE_SIZE);
+  const visible = useMemo(() => rows.slice(visiblePage * PAGE_SIZE, (visiblePage + 1) * PAGE_SIZE), [rows, visiblePage]);
+  const panelReport = useMemo(() => buildM8MarginPanelReport({ report, candidates, visible, filters, page: visiblePage }), [report, candidates, visible, filters, visiblePage]);
+  usePanelReport(panelReport);
   const change = (next: Partial<MarginAlertFilters>) => { setFilters(current => ({ ...current, ...next })); setPage(0); };
   const unknownMargin = candidates.filter(row => row.partial || row.income === null || row.cost === null || row.margin === null || row.marginEligible === false).length;
+  if (!report) return <section className="panel" aria-label="Alertas de margen por cliente y servicio"><h2>Alertas de margen · clientes y servicios</h2><p role="status">Exportación bloqueada: informe no disponible o en carga. Pendiente no significa cero.</p></section>;
   return <section className="panel" aria-label="Alertas de margen por cliente y servicio" style={{ marginBottom: 18 }}>
     <div className="row" style={{ justifyContent: 'space-between' }}><h2>Alertas de margen · clientes y servicios</h2><span className="pill">Solo consulta</span></div>
     <p className="help">Margen negativo o inferior al 5 %, coste sin venta y venta sin coste. Usa las cifras del informe mensual ({report.mode === 'contratado' ? 'contratado' : 'facturado'}), antes de personal y estructura. Clientes y servicios son ámbitos distintos: no se suman entre sí.</p>
@@ -126,6 +132,7 @@ export default function MarginAlertsPanel({ report, initialFilters = {} }: Props
       <button type="button" className="btn small" onClick={() => { setFilters({}); setPage(0); }}>Limpiar filtros</button>
     </div>
     <p className="small" role="status" aria-live="polite">{candidates.length ? `${rows.length} filas de alerta en los datos disponibles` : 'Detalle no disponible: total de alertas no verificable'} · periodo {report.period}{unknownMargin > 0 ? ` · ${unknownMargin} filas del informe sin margen verificable completo` : ''}.</p>
+    {!panelReport && <p className="small muted" role="status">Exportación bloqueada: el informe mensual no acredita datos completos o hay candidatos pendientes, parciales o con cifras no verificables, incluso fuera de los filtros. Un detalle vacío no acredita cero alertas. Pendiente no significa cero.</p>}
     <div className="tablewrap"><table aria-label="Clientes y servicios con alertas de margen"><thead><tr><th>Ámbito</th><th>Cliente</th><th>Servicio / contrato</th><th>Periodo</th><th className="n">Ingreso</th><th className="n">Coste</th><th className="n">Margen €</th><th className="n">Margen %</th><th>Tipo / fuente</th><th>Consulta</th></tr></thead><tbody>
       {visible.map(row => <tr key={`${row.period}:${row.scope}:${row.key}`}>
         <td>{row.scope === 'cliente' ? 'Cliente' : 'Servicio'}</td>

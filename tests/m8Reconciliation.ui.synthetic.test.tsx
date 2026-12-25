@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { runInNewContext } from 'node:vm'
 import React from 'react'
+import ts from 'typescript'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { M8CollectionsPreview, parseM8CollectionsPreview } from '../components/finanzas/easy/PendingCollectionProposals'
 import { proposeM8Collections, type M8Invoice } from '../lib/finanzas/easy-collections-matching'
+
+// Ejecutar el componente real sin importar CSS/entorno Next de M11 en Node.
+// Sólo se sustituye el registro M11; React, parser y proyección son reales.
+const componentFile = new URL('../components/finanzas/easy/PendingCollectionProposals.tsx', import.meta.url)
+const localRequire = createRequire(componentFile)
+const compiled = ts.transpileModule(readFileSync(componentFile, 'utf8'), { fileName: componentFile.pathname,
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX, esModuleInterop: true } })
+const componentModule = { exports: {} }
+runInNewContext(compiled.outputText, { module: componentModule, exports: componentModule.exports,
+  require: (name: string) => name === '@/components/admin/m11/PanelReports' ? { usePanelReport: () => undefined } : localRequire(name),
+}, { filename: componentFile.pathname })
+const { M8CollectionsPreview, parseM8CollectionsPreview } = componentModule.exports as typeof import('../components/finanzas/easy/PendingCollectionProposals')
 
 const id = '11111111-1111-4111-8111-111111111111'
 const invoice: M8Invoice = { id, numero: 'FAC-26/42', cliente: 'Cliente Sintético SL', fecha: '2026-10-01', vencimiento: '2026-11-15', objetivoCentimos: 10000, asignadoCentimos: 0, stale: false }

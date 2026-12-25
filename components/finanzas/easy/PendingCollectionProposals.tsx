@@ -1,10 +1,12 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { usePanelReport, type PanelReportData } from '@/components/admin/m11/PanelReports'
 import type { M8Invoice, M8Proposal } from '@/lib/finanzas/easy-collections-matching'
 import { cents, displayDate } from './easy-contract'
+import { buildM8CollectionsPanelReport, m8CollectionMethodLabels, M8_COLLECTIONS_NOTICE, M8_COLLECTIONS_NO_CANDIDATE, M8_COLLECTIONS_REVIEW, M8_COLLECTIONS_RESIDUAL } from './m8-collections-panel-report'
 
-type Preview = Readonly<{ factura: M8Invoice; propuestas: readonly M8Proposal[]; lecturasTruncadas: boolean; advertencias: readonly string[]; confirmacionHref: string }>
+export type Preview = Readonly<{ factura: M8Invoice; propuestas: readonly M8Proposal[]; lecturasTruncadas: boolean; advertencias: readonly string[]; confirmacionHref: string }>
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('La respuesta de propuestas no es verificable.')
@@ -49,7 +51,6 @@ export function parseM8CollectionsPreview(value: unknown, invoiceId: string): Pr
   return { factura: invoice as unknown as M8Invoice, propuestas: proposals, lecturasTruncadas: raw.lecturasTruncadas, advertencias: raw.advertencias as string[], confirmacionHref: raw.confirmacionHref }
 }
 
-const methodLabels = { REFERENCIA: 'Número de factura literal', CLIENTE: 'Nombre completo del cliente', REMESA: 'Remesa documentada', CONFIRMING_DRAXTON: 'Confirming Draxton documentado' }
 export function M8CollectionsPreview({ data }: Readonly<{ data: Preview }>) {
   const invoice = data.factura
   return <div className="space-y-4">
@@ -58,16 +59,16 @@ export function M8CollectionsPreview({ data }: Readonly<{ data: Preview }>) {
       <p className="mt-1">Emisión: {invoice.fecha ? displayDate(invoice.fecha) : 'No verificable'} · Vencimiento: {invoice.vencimiento ? displayDate(invoice.vencimiento) : 'No informado'}</p>
       <p className="mt-1">Nominal: {invoice.objetivoCentimos === null ? 'No verificable' : cents(invoice.objetivoCentimos)} · Capacidad pendiente B4: {invoice.objetivoCentimos === null ? 'No verificable' : cents(invoice.objetivoCentimos - invoice.asignadoCentimos)}</p>
     </div>
-    <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950"><strong>Nada se confirma automáticamente.</strong> Estas propuestas no cambian el saldo ni marcan facturas pagadas. Abre el cobro en Conciliar para revisar su fuente y confirmar explícitamente. Sólo las propuestas altas revalidadas por el servidor pueden entrar en un bloque; las demás necesitan revisión individual.</p>
+    <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950"><strong>Nada se confirma automáticamente.</strong> {M8_COLLECTIONS_NOTICE}</p>
     {data.lecturasTruncadas && <p role="status" className="text-sm font-semibold text-amber-900">La búsqueda alcanzó su límite: no se puede acreditar unicidad ni confianza alta.</p>}
-    {!data.propuestas.length && <p className="rounded-lg border border-dashed p-4 text-sm text-slate-700">No hay un movimiento disponible con referencia o cliente verificables. No se reutilizan movimientos ya asignados.</p>}
+    {!data.propuestas.length && <p className="rounded-lg border border-dashed p-4 text-sm text-slate-700">{M8_COLLECTIONS_NO_CANDIDATE}</p>}
     <ul className="space-y-3" aria-label="Movimientos propuestos para esta factura">{data.propuestas.map(proposal => <li key={proposal.movimientoId} className="rounded-lg border border-slate-200 p-3">
       <div className="flex flex-wrap items-start justify-between gap-2"><div><p className="font-bold text-slate-950">Banco · {displayDate(proposal.fechaBanco)}</p><p className="mt-1 break-words text-sm text-slate-700">{proposal.concepto || 'Sin concepto publicado'}</p></div><span className={`rounded-full px-2 py-1 text-xs font-bold ${proposal.confianza === 'ALTA' ? 'bg-emerald-100 text-emerald-950' : 'bg-amber-100 text-amber-950'}`}>Confianza {proposal.confianza.toLocaleLowerCase('es-ES')}</span></div>
-      <p className="mt-2 text-sm">{methodLabels[proposal.metodo]} · {proposal.facturaIds.length} factura(s){proposal.vencimientoCoincide ? ' · Vencimiento coincidente (sólo pista)' : ''}</p>
+      <p className="mt-2 text-sm">{m8CollectionMethodLabels[proposal.metodo]} · {proposal.facturaIds.length} factura(s){proposal.vencimientoCoincide ? ' · Vencimiento coincidente (sólo pista)' : ''}</p>
       <dl className="mt-3 grid grid-cols-2 gap-2 text-sm"><dt>Importe banco</dt><dd className="text-right font-bold">{cents(proposal.importeBancoCentimos)}</dd><dt>Facturas propuestas</dt><dd className="text-right">{proposal.totalFacturasCentimos === null ? 'No verificable' : cents(proposal.totalFacturasCentimos)}</dd><dt>Residual sin justificar</dt><dd className="text-right font-bold">{proposal.residualCentimos === null ? 'No verificable' : cents(proposal.residualCentimos)}</dd></dl>
       {proposal.diferencias.map((difference, index) => <p key={index} className="mt-2 text-sm text-slate-800">{difference.motivo}: {cents(difference.importeCentimos)} · Prueba explícita: {difference.evidenciaId}</p>)}
-      {proposal.residualCentimos !== null && proposal.residualCentimos !== 0 && <p className="mt-2 rounded bg-amber-50 p-2 text-sm font-semibold text-amber-950">La tolerancia pequeña es sólo una pista: este residual no se absorbe como comisión ni redondeo y no permite cerrar la factura.</p>}
-      {proposal.confianza !== 'ALTA' && <p className="mt-2 text-sm text-amber-950">No disponible para confirmación en bloque. Revisa identidad, ambigüedad y evidencia antes de confirmar.</p>}
+      {proposal.residualCentimos !== null && proposal.residualCentimos !== 0 && <p className="mt-2 rounded bg-amber-50 p-2 text-sm font-semibold text-amber-950">{M8_COLLECTIONS_RESIDUAL}</p>}
+      {proposal.confianza !== 'ALTA' && <p className="mt-2 text-sm text-amber-950">{M8_COLLECTIONS_REVIEW}</p>}
       <details className="mt-2 text-xs text-slate-700"><summary className="cursor-pointer font-semibold">Comprobaciones y límites</summary><ul className="mt-1 list-inside list-disc">{proposal.razones.map((reason, index) => <li key={index}>{reason}</li>)}</ul></details>
       <a className="mt-3 inline-flex min-h-10 items-center rounded-lg border border-blue-300 px-3 py-2 text-sm font-bold text-blue-800 hover:bg-blue-50" href={`/admin/finanzas/conciliar?q=${encodeURIComponent(proposal.movimientoId)}`}>Revisar este cobro en Conciliar</a>
     </li>)}</ul>
@@ -76,18 +77,22 @@ export function M8CollectionsPreview({ data }: Readonly<{ data: Preview }>) {
 }
 
 export default function PendingCollectionProposals({ facturaId, onClose }: Readonly<{ facturaId: string; onClose: () => void }>) {
-  const [data, setData] = useState<Preview | null>(null)
+  const [snapshot, setSnapshot] = useState<Readonly<{ facturaId: string; revision: number; data: Preview }> | null>(null)
   const [error, setError] = useState('')
   const [revision, setRevision] = useState(0)
+  // Invalidar durante el render, incluso antes del reset del efecto de carga.
+  const data = snapshot?.facturaId === facturaId && snapshot.revision === revision && snapshot.data.factura.id === facturaId ? snapshot.data : null
+  const report = useMemo<PanelReportData | null>(() => error ? null : buildM8CollectionsPanelReport(data), [data, error])
+  usePanelReport(report)
   useEffect(() => {
     const controller = new AbortController()
-    setData(null); setError('')
+    setSnapshot(null); setError('')
     fetch(`/api/admin/finanzas/conciliacion-propuestas?facturaEmitidaId=${encodeURIComponent(facturaId)}`, { method: 'GET', cache: 'no-store', signal: controller.signal })
       .then(async response => {
         const raw: unknown = await response.json().catch(() => null)
         if (!response.ok) throw new Error(raw && typeof raw === 'object' && typeof (raw as { error?: unknown }).error === 'string' ? (raw as { error: string }).error : 'No se pudo leer la propuesta.')
         const parsed = parseM8CollectionsPreview(raw, facturaId)
-        if (!controller.signal.aborted) setData(parsed)
+        if (!controller.signal.aborted) setSnapshot({ facturaId, revision, data: parsed })
       }).catch(error => { if (!controller.signal.aborted) setError(error instanceof Error ? error.message : 'No se pudo leer la propuesta.') })
     return () => controller.abort()
   }, [facturaId, revision])
