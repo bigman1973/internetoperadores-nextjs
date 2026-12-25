@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
+import { Suspense } from 'react'
 import { panelStatusStagingEnabled } from '../lib/estado-panel/access'
 import type { ProductionHomeDecision } from '../lib/area4/production-home-server'
 
@@ -32,6 +33,7 @@ function dashboard(
   model: Record<string, unknown>,
   env: Record<string, string | undefined> = allowedEnvironments[0],
   home: ProductionHomeDecision = { kind: 'legacy' },
+  failures: { auth?: Error; prepare?: Error; read?: Error } = {},
 ) {
   const events: string[] = []
   const exports: Record<string, unknown> = {}
@@ -44,8 +46,9 @@ function dashboard(
   }).outputText
   const require = (path: string) => {
     if (path === 'react/jsx-runtime') return { jsx: (type: unknown, props: unknown) => ({ type, props }) }
+    if (path === 'react') return { Suspense }
     if (path === '@/lib/middleware/auth') return { requireAuth: async (kind: string) => {
-      assert.equal(kind, 'admin'); events.push('auth'); return session
+      assert.equal(kind, 'admin'); events.push('auth'); if (failures.auth) throw failures.auth; return session
     } }
     if (path === 'next/headers') return { headers: async () => { events.push('headers'); return nativeHeaders } }
     if (path === 'next/navigation') return { redirect: (target: string) => {
@@ -61,9 +64,13 @@ function dashboard(
     } }
     if (path === '@/components/admin/ProtectedRoute') return { ProductionHome: 'ProductionHome' }
     if (path === '@/lib/area4/draxton-page-contract') return { DRAXTON_PAGE_DENIED: 'DENEGACION_NATIVA_SINTETICA' }
-    if (path === '@/lib/area4/dashboard-server') return { readDashboardForSession: async (nativeSession: unknown, now: Date, persona: unknown) => {
+    if (path === '@/lib/area4/dashboard-server') return { prepareDashboardForSession: async (nativeSession: unknown, now: Date, persona: unknown) => {
       assert.equal(nativeSession, session); assert.ok(Number.isFinite(now.getTime()))
-      events.push(`model:${String(persona)}`); return model
+      events.push(`prepare:${String(persona)}`); if (failures.prepare) throw failures.prepare
+      return {
+        canStream: model.owner && model.role === 'superadmin' && !model.acting && !model.previewingPerson,
+        read: async () => { events.push(`model:${String(persona)}`); if (failures.read) throw failures.read; return model },
+      }
     } }
     if (path === '@/components/admin/DashboardClient') return { default: 'DashboardClient' }
     if (path === '@/components/admin/estado-panel/DashboardStatusClient') return { default: 'DashboardStatusClient' }
@@ -76,11 +83,25 @@ function dashboard(
 const owner = { owner: true, role: 'superadmin', acting: false, previewingPerson: false, actorId: 3, viewerId: 3 }
 const prefix = (kind: ProductionHomeDecision['kind']) => ['auth', 'headers', 'origin', `home:${kind}`]
 
+// Explicit server-child IO bridge, not Next Flight, HTTP or a paint benchmark.
+async function resolveBoundary(result: any, events: string[]) {
+  if (result.type !== Suspense) return result
+  assert.ok(!events.some(event => event.startsWith('model:')), 'the complete model is not read before the shell')
+  assert.equal(result.props.fallback.type, 'section')
+  assert.equal(result.props.fallback.props['aria-busy'], 'true')
+  const child = result.props.children
+  assert.equal(typeof child.type, 'function')
+  return child.type(child.props)
+}
+
 test('Dashboard real monta el resumen diferido después de autenticar y resolver ambas decisiones nativas permitidas', async () => {
   for (const env of allowedEnvironments) for (const kind of ['legacy', 'dashboard'] as const) {
     const real = dashboard(owner, env, { kind })
-    const result = await real.render({ searchParams: Promise.resolve({}) })
-    assert.deepEqual(real.events, [...prefix(kind), 'model:undefined'])
+    const shell = await real.render({ searchParams: Promise.resolve({}) })
+    assert.equal(shell.type, Suspense)
+    assert.deepEqual(real.events, [...prefix(kind), 'prepare:undefined'])
+    const result = await resolveBoundary(shell, real.events)
+    assert.deepEqual(real.events, [...prefix(kind), 'prepare:undefined', 'model:undefined'])
     assert.equal(result.type, 'DashboardStatusClient')
     assert.equal(result.props.model, owner)
   }
@@ -96,7 +117,7 @@ test('Dashboard real conserva el componente original fuera del gate o sin propie
   for (const [model, env] of cases) for (const kind of ['legacy', 'dashboard'] as const) {
     const real = dashboard(model, env, { kind })
     const result = await real.render({ searchParams: Promise.resolve({ dashboardPersona: 'persona-sintetica' }) })
-    assert.deepEqual(real.events, [...prefix(kind), 'model:persona-sintetica'])
+    assert.deepEqual(real.events, [...prefix(kind), 'prepare:persona-sintetica', 'model:persona-sintetica'])
     assert.equal(result.type, 'DashboardClient')
     assert.equal(result.props.model, model)
   }
@@ -128,4 +149,37 @@ test('ProductionHome nativa conserva exactamente sus items y no consulta el Dash
     assert.equal(result.type, 'ProductionHome')
     assert.equal(result.props.items, items)
   }
+})
+
+test('el anónimo falla antes de headers, decisión nativa, preparación o shell', async () => {
+  const error = new Error('AUTH_REQUIRED')
+  const real = dashboard(owner, allowedEnvironments[2], { kind: 'dashboard' }, { auth: error })
+  await assert.rejects(real.render({ searchParams: Promise.resolve({}) }), failure => failure === error)
+  assert.deepEqual(real.events, ['auth'])
+})
+
+test('el fallo de preparación conserva el rechazo antes de ofrecer un shell', async () => {
+  const error = new Error('LIVE_PERMISSION_UNKNOWN')
+  const real = dashboard(owner, allowedEnvironments[2], { kind: 'dashboard' }, { prepare: error })
+  await assert.rejects(real.render({ searchParams: Promise.resolve({}) }), failure => failure === error)
+  assert.deepEqual(real.events, [...prefix('dashboard'), 'prepare:undefined'])
+})
+
+test('el error del modelo tras el shell no se oculta, ni se cambia por cero o éxito', async () => {
+  const error = new Error('SOURCE_UNAVAILABLE')
+  const real = dashboard(owner, allowedEnvironments[2], { kind: 'dashboard' }, { read: error })
+  const shell = await real.render({ searchParams: Promise.resolve({}) })
+  assert.equal(shell.type, Suspense)
+  await assert.rejects(resolveBoundary(shell, real.events), failure => failure === error)
+  assert.deepEqual(real.events, [...prefix('dashboard'), 'prepare:undefined', 'model:undefined'])
+})
+
+test('el modelo degradado completo se entrega con la misma identidad y avisos', async () => {
+  const model = { ...owner, notice: 'Fuente no disponible', kpis: [], columns: [[{ state: 'unavailable', message: 'No se pudo verificar' }]] }
+  const real = dashboard(model, allowedEnvironments[2], { kind: 'dashboard' })
+  const result = await resolveBoundary(await real.render({ searchParams: Promise.resolve({}) }), real.events)
+  assert.equal(result.props.model, model)
+  assert.equal(result.props.model.notice, 'Fuente no disponible')
+  assert.equal(result.props.model.columns[0][0].state, 'unavailable')
+  assert.deepEqual(real.events, [...prefix('dashboard'), 'prepare:undefined', 'model:undefined'])
 })
