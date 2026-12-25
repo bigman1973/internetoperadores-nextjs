@@ -12,6 +12,15 @@ const exactAlias = Prisma.sql`cs.tarifa <> '' AND (cs.tarifa = t.nombre OR cs.ta
 const uniqueAlias = Prisma.sql`(SELECT count(*) FROM tarifas all_t WHERE all_t.nombre = cs.tarifa OR all_t.nombre_comercial = cs.tarifa) = 1`
 const nativeAlias = Prisma.sql`native.tarifa <> '' AND (native.tarifa = t.nombre OR native.tarifa = t.nombre_comercial)
   AND (SELECT count(*) FROM tarifas all_t WHERE all_t.nombre = native.tarifa OR all_t.nombre_comercial = native.tarifa) = 1`
+// Rebuilt inside this RO request, not cached. UNION counts each tariff once even
+// when both names coincide; all tariffs participate, including filtered-out ones.
+const nativeAliases = Prisma.sql`aliases AS MATERIALIZED (
+  SELECT all_t.id, all_t.nombre AS alias FROM tarifas all_t WHERE all_t.nombre <> ''
+  UNION
+  SELECT all_t.id, all_t.nombre_comercial AS alias FROM tarifas all_t WHERE all_t.nombre_comercial <> ''
+), alias_counts AS MATERIALIZED (
+  SELECT alias, count(*)::int AS n FROM aliases GROUP BY alias
+)`
 // Pick the latest version BEFORE validating evidence; never fall back to an older matching payload.
 const versions = Prisma.sql`rv AS (
   SELECT DISTINCT ON (stable_key) stable_key, contrato_servicio_id, payload
@@ -82,12 +91,18 @@ async function enrich(tx: Tx, items: CatalogoTarifa[], sources: Sources, scenari
       jsonb_array_elements(CASE WHEN jsonb_typeof(e.resultado->'precios') = 'array' THEN e.resultado->'precios' ELSE '[]'::jsonb END) x
     WHERE e.id = ${scenario.id} AND x->>'contrato' = native.stable_key AND x->>'tarifa' = native.tarifa
   ) p ON true` : Prisma.sql`LEFT JOIN LATERAL (SELECT 0::int AS n, NULL::numeric AS price LIMIT 1) p ON true`
-  const rows = await tx.$queryRaw<any[]>(Prisma.sql`WITH ${versions}
+  const rows = await tx.$queryRaw<any[]>(Prisma.sql`WITH ${versions}, ${nativeAliases}, catalogo_native AS MATERIALIZED (
+      SELECT native.stable_key, native.tarifa,
+        COALESCE(NULLIF(native.payload->>'provider', ''), NULLIF(native.payload->>'proveedor', '')) AS proveedor
+      FROM native
+    )
     SELECT t.id, count(*)::int AS "contratosNativos",
-      array_remove(array_agg(DISTINCT COALESCE(NULLIF(native.payload->>'provider', ''), NULLIF(native.payload->>'proveedor', ''))), NULL) AS proveedores,
+      array_remove(array_agg(DISTINCT native.proveedor), NULL) AS proveedores,
       min(p.price) FILTER (WHERE p.n = 1) AS minimo, max(p.price) FILTER (WHERE p.n = 1) AS maximo,
       count(p.price) FILTER (WHERE p.n = 1)::int AS propuestas
-    FROM tarifas t JOIN native ON ${nativeAlias} ${proposal}
+    FROM tarifas t JOIN aliases ON aliases.id = t.id
+      JOIN alias_counts ON alias_counts.alias = aliases.alias AND alias_counts.n = 1
+      JOIN catalogo_native AS native ON native.tarifa = aliases.alias ${proposal}
     WHERE t.id IN (${Prisma.join(items.map(t => t.id))}) GROUP BY t.id ORDER BY t.id LIMIT ${items.length}`)
   for (const item of items) {
     item.contratosNativos = 0

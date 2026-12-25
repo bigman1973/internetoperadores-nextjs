@@ -151,7 +151,8 @@ test('propuesta congelada nativa sin FK local: código acreditado y tarifa exact
   const actual = await readCatalogo(p.tx, filters())
   assert.equal(actual.escenario?.estado, 'APROBADO'); assert.equal(actual.items[0].precio2027, 33)
   const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
-  assert(sql.includes('FROM tarifas t JOIN native ON')); assert(!sql.includes('JOIN contratos_servicio')); assert(sql.includes('all_t.nombre = native.tarifa'))
+  assert(sql.includes('FROM tarifas t JOIN aliases ON aliases.id = t.id')); assert(!sql.includes('JOIN contratos_servicio'))
+  assert(sql.includes('JOIN catalogo_native AS native ON native.tarifa = aliases.alias')); assert(sql.includes('alias_counts.alias = aliases.alias AND alias_counts.n = 1'))
   assert(sql.includes("x->>'contrato' = native.stable_key")); assert(sql.includes("x->>'tarifa' = native.tarifa"))
   const partial = await readCatalogo(probe(1, true, { scenario: true, proposed: { min: '33', max: '33', count: 1 } }).tx, filters())
   assert.equal(partial.items[0].precio2027, null); assert.equal(partial.items[0].propuestaMin, 33)
@@ -254,7 +255,58 @@ test('proveedor nativo se obtiene sin contratos locales ni FK y solo de provider
   const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
   assert(sql.includes("native.payload->>'provider'")); assert(sql.includes("native.payload->>'proveedor'"))
   assert(!sql.includes('resolvedSupplier'), 'no convertir un proveedor resuelto analítico en evidencia nativa')
-  assert(sql.includes('FROM tarifas all_t WHERE all_t.nombre = native.tarifa OR all_t.nombre_comercial = native.tarifa'))
+  assert(sql.includes('SELECT all_t.id, all_t.nombre AS alias FROM tarifas all_t'))
+  assert(sql.includes('SELECT all_t.id, all_t.nombre_comercial AS alias FROM tarifas all_t'))
+  assert(sql.includes('SELECT alias, count(*)::int AS n FROM aliases GROUP BY alias'))
+  assert(sql.includes('alias_counts.alias = aliases.alias AND alias_counts.n = 1'))
+})
+test('rendimiento nativo: unicidad GLOBAL no se limita a IDs, actividad, categoría o coste visibles', async () => {
+  const p = probe(1, true)
+  await readCatalogo(p.tx, filters('tarifaId=1&estado=activas&coste=sin&categoria=SINTETICA&q=SINTETICA'))
+  const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
+  const map = sql.slice(sql.indexOf('aliases AS MATERIALIZED ('), sql.indexOf('SELECT t.id, count(*)'))
+  assert(map.includes('FROM tarifas all_t'))
+  assert(!/activa|categoria|coste_operador|WHERE t.id|\$\d+/.test(map), 'los filtros nunca desambiguan el alias global')
+  assert(sql.includes('WHERE t.id IN ('), 'IDs solo limitan la salida después del mapa global')
+})
+test('rendimiento nativo: UNION deduplica nombre igual a comercial y mantiene IDs distintos ambiguos', async () => {
+  const p = probe(1, true)
+  await readCatalogo(p.tx, filters())
+  const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
+  assert(sql.includes("WHERE all_t.nombre <> '' UNION SELECT all_t.id, all_t.nombre_comercial"))
+  assert(!sql.includes('UNION ALL'), 'un nombre repetido en la misma tarifa no duplica contratos nativos')
+  assert(sql.includes("WHERE all_t.nombre_comercial <> ''"))
+  assert(!/SELECT count\(\*\) FROM tarifas all_t/.test(sql), 'no repetir recuento global por cada contrato')
+  assert(sql.includes('JOIN catalogo_native AS native ON native.tarifa = aliases.alias'))
+  assert(!/\b(lower|trim|ILIKE|similarity)\b/.test(sql), 'no normalizar identidad ni aplicar fuzzy')
+})
+test('rendimiento nativo: materialización sólo después de latest/gates y con campos autorizados', async () => {
+  const p = probe(1, true)
+  await readCatalogo(p.tx, filters())
+  const sql = p.calls.find(c => c.sql.includes('AS proveedores'))!.sql
+  assert(sql.indexOf("FROM rv WHERE stable_key <> ''") < sql.indexOf('catalogo_native AS MATERIALIZED ('))
+  const projection = sql.slice(sql.indexOf('catalogo_native AS MATERIALIZED ('), sql.indexOf('SELECT t.id, count(*)'))
+  assert(projection.includes('SELECT native.stable_key, native.tarifa,'))
+  assert(projection.includes("NULLIF(native.payload->>'provider', '')"))
+  assert(projection.includes("NULLIF(native.payload->>'proveedor', '')"))
+  assert(projection.includes('FROM native'))
+  assert(!/SELECT native\.\*|AS payload|clientCode|salario|cif|rawFields/.test(projection))
+})
+test('rendimiento nativo: cada lectura conserva fuentes y datos frescos sin cachear entre solicitudes', async () => {
+  const first = probe(1, true, { natives: 2 }), second = probe(1, true, { natives: 3 })
+  assert.equal((await readCatalogo(first.tx, filters())).items[0].contratosNativos, 2)
+  assert.equal((await readCatalogo(second.tx, filters())).items[0].contratosNativos, 3)
+  for (const p of [first, second]) {
+    assert.equal(p.calls.filter(c => c.sql.includes('to_regclass')).length, 1)
+    assert.equal(p.calls.filter(c => c.sql.includes('AS proveedores')).length, 1)
+  }
+})
+test('rendimiento nativo: página vacía no consulta enriquecimiento ni presume fuente ausente', async () => {
+  const p = probe(0, true)
+  const result = await readCatalogo(p.tx, filters('q=SINTETICA_SIN_RESULTADO'))
+  assert.equal(result.total, 0); assert.deepEqual(result.items, [])
+  assert.equal(p.calls.filter(c => c.sql.includes('AS proveedores')).length, 0)
+  assert.equal(p.calls.filter(c => c.sql.includes('to_regclass')).length, 1)
 })
 test('precio2027 usa denominador nativo: cobertura completa aunque los contratos locales sean cero o distintos', async () => {
   for (const localContracts of [0, 2, 99]) {
