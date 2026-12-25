@@ -52,6 +52,7 @@ type RigOptions = {
 function rig(options: RigOptions = {}) {
   const env = { ...(options.env ?? STAGE) }
   const calls: SqlCall[] = [], writes: SqlCall[] = [], events: string[] = [], transactions: any[] = [], providerRequests: any[] = []
+  const diagnostics: unknown[][] = []
   const counts = { bank: 0, renovation: 0, durable: 0, provider: 0, session: 0, principal: 0, acl: 0, network: 0 }
   const trap = (name: string): never => { throw Error(`FORBIDDEN_BOUNDARY: ${name}`) }
   const acl = () => { counts.acl++; return trap('ACL cannot grant M16') }
@@ -61,7 +62,10 @@ function rig(options: RigOptions = {}) {
       calls.push({ sql, args }); events.push(sql.includes('current_database()') ? 'identity' : 'query')
       if (sql.includes('current_database()')) return structuredClone(options.identityRows ?? [identity()])
       if (options.query) return options.query(sql, args)
-      if (sql.includes('pg_advisory_xact_lock')) return []
+      if (sql.includes('pg_advisory_xact_lock')) {
+        if (!sql.includes('::text AS lock_result')) throw Object.assign(Error("Failed to deserialize column of type 'void'"), { code: 'P2010', meta: { code: 'N/A', message: "Failed to deserialize column of type 'void'" } })
+        return [{ lock_result: '' }]
+      }
       if (sql.includes('SELECT DISTINCT cliente')) return [{ cliente: 'Acme', cif: 'B00000001' }]
       if (sql.includes("estado='PREGUNTA'")) return [{ minute: 0, day: 0 }]
       return trap(`unconfigured synthetic SQL: ${sql}`)
@@ -79,6 +83,7 @@ function rig(options: RigOptions = {}) {
     },
   }
   const actualFiles = new Set([CORE, DATA, PROVIDER, AUTH, AUDIT, API, AUDIT_API, LIVE, POLICY,
+    'lib/m16/diagnostics.ts',
     'lib/asistente/guard.ts', 'lib/asistente/text.ts', 'lib/asistente/pii.ts', 'lib/asistente/http.ts', 'lib/finanzas/bank-invoicing-core.ts',
     'lib/m16/boundary.ts', 'lib/m16/registry.ts'])
   const boundaries: Record<string, any> = {
@@ -116,6 +121,7 @@ function rig(options: RigOptions = {}) {
     const module = { exports: {} as any }; cache.set(file, module.exports)
     runInNewContext(compiled.outputText, {
       module, exports: module.exports, process: { env }, URL, Date, Error, Headers, Request, Response, TextDecoder, TextEncoder, Uint8Array, structuredClone,
+      console: { error: (...args: unknown[]) => { diagnostics.push(plain(args)) } },
       require(name: string) {
         if (name === 'typescript' || name === '@prisma/client') return trap(`runtime import ${name}`)
         if (name === 'node:crypto') return local(name)
@@ -138,7 +144,7 @@ function rig(options: RigOptions = {}) {
     }, { filename: resolve(ROOT, file) })
     cache.set(file, module.exports); return module.exports
   }
-  return { actual, db, env, calls, writes, events, transactions, providerRequests, counts }
+  return { actual, db, env, calls, writes, events, transactions, providerRequests, diagnostics, counts }
 }
 const pure = rig({ env: {} }).actual(CORE) as typeof import('../lib/m16/core')
 function noFinancialEffects(r: ReturnType<typeof rig>) {
@@ -655,4 +661,64 @@ test('REGRESIÓN salida IA y auditoría usan el mismo redactor de secretos, incl
   assert.doesNotMatch(clean, /Clave|Local|Sintetica|FixtureOnly/); assert.match(clean, /\[SECRETO\]/)
   assert.equal(rig().actual(AUDIT).preguntaAuditable(raw), clean)
   assert.match(text(PROVIDER), /content:redactarSecretosM16\(redactarPIILocal\(pregunta\)\)/)
+})
+
+// Reapertura QA real: deserialización void previa al INSERT; no repetir DDL ni omitir auditoría.
+test('REGRESIÓN Prisma void: el transporte rechaza el lock original y el escritor real usa text con el mismo actor', async () => {
+  const old = rig()
+  await assert.rejects(() => old.db.$queryRawUnsafe('SELECT pg_advisory_xact_lock(1616,$1::integer)', OWNER), (error:any) => error.code === 'P2010' && error.meta.message.includes("type 'void'"))
+  assert.equal(old.writes.length, 0); noFinancialEffects(old)
+  const fixed = rig(), id = await fixed.actual(AUDIT).registrarPreguntaM16(fixed.db, OWNER, '¿Qué vence en enero?')
+  assert.match(id, /^[0-9a-f-]{36}$/)
+  assert.equal(fixed.calls[1].sql, 'SELECT pg_advisory_xact_lock(1616,$1::integer)::text AS lock_result')
+  assert.deepEqual(fixed.calls[1].args, [OWNER]); assert.equal(fixed.writes.length, 1)
+  assert.deepEqual(fixed.transactions, [{ timeout: 5000, maxWait: 5000 }]); noFinancialEffects(fixed)
+})
+test('REGRESIÓN diagnóstico void: sólo códigos y causa cerrada; nunca pregunta, SQL, PII ni secretos', () => {
+  const diag = rig().actual('lib/m16/diagnostics.ts').diagnosticoAuditoriaM16
+  const error = Object.assign(Error('pregunta fixture@example.invalid password=FixtureOnly'), { code: 'P2010', meta: { code: 'N/A', message: "Failed to deserialize column of type 'void' SQL fixture@example.invalid token=FixtureOnly" }, query: 'SELECT FixtureOnly', actorId: 202 })
+  assert.deepEqual(plain(diag(error, 'PREGUNTA')), { etapa: 'PREGUNTA', codigoPrisma: 'P2010', sqlState: null, causa: 'RETORNO_VOID_NO_DESERIALIZABLE' })
+  assert.doesNotMatch(JSON.stringify(diag(error, 'PREGUNTA')), /FixtureOnly|fixture@example|SELECT|202|pregunta/)
+  assert.deepEqual(plain(diag({ code: 'FixtureOnly', meta: { code: 'ABCDE', message: 'FixtureOnly' } }, 'RESPUESTA')), { etapa: 'RESPUESTA', codigoPrisma: null, sqlState: null, causa: 'ERROR_AUDITORIA_NO_CLASIFICADO' })
+})
+test('REGRESIÓN diagnóstico distingue readonly, tabla no visible, permiso e identidad sin afirmar ausencia global', () => {
+  const diag = rig().actual('lib/m16/diagnostics.ts').diagnosticoAuditoriaM16
+  for (const [state, causa] of [['25006', 'TRANSACCION_SOLO_LECTURA'], ['42P01', 'TABLA_NO_VISIBLE_EN_ESTA_CONEXION'], ['42501', 'PERMISO_SQL_DENEGADO']]) {
+    assert.equal(diag({ code: 'P2010', meta: { code: state, message: 'FixtureOnly' } }, 'PREGUNTA').causa, causa)
+  }
+  assert.equal(diag(Error('M16_STAGING_REQUIRED'), 'PREGUNTA').causa, 'IDENTIDAD_STAGING_NO_VALIDA')
+})
+test('REGRESIÓN API error void conserva 503 antes de fuentes y registra diagnóstico saneado, no error interno', async () => {
+  const error = Object.assign(Error('FixtureOnly fixture@example.invalid'), { code: 'P2010', meta: { code: 'N/A', message: "Failed to deserialize column of type 'void' password=FixtureOnly" } })
+  const r = routeRig({ auditQuestionError: error })
+  const body = await privateResponse(await r.actual(API).POST(request({ body: { pregunta: '¿Qué vence en enero?' } })), 503)
+  assert.match(body.error, /No puedo registrar la pregunta/); assert.doesNotMatch(JSON.stringify(body), /FixtureOnly|P2010|void|fuentes/)
+  assert.deepEqual(plain(r.diagnostics), [['M16_AUDITORIA_FALLO', { etapa: 'PREGUNTA', codigoPrisma: 'P2010', sqlState: null, causa: 'RETORNO_VOID_NO_DESERIALIZABLE' }]])
+  assert.equal(r.transactions.length, 0); assert.equal(r.counts.provider, 0); noFinancialEffects(r)
+})
+test('REGRESIÓN rate limit sigue 429 sin diagnóstico de error ni datos financieros', async () => {
+  const r = routeRig({ auditQuestionError: Error('M16_RATE_LIMIT') })
+  await privateResponse(await r.actual(API).POST(request()), 429)
+  assert.equal(r.diagnostics.length, 0); assert.equal(r.transactions.length, 0); noFinancialEffects(r)
+})
+test('REGRESIÓN fallo de recibo de respuesta conserva cierre financiero y diagnóstico sin datos', async () => {
+  const error = Object.assign(Error('FixtureOnly amount=999999'), { code: 'P2010', meta: { code: '25006', message: 'FixtureOnly' } })
+  const r = routeRig({ auditResponseError: error }), body = await privateResponse(await r.actual(API).POST(request()), 503)
+  assert.deepEqual(Object.keys(body).sort(), ['auditoriaId', 'error'])
+  assert.match(body.error, /^Sin dato\./)
+  assert.doesNotMatch(JSON.stringify(body), /FixtureOnly|999999|100,00|"fuentes"\s*:/)
+  assert.deepEqual(plain(r.diagnostics), [['M16_AUDITORIA_FALLO', { etapa: 'RESPUESTA', codigoPrisma: 'P2010', sqlState: '25006', causa: 'TRANSACCION_SOLO_LECTURA' }]])
+})
+test('REGRESIÓN enero API source-real: PREGUNTA y RESPUESTA reales en fixture, lock tipado antes de fuentes', async () => {
+  const r = rig({ query: (sql) => {
+    if (sql.includes('pg_advisory_xact_lock')) { assert.match(sql, /\)::text AS lock_result$/); return [{ lock_result: '' }] }
+    if (sql.includes("estado='PREGUNTA'")) return [{ minute: 0, day: 0 }]
+    if (sql.startsWith('SELECT fixture')) return []
+    throw Error('Unexpected synthetic SQL')
+  } })
+  const body = await privateResponse(await r.actual(API).POST(request({ body: { pregunta: '¿Qué vence en enero?' } })), 200)
+  assert.match(body.auditoriaId, /^[0-9a-f-]{36}$/)
+  assert.equal(r.writes.filter(call => call.sql.startsWith('INSERT INTO m16_preguntas_auditoria')).length, 2)
+  assert.ok(r.events.indexOf('audit-write') < r.events.indexOf('bank'))
+  assert.equal(r.diagnostics.length, 0); assert.equal(r.counts.provider, 0); assert.equal(r.counts.network, 0)
 })

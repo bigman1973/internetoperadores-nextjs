@@ -84,7 +84,7 @@ pnpm test:area4:inventory
 pnpm build
 ```
 
-La suite contiene 188 pruebas source-real sin red ni base de datos externa. Las dos regresiones finales reproducen la contraseña en una pregunta no reconocida y exigen cero solicitudes al proveedor y cero lectura financiera, además de comprobar la redacción común con valores entre comillas.
+La suite contiene 195 pruebas source-real sin red ni base de datos externa. Conserva las regresiones de contraseña, cero solicitudes al proveedor y cero lectura financiera, además de la redacción común con valores entre comillas. Añade siete regresiones del retorno void del bloqueo, diagnóstico saneado, cierre 503, límite 429 y pregunta de enero con auditoría completa en fixture; no son QA autenticada.
 
 El typecheck global original agotó el heap; el check acotado incluye las declaraciones NextAuth del repositorio y valida M16 y sus importaciones sin excluir tipos necesarios.
 
@@ -114,3 +114,15 @@ Por orden de Víctor del 25/12 a las 09:00, toda la QA autenticada de staging de
 7. Salir a otra identidad o «Actuar como»: enlace ausente y API/página denegados. No crear usuarios para probarlo.
 8. En escritorio y móvil 390 px: formulario, respuesta, fuentes y registro sin scroll horizontal.
 9. Confirmar auditoría durable y entradas en `desarrollo_historial` por el canal exclusivo staging. La Action puede omitir el historial si falta `STAGING_DATABASE_URL`; nunca usar producción como alternativa.
+
+## Reapertura funcional · 25/12/2026
+
+Víctor/Claude comunicó una carga de la pantalla de 1,0 s, pero la pregunta **«¿Qué vence en enero?»** falló al registrar auditoría y no consultó el panel. La carga y la barra M11 no equivalen a aceptación funcional ni validan descargas.
+
+M9 confirmó en una conexión nueva de diagnóstico de sólo lectura que `public.m16_preguntas_auditoria` existe, pertenece al rol de staging y permite INSERT/SELECT. Sus dos triggers protegen UPDATE/DELETE/TRUNCATE, no INSERT. Es metadata de esa conexión, no una prueba de identidad o error del runtime desplegado. No se repite la migración aplicada ni los tres registros de historial originales.
+
+La sentencia original `SELECT pg_advisory_xact_lock(1616,$1::integer)` se reprodujo con Prisma 5.22 y PostgreSQL 16 **exclusivamente locales**: falla con P2010 al deserializar el tipo `void`, antes de llegar al INSERT. El mismo bloqueo con `::text AS lock_result` devuelve un texto soportado y pasa. La corrección sólo cambia ese retorno; mantiene actor, transacción, límites por actor, append-only, autorización y auditoría obligatoria antes de leer datos. La documentación de [Prisma sobre tipos no soportados](https://www.prisma.io/docs/orm/v6/prisma-client/using-raw-sql/raw-queries#unsupported-types) prescribe una conversión a un tipo admitido.
+
+Los fallos de auditoría registran `M16_AUDITORIA_FALLO` con etapa, código Prisma, SQLSTATE conocido y causa cerrada. Nunca se registran mensaje original, pregunta, actor, SQL, argumentos, PII ni secretos. El cuerpo público conserva el 503 y no muestra cifras; el límite de frecuencia sigue respondiendo 429. El primer intento de las siete regresiones nuevas conservó un fallo de aserción por confundir la palabra pública «fuentes» con un campo financiero: se corrigió esa prueba nueva para exigir las claves exactas y rechazar el campo JSON, sin relajar negativas anteriores.
+
+**Tras el nuevo READY, sólo Víctor/Claude debe repetir exactamente «¿Qué vence en enero?»** y comprobar que se registran PREGUNTA y RESPUESTA/ERROR para el mismo actor antes de entregar la respuesta. Si la fuente falta, debe decir «sin dato» con sus límites, no inventar cifras ni omitir la auditoría. Si vuelve a fallar, el diagnóstico saneado permitirá distinguir void, conexión con tabla no visible, permiso SQL, readonly o identidad inválida. La causa exacta del runtime anterior y la aceptación autenticada siguen pendientes hasta recibir esa evidencia; no se da la prueba local por QA de staging. IA apagada y producción hard-off permanecen intactas.
