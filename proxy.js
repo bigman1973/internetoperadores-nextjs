@@ -991,6 +991,9 @@ export async function proxy(request) {
     // Two local M9 commands only; no early return or bypass of the live V/E/X/profile checks.
     const m9ReadOnlyPostAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
       && m9StagePostAllowed(request, process.env);
+    // M16: sólo consulta exacta + auditoría local; owner vivo y READ ONLY en handler.
+    const m16QuestionAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
+      && (await import('@/lib/m16/boundary')).m16QuestionPostAllowed(request, process.env);
     const imports = request.method === 'POST' && path.startsWith('/api/admin/crm/')
       ? await import('@/lib/area4/crm-staging-import') : null;
     const crmImportAllowed = imports !== null && imports.area4CrmStagingImportEnabled(process.env)
@@ -1018,6 +1021,7 @@ export async function proxy(request) {
     const allowed = path === '/api/admin/finanzas/sincronizar-onedrive'
       || reportsHistoryAllowed
       || m9ReadOnlyPostAllowed
+      || m16QuestionAllowed
       || m17LocalWriteAllowed
       // Only these registered POSTs pass the sandbox; live owner, V/E/C,
       // confirmation and durable audit are mandatory below, before dispatch.
