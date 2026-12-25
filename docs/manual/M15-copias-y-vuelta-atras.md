@@ -24,6 +24,8 @@ M15 se desarrolla en `feat/m15-copias-vuelta-atras`, con su propio Preview. Buil
 
 Abra **Herramientas → Copias de seguridad**, en `/admin/herramientas/copias-seguridad`. La pantalla exige la sesión real del propietario Superadmin activo. «Actuar como», Contabilidad, los perfiles técnicos y un segundo usuario con rol Superadmin no dan acceso.
 
+En el Preview propio, el canal de staging debe preparar un perfil exclusivo para `feat/m15-copias-vuelta-atras`, sin heredar conexiones de producción. Solo después de acreditar la identidad de staging puede configurar `M15_PREVIEW_ISOLATED=1` en esa rama y target Preview. Sin ese marcador, página y API permanecen cerradas antes de consultar la sesión. El marcador no sustituye las comprobaciones de entorno, rama, propietario ni identidad de la base. No se cambian variables globales, producción, Azure o usuarios para probarlo.
+
 La pantalla muestra fecha, tamaño, duración total, comprobación de archivos y prueba de restauración. Explica qué falta antes de publicar. «Actualizar» vuelve a consultar el registro. «Preparar vuelta atrás» abre los pasos y permite copiar el comando; no realiza cambios desde el navegador.
 
 El registro contiene solo metadatos. La pantalla nunca lee ni descarga una copia de la base. Una prueba local aparece en un apartado separado y no se presenta como copia de producción. Si falta el registro o no responde, se muestra el problema y se mantiene la publicación bloqueada.

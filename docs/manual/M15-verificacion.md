@@ -56,6 +56,8 @@ La prueba visual local cubrió estados vacío, intento fallido, ensayo local y r
 
 La pantalla y la API exigen el propietario Superadmin activo, identidad viva y sesión sin «Actuar como». Solo se habilitan en staging y en el Preview de la rama exacta de M15. Producción y otras ramas permanecen cerradas. La API tiene únicamente GET y la lectura de metadatos usa una transacción READ ONLY, identidad exacta de la base y un límite de 20 registros. La interfaz no ejecuta copias, restauraciones ni cambios de alias.
 
+El Preview propio también exige `M15_PREVIEW_ISOLATED=1`, configurado únicamente en esa rama y target Preview tras acreditar su perfil PostgreSQL de staging. Si falta, página y API se cierran antes de consultar la sesión. Tener un despliegue READY no acredita ese perfil ni una sesión real del propietario. No se usan conexiones de producción, capturas o consultas financieras para la QA.
+
 La prueba visual usa el componente React real en un entorno aislado. Las sesiones reales y la API desplegada deben comprobarse después del despliegue. No se crearon usuarios, no se cambiaron roles y no se hizo un login de prueba que pudiera modificar datos.
 
 ## Pendientes de integración

@@ -28,8 +28,9 @@ test('un intento fallido sin archivo se registra y siempre bloquea la publicaci�
 })
 test('M15 se abre solo en staging y su Preview propio; producción, local y otras ramas permanecen cerrados', () => {
   assert.equal(m15StagingEnabled({ VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging' }), true)
-  assert.equal(m15StagingEnabled({ VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'feat/m15-copias-vuelta-atras' }), true)
-  for (const env of [{}, { VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'staging' }, { VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'feat/m15-copias-vuelta-atras' }, { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main' }, { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'feat/m15-copias-vuelta-atras-otro' }]) assert.equal(m15StagingEnabled(env), false)
+  assert.equal(m15StagingEnabled({ VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', M15_PREVIEW_ISOLATED: '0' }), true)
+  assert.equal(m15StagingEnabled({ VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'feat/m15-copias-vuelta-atras', M15_PREVIEW_ISOLATED: '1' }), true)
+  for (const env of [{}, { VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'staging' }, { VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'feat/m15-copias-vuelta-atras', M15_PREVIEW_ISOLATED: '1' }, { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'main', M15_PREVIEW_ISOLATED: '1' }, { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'feat/m15-copias-vuelta-atras-otro', M15_PREVIEW_ISOLATED: '1' }, { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'feat/m15-copias-vuelta-atras' }, { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'feat/m15-copias-vuelta-atras', M15_PREVIEW_ISOLATED: '0' }]) assert.equal(m15StagingEnabled(env), false)
 })
 test('la sesión viva exige el propietario real activo y rechaza Actuar como', () => {
   const read = (session: any, principal: any) => canReadM15(session, principal, { AREA4_OWNER_USER_ID: '3' })
@@ -57,6 +58,8 @@ test('página y API repiten autorización y la API no tiene rutas de escritura',
   const api = readFileSync('app/api/admin/herramientas/copias-seguridad/route.ts', 'utf8')
   assert.match(page, /canReadM15\(session, principal\)/)
   assert.match(api, /requireArea4Owner\(prisma\)/)
+  assert.ok(page.indexOf('if (!m15StagingEnabled())') >= 0 && page.indexOf('if (!m15StagingEnabled())') < page.indexOf('const session = await requireAuth'))
+  assert.ok(api.indexOf('if (!m15StagingEnabled())') >= 0 && api.indexOf('if (!m15StagingEnabled())') < api.indexOf('const access = await requireArea4Owner'))
   assert.match(api, /private, no-store/)
   assert.doesNotMatch(api, /export async function (POST|PUT|PATCH|DELETE)/)
   const server = readFileSync('lib/m15/server.ts', 'utf8')
