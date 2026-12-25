@@ -117,33 +117,49 @@ async function enrich(tx: Tx, items: CatalogoTarifa[], sources: Sources, scenari
   }
 }
 /** Caller owns a single m10Read RR/RO transaction, including all export pages. */
-export async function readCatalogo(tx: Tx, filters: CatalogoFilters, context?: { sources: Sources; scenario: CatalogoScenario }): Promise<CatalogoResult> {
-  const sources = context?.sources ?? await readCatalogoSources(tx)
-  const escenario = context ? context.scenario : await readCatalogoScenario(tx, sources)
-  const totals = await tx.$queryRaw<any[]>(Prisma.sql`SELECT count(*)::int AS total FROM tarifas t WHERE ${where(filters)} LIMIT 1`)
-  const summary = await tx.$queryRaw<any[]>(Prisma.sql`SELECT count(*)::int AS total,
-    count(*) FILTER (WHERE activa)::int AS activas, count(*) FILTER (WHERE coste_operador IS NULL)::int AS "sinCoste" FROM tarifas LIMIT 1`)
-  const categories = await tx.$queryRaw<Array<{ categoria: string }>>(Prisma.sql`SELECT DISTINCT categoria FROM tarifas ORDER BY categoria LIMIT 501`)
-  if (categories.length > 500) throw new M10Error('CATALOGO_CATEGORIES_LIMIT', 409, 'Hay demasiadas categorías; revisa las fuentes.')
+async function readCatalogoPage(tx: Tx, filters: CatalogoFilters, escenario: CatalogoScenario,
+  metadata?: Pick<CatalogoResult, 'resumen' | 'categorias'>): Promise<CatalogoResult> {
+  let total: number
+  if (metadata) {
+    // Reuse business metadata only within this export's RR/RO snapshot, never its total or authority.
+    const totals = await tx.$queryRaw<any[]>(Prisma.sql`SELECT count(*)::int AS total FROM tarifas t WHERE ${where(filters)} LIMIT 1`)
+    total = Number(totals[0]?.total ?? 0)
+  } else {
+    const rows = await tx.$queryRaw<Array<{ total: number; globalTotal: number; activas: number; sinCoste: number; categorias: string[] }>>(Prisma.sql`
+      SELECT count(*) FILTER (WHERE ${where(filters)})::int AS total, count(*)::int AS "globalTotal",
+        count(*) FILTER (WHERE t.activa)::int AS activas, count(*) FILTER (WHERE t.coste_operador IS NULL)::int AS "sinCoste",
+        ARRAY(SELECT DISTINCT categoria FROM tarifas ORDER BY categoria LIMIT 501) AS categorias FROM tarifas t LIMIT 1`)
+    const row = rows[0]
+    total = Number(row?.total ?? 0)
+    metadata = { resumen: { total: row?.globalTotal ?? 0, activas: row?.activas ?? 0, sinCoste: row?.sinCoste ?? 0 }, categorias: row?.categorias ?? [] }
+    if (metadata.categorias.length > 500) throw new M10Error('CATALOGO_CATEGORIES_LIMIT', 409, 'Hay demasiadas categorías; revisa las fuentes.')
+  }
   const raw = await tx.$queryRaw<any[]>(Prisma.sql`SELECT ${columns} FROM tarifas t
     WHERE ${where(filters)} ORDER BY t.nombre ASC, t.id ASC LIMIT ${filters.pageSize} OFFSET ${(filters.page - 1) * filters.pageSize}`)
   const items = raw.map(tariff)
+  return { items, total, page: filters.page, pageSize: filters.pageSize, pages: Math.max(1, Math.ceil(total / filters.pageSize)), resumen: metadata.resumen, categorias: metadata.categorias, escenario, mes: filters.mes }
+}
+export async function readCatalogo(tx: Tx, filters: CatalogoFilters, context?: { sources: Sources; scenario: CatalogoScenario }): Promise<CatalogoResult> {
+  const sources = context?.sources ?? await readCatalogoSources(tx)
+  const escenario = context ? context.scenario : await readCatalogoScenario(tx, sources)
+  const result = await readCatalogoPage(tx, filters, escenario)
+  const items = result.items
   await enrich(tx, items, sources, escenario)
-  const total = Number(totals[0]?.total ?? 0)
-  return { items, total, page: filters.page, pageSize: filters.pageSize, pages: Math.max(1, Math.ceil(total / filters.pageSize)), resumen: summary[0] ?? { total: 0, activas: 0, sinCoste: 0 }, categorias: categories.map(c => c.categoria), escenario, mes: filters.mes }
+  return result
 }
 export async function readCatalogoExport(tx: Tx, filters: CatalogoFilters) {
   const sources = await readCatalogoSources(tx), scenario = await readCatalogoScenario(tx, sources)
   const fixed = { ...filters, tarifaId: null, page: 1, pageSize: 100 }
-  const first = await readCatalogo(tx, fixed, { sources, scenario })
+  const first = await readCatalogoPage(tx, fixed, scenario)
   if (first.total > CATALOGO_EXPORT_LIMIT) throw new M10Error('CATALOGO_EXPORT_LIMIT', 422, `La exportación admite hasta ${CATALOGO_EXPORT_LIMIT} tarifas. Acota los filtros.`)
   const items = [...first.items]
   for (let page = 2; page <= first.pages; page++) {
-    const result = await readCatalogo(tx, { ...fixed, page }, { sources, scenario })
+    const result = await readCatalogoPage(tx, { ...fixed, page }, scenario, first)
     if (result.total !== first.total) throw new M10Error('CATALOGO_SNAPSHOT_CHANGED', 409, 'Reintenta la exportación.')
     items.push(...result.items)
   }
   if (items.length !== first.total || new Set(items.map(t => t.id)).size !== first.total) throw new M10Error('CATALOGO_EXPORT_INCOMPLETE', 409, 'No se pudo completar la exportación. Reintenta.')
+  await enrich(tx, items, sources, scenario)
   return { ...first, items, page: 1, pageSize: items.length, pages: 1 }
 }
 
