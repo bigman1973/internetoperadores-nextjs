@@ -5,17 +5,12 @@ import { INITIAL_PRODUCTS } from '@/lib/rentabilidad/types';
 import { rentabilidadAutomationStatus } from '@/lib/rentabilidad/status';
 import RentabilidadClient from './RentabilidadClient';
 import FastSummaryClient from './FastSummaryClient';
-import { readFastSummary } from '@/lib/rentabilidad/fast-summary-store';
 import { checkedMonth } from '@/lib/rentabilidad/report';
 import { getStagingCostReview } from '@/lib/rentabilidad/cost-review';
 import { notFound } from 'next/navigation';
 import { parsePublishedPeriodQuery } from './published-period-query';
 import PublishedPeriodClient from './PublishedPeriodClient';
-import { readRedCostPresentation } from '@/lib/rentabilidad/red-cost-presentation-reader';
-import { readReconciliationReport } from '@/lib/rentabilidad/reconciliation-report';
-import { readAnnualServicesRuntime } from '@/lib/rentabilidad/annual-services-store';
 import { detailCacheEnvironment, readDetailCache } from '@/lib/rentabilidad/detail-cache-store';
-import { readDetailLivePresentation, publicDetailLivePresentation } from '@/lib/rentabilidad/detail-cache-live';
 import { RentabilidadError } from '@/lib/rentabilidad/types';
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
@@ -69,6 +64,7 @@ async function readRentabilidadContent({ params, year, publicationReadOnly, star
       console.info('[rentabilidad-runtime]', JSON.stringify({ phase: 'ssr-summary-hit', period, accessMs, elapsedMs: Date.now() - started, bytes: Buffer.byteLength(JSON.stringify(presentation.payload)) }));
       return <FastSummaryClient initialSummary={presentation.payload} publicationStatus={presentation.publicationStatus} publicationReadOnly={publicationReadOnly} costReview={costReview} />;
     }
+    const { readFastSummary } = await import('@/lib/rentabilidad/fast-summary-store');
     const summary = await readFastSummary(checkedMonth(month));
     if (summary) return <FastSummaryClient initialSummary={summary} costReview={costReview} />;
     // PR25 needs a current sealed base. A MISS cannot become valid by scanning
@@ -76,8 +72,12 @@ async function readRentabilidadContent({ params, year, publicationReadOnly, star
     if (detailCacheEnvironment() === 'STAGING') {
       const cached = await readDetailCache(checkedMonth(month), 'real');
       if (!cached) throw new RentabilidadError('RECONCILIATION_SEALED_BASE_MISSING', 503);
+      const { readDetailLivePresentation, publicDetailLivePresentation } = await import('@/lib/rentabilidad/detail-cache-live');
       const live = publicDetailLivePresentation(await readDetailLivePresentation());
       const initialReport = { ...cached.report, ...live, productCatalog: cached.report.productCatalog ?? INITIAL_PRODUCTS };
+      const { readReconciliationReport } = await import('@/lib/rentabilidad/reconciliation-report');
+      const { readRedCostPresentation } = await import('@/lib/rentabilidad/red-cost-presentation-reader');
+      const { readAnnualServicesRuntime } = await import('@/lib/rentabilidad/annual-services-store');
       return <RentabilidadClient initialReport={await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport(initialReport)))} costReview={costReview} />;
     }
   }
@@ -85,5 +85,8 @@ async function readRentabilidadContent({ params, year, publicationReadOnly, star
   const initialReport = { ...report, productCatalog: report.productCatalog ?? INITIAL_PRODUCTS,
     syncStatus: report.syncStatus ?? rentabilidadAutomationStatus(report.runs ?? []),
   };
+  const { readReconciliationReport } = await import('@/lib/rentabilidad/reconciliation-report');
+  const { readRedCostPresentation } = await import('@/lib/rentabilidad/red-cost-presentation-reader');
+  const { readAnnualServicesRuntime } = await import('@/lib/rentabilidad/annual-services-store');
   return <RentabilidadClient initialReport={await readAnnualServicesRuntime(await readRedCostPresentation(await readReconciliationReport(initialReport)))} costReview={costReview} />;
 }

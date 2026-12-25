@@ -1,5 +1,5 @@
 import { BUSINESS_BLOCKS_ENGINE } from './bloques';
-import { businessBlocksStageConfigured, assertBusinessBlocksSelect } from './bloques-reader';
+import { businessBlocksStageConfigured, assertBusinessBlocksSelect } from './bloques-guards';
 import { GET_DEPENDENCIES, FAST_HEAD_SQL } from './detail-cache-stage';
 import { GET_GRAPH, PRODUCTION_GET_GRAPH, memoizeSnapshotQueries } from './fast-summary';
 import { RentabilidadError, sourceHash } from './types';
