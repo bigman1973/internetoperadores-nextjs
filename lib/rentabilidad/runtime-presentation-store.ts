@@ -1,4 +1,4 @@
-import { businessBlocksStageConfigured, assertBusinessBlocksSelect } from './bloques-reader';
+import { businessBlocksStageConfigured, assertBusinessBlocksSelect } from './bloques-guards';
 import { detailCacheInstalled } from './detail-cache-store';
 import { GET_GRAPH, FAST_SCOPE, validateFastSummary, type FastSummary } from './fast-summary';
 import { RentabilidadError, sourceHash } from './types';

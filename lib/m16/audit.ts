@@ -11,7 +11,7 @@ export async function registrarPreguntaM16(db:PrismaClient,actorId:number,pregun
   const consultaId = randomUUID()
   await db.$transaction(async tx=>{
     await verificarIdentidadM16(tx)
-    await tx.$queryRawUnsafe('SELECT pg_advisory_xact_lock(1616,$1::integer)',actorId)
+    await tx.$queryRawUnsafe('SELECT pg_advisory_xact_lock(1616,$1::integer)::text AS lock_result',actorId)
     const rows = await tx.$queryRawUnsafe<Array<{minute:number;day:number}>>("SELECT count(*) FILTER (WHERE fecha >= now()-interval '1 minute')::integer AS minute,count(*)::integer AS day FROM m16_preguntas_auditoria WHERE actor_id=$1 AND estado='PREGUNTA' AND fecha >= now()-interval '1 day' LIMIT 1",actorId)
     if (rows[0]?.minute>=10 || rows[0]?.day>=200) throw Error('M16_RATE_LIMIT')
     await tx.$executeRawUnsafe("INSERT INTO m16_preguntas_auditoria(id,consulta_id,actor_id,pregunta,estado,modo,fuentes) VALUES ($1::uuid,$1::uuid,$2,$3,'PREGUNTA','consultas','[]'::jsonb)",consultaId,actorId,preguntaAuditable(pregunta))

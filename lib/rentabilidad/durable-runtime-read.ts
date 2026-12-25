@@ -177,7 +177,7 @@ export async function readDurableRuntimePackageMetadataFromTransaction(
 ): Promise<DurableRuntimePackageMetadata | null> {
   if (!['STAGING', 'PRODUCTION'].includes(environment)) return fail('INVALID_MODE', 400);
   if (await environmentConfigured() !== environment) return null;
-  const { assertBusinessBlocksSelect } = await import('./bloques-reader');
+  const { assertBusinessBlocksSelect } = await import('./bloques-guards');
   const q: DurableRuntimeQuery = (sql, args = []) => { assertBusinessBlocksSelect(sql); return query(sql, args); };
   await identity(q, environment);
   if (!await installed(q, environment)) return null;
@@ -332,7 +332,7 @@ async function read<T>(fn: (q: DurableRuntimeQuery, p: DurableRuntimePackageMeta
   const { prisma } = await import('../prisma');
   return prisma.$transaction(async tx => {
     await tx.$executeRawUnsafe('SET TRANSACTION READ ONLY');
-    const { assertBusinessBlocksSelect } = await import('./bloques-reader');
+    const { assertBusinessBlocksSelect } = await import('./bloques-guards');
     const q: DurableRuntimeQuery = (sql, args = []) => { assertBusinessBlocksSelect(sql); return tx.$queryRawUnsafe(sql, ...args); };
     const p = await readDurableRuntimePackageMetadataFromTransaction(q, environment);
     return p ? fn(q, p) : null;

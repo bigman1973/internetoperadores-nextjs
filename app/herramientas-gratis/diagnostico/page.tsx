@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 
 export default function DiagnosticPage() {
   return <div className="m17-wrap">
-    <PageIntro title="Tu plan de IA, con tus datos y revisión humana" current="Diagnóstico detallado" eyebrow="Cuestionario detallado · unos 25 minutos" description="Sustituye las medias por tus procesos reales. Revisa seis áreas de madurez, los riesgos de los datos y las preguntas propias de tu sector. Genera un borrador en tres fases antes de solicitar la revisión." />
+    <PageIntro title="Tu plan de IA, con tus datos y revisión humana" current="Diagnóstico detallado" eyebrow="Cuestionario detallado · unos 25 minutos" description="Sustituye los ejemplos estimados por tus procesos reales. Revisa seis áreas de madurez, los riesgos de los datos y las preguntas propias de tu sector. Genera un borrador en tres fases antes de solicitar la revisión." />
     <PaidDiagnosticWizard />
   </div>
 }

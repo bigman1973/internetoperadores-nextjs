@@ -4,6 +4,20 @@
 
 Desarrollo en `feat/m17-herramientas-ia`. El estado se consulta en el PR y en Vercel. La publicación se acredita con el perfil exclusivo de M9, el recibo del SQL definitivo, build/CI, fusión normal por A4 y SHA final READY real. Esta guía no sustituye esos recibos ni acredita acceso real de usuarios. Producción permanece cerrada por código.
 
+La entrega inicial PR62 está cerrada. La corrección de la QA comunicada el 25/12 reutiliza esa rama y su perfil; no repite DDL, variables ni el historial inicial 1391–1393. La publicación del nuevo fix y su historial se acreditan por separado después de la fusión y READY reales.
+
+## Corrección de la QA pública del 25/12
+
+La web y los autoinformes ya no identifican a los revisores en sombra. La oferta conserva la sesión de David, 100 € + IVA y descuento en 60 días, con el texto «Un consultor de Internet Operadores revisa tu caso antes de la sesión». El aviso inicial de pantalla y PDF se reduce a «Estimación, no garantía» y «No metas datos personales ni contraseñas»; el método y los límites completos siguen disponibles, no se eliminan.
+
+El resultado comienza con el resumen compartido de pantalla/PDF: horas por mes y valor del tiempo en el primer año, rango prudente–probable, hasta tres procesos reales del plan y primer paso. Si solo se aportan uno o dos procesos, o faltan datos para cuantificarlos, no se inventa un tercero. Después aparecen los procesos; los programas siguen siendo opcionales. Las alternativas Sin IA/Con IA se presentan una vez por fila. El ahorro convencional no medido se identifica como pendiente, nunca como imposibilidad o cero confirmado.
+
+Sin procesos propios se muestra un único aviso «Ejemplo con datos típicos de tu sector; añade tus procesos para afinar». Las horas se identifican como ESTIMADO y se explica cómo sustituirlas por horas propias editables. Se aplica únicamente a la referencia ilustrativa un 20 % de las horas históricas, normalizado por plantilla sobre diez personas e intensidad, con techo conjunto del 10 % de capacidad semanal. Es una decisión editorial prudente, **no evidencia empírica ni una media sectorial validada**. En asesorías S2, captura para diez personas pasa de 216,5 a 43,3 h/mes de equipo; a 1/5/25 personas son 4,33/21,65/108,25. No es una cifra de ahorro. El detalle consta en `lib/m17/model-reference.md`.
+
+Las horas aportadas sustituyen completamente la referencia y no reciben recorte, intensidad ni escalado por plantilla. Snapshot, fórmulas, oráculos financieros literales, tolerancias, XLSX, resultados negativos, rampa, caja, ROI, recuperación y licencia ya pagada se conservan.
+
+Validación propia de esta corrección: 136/136 pruebas M17; se mantienen los primeros logs fallidos (expectativas de textos retirados y una comprobación de orden basada en una etiqueta ausente). El harness público prueba ambos tests a 390 px, API simulada, tres descargas PDF M11 reales sin email, texto íntegro y palabras dentro de los límites de todas sus páginas. Guarda capturas de formularios, resultados y primeras páginas PDF para revisión visual. No acredita Next desplegado, captación/revisión reales ni QA autenticada. El chequeo estricto focal no da errores M17 y conserva únicamente los dos errores transitivos de Área 4 ya documentados. Build y CI finales constan en el nuevo PR; no se afirma un verde global.
+
 ## Rutas nuevas
 
 | Ruta | Contenido |
@@ -21,12 +35,12 @@ No se modifica el menú, Header, footer ni otras páginas públicas. Las rutas n
 
 ## Qué debe comprobar Víctor con Claude
 
-1. Abrir en móvil de 390 px y escritorio. Completar ahorro con procesos propios y comparar con la referencia típica del sector. El primer bloque del resultado y del PDF debe mostrar los procesos, sus horas, origen, alternativas con/sin IA y prioridad.
+1. Abrir en móvil de 390 px y escritorio. Completar ahorro con procesos propios y comparar con la referencia típica del sector. Comprobar el resumen antes de la tabla y, después, procesos, horas, origen, alternativas con/sin IA y prioridad, tanto en pantalla como en PDF.
 2. Revisar los diez sectores, ofimática y asistente ya pagado, intensidad, presupuesto, destino de horas, inicio y ajustes. Comprobar los tres escenarios, inversión, recuperación nullable, cascada y curva de 36 meses. Las cuotas de programas son totales mensuales, nunca por usuario.
 3. Descargar los tres PDF M11 sin facilitar correo. Revisar contenido íntegro, alternativas y límites. Un nombre que active el filtro de información de personas da un error explícito: no se genera un PDF recortado ni se amplía el permiso de nóminas.
 4. Comprobar que tiempo recuperado y caja se distinguen. Sin importe declarado para extras o contratación evitada no se atribuye ahorro de caja. El ahorro convencional no medido queda pendiente de medición. Los precios históricos no se presentan como tarifas actuales.
 5. Completar ciber con desconocidos en copias, restauración y MFA. Estos controles críticos deben elevar el riesgo aunque los demás sean favorables. Deben aparecer tres recomendaciones y el enlace a Cero Riesgos.
-6. Completar diagnóstico: seis áreas y sector, datos/riesgos, cuándo parar, fases, inversión y ROI condicional. La solicitud no compra ni cobra. Oferta de 100 € + IVA descontable si contrata en 60 días; sesión de 30 minutos con David. La revisión de Víctor con apoyo de Claude está prevista, no realizada automáticamente.
+6. Completar diagnóstico: seis áreas y sector, datos/riesgos, cuándo parar, fases, inversión y ROI condicional. La solicitud no compra ni cobra. Oferta de 100 € + IVA descontable si contrata en 60 días; sesión de 30 minutos con David. Un consultor revisa el caso antes de la sesión; el cálculo automático no acredita esa revisión.
 7. Antes de consentir, comprobar que no se envían respuestas ni contacto al CRM. Después, con datos de prueba autorizados en staging, comprobar una captación y un diagnóstico. Reintentar el mismo envío debe conservar una sola solicitud. No debe haber newsletter, correo automático ni cobro.
 8. En la bandeja, usar exclusivamente los permisos existentes. Guardar, editar desde dos pestañas, revisar y reabrir. El conflicto 409 debe conservar el texto local. Cada versión aceptada debe tener auditoría y reabrir debe invalidar la aprobación anterior. David no recibe permisos nuevos.
 
@@ -52,7 +66,7 @@ El historial se cierra después de acreditar el SHA final realmente publicado. U
 
 ## Validación reproducible y límites
 
-- Pruebas unitarias M17 y regresiones M11: 151 PASS. Modelo contrastado con el JS original y XLSX, integridad de los tres informes, handler, SSR, editor y negativas del guard/proxy/permisos. La prueba del proxy completo conserva un stub cerrado de M16 y no acredita QA autenticada.
+- Entrega inicial: pruebas unitarias M17 y regresiones M11, 151 PASS entonces; no son una nueva ejecución de otras áreas en este fix. Modelo contrastado con el JS original y XLSX, integridad de los tres informes, handler, SSR, editor y negativas del guard/proxy/permisos. La prueba del proxy completo conserva un stub cerrado de M16 y no acredita QA autenticada.
 - PostgreSQL 16 local mediante socket Unix: 11 PASS, incluyendo borrador real mayor de 16K, atomicidad CRM, idempotencia, rollback, conflictos, revisión/reapertura y límite concurrente. El script `scripts/test-m17-database-local.mts` rechaza cualquier conexión remota.
 - Navegador público sintético: cinco pruebas, componentes reales, API simulada, móvil y escritorio, descarga PDF sin email y reintento estable. No equivale a Next desplegado ni a QA con sesión real.
 - Editor privado sintético: navegador a 390 px, carreras A-B-A, 409, adopción manual de versión, borrador largo, auditoría y revocación sin PII residual.

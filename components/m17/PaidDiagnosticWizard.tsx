@@ -28,7 +28,7 @@ function createDraft(): PaidDiagnosticInput {
 
 export function PaidResult({ result }: { result: PaidDiagnosticResult }) {
   return <div className="m17-stack">
-    <section className="m17-card"><p className="m17-eyebrow">Borrador automático · sin cobro · pendiente de revisión</p><h2>Tu punto de partida para el diagnóstico</h2><p>{result.summary}</p><p className="m17-note">No es un informe revisado ni una aprobación para implantar. Víctor revisa el diagnóstico con apoyo de Claude y David lo presenta en una sesión de 30 minutos. Aquí no se utiliza IA generativa ni se envía automáticamente el informe.</p></section>
+    <section className="m17-card"><p className="m17-eyebrow">Borrador automático · sin cobro · pendiente de revisión</p><h2>Tu punto de partida para el diagnóstico</h2><p>{result.summary}</p><p className="m17-note">No es un informe revisado ni una aprobación para implantar. Un consultor de Internet Operadores revisa tu caso antes de la sesión. David te lo presenta en una sesión de 30 minutos. El informe no se envía automáticamente.</p></section>
     <SavingsResult result={result.savings} />
     <section className="m17-card"><h2>Madurez en seis áreas</h2><p>{result.maturity.complete ? `Índice de madurez: ${decimal(result.maturity.score, 0)} / 100.` : 'Evaluación incompleta: el modelo utiliza una referencia neutral, no una puntuación demostrada.'} {result.maturity.band}</p><div className="m17-grid-three">{result.maturity.dimensions.map(dimension => <article className="m17-row-card" key={dimension.id}><h3>{dimension.name}</h3><p>{dimension.score == null ? 'Sin evaluar' : `${decimal(dimension.score, 0)} / 100`} · {dimension.answered} respuestas</p><p className="m17-small">{dimension.recommendation}</p></article>)}</div></section>
     <section className="m17-card"><h2>Hoja de ruta en tres fases</h2><div className="m17-stack">{result.phases.map(phase => <article className="m17-row-card" key={phase.phase}><p className="m17-eyebrow">Fase {phase.phase}</p><h3>{phase.title}</h3><ul className="m17-list">{phase.actions.map((action, index) => <li key={index}>{action}</li>)}</ul></article>)}</div></section>
@@ -67,7 +67,7 @@ export default function PaidDiagnosticWizard() {
   }
   const sectorQuestions = PAID_SECTOR_QUESTIONS[draft.savings.sector] ?? []
   return <div className="m17-stack">
-    <section className="m17-card m17-dark"><p className="m17-eyebrow">Diagnóstico · revisión opcional</p><h2>100 € + IVA · descontables si contratas en 60 días</h2><p>Cuestionario de unos 25 minutos, plan en tres fases y sesión de 30 minutos con David. Víctor revisa el diagnóstico con apoyo de Claude. Generar este borrador y descargarlo es gratis: solicitar la revisión no contrata ni cobra el diagnóstico.</p></section>
+    <section className="m17-card m17-dark"><p className="m17-eyebrow">Diagnóstico · revisión opcional</p><h2>100 € + IVA · descontables si contratas en 60 días</h2><p>Cuestionario de unos 25 minutos, plan en tres fases y sesión de 30 minutos con David. Un consultor de Internet Operadores revisa tu caso antes de la sesión. Generar este borrador y descargarlo es gratis: solicitar la revisión no contrata ni cobra el diagnóstico.</p></section>
     <MethodNotice />
     {result && submitted ? <>
       <div className="m17-result-header"><h2 className="m17-focus-title" ref={title} tabIndex={-1}>Borrador preparado, sin enviar</h2><button type="button" className="m17-button m17-secondary" onClick={() => { setResult(null); setSubmitted(null); move(0) }}>Editar respuestas</button></div>

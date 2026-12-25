@@ -24,6 +24,7 @@ function loader(mocks:Record<string,any>={},environment:any=env) {
   const module={exports:{} as any};cache.set(abs,module);
   const code=ts.transpileModule(fs.readFileSync(abs,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;
   vm.runInNewContext(code,{module,exports:module.exports,require(name:string){if(name in mocks)return mocks[name];
+   if(name==='./bloques-guards'&&'./bloques-reader' in mocks)return mocks['./bloques-reader'];
    const f=name.startsWith('@/')?path.join(root,name.slice(2)):name.startsWith('.')?path.resolve(path.dirname(abs),name):null;
    if(f){const target=[f,f+'.ts',f+'.tsx'].find(x=>fs.existsSync(x)&&fs.statSync(x).isFile());assert.ok(target,name);return load(target!);}
    return native(name);},Buffer,URL,structuredClone,process:{env:environment},console});return module.exports;

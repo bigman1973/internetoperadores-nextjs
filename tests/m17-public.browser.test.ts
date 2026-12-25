@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createServer, type Server } from 'node:http'
 import { createRequire } from 'node:module'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve, dirname } from 'node:path'
 import { chromium, type Browser, type Page } from '@playwright/test'
@@ -14,6 +15,7 @@ const esbuild = createRequire(require.resolve('tsx'))('esbuild')
 const postcss = require('postcss')
 const tailwindcss = require('tailwindcss')
 const ROOT = resolve(dirname(new URL(import.meta.url).pathname), '..')
+const ARTIFACTS = join(tmpdir(), `m17-qa-390-${new Date().toISOString().replace(/[:.]/g, '-')}`)
 let directory: string
 let server: Server
 let browser: Browser
@@ -21,6 +23,7 @@ let origin: string
 const failures: string[] = []
 
 async function setup() {
+  await mkdir(ARTIFACTS, { recursive: true })
   directory = await mkdtemp(join(tmpdir(), 'm17-public-browser-'))
   await esbuild.build({
     entryPoints: [join(ROOT, 'tests/m17-public.browser-entry.tsx')], bundle: true, splitting: true, format: 'esm', platform: 'browser',
@@ -67,10 +70,52 @@ async function noOverflow(page: Page, label: string) {
   const sizes = await page.evaluate(() => ({ width: window.innerWidth, scroll: document.documentElement.scrollWidth }))
   assert.ok(sizes.scroll <= sizes.width, `${label}: ${JSON.stringify(sizes)}`)
 }
+async function publicCopy(page: Page) {
+  assert.doesNotMatch(await page.locator('main').innerText(), /\b(?:Víctor|Victor|Claude)\b|Reglas claras|Preferencia declarada/i)
+  const notice = page.locator('aside[aria-label="Cómo funciona y límites"]')
+  if (await notice.count()) {
+    assert.equal(await notice.locator('p').count(), 2)
+    assert.equal(await notice.locator('p').nth(0).innerText(), 'Estimación, no garantía.')
+    assert.equal(await notice.locator('p').nth(1).innerText(), 'No metas datos personales ni contraseñas.')
+  }
+}
+async function screenshot(page: Page, name: string) {
+  await page.screenshot({ path: join(ARTIFACTS, `${name}.png`) })
+}
+async function downloadPdf(page: Page, name: string) {
+  const pending = page.waitForEvent('download', { timeout: 45000 })
+  await page.getByRole('button', { name: 'Descargar PDF gratis' }).click()
+  const download = await pending
+  assert.match(download.suggestedFilename(), /\.pdf$/)
+  assert.equal(await download.failure(), null)
+  const file = join(ARTIFACTS, `${name}.pdf`)
+  await download.saveAs(file)
+  const bytes = await readFile(file)
+  assert.equal(bytes.subarray(0, 5).toString(), '%PDF-')
+  assert.ok(bytes.length > 1000)
+  const text = execFileSync('pdftotext', [file, '-'], { encoding: 'utf8', maxBuffer: 5 * 1024 * 1024 }).replace(/\s+/g, ' ')
+  assert.doesNotMatch(text, /\b(?:Víctor|Victor|Claude)\b|Preferencia declarada/i)
+  assert.match(text, /Internet Operadores/)
+  assert.match(text, /Estimación, no garantía/)
+  assert.match(text, /Un consultor de Internet Operadores revisa tu caso antes de la sesión/)
+  const bbox = execFileSync('pdftotext', ['-bbox', file, '-'], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 })
+  const pages = [...bbox.matchAll(/<page width="([\d.]+)" height="([\d.]+)">([\s\S]*?)<\/page>/g)]
+  assert.ok(pages.length > 0)
+  let words = 0
+  for (const [, width, height, content] of pages) {
+    for (const word of content.matchAll(/<word xMin="([\d.-]+)" yMin="([\d.-]+)" xMax="([\d.-]+)" yMax="([\d.-]+)"/g)) {
+      words++
+      assert.ok(Number(word[1]) >= -1 && Number(word[2]) >= -1 && Number(word[3]) <= Number(width) + 1 && Number(word[4]) <= Number(height) + 1, `${name}: texto fuera de página PDF`)
+    }
+  }
+  assert.ok(words > 20)
+  execFileSync('pdftoppm', ['-f', '1', '-singlefile', '-scale-to-x', '390', '-scale-to-y', '-1', '-png', file, join(ARTIFACTS, `${name}-page1-390`)], { stdio: 'pipe' })
+  return text
+}
 async function next(page: Page) { await page.getByRole('button', { name: 'Siguiente', exact: true }).click() }
 
 // Un único padre evita servidores abiertos si una comprobación falla.
-test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin backend real', { timeout: 120000 }, async t => {
+test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin backend real', { timeout: 180000 }, async t => {
   try {
     await setup()
     await t.test('landing a 390 px y escritorio: sin overflow y enlaces propios', async () => {
@@ -80,6 +125,38 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
         assert.equal(await page.locator('main a[href="/herramientas-gratis/ahorro-ia"]').count(), 1)
         await page.close()
       }
+    })
+    await t.test('QA referencia a 390 px: resumen antes de tabla, ejemplo único y PDF sin recortes', async () => {
+      const page = await pageAt('/herramientas-gratis/ahorro-ia')
+      await publicCopy(page)
+      await screenshot(page, 'ahorro-formulario-390')
+      await page.locator('#m17-employees').fill('10')
+      await page.getByLabel('No lo sé', { exact: true }).check()
+      await next(page)
+      assert.match(await page.locator('main').innerText(), /ESTIMADO/)
+      await next(page)
+      await page.getByRole('button', { name: 'Ver mi estimación gratis' }).click()
+      await page.getByRole('heading', { name: 'Tu estimación está lista' }).waitFor()
+      const order = await page.evaluate(() => Boolean(document.getElementById('m17-quick-summary-title')!.compareDocumentPosition(document.getElementById('m17-process-results-title')!) & Node.DOCUMENT_POSITION_FOLLOWING))
+      assert.equal(order, true)
+      assert.equal(await page.getByText('Ejemplo con datos típicos de tu sector; añade tus procesos para afinar', { exact: true }).count(), 1)
+      assert.equal(await page.locator('section[aria-labelledby="m17-quick-summary-title"] ol li').count(), 3)
+      assert.equal(await page.getByText('Ubicación de los datos pendiente de confirmar', { exact: true }).count(), 0)
+      for (const row of await page.locator('.m17-process-table tbody tr').all()) {
+        assert.equal(await row.getByText('Sin IA:', { exact: true }).count(), 1)
+        assert.equal(await row.getByText('Con IA:', { exact: true }).count(), 1)
+      }
+      assert.ok(await page.getByText('Incluido en el resumen', { exact: true }).count() > 0)
+      assert.ok(await page.getByText('Fuera del plan; no se suma al resumen', { exact: true }).count() > 0)
+      await publicCopy(page)
+      await noOverflow(page, 'resumen típico 390')
+      await page.locator('section[aria-labelledby="m17-quick-summary-title"]').screenshot({ path: join(ARTIFACTS, 'ahorro-tarjeta-completa-390.png') })
+      await page.locator('.m17-process-table tbody tr').first().screenshot({ path: join(ARTIFACTS, 'ahorro-proceso-390.png') })
+      await page.locator('#m17-quick-summary-title').scrollIntoViewIfNeeded()
+      await screenshot(page, 'ahorro-resumen-390')
+      const pdf = await downloadPdf(page, 'ahorro-referencia-390')
+      assert.ok(pdf.indexOf('Primer paso') >= 0 && pdf.indexOf('Detalle de tareas') > pdf.indexOf('Primer paso'), 'PDF: resumen y primer paso antes de tabla')
+      await page.close()
     })
     await t.test('ahorro: procesos dinámicos, inventario, resultado, PDF sin email y reintentos estables', async () => {
       const page = await pageAt('/herramientas-gratis/ahorro-ia')
@@ -115,10 +192,8 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
       assert.equal(await page.getByRole('button', { name: 'Solicitar revisión con David' }).isDisabled(), true)
       assert.equal(await page.locator('#m17-website').isVisible(), false)
       assert.equal(await page.locator('#m17-website').getAttribute('tabindex'), '-1')
-      const downloadPromise = page.waitForEvent('download', { timeout: 45000 })
-      await page.getByRole('button', { name: 'Descargar PDF gratis' }).click()
-      const download = await downloadPromise
-      assert.match(download.suggestedFilename(), /\.pdf$/)
+      await publicCopy(page)
+      await downloadPdf(page, 'ahorro-propio-390')
       assert.equal(await page.locator('#m17-contact-email').inputValue(), '')
       await page.route('**/api/public/diagnosticos', async route => {
         apiCalls++; payloads.push(route.request().postDataJSON())
@@ -147,6 +222,8 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
     })
     await t.test('ciber: 15 respuestas explícitas, avance, resultado y 3 recomendaciones', async () => {
       const page = await pageAt('/herramientas-gratis/ciberseguridad')
+      await publicCopy(page)
+      await screenshot(page, 'ciber-formulario-390')
       assert.equal(await page.locator('input[type=radio]:checked').count(), 0)
       for (let step = 0; step < 3; step++) {
         await noOverflow(page, `ciber paso ${step + 1}`)
@@ -160,6 +237,12 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
       assert.equal(await page.locator('.m17-recommendations li').count(), 3)
       assert.match(await page.locator('main').innerText(), /Riesgo Crítico/)
       await noOverflow(page, 'ciber resultado 390')
+      await publicCopy(page)
+      await page.locator('#m17-cyber-result-title').scrollIntoViewIfNeeded()
+      await screenshot(page, 'ciber-resultado-390')
+      const pdf = await downloadPdf(page, 'ciber-390')
+      assert.match(pdf, /Tres recomendaciones priorizadas/)
+      assert.equal(await page.locator('#m17-contact-email').inputValue(), '')
       await page.close()
     })
     await t.test('diagnóstico: seis áreas, preguntas del sector, borrador y envío kind diagnostico', async () => {
@@ -192,6 +275,7 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
       await page.close()
     })
     assert.deepEqual(failures, [], 'No debe haber errores de navegador ni peticiones a terceros')
+    console.log(`M17 artefactos locales sintéticos a 390 px: ${ARTIFACTS}`)
   } finally {
     await browser?.close()
     if (server) await new Promise<void>(resolve => server.close(() => resolve()))

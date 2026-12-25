@@ -153,6 +153,7 @@ function harness(production = false, productionSupported = false) {
       readProductionRuntimeSource: async () => { state.prodSourceCalls++; return { revision: state.revision, sourceHash: state.prodSourceHash }; },
     }) }],
   ]);
+  mocks.set('lib/rentabilidad/bloques-guards', mocks.get('lib/rentabilidad/bloques-reader'));
   const allowed = new Set(['lib/rentabilidad/durable-runtime-read', 'lib/rentabilidad/derived-publication-status',
     'lib/rentabilidad/runtime-presentation', 'lib/rentabilidad/presentation', 'lib/rentabilidad/runtime-presentation-store', 'lib/rentabilidad/detail-cache-store', 'lib/rentabilidad/detail-cache-stage']);
   function load(relative: string): any {

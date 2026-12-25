@@ -22,9 +22,8 @@ export function PageIntro({ title, description, current, eyebrow = 'Herramientas
 
 export function MethodNotice() {
   return <aside className="m17-note" aria-label="Cómo funciona y límites">
-    <p><strong>Reglas claras, no IA generativa.</strong> El cálculo y el borrador automático se generan por reglas en tu navegador. No se consultan modelos de IA ni se envían tus respuestas a terceros para calcular.</p>
-    <p>Es una estimación, no una garantía ni una auditoría de seguridad o de cumplimiento legal. El diagnóstico requiere revisión de Víctor, con apoyo de Claude, antes de la sesión con David. Este test no utiliza Claude ni otro modelo generativo.</p>
-    <p>No introduzcas datos personales de clientes o empleados, contraseñas ni información confidencial. Solo se comparte el cuestionario con IO si solicitas expresamente la revisión.</p>
+    <p><strong>Estimación, no garantía.</strong></p>
+    <p>No metas datos personales ni contraseñas.</p>
   </aside>
 }
 
@@ -41,7 +40,7 @@ export function ReviewOffer() {
     <p className="m17-eyebrow">Solo si quieres dar el siguiente paso</p>
     <h2 id="m17-offer-title">Tus datos, un plan y una conversación con David</h2>
     <p className="m17-price">{euro(100)} <small>+ IVA</small></p>
-    <p className="m17-muted">Diagnóstico con cuestionario detallado, borrador de informe y sesión de 30 minutos con David. Revisión de Víctor, con apoyo de Claude. Los 100 € se descuentan de la implantación si contratas en los 60 días siguientes a la entrega del informe.</p>
+    <p className="m17-muted">Diagnóstico con cuestionario detallado, borrador de informe y sesión de 30 minutos con David. Un consultor de Internet Operadores revisa tu caso antes de la sesión. Los 100 € se descuentan de la implantación si contratas en los 60 días siguientes a la entrega del informe.</p>
     <p className="m17-small">El test y el PDF son gratuitos. Solicitar información no contrata el diagnóstico: aquí no se cobra ni se envían correos automáticos.</p>
     <Link href="/herramientas-gratis/diagnostico" className="m17-button m17-secondary">Ver el diagnóstico detallado</Link>
   </section>
