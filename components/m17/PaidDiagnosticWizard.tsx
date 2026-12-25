@@ -5,7 +5,7 @@ import { CALIBRATION_SOURCES, calculatePaidDiagnostic, createSavingsInput, paidD
 import { Assumptions, IoStory, MethodNotice, Recommendations, StepProgress, decimal } from './PublicParts'
 import { OriginalSavingsQuestions, ProcessQuestions, ProgramsAndAdvanced } from './SavingsQuestions'
 import { MaturityQuestions } from './MaturityQuestions'
-import SavingsResult from './SavingsResult'
+import SavingsResult, { SavingsCalculationDetails } from './SavingsResult'
 import { processCapacityError } from './SavingsWizard'
 import OptionalReview from './OptionalReview'
 import PdfButton from './PdfButton'
@@ -68,10 +68,10 @@ export default function PaidDiagnosticWizard() {
   const sectorQuestions = PAID_SECTOR_QUESTIONS[draft.savings.sector] ?? []
   return <div className="m17-stack">
     <section className="m17-card m17-dark"><p className="m17-eyebrow">Diagnóstico · revisión opcional</p><h2>100 € + IVA · descontables si contratas en 60 días</h2><p>Cuestionario de unos 25 minutos, plan en tres fases y sesión de 30 minutos con David. Un consultor de Internet Operadores revisa tu caso antes de la sesión. Generar este borrador y descargarlo es gratis: solicitar la revisión no contrata ni cobra el diagnóstico.</p></section>
-    <MethodNotice />
+    {!result && <MethodNotice />}
     {result && submitted ? <>
       <div className="m17-result-header"><h2 className="m17-focus-title" ref={title} tabIndex={-1}>Borrador preparado, sin enviar</h2><button type="button" className="m17-button m17-secondary" onClick={() => { setResult(null); setSubmitted(null); move(0) }}>Editar respuestas</button></div>
-      <PaidResult result={result} /><Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} /><Recommendations steps={result.steps} /><PdfButton result={result} />
+      <PaidResult result={result} /><Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} collapsed><SavingsCalculationDetails result={result.savings} /></Assumptions><Recommendations steps={result.steps} /><PdfButton result={result} />
       <OptionalReview kind="diagnostico" answers={submitted} startedAt={startedAt.current} detailed /><IoStory />
     </> : <section className="m17-card">
       <StepProgress current={step} labels={LABELS} /><h2 className="m17-focus-title" ref={title} tabIndex={-1}>{LABELS[step]}</h2><p className="m17-help">Paso {step + 1} de {LABELS.length} · avance solo en memoria de esta página; no se guarda al salir.</p>

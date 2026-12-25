@@ -1,4 +1,5 @@
 import Link from 'next/link'
+import type { ReactNode } from 'react'
 
 export const PRIVACY_PATH = '/politica-privacidad'
 // Ruta comprobada en app/cero-riesgos/page.js. /informe-cero-riesgos no existe.
@@ -54,17 +55,20 @@ export function IoStory() {
   </section>
 }
 
-export function Assumptions({ items, title = 'Supuestos y límites del cálculo', sources = [] }: { items: string[]; title?: string; sources?: readonly { title: string; asOf: string; source: string | URL; note: string }[] }) {
-  return <section className="m17-card" aria-labelledby="m17-assumptions-title">
-    <h2 id="m17-assumptions-title">{title}</h2>
-    <p className="m17-muted m17-small">Siempre visibles: no son resultados medidos en tu empresa.</p>
+export function Assumptions({ items, title = 'Supuestos y límites del cálculo', sources = [], collapsed = false, children }: { items: string[]; title?: string; sources?: readonly { title: string; asOf: string; source: string | URL; note: string }[]; collapsed?: boolean; children?: ReactNode }) {
+  const content = <>
+    {children}
+    <p className="m17-muted m17-small">{collapsed ? 'Supuestos y referencias del cálculo.' : 'Siempre visibles: no son resultados medidos en tu empresa.'}</p>
     <ul className="m17-list">{items.map((item, index) => <li key={index}>{item}</li>)}</ul>
     {sources.length > 0 && <>
       <p className="m17-help">La referencia del 20 % de trabajo repetitivo no es una media española validada. Tus horas medidas sustituyen los datos típicos. Las fuentes aportan contexto, no coeficientes de ahorro por sector; la automatización sin IA queda pendiente de medir.</p>
       <h3>Fuentes y alcance</h3>
       <ul className="m17-list m17-sources">{sources.map(item => <li key={String(item.source)}><a className="m17-link" href={String(item.source)} target="_blank" rel="noopener noreferrer">{item.title}</a><p className="m17-help">Referencia: {item.asOf}. {item.note}</p></li>)}</ul>
     </>}
-  </section>
+  </>
+  return collapsed
+    ? <details id="m17-calculation-details" className="m17-card m17-method-details"><summary className="m17-link"><h2 id="m17-assumptions-title">{title}</h2></summary><div className="m17-stack">{content}</div></details>
+    : <section className="m17-card" aria-labelledby="m17-assumptions-title"><h2 id="m17-assumptions-title">{title}</h2>{content}</section>
 }
 
 export function Recommendations({ steps }: { steps: string[] }) {

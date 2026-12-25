@@ -75,10 +75,13 @@ Para cada tarea y escenario se distinguen tres magnitudes:
 Tᵢ = Hᵢ × porcentaje técnico original de tarea/escenario
 Fᵢ = Tᵢ × adopción                        hoursFreedMonthly
 Uᵢ = Fᵢ × aprovechamiento                 hoursUsefulMonthly
-valor mensual del tiempo = Uᵢ × coste-hora del perfil
+equivalencia anual F en régimen = Σ Fᵢ × coste-horaᵢ × 12
+valor mensual reutilizable para finanzas = Uᵢ × coste-horaᵢ
 ```
 
-`F` expresa tiempo liberado después de adopción y antes de aprovechamiento. `U` expresa la parte que se estima reutilizable. El valor económico usa `U`, nunca `F` directamente. Ninguna de estas magnitudes es automáticamente dinero en caja.
+`F` expresa tiempo liberado después de adopción y antes de aprovechamiento. Su equivalencia anual en régimen valora todas las horas ahorrables por el coste de su perfil, durante doce meses, sin captura ni rampa. `U` expresa la parte que se estima reutilizable y sigue siendo la única base del valor del tiempo de las finanzas. La equivalencia F no entra en curvas, caja, netos, ROI ni recuperación. Ninguna de estas magnitudes es automáticamente dinero en caja.
+
+Cada `TaskResult.hourlyCost` conserva `costH(task.prof)`: el coste histórico del perfil de esa tarea o `advanced.hourlyValue` si está declarado. No se calcula dividiendo el valor reutilizable por U. Así se preservan los costes distintos por perfil y el override, también con `captureMax: 0`.
 
 Una fila exclusivamente `sin-ia` mantiene sus horas, origen, prioridad y alternativa convencional. Su tasa técnica de IA y sus horas de IA son cero. También se mantiene como pendiente de medición cualquier mejora convencional de filas con técnico cero; el modelo no inventa un ahorro auxiliar ni un nuevo coeficiente. El aviso global es «Ahorro convencional pendiente de medición». Cero de IA no acredita ausencia de mejora convencional.
 
@@ -96,6 +99,7 @@ Cada rango tiene `{ conservative, likely }`, correspondientes a prudente y proba
 | `averageHoursMonthlyYear1` | Rango: `hoursYear1 / 12`, en h/mes. |
 | `hoursMonth6`, `hoursMonth12` | Rangos: `F` de todas las tareas en esos meses, aplicando la rampa de su fase, en h/mes. |
 | `regimeFromMonth` | Rango: primer mes en que las tareas con horas liberadas positivas alcanzan conjuntamente su régimen completo. No es un plazo universal de 6–12 meses. |
+| `annualRegimeTimeValue` | Rango: `Σ task.hoursFreedMonthly × task.hourlyCost × 12` de todas las tareas cuantificadas, en EUR/año en régimen. Es equivalencia F antes de aprovechamiento; no depende del plan, captura ni rampa. Excluye inventario, caja y costes de implantación. |
 | `annualTimeValue` | Rango: valor del tiempo de todas las tareas, `Uᵢ × coste-hora del perfil`, con rampa durante el año 1, en EUR. Excluye inventario, caja y costes. |
 | `planHoursMonthly` | Rango legacy del plan: `scenarios.pru/pro.hoursMonthly`, suma de `Uᵢ` solo de las iniciativas seleccionadas. |
 | `planAnnualTimeValue` | Rango legacy del plan: `scenarios.pru/pro.timeValueYear1`, suma de los doce primeros valores de su curva financiera. |
@@ -104,7 +108,7 @@ Cada rango tiene `{ conservative, likely }`, correspondientes a prudente y proba
 
 Los procesos de inicio mantienen el orden de prioridad alta/media/baja, fase más temprana, mayor capacidad reutilizable y, en empate, identificador. No se añaden procesos fuera del plan para rellenar tres puestos. Sin candidatos, el primer paso invita a medir y comparar sin IA, sin inventar una recomendación de compra.
 
-Una restricción presupuestaria puede dejar `startingProcesses` y las métricas del plan vacíos, aunque siga existiendo oportunidad en todas las filas. Captura cero conserva `F`, pero deja `U` y su valor a cero. El inventario opcional no cambia estas magnitudes. Si no hay tareas con `F` positiva, `regimeFromMonth` devuelve cero y el informe no asigna un mes de régimen.
+Una restricción presupuestaria puede dejar `startingProcesses` y las métricas del plan vacíos, aunque siga existiendo oportunidad en todas las filas. Captura cero conserva `F`, su rampa y `annualRegimeTimeValue`, pero deja `U`, `annualTimeValue` y el valor financiero U a cero. El inventario opcional no cambia estas magnitudes. Si no hay tareas con `F` positiva, `regimeFromMonth` devuelve cero y el informe no asigna un mes de régimen.
 
 ### Rampa por iniciativa
 
@@ -124,11 +128,11 @@ El primer mes de cada fase aporta cero. La primera fase alcanza régimen en el m
 
 Son escenarios de prueba, **no datos reales medidos**. Todos usan intensidad 1 y M365, sin presupuesto, procesos propios ni programas. Las cifras siguientes se redondean solo para lectura; los tests conservan los valores numéricos esperados y la tolerancia histórica.
 
-| Fixture | R h/mes | Técnico h/mes | F h/mes | U h/mes | F año 1, horas | Valor del tiempo año 1, EUR | Régimen prudente/probable |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| S2 asesoría, 10 personas | 346,4 | 36,791553–89,827329 | 12,877043–53,896398 | 3,219261–26,948199 | 59,264522–349,519752 | 319,170773–3.774,838013 | 16 / 12 |
-| S4 comercio, 5 personas | 173,2 | 19,485–38,97 | 6,81975–23,382 | 1,704938–11,691 | 37,671–170,911286 | 201,660502–1.789,975372 | 13 / 9 |
-| S6 logística, 30 personas | 1.039,2 | 132,897692–256,802308 | 46,514192–154,081385 | 11,628548–77,040692 | 187,105962–904,703538 | 935,028997–9.043,977676 | 16 / 12 |
+| Fixture | R h/mes | Técnico h/mes | F h/mes | Equivalencia F anual en régimen, EUR | U h/mes | F año 1, horas | Valor U año 1, EUR | Régimen prudente/probable |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| S2 asesoría, 10 personas | 346,4 | 36,791553–89,827329 | 12,877043–53,896398 | 3.375,538529–14.119,196933 | 3,219261–26,948199 | 59,264522–349,519752 | 319,170773–3.774,838013 | 16 / 12 |
+| S4 comercio, 5 personas | 173,2 | 19,485–38,97 | 6,81975–23,382 | 1.695,820898–5.737,552137 | 1,704938–11,691 | 37,671–170,911286 | 201,660502–1.789,975372 | 13 / 9 |
+| S6 logística, 30 personas | 1.039,2 | 132,897692–256,802308 | 46,514192–154,081385 | 11.040,522149–36.686,355626 | 11,628548–77,040692 | 187,105962–904,703538 | 935,028997–9.043,977676 | 16 / 12 |
 
 Las cifras salen del cálculo; no se ajustan coeficientes para alcanzar una franja de ahorro deseada. Comparar 53,9 h/mes `F` de todas las filas con un valor anterior cercano a 2,4 h/mes `U` de un plan seleccionado mezcla alcances y bases de entrada. La trazabilidad requiere distinguir total frente a seleccionado, antes frente a después de aprovechamiento y defaults nuevos frente a anteriores. No son dos mediciones equivalentes.
 
@@ -153,7 +157,9 @@ Las curvas financieras de 36 meses, cascadas, negativos, inversión, caja, netos
 
 ## Pantalla, borrador y PDF
 
-Pantalla y PDF deben consumir el mismo `savingsQuickSummary` y distinguir base repetitiva, potencial técnico, `F`, `U`, año 1 y rampa. La oportunidad principal puede incluir filas fuera del plan; los procesos de inicio, inversión y retorno permanecen vinculados al plan. Las etiquetas públicas explican el alcance sin presentar nombres internos como conceptos intercambiables.
+El resumen principal de pantalla/PDF usa cuatro cifras del mismo `savingsQuickSummary`, en este orden: base repetitiva (`repetitiveHoursMonthly`), F mensual en régimen (`hoursMonthly`), equivalencia F anual en régimen (`annualRegimeTimeValue`) y F del año 1 con arranque (`hoursYear1`). El PDF conserva después hasta tres procesos de inicio y el primer paso. La oportunidad puede incluir filas fuera del plan; los procesos de inicio, inversión y retorno permanecen vinculados al plan.
+
+El PDF lleva el detalle anterior a «Interpretación de importes, horas y puntuación»: potencial técnico, U reutilizable, media mensual del año 1, meses seis/doce, mes de régimen, `annualTimeValue` U del año 1 y métricas seleccionadas. Conserva también el resumen financiero anterior y los supuestos completos. El importe F del resumen es una equivalencia de capacidad antes de aprovechamiento; se distingue del valor U utilizado en finanzas y de la caja.
 
 M11 imprime las secciones antes de las tablas. Los procesos preceden al inventario opcional y a las tablas financieras. Cada proceso con horas positivas conserva una alternativa **Sin IA** y otra **Con IA**. El aviso de mejora convencional pendiente se explica una sola vez. Las tablas mantienen visibles las filas fuera del plan, la condición estimada/aportada y el estado pendiente donde falta cuantificación convencional.
 
@@ -170,6 +176,14 @@ Madurez mantiene seis áreas de tres preguntas 0–4 o desconocido. Cada área n
 El original contiene doce preguntas ampliadas para cinco sectores. En los demás se conservan las ocho preguntas de tarea y la necesidad de ampliación humana. No se inventan volúmenes. Ciber conserva quince controles ponderados y sus mínimos por copias, restauración y MFA; mantiene `/cero-riesgos` y no ejecuta pruebas técnicas.
 
 ## Pruebas y validación de esta calibración
+
+### Recorte del resumen de cuatro cifras
+
+Se añaden ocho regresiones en `tests/m17-calibration.test.ts`, sin cambiar los tests financieros originales ni sus tolerancias. Las tres fixtures reconstruyen F desde pesos, tasas técnicas y adopción independientes, y valoran cada perfil con sus costes literales. También se comprueban override de 40 EUR/h, captura cero, F y su rampa intactos, oportunidad fuera del plan sin contaminar finanzas, horas propias/omitidas/cero/convencional y las cuatro cifras del PDF con el detalle conservado.
+
+Comando ejecutado para este recorte: `pnpm exec tsx --test tests/m17-calibration.test.ts tests/m17-model.test.ts`. Resultado local: **48/48 PASS**, con 19 tests de calibración y 29 del modelo original, incluidos los oráculos financieros originales, XLSX y PDF real M11. No se han ejecutado build, Git, despliegues, servicios, DB ni historial. Las validaciones anteriores de la calibración no se atribuyen a este recorte.
+
+### Validaciones anteriores de la calibración
 
 `tests/m17-calibration.test.ts` cubre los tres casos solicitados, la base común de capacidad, separación técnico/`F`/`U`, oportunidad de todas las filas, métricas legacy seleccionadas, rampa por fase, año 1, meses seis/doce, presupuesto, inventario, horas propias, cero explícito y captura cero.
 
