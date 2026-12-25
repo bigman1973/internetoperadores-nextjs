@@ -6,6 +6,7 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import * as registry from '../lib/area4/section-registry'
+import { ESTADO_PANEL_SECTIONS } from '../lib/estado-panel/registry'
 import {
   AREA4_ACTIONS, AREA4_BASELINE_DESCRIPTORS_SHA256, AREA4_BASELINE_IDENTITIES_SHA256,
   AREA4_BASELINE_SOURCE, AREA4_DRAXTON_TECHNICAL_MENU, AREA4_GROUPED_MENU,
@@ -47,8 +48,10 @@ test('source4d03 exacto (sin las 12 superficies del Área 5 revertidas): 427 bas
   const matches = allMatches.filter(match => match.surface.baselineDescriptor !== undefined)
   assert.equal(matches.length, 427) // 439 de 4d03 menos 12 del Área 5 (candidata sin Área 5)
   assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.baselineIdentity !== undefined).length, 79)
+  assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.key === 'estado-panel').length, 1)
+  assert.deepEqual(AREA4_SECTION_REGISTRY.filter(section => section.key === 'estado-panel'), ESTADO_PANEL_SECTIONS)
   assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.key === 'renovaciones').length, 1)
-  assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.key !== 'renovaciones').length, 80) // una sección nueva Draxton aditiva; no altera las 79 identidades baseline
+  assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.key !== 'estado-panel').filter(section => section.key !== 'renovaciones').length, 80) // una sección nueva Draxton aditiva; no altera las 79 identidades baseline
   const changedContracts = ['/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar']
   assert.deepEqual(matches.filter(match => !match.baseline).map(match => match.surface.path).sort(), changedContracts)
   assert.equal(matches.filter(match => match.baseline).length, 425)
@@ -88,11 +91,13 @@ test('Usuarios es un alias derivado: conserva 41 filas baseline y añade la fila
   assert.equal(USERS_SECTIONS, AREA4_REGISTRY_USERS_SECTIONS)
   assert.deepEqual(USERS_SECTIONS, area4RegistryUsersSections())
   assert.equal(USERS_SECTIONS.filter(row => area4UsersRowIsBaseline(row)).length, 41)
+  assert.equal(USERS_SECTIONS.filter(row => row.key === 'estado-panel').length, 1)
+  assert.deepEqual(USERS_SECTIONS.find(row => row.key === 'estado-panel')?.codes, ['admin.sistemas.estado_panel'])
   const m5Rows = USERS_SECTIONS.filter(row => row.key === 'renovaciones')
   assert.equal(m5Rows.length, 1)
   assert.deepEqual(m5Rows[0].codes, ['admin.finanzas.renovaciones'])
   assert.equal(area4UsersRowIsBaseline(m5Rows[0]), false)
-  assert.equal(USERS_SECTIONS.filter(row => row.key !== 'renovaciones').length, 42) // una fila nueva derivada de la sección Draxton aditiva
+  assert.equal(USERS_SECTIONS.filter(row => row.key !== 'estado-panel').filter(row => row.key !== 'renovaciones').length, 42) // una fila nueva derivada de la sección Draxton aditiva
   assert.equal(digest(USERS_SECTIONS.filter(row => area4UsersRowIsBaseline(row)).map(({ key, label, codes }) => ({ key, label, codes }))),
     '57c158ff63a8d85c8ee9f628d3d9ed9ec057c730b91cbb4e7c9decab4d583536')
   for (const section of AREA4_SECTION_REGISTRY.filter(section => section.baselineIdentity !== undefined)) {
@@ -209,11 +214,13 @@ test('ocho técnicos exactos sin Clientes/Draxton padre; Lorena Clientes V y sal
 
 test('las dos proyecciones conservan baseline y dos enlaces NEW registrados, cerrados sin consentimiento', () => {
   assert.deepEqual(Object.keys(AREA4_GROUPED_MENU), AREA4_MENU_GROUPS)
-  assert.equal(AREA4_HISTORICAL_MENU.length, 26)
+  assert.equal(AREA4_HISTORICAL_MENU.filter(item => item.href === '/admin/estado-panel').length, 1)
+  assert.equal(AREA4_HISTORICAL_MENU.filter(item => item.href !== '/admin/estado-panel').length, 26)
   const newMenu = [
     { href: '/admin/clientes/ggcc/draxton/actuaciones-facturables', section: 'draxton-actuaciones-facturables', code: 'admin.clientes.ggcc.draxton.actuaciones_facturables' },
     { href: '/admin/finanzas/analitica-costes/red-propia', section: 'finanzas.analitica_costes', code: 'admin.finanzas.analitica_costes' },
     { href: '/admin/renovaciones', section: 'renovaciones', code: 'admin.finanzas.renovaciones' },
+    { href: '/admin/estado-panel', section: 'estado-panel', code: 'admin.sistemas.estado_panel' },
   ]
   for (const presentation of ['historico', 'agrupado'] as const) {
     const items = leaves(getSidebarNavigation('staging', true, presentation))
