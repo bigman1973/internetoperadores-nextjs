@@ -2,6 +2,7 @@ import { RENOVACIONES_SECTIONS } from '../renovaciones/registry'
 import type { UsersSection } from './users-contract'
 import { TESORERIA_SECTIONS } from '@/lib/tesoreria/registry'
 import { ESTADO_PANEL_SECTIONS } from '@/lib/estado-panel/registry'
+import { M12_SECTIONS } from '@/lib/m12/sections'
 
 /** Canonical metadata only. Registration describes a surface; it never grants access.
  * The literal baseline evidence below was compiled ONCE from UI source4d03c9a3.
@@ -117,6 +118,7 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
   ...RENOVACIONES_SECTIONS,
   ...TESORERIA_SECTIONS,
   ...ESTADO_PANEL_SECTIONS,
+  ...M12_SECTIONS,
   {
     key: 'crm-revision-vinculos', areaCode: 'admin.crm.isp.revision_vinculos',
     label: 'Revisar vínculos de empresas', group: 'Comercial', surfaces: [],
