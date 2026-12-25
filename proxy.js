@@ -6,6 +6,7 @@ import { hasAltaContractCapability } from './lib/altas/contrato-access';
 import { isM365LegacyLocalActivity, m365LegacyLocalSandboxEnabled, m365LegacyMailRouteFromPath, m365LegacyPendingBody } from './lib/m365-legacy-policy';
 import { m365FichaLecturaRequestAllowed } from './lib/area1-m365';
 import { reportsHistoryStagePostAllowed } from './lib/grandes-cuentas-informes/boundary';
+import { m9StagePostAllowed } from './lib/finanzas/m9-stage-boundary';
 
 const SAFE_API_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const IMPERSONATION_HEADER = 'x-io-impersonation-context';
@@ -983,6 +984,9 @@ export async function proxy(request) {
     const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
     const reportsHistoryAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
       && reportsHistoryStagePostAllowed(request, process.env);
+    // Two local M9 commands only; no early return or bypass of the live V/E/X/profile checks.
+    const m9ReadOnlyPostAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
+      && m9StagePostAllowed(request, process.env);
     const imports = request.method === 'POST' && path.startsWith('/api/admin/crm/')
       ? await import('@/lib/area4/crm-staging-import') : null;
     const crmImportAllowed = imports !== null && imports.area4CrmStagingImportEnabled(process.env)
@@ -1009,6 +1013,7 @@ export async function proxy(request) {
       && confirmingFolderReadCommand.body.action === 'leer_liquidaciones_onedrive';
     const allowed = path === '/api/admin/finanzas/sincronizar-onedrive'
       || reportsHistoryAllowed
+      || m9ReadOnlyPostAllowed
       // Only these registered POSTs pass the sandbox; live owner, V/E/C,
       // confirmation and durable audit are mandatory below, before dispatch.
       || confirmingFolderReadAllowed
