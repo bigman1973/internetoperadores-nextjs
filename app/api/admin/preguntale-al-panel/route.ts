@@ -5,6 +5,7 @@ import { consultaConProveedor } from '@/lib/m16/provider'
 import { registrarPreguntaM16,registrarRespuestaM16 } from '@/lib/m16/audit'
 import { leerRespuestaM16 } from '@/lib/m16/data'
 import { sinDato } from '@/lib/m16/core'
+import { diagnosticoAuditoriaM16 } from '@/lib/m16/diagnostics'
 export const runtime='nodejs'
 export const dynamic='force-dynamic'
 export const maxDuration=60
@@ -17,7 +18,11 @@ export async function POST(req:Request) {
   const actorId=acceso.principal.id
   let id:string
   try { id=await registrarPreguntaM16(acceso.prisma,actorId,parsed.data.pregunta) }
-  catch(error) { return jsonPrivado({error:error instanceof Error && error.message==='M16_RATE_LIMIT'?'Has hecho muchas preguntas. Espera un minuto.':'No puedo registrar la pregunta para auditoría. No se ha consultado el panel.'},error instanceof Error && error.message==='M16_RATE_LIMIT'?429:503) }
+  catch(error) {
+    const limited=error instanceof Error && error.message==='M16_RATE_LIMIT'
+    if(!limited) console.error('M16_AUDITORIA_FALLO',diagnosticoAuditoriaM16(error,'PREGUNTA'))
+    return jsonPrivado({error:limited?'Has hecho muchas preguntas. Espera un minuto.':'No puedo registrar la pregunta para auditoría. No se ha consultado el panel.'},limited?429:503)
+  }
   try {
     const selection=await consultaConProveedor(parsed.data.pregunta)
     const result=await acceso.prisma.$transaction(async tx=>{
@@ -35,7 +40,8 @@ export async function POST(req:Request) {
   } catch(error) {
     const revoked=error instanceof Error && error.message==='M16_ACCESS_REVOKED'
     const result=sinDato(revoked?'Tu acceso ha cambiado. No se muestran datos.':'No he podido comprobar las fuentes completas. No doy cifras parciales.')
-    try { await registrarRespuestaM16(acceso.prisma,actorId,id,result,'ERROR') } catch { /* Nunca se devuelve resultado financiero sin recibo durable. */ }
+    try { await registrarRespuestaM16(acceso.prisma,actorId,id,result,'ERROR') }
+    catch(auditError) { console.error('M16_AUDITORIA_FALLO',diagnosticoAuditoriaM16(auditError,'RESPUESTA')) }
     return jsonPrivado({error:result.respuesta,auditoriaId:id},revoked?403:503)
   }
 }
