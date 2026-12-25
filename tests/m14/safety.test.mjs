@@ -68,7 +68,18 @@ test('M14 CLI exige un modo inequívoco e informe fuera repo', () => {
   assert.throws(() => parseArgs(['--full', '--output', join(ROOT, 'test-output')]), /M14_/);
   assert.throws(() => parseArgs(['--public', '--output', 'relative']), /M14_/);
 });
-test('M14 gate real sin perfil devuelve exit1 y publicación prohibida', () => {
+test('M14 completo solo explícito: sin perfil devuelve exit1 y nunca acredita E2E', () => {
+  const workflow = readFileSync(join(ROOT, '.github/workflows/m14-validacion.yml'), 'utf8');
+  assert.doesNotMatch(workflow, /^\s*pull_request_target:/m);
+  assert.doesNotMatch(workflow, /branches: \[main\]/);
+  assert.match(workflow, /pull_request:\n    branches: \[staging\]\n/);
+  assert.match(workflow, /github\.event_name == 'pull_request' && github\.base_ref == 'staging'/);
+  const fullJob = workflow.slice(workflow.indexOf('\n  full-manual:'));
+  assert.match(fullJob, /if: github\.event_name == 'workflow_dispatch' && github\.ref == 'refs\/heads\/staging' && inputs\.mode == 'full'\n/);
+  assert.match(fullJob, /name: m14\/completo-manual\n/);
+  assert.match(fullJob, /run: git switch -C staging\n/);
+  assert.match(fullJob, /node scripts\/m14\/run\.mjs --full --output/);
+  assert.doesNotMatch(fullJob, /pull_request|continue-on-error|with-publication-lock|release-guard|git push/);
   const old = process.env.M14_PROFILE_FILE; delete process.env.M14_PROFILE_FILE;
   try {
     const output = join(dir, 'blocked');
