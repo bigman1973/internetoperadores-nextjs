@@ -316,6 +316,7 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   assert.equal(registryText.split(m3Import).length, 2)
   assert.equal(registryText.split(m3Spread).length, 2)
   const registryWithoutM3 = registryWithoutM12.replace(m3Import, '').replace(m3Spread, '')
+    .replace("import { M15_SECTIONS } from '@/lib/m15/registry'\n", '').replace('  ...M15_SECTIONS,\n', '')
   // Oráculo original a9712542, blob b992ca3e; independiente del historial parcial del clon.
   const m3Frozen = readFileSync(join(root, 'scripts/fixtures/area4-section-registry-a9712542.txt.gz'))
   assert.equal(ownPdfCreateHash('sha256').update(m3Frozen).digest('hex'), '0a9d372a1344b0033f0c766fbb87c7d07e3a16d29b66c04f3a19767dd4ff0548')
