@@ -1,0 +1,16 @@
+flowchart TB
+  GH[GitHub<br/>main / staging] --> VC[Vercel<br/>Production / Preview]
+  VC --> WEB[Web pública<br/>www]
+  VC --> ADM[Panel /admin<br/>sesión y permisos]
+  VC --> ST[Staging<br/>puerta de acceso]
+  AUTH[Entra<br/>identidad] --> ADM
+  ADM --> API[APIs y lectores<br/>de negocio]
+  ST --> API
+  WEB --> API
+  API <--> DB[(PostgreSQL<br/>Railway)]
+  ISP[ISP<br/>origen de lectura] --> API
+  API <--> DOC[Microsoft Graph<br/>documentos y correo]
+  BANK[CaixaBank / BBVA<br/>archivos bancarios] --> API
+  API -. condicionadas .-> OTHER[Brevo / HubSpot<br/>pagos / otros]
+  classDef corp fill:#fff4e8,stroke:#ed7617,color:#242424;
+  class GH,VC,WEB,ADM,ST,AUTH,API,DB,ISP,DOC,BANK,OTHER corp;
