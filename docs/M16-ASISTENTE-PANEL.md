@@ -86,6 +86,8 @@ pnpm build
 
 La suite conserva las 195 regresiones previas source-real sin red ni base de datos externa: contraseña, cero solicitudes al proveedor, lectura financiera denegada, redacción común, retorno void, diagnóstico saneado, 503, límite 429 y enero con auditoría completa. Añade cobertura del calendario contractual y fechas mediante el núcleo puro M5; ninguna prueba anterior se elimina o relaja. Los fixtures no son QA autenticada ni acreditan filas de staging.
 
+La primera ejecución real del nuevo calendario dio 215/216, con un fallo en la nueva aserción del actor del recibo RESPUESTA: ese INSERT recibe primero su UUID, después el UUID de consulta y después el actor. Se corrigió sólo el índice de esa prueba y se reforzó la igualdad de los UUID de ambos recibos con la respuesta HTTP. El log fallido se conserva; tipos y build no llegaron a ejecutarse en ese intento. No se cambió el código de auditoría ni ninguna negativa anterior.
+
 El typecheck global original agotó el heap; el check acotado incluye las declaraciones NextAuth del repositorio y valida M16 y sus importaciones sin excluir tipos necesarios.
 
 El primer build sin DATABASE_URL compiló el código pero falló en el prerender público preexistente `/mas-vendido`. Se comprobó el build completo con **PostgreSQL local, vacío, por socket UNIX, sin TCP ni contraseña**, y schema Prisma vigente. DATABASE_URL sólo se pasó al proceso de build; no se creó `.env` ni se usó información externa. Esta prueba no es una validación de datos reales o del despliegue de staging.
