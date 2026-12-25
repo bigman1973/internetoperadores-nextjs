@@ -2,6 +2,7 @@ import type { Prisma } from '@prisma/client'
 import { readBankInvoicingPopulation } from '../finanzas/bank-invoicing-db'
 import { exactSourceCents, type InvoiceSettlement } from '../finanzas/bank-invoicing-core'
 import { leerFuentesRenovaciones } from '../renovaciones/store'
+import { fechaValida, type AvisoRenovacion } from '../renovaciones/core'
 import { dinero, mesTexto, normalizarPregunta, respuesta, sinDato, sumaExacta, type Consulta, type Fuente, type RespuestaPanel } from './core'
 
 type Reader = Pick<Prisma.TransactionClient, '$queryRawUnsafe'>
@@ -35,6 +36,25 @@ export function responderMargen(payload: any, mes: string, meta: {version:number
   if (desconocidos) lineas.push(`${desconocidos} clientes: sin dato fiable de margen; no los clasifico como rentables ni como pérdidas. [1]`)
   if (!conocidos.length) lineas[0] = `Margen de clientes de ${mesTexto(mes)}: sin dato fiable en la foto disponible. [1]`
   return respuesta(lineas,fuentes)
+}
+/** Consume fechas y periodos nativos M5; no reconstruye recurrencias ni emite facturas. */
+export function seleccionarCalendarioM16(avisos: readonly AvisoRenovacion[], mes: string) {
+  const desde = fechaValida(`${mes}-01`)
+  if (!desde) throw Error('M16_MES_INVALIDO')
+  const hasta = new Date(Date.UTC(Number(mes.slice(0,4)),Number(mes.slice(5)),1)).toISOString().slice(0,10)
+  const enMes = (a: AvisoRenovacion) => a && typeof a.fecha==='string' && a.fecha>=desde && a.fecha<hasta
+  const renovaciones = avisos.filter(a=>a?.tipo==='RENOVACION' && enMes(a) && fechaValida(a.fecha))
+  const candidatas = avisos.filter(a=>a?.tipo==='FACTURA' && enMes(a))
+  const valida = (a: AvisoRenovacion) =>
+    typeof a.id==='string' && Boolean(a.id.trim()) && typeof a.servicioId==='string' && Boolean(a.servicioId.trim()) &&
+    typeof a.cliente==='string' && Boolean(a.cliente.trim()) && typeof a.producto==='string' && Boolean(a.producto.trim()) &&
+    Boolean(fechaValida(a.fecha)) && a.periodoInicio===a.fecha && Boolean(fechaValida(a.periodoFin)) && a.periodoFin!>=a.fecha &&
+    ['PENDIENTE','REVISAR','SIN_FACTURAR','FACTURADO'].includes(a.estado)
+  return {
+    renovaciones,
+    facturacion: candidatas.filter(a=>valida(a) && a.estado!=='FACTURADO'),
+    incompletas: candidatas.filter(a=>!valida(a)).length,
+  }
 }
 export async function leerRespuestaM16(tx: Reader, consulta: Consulta): Promise<RespuestaPanel> {
   await verificarIdentidadM16(tx,true)
@@ -85,14 +105,18 @@ export async function leerRespuestaM16(tx: Reader, consulta: Consulta): Promise<
   const population = await banco(tx)
   const due = population.invoices.filter(f=>f.fechaVencimientoISO?.slice(0,7)===consulta.mes && f.remainingCents!==0)
   const renovation = await leerFuentesRenovaciones((sql,args=[])=>tx.$queryRawUnsafe(sql,...args),`${consulta.mes}-01`)
-  const events = renovation.avisos.filter(a=>a.tipo==='RENOVACION' && a.fecha.slice(0,7)===consulta.mes)
-  const fuentes=[fuente(1,'Vencimientos de facturas emitidas',`/admin/finanzas/facturas-emitidas?estado=VENCIDA`,`Fecha de vencimiento registrada de ${mesTexto(consulta.mes!)} y saldo documental distinto de cero o en revisión. No se ejecuta ninguna reclamación.`),fuente(2,'Renovaciones y próximas facturas','/admin/renovaciones',`Calendario calculado para ${mesTexto(consulta.mes!)} con contratos e inventarios ya guardados. Sólo avisos RENOVACION. Sincronizaciones y escrituras ISP: ninguna. Cobertura de evidencia: ${renovation.cobertura.completa ? 'completa' : 'incompleta; revisar pantalla'}.`)]
+  const {renovaciones:events,facturacion,incompletas} = seleccionarCalendarioM16(renovation.avisos,consulta.mes!)
+  const fuentes=[fuente(1,'Vencimientos de facturas emitidas',`/admin/finanzas/facturas-emitidas?estado=VENCIDA`,`Fecha de vencimiento registrada de ${mesTexto(consulta.mes!)} y saldo documental distinto de cero o en revisión. No se ejecuta ninguna reclamación.`),fuente(2,'Renovaciones y próxima facturación contractual','/admin/renovaciones',`Calendario M5 de ${mesTexto(consulta.mes!)} con contratos, inventarios y planificación ya guardados. FACTURA: periodo contractual previsto pendiente o en revisión; no acredita una factura emitida, deuda ni cobro. Importe previsto sin IVA, nunca sumado al saldo documental. RENOVACION: fecha de proveedor, categoría separada. Sincronizaciones y escrituras ISP: ninguna. Cobertura de evidencia de Facturación: ${renovation.cobertura.completa ? 'completa' : 'incompleta; revisar pantalla'}; no acredita todas las obligaciones.`)]
   const lineas=[`En ${mesTexto(consulta.mes!)} hay ${due.length} facturas con vencimiento registrado y saldo pendiente o en revisión. Pendiente documental: ${due.length ? dinero(sumaExacta(due.map(f=>f.remainingCents))) : 'sin dato; no hay coincidencias en esta fuente'}. [1]`]
   for (const f of due.slice(0,10)) lineas.push(`${f.fechaVencimientoISO} · ${f.cliente || 'Cliente sin dato'} · ${f.numFactura || 'Factura sin dato'}: ${dinero(f.remainingCents)}. [1]`)
+  lineas.push(`Hay ${facturacion.length} avisos de próxima facturación contractual pendiente o en revisión. [2]`)
+  for (const a of facturacion.slice(0,10)) lineas.push(`${a.fecha} · ${a.cliente} · ${a.producto} · periodo ${a.periodoInicio} a ${a.periodoFin} · ${a.estado==='REVISAR' ? 'revisar Facturación; puede haber líneas sin confirmar' : a.estado==='SIN_FACTURAR' ? 'periodo sin facturar según la fuente' : 'pendiente según la fuente'} · previsión sin IVA: ${dinero(a.importeCentimos)}. [2]`)
   lineas.push(`Hay ${events.length} avisos de renovación en el calendario consultado. [2]`)
   for(const e of events.slice(0,10)) lineas.push(`${e.fecha} · ${e.cliente} · ${e.producto}: ${dinero(e.importeCentimos)}. [2]`)
-  if (due.length>10 || events.length>10) lineas.push('Se muestran los primeros diez de cada lista; abre las fuentes para ver el resto. [1] [2]')
+  if (due.length>10 || events.length>10 || facturacion.length>10) lineas.push('Se muestran los primeros diez de cada lista; abre las fuentes para ver el resto. [1] [2]')
+  if (incompletas) lineas.push(`${incompletas} avisos de facturación contractual tienen fecha, periodo o estado sin dato fiable; no los cuento como pendientes confirmados. [2]`)
   if (!renovation.cobertura.completa) lineas.push('Otros vencimientos o importes sin evidencia: sin dato. No interpretes la ausencia de avisos como ausencia de obligaciones. [2]')
+  else lineas.push('Los avisos son planificación, no facturas emitidas. No interpretes la ausencia de avisos como ausencia de obligaciones. [2]')
   return respuesta(lineas,fuentes)
 }
 function finDeMes(mes:string):string { return new Date(Date.UTC(Number(mes.slice(0,4)),Number(mes.slice(5)),0)).toISOString().slice(0,10) }
