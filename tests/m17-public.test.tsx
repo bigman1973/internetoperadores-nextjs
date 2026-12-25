@@ -15,7 +15,7 @@ import { PaidResult } from '../components/m17/PaidDiagnosticWizard'
 import OptionalReview, { retryDelay, sendReview, type ReviewPayload } from '../components/m17/OptionalReview'
 import { processCapacityError } from '../components/m17/SavingsWizard'
 import { Assumptions, Recommendations, StepProgress, MethodNotice, ReviewOffer, PRIVACY_PATH, ZERO_RISK_PATH, euro } from '../components/m17/PublicParts'
-import { calculateCyber, calculateSavings, calculatePaidDiagnostic, createSavingsInput, diagnosticReport, CYBER_QUESTIONS, SECTORS, type PaidDiagnosticInput } from '../lib/m17/model'
+import { CALIBRATION_SOURCES, calculateCyber, calculateSavings, calculatePaidDiagnostic, createSavingsInput, diagnosticReport, CYBER_QUESTIONS, SECTORS, type PaidDiagnosticInput } from '../lib/m17/model'
 
 // SSR y HTTP simulado exclusivamente: no acreditan despliegue, DB, gate HTTP o autorización real.
 const render = (element: React.ReactElement) => renderToStaticMarkup(element)
@@ -171,7 +171,7 @@ test('PDF solo importa renderer al click y no requiere API, datos de contacto ni
   const pdf = source('components/m17/PdfButton.tsx')
   assert.match(pdf, /async function download\(\)/)
   assert.match(pdf, /import\('@\/lib\/m11\/report-pdf'\)/)
-  assert.match(pdf, /downloadReportPdf\(diagnosticReport\(result\)/)
+  assert.match(pdf, /downloadReportPdf\(diagnosticPdfReport\(result\)/)
   assert.match(pdf, /onClick=\{download\}/)
   assert.doesNotMatch(pdf, /fetch\(|email|consent:|localStorage/)
   const report = diagnosticReport(result, '2026-12-25T09:00:00.000Z')
@@ -272,4 +272,28 @@ test('QA referencias: horas típicas visibles como estimado y horas propias edit
   assert.match(html, /introduce tus horas mensuales/)
   const measured = render(<ProcessQuestions value={{ ...input, processes: [{ taskId: 0, hoursPerMonth: 37, information: ['Excel'], automation: 'mixta' }] }} onChange={noop} />)
   assert.match(htmlInput(measured, 'm17-hours-0'), /value="37"/)
+})
+
+test('QA cálculo: tres fuentes primarias con alcance y enlaces seguros, solo ahorro y diagnóstico', () => {
+  const html = render(<Assumptions items={result.assumptions} title="Cómo calculamos" sources={CALIBRATION_SOURCES} />)
+  assert.equal(CALIBRATION_SOURCES.length, 3)
+  assert.match(html, /Cómo calculamos/)
+  assert.match(html, /20 % de trabajo repetitivo no es una media española validada/)
+  assert.match(html, /Tus horas medidas sustituyen los datos típicos/)
+  assert.match(html, /no coeficientes de ahorro por sector/)
+  assert.match(html, /automatización sin IA queda pendiente de medir/)
+  assert.equal((html.match(/target="_blank" rel="noopener noreferrer"/g) ?? []).length, CALIBRATION_SOURCES.length)
+  for (const item of CALIBRATION_SOURCES) {
+    assert.ok(String(item.source).startsWith('https://'))
+    assert.ok(html.includes(render(<a className="m17-link" href={String(item.source)} target="_blank" rel="noopener noreferrer">{item.title}</a>)))
+    assert.ok(html.includes(render(<p className="m17-help">Referencia: {item.asOf}. {item.note}</p>)))
+  }
+  for (const file of ['SavingsWizard.tsx', 'PaidDiagnosticWizard.tsx']) {
+    assert.match(source(`components/m17/${file}`), /<Assumptions items=\{result\.assumptions\} title="Cómo calculamos" sources=\{CALIBRATION_SOURCES\}/)
+  }
+  const cyber = calculateCyber({ answers: Array(15).fill('si') })
+  const cyberAssumptions = render(<Assumptions items={cyber.assumptions} />)
+  assert.match(cyberAssumptions, /Supuestos y límites del cálculo/)
+  assert.doesNotMatch(cyberAssumptions, /Fuentes y alcance|media española|target="_blank"/)
+  assert.doesNotMatch(source('components/m17/CyberWizard.tsx'), /CALIBRATION_SOURCES|sources=/)
 })

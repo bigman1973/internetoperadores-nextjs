@@ -1,29 +1,67 @@
 # M17 · Herramientas públicas y diagnósticos, solo staging
 
-## Estado de entrega
+## Estado de esta calibración
 
-Desarrollo en `feat/m17-herramientas-ia`. El estado se consulta en el PR y en Vercel. La publicación se acredita con el perfil exclusivo de M9, el recibo del SQL definitivo, build/CI, fusión normal por A4 y SHA final READY real. Esta guía no sustituye esos recibos ni acredita acceso real de usuarios. Producción permanece cerrada por código.
+La nueva calibración está implementada sobre la entrega M17 existente y cuenta con validación local nueva: 154/154 pruebas y seis subcasos de navegador, siete resultados TAP, a 390/1280 px. **Preview y Stage siguen pendientes de sus recibos reales.** Esta guía no acredita publicación ni acceso real de usuarios. Producción permanece cerrada por código.
 
-La entrega inicial PR62 está cerrada. La corrección de la QA comunicada el 25/12 reutiliza esa rama y su perfil; no repite DDL, variables ni el historial inicial 1391–1393. La publicación del nuevo fix y su historial se acreditan por separado después de la fusión y READY reales.
+La secuencia autorizada es implementar, comprobar Preview y después Stage, sin esperar una revisión previa. Solo se marca cada paso como completado al contar con su resultado real. La publicación se acredita con build/CI, fusión normal por A4 y SHA final READY; esta corrección no requiere repetir DDL, variables, perfiles ni historial de la entrega inicial.
 
-## Corrección de la QA pública del 25/12
+PR62 y los resultados anteriores pertenecen a la entrega histórica. No se presentan como validación de la calibración nueva. Tampoco se crean entradas de historial nuevas desde esta tarea documental.
 
-La web y los autoinformes ya no identifican a los revisores en sombra. La oferta conserva la sesión de David, 100 € + IVA y descuento en 60 días, con el texto «Un consultor de Internet Operadores revisa tu caso antes de la sesión». El aviso inicial de pantalla y PDF se reduce a «Estimación, no garantía» y «No metas datos personales ni contraseñas»; el método y los límites completos siguen disponibles, no se eliminan.
+## Calibración de procesos típicos
 
-El resultado comienza con el resumen compartido de pantalla/PDF: horas por mes y valor del tiempo en el primer año, rango prudente–probable, hasta tres procesos reales del plan y primer paso. Si solo se aportan uno o dos procesos, o faltan datos para cuantificarlos, no se inventa un tercero. Después aparecen los procesos; los programas siguen siendo opcionales. Las alternativas Sin IA/Con IA se presentan una vez por fila. El ahorro convencional no medido se identifica como pendiente, nunca como imposibilidad o cero confirmado.
+Sin procesos propios, la base repetitiva mensual se calcula así:
 
-Sin procesos propios se muestra un único aviso «Ejemplo con datos típicos de tu sector; añade tus procesos para afinar». Las horas se identifican como ESTIMADO y se explica cómo sustituirlas por horas propias editables. Se aplica únicamente a la referencia ilustrativa un 20 % de las horas históricas, normalizado por plantilla sobre diez personas e intensidad, con techo conjunto del 10 % de capacidad semanal. Es una decisión editorial prudente, **no evidencia empírica ni una media sectorial validada**. En asesorías S2, captura para diez personas pasa de 216,5 a 43,3 h/mes de equipo; a 1/5/25 personas son 4,33/21,65/108,25. No es una cifra de ahorro. El detalle consta en `lib/m17/model-reference.md`.
+```text
+C = personas × 40 × 4,33
+R = C × min(1, 0,20 × intensidad)
+Hᵢ = R × horas originales de la tarea i / suma de horas originales del sector
+```
 
-Las horas aportadas sustituyen completamente la referencia y no reciben recorte, intensidad ni escalado por plantilla. Snapshot, fórmulas, oráculos financieros literales, tolerancias, XLSX, resultados negativos, rampa, caja, ROI, recuperación y licencia ya pagada se conservan.
+El **20 % de capacidad es una hipótesis común explícita**, no una media validada de España ni un porcentaje observado por sector. Se elimina el recorte anterior del 20 % del snapshot y su techo del 10 %. Los pesos originales distribuyen `R` entre tareas. No se alteran los porcentajes técnicos, la adopción, el aprovechamiento ni las fórmulas financieras para forzar una franja de resultado.
 
-Validación propia de esta corrección: 136/136 pruebas M17; se mantienen los primeros logs fallidos (expectativas de textos retirados y una comprobación de orden basada en una etiqueta ausente). El harness público prueba ambos tests a 390 px, API simulada, tres descargas PDF M11 reales sin email, texto íntegro y palabras dentro de los límites de todas sus páginas. Guarda capturas de formularios, resultados y primeras páginas PDF para revisión visual. No acredita Next desplegado, captación/revisión reales ni QA autenticada. El chequeo estricto focal no da errores M17 y conserva únicamente los dos errores transitivos de Área 4 ya documentados. Build y CI finales constan en el nuevo PR; no se afirma un verde global.
+Las horas propias sustituyen por completo esa referencia. No se escalan por plantilla ni intensidad; las tareas omitidas valen cero. Un cero explícito no reactiva defaults. La validación física se conserva, sin recortar mediciones válidas.
 
-## Rutas nuevas
+Se muestra una sola vez «Ejemplo con datos típicos de tu sector; añade tus procesos para afinar». Las horas se identifican como estimadas y se explica cómo sustituirlas por horas propias. Los tres casos siguientes son **fixtures solicitadas, no datos reales de empresas**. Usan intensidad 1 y M365, sin presupuesto, procesos ni programas:
+
+| Fixture | Base repetitiva h/mes | Horas liberadas F h/mes | Horas reutilizables U h/mes | F año 1, horas | Valor del tiempo año 1, EUR | Régimen prudente/probable |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| S2 asesoría, 10 personas | 346,4 | 12,877043–53,896398 | 3,219261–26,948199 | 59,264522–349,519752 | 319,170773–3.774,838013 | 16 / 12 |
+| S4 comercio, 5 personas | 173,2 | 6,81975–23,382 | 1,704938–11,691 | 37,671–170,911286 | 201,660502–1.789,975372 | 13 / 9 |
+| S6 logística, 30 personas | 1.039,2 | 46,514192–154,081385 | 11,628548–77,040692 | 187,105962–904,703538 | 935,028997–9.043,977676 | 16 / 12 |
+
+La referencia completa, el potencial técnico y los tres contrastes publicados constan en `lib/m17/model-reference.md`. NBER/Dinamarca, Fed y UK GDS aportan poblaciones y denominadores distintos; no validan el 20 % español ni generan nuevos coeficientes sectoriales. Las etiquetas prudente/probable no expresan probabilidades.
+
+## Resumen compartido y finanzas seleccionadas
+
+El resumen principal de pantalla/PDF incluye todas las filas cuantificadas. Se distinguen base repetitiva, potencial técnico, horas liberadas `F` tras adopción y horas reutilizables `U` tras aprovechamiento. `annualTimeValue` usa `U × coste-hora del perfil`, con rampa en el año 1, y excluye software, caja y costes.
+
+`savingsQuickSummary` publica `repetitiveHoursMonthly`, `technicalHoursMonthly`, `hoursMonthly` (`F` total), `reusableHoursMonthly` (`U` total), `hoursYear1`, `averageHoursMonthlyYear1`, `hoursMonth6`, `hoursMonth12` y `regimeFromMonth`. Sus campos `planHoursMonthly` y `planAnnualTimeValue` conservan el alcance legacy seleccionado. No deben intercambiarse con las métricas totales.
+
+El helper conserva hasta tres procesos de inicio **dentro del plan existente**, con horas base y reutilizables positivas. No rellena huecos con tareas omitidas, a cero, exclusivamente sin IA o fuera del plan. Conserva `firstStep` y `usesTypicalProcesses`. Con presupuesto insuficiente puede haber oportunidad total y ningún proceso dentro del plan; no se inventa una compra recomendada.
+
+La rampa sigue siendo 10/6/4 meses, con fases que empiezan en los meses 1/4/7. La primera fase alcanza régimen en el mes 10 prudente y en el 6 probable. El conjunto puede necesitar más: se informa el primer mes de régimen completo de las fases activas. No se promete universalmente todo el ahorro en 6–12 meses. `hoursYear1` y los meses seis/doce usan `F` con esa rampa, no doce veces el régimen.
+
+Los 53,9 h/mes `F` totales del ejemplo S2 no son equivalentes a una cifra anterior cercana a 2,4 h/mes `U` seleccionadas. Cambian la base ilustrativa y el alcance del resumen. Las finanzas continúan calculadas sobre el plan seleccionado, sin monetizar `F` como si todo fuese reutilizable ni sumar la oportunidad total como ingreso de la curva.
+
+Snapshot, fórmulas, oráculos literales, tolerancias, XLSX de once personas, negativos, rampa, caja, ROI, recuperación y licencia ya pagada se conservan. Los agregados legacy `annualConservative/annualLikely`, `hoursConservative/hoursLikely` y `timeValueConservative/timeValueLikely` siguen su contrato histórico seleccionado. El inventario es opcional y suplementario; su rango bruto no entra en curvas, caja ni ROI.
+
+## Texto público e informes seguros
+
+La web y los autoinformes no identifican a los revisores en sombra. La oferta conserva sesión de 30 minutos con David, 100 € + IVA y descuento en 60 días. La frase es «Un consultor de Internet Operadores revisa tu caso antes de la sesión». El aviso inicial mantiene «Estimación, no garantía» y «No metas datos personales ni contraseñas»; el método y los límites completos siguen disponibles.
+
+Los procesos aparecen antes que el inventario opcional. Las alternativas Sin IA/Con IA se presentan una vez por fila. La mejora convencional no cuantificada queda pendiente de medición; técnico de IA cero no se convierte en imposibilidad de mejorar ni en un ahorro convencional auxiliar inventado.
+
+M11 mantiene audiencia `internal`, sensibilidad `public` y `canReadPayroll=false` para el DTO local. Un nombre que active el filtro de información de personas provoca error explícito: no se exporta un PDF mutilado ni se amplía el permiso. Los tres PDF se pueden descargar sin facilitar correo.
+
+La revisión visual detectó decimales internos demasiado largos que invadían las columnas, aunque todas las palabras seguían dentro de la página. Se conserva ese fallo y se corrige únicamente en `diagnosticPdfReport`: primero obtiene el informe seguro y luego crea una copia de presentación congelada con dos decimales. No cambia M11, el cálculo, el borrador ni el DTO preciso. Las nuevas regresiones y las tres descargas reales comprueban la corrección; la tabla se ha vuelto a inspeccionar visualmente.
+
+## Rutas existentes de M17
 
 | Ruta | Contenido |
 | --- | --- |
 | `/herramientas-gratis` | Entrada a los dos tests y a la solicitud de diagnóstico. |
-| `/herramientas-gratis/ahorro-ia` | Simulador original ampliado, procesos primero, inventario opcional. |
+| `/herramientas-gratis/ahorro-ia` | Simulador, procesos primero, inventario opcional. |
 | `/herramientas-gratis/ciberseguridad` | Quince preguntas, riesgo y tres recomendaciones. |
 | `/herramientas-gratis/diagnostico` | Madurez en seis áreas, preguntas sectoriales y plan en tres fases. |
 | `/admin/crm/diagnosticos` | Bandeja privada, borrador editable, revisión y auditoría. |
@@ -31,46 +69,59 @@ Validación propia de esta corrección: 136/136 pruebas M17; se mantienen los pr
 | `GET /api/admin/crm/diagnosticos` | Lista paginada o detalle, con permisos vivos. |
 | `PATCH /api/admin/crm/diagnosticos` | Edición o revisión explícita, con versión y auditoría atómicas. |
 
-No se modifica el menú, Header, footer ni otras páginas públicas. Las rutas nuevas son dinámicas y noindex en Preview/staging. La política de privacidad y el enlace complementario de ciber reutilizan `/politica-privacidad` y `/cero-riesgos`.
+Esta calibración no modifica menú, Header, footer ni otras páginas públicas. Las rutas M17 son dinámicas y noindex en Preview/staging. Privacidad y el enlace complementario de ciber reutilizan `/politica-privacidad` y `/cero-riesgos`.
 
-## Qué debe comprobar Víctor con Claude
+## Comprobación pública y autenticada
 
-1. Abrir en móvil de 390 px y escritorio. Completar ahorro con procesos propios y comparar con la referencia típica del sector. Comprobar el resumen antes de la tabla y, después, procesos, horas, origen, alternativas con/sin IA y prioridad, tanto en pantalla como en PDF.
-2. Revisar los diez sectores, ofimática y asistente ya pagado, intensidad, presupuesto, destino de horas, inicio y ajustes. Comprobar los tres escenarios, inversión, recuperación nullable, cascada y curva de 36 meses. Las cuotas de programas son totales mensuales, nunca por usuario.
-3. Descargar los tres PDF M11 sin facilitar correo. Revisar contenido íntegro, alternativas y límites. Un nombre que active el filtro de información de personas da un error explícito: no se genera un PDF recortado ni se amplía el permiso de nóminas.
-4. Comprobar que tiempo recuperado y caja se distinguen. Sin importe declarado para extras o contratación evitada no se atribuye ahorro de caja. El ahorro convencional no medido queda pendiente de medición. Los precios históricos no se presentan como tarifas actuales.
-5. Completar ciber con desconocidos en copias, restauración y MFA. Estos controles críticos deben elevar el riesgo aunque los demás sean favorables. Deben aparecer tres recomendaciones y el enlace a Cero Riesgos.
-6. Completar diagnóstico: seis áreas y sector, datos/riesgos, cuándo parar, fases, inversión y ROI condicional. La solicitud no compra ni cobra. Oferta de 100 € + IVA descontable si contrata en 60 días; sesión de 30 minutos con David. Un consultor revisa el caso antes de la sesión; el cálculo automático no acredita esa revisión.
-7. Antes de consentir, comprobar que no se envían respuestas ni contacto al CRM. Después, con datos de prueba autorizados en staging, comprobar una captación y un diagnóstico. Reintentar el mismo envío debe conservar una sola solicitud. No debe haber newsletter, correo automático ni cobro.
-8. En la bandeja, usar exclusivamente los permisos existentes. Guardar, editar desde dos pestañas, revisar y reabrir. El conflicto 409 debe conservar el texto local. Cada versión aceptada debe tener auditoría y reabrir debe invalidar la aprobación anterior. David no recibe permisos nuevos.
+1. Abrir móvil de 390 px y escritorio. Completar ahorro sin procesos, con horas propias y con una fila explícita a cero. Comprobar que no se reactivan defaults ni se rellenan tareas omitidas.
+2. Contrastar S2/10, S4/5 y S6/30 con las fixtures. Revisar base repetitiva, técnico, `F`, `U`, año 1 y mes de régimen. El resumen principal puede incluir fuera del plan; los procesos de inicio no.
+3. Revisar diez sectores, ofimática, asistente ya pagado, intensidad, presupuesto, destino de horas y ajustes. Comprobar inversión, recuperación nullable, negativos, cascada y curva seleccionada de 36 meses. Las cuotas de programas son totales mensuales.
+4. Descargar los tres PDF M11 sin email. Verificar contenido íntegro, alternativas, texto legible y separación de oportunidad total, plan seleccionado y caja. Probar el error de filtro sin elevar permisos.
+5. Verificar caja cero cuando faltan importes de extras o contratación evitada, aunque se elija ese destino. El ahorro convencional sigue pendiente. Los precios históricos no son tarifas actuales.
+6. Completar ciber con desconocidos en copias, restauración y MFA. Deben elevar el riesgo y mantenerse tres recomendaciones y Cero Riesgos.
+7. Completar diagnóstico: seis áreas y sector, datos/riesgos, cuándo parar, fases, inversión y ROI condicional. La solicitud no compra ni cobra; el cálculo no acredita una revisión humana ya realizada.
+8. Con datos autorizados en staging, comprobar que no se envía contacto/respuestas antes del consentimiento. Reintentar conserva una sola solicitud. No hay newsletter, correo automático ni cobro.
+9. En bandeja, usar solo permisos existentes. Probar edición concurrente, conflicto 409 sin pérdida local, auditoría y reapertura que invalida la aprobación anterior. David no recibe permisos nuevos.
 
-La QA autenticada corresponde exclusivamente a Víctor/Claude. Los agentes no usan credenciales ni bypass de acceso. Las pruebas locales con componentes, sesión o API sintéticos se identifican como tales.
+La QA autenticada corresponde exclusivamente a Víctor/Claude. Los agentes no usan credenciales ni bypass de acceso. Las pruebas con componentes, sesión o API sintéticos se identifican como tales. Esta comprobación no es una confirmación previa exigida para iniciar Preview y Stage.
 
-## Entorno y excepción mínima de escritura
+## Entorno, límites y SQL existentes
 
-`m17Enabled` exige `VERCEL_ENV=preview`, referencia `staging` o la rama M17, `FINANCE_STAGING_SANDBOX=1` y conexión PostgreSQL a base y rol `io_staging_finanzas`. Rechaza indicadores financieros de producción activos y `IO_PRODUCTION_READ_ONLY=1`. `M17_ENABLED=0` apaga; ningún flag enciende producción.
+`m17Enabled` exige `VERCEL_ENV=preview`, referencia `staging` o rama M17, `FINANCE_STAGING_SANDBOX=1` y conexión PostgreSQL a base y rol `io_staging_finanzas`. Rechaza indicadores financieros de producción activos y `IO_PRODUCTION_READ_ONLY=1`. `M17_ENABLED=0` apaga; ningún flag enciende producción. Esta corrección no crea ni cambia variables.
 
-La excepción de `lib/m17/boundary.ts` permite únicamente el POST público y el PATCH privado anteriores. Exige HTTPS, origen exacto de staging o del despliegue/alias Vercel de la rama M17, JSON y `sec-fetch-site=same-origin`. Rechaza query, actuación, Server Actions, métodos y rutas vecinas. Solo se suma a las barreras de staging y solo lectura del proxy, sin retorno anticipado. No desactiva `FINANCE_DEPLOYMENT_READ_ONLY` global ni evita los controles posteriores de perfil, sesión o V/E/C.
+La excepción de `lib/m17/boundary.ts` permite solo el POST público y PATCH privado M17. Exige HTTPS, origen exacto de staging o despliegue/alias Vercel M17, JSON y `sec-fetch-site=same-origin`. Rechaza query, actuación, Server Actions, métodos y rutas vecinas. No desactiva `FINANCE_DEPLOYMENT_READ_ONLY` ni evita controles de perfil, sesión o V/E/C.
 
-La captación exige consentimiento versionado, honeypot vacío y tiempo mínimo de cumplimentación. Valida esquema estricto, recalcula en servidor y no acepta resultado ni puntuación del cliente. El límite distribuido PostgreSQL es de cinco envíos por origen en quince minutos y cien globales. Usa hash temporal, sin IP en claro ni fallback local. El formulario público admite como máximo 49.152 bytes.
+La captación exige consentimiento versionado, honeypot vacío y tiempo mínimo. El servidor valida el esquema y recalcula; no acepta resultados del cliente. El límite PostgreSQL sigue siendo cinco envíos por origen en quince minutos y cien globales, con hash temporal sin IP en claro ni fallback local. El cuerpo público admite 49.152 bytes.
 
-El borrador completo supera 35.000 caracteres. Editor, servidor y CHECK SQL admiten hasta 100.000, con cuerpo privado autenticado de hasta 700.000 bytes. No se recorta el original. Las capacidades E/C de la superficie nueva se verifican de nuevo en el handler, además del acceso existente a CRM y Contactos. La ausencia de permisos mantiene la bandeja cerrada.
+El borrador completo conserva su capacidad de 100.000 caracteres y el cuerpo privado autenticado de 700.000 bytes. Los permisos E/C se verifican de nuevo en el handler. Sin permisos, la bandeja permanece cerrada. No se recorta texto para encajar el informe.
 
-## SQL e historial
+La migración histórica es `prisma/migrations/20261225093000_m17_diagnosticos/migration.sql`. M9 conserva su aplicación y recibo iniciales. Esta calibración no ejecuta ni crea DDL, usuarios, grants, datos financieros ni escrituras ISP. No se repite `migrate deploy`, `db push` ni el historial inicial 1391–1393 o el fix 1398. El nuevo historial se tramita por M9 tras SHA final staging READY, con deduplicación real, COMMIT y lectura posterior.
 
-DDL propio: `prisma/migrations/20261225093000_m17_diagnosticos/migration.sql`. Crea tres tablas nuevas y referencias locales al CRM. Incluye guardia de identidad aislada, rechazo si ya existe cualquiera de las tablas, COMMIT y comprobación READ ONLY. El SQL definitivo tiene CHECK de borrador entre 20 y 100.000 caracteres; sustituye el adjunto preliminar de 16.000. Si el preliminar ya estuviera aplicado, no se recrean tablas: se necesita un ALTER acotado separado y explícito.
+## Validación reproducible de la calibración
 
-M9 aplica únicamente el SQL M17, una vez si falta, y entrega recibo real. No se ejecuta `migrate deploy` global, `db push`, ni DDL de otras tareas. No se crean usuarios, grants ni datos financieros. No hay escrituras en ISP.
+Comando focal de tests de esta entrega:
 
-El historial se cierra después de acreditar el SHA final realmente publicado. Unidades funcionales previstas: simulador y PDF; ciber y PDF; diagnóstico de madurez, captación consentida y bandeja auditada. Se deduplica contra registros reales y Action. Una Action omitida o exitosa no sustituye el INSERT y su lectura posterior.
+```sh
+pnpm exec tsx --test tests/m17-qa-model.test.ts tests/m17-calibration.test.ts
+```
 
-## Validación reproducible y límites
+`m17-qa-model` conserva literalmente `ORIGINAL_WEEKLY`, `ORIGINAL_EXPECTED` y la fixture XLSX de once personas. `m17-model.test.ts` permanece sin cambios. No se amplían tolerancias, se regeneran golden ni se convierten negativos en positivos para cuadrar los defaults.
 
-- Entrega inicial: pruebas unitarias M17 y regresiones M11, 151 PASS entonces; no son una nueva ejecución de otras áreas en este fix. Modelo contrastado con el JS original y XLSX, integridad de los tres informes, handler, SSR, editor y negativas del guard/proxy/permisos. La prueba del proxy completo conserva un stub cerrado de M16 y no acredita QA autenticada.
-- PostgreSQL 16 local mediante socket Unix: 11 PASS, incluyendo borrador real mayor de 16K, atomicidad CRM, idempotencia, rollback, conflictos, revisión/reapertura y límite concurrente. El script `scripts/test-m17-database-local.mts` rechaza cualquier conexión remota.
-- Navegador público sintético: cinco pruebas, componentes reales, API simulada, móvil y escritorio, descarga PDF sin email y reintento estable. No equivale a Next desplegado ni a QA con sesión real.
-- Editor privado sintético: navegador a 390 px, carreras A-B-A, 409, adopción manual de versión, borrador largo, auditoría y revocación sin PII residual.
-- Inventario histórico de Área 4: normaliza solo import/spread literales nuevos. No modifica fixtures, hashes ni expectativas históricas.
-- `pnpm build` obligatorio antes de cada push. El proyecto heredado omite el typecheck global en Next. El chequeo estricto focal no presenta errores en M17; termina con dos errores transitivos preexistentes en `lib/area4/section-assignments.ts`, líneas 71 y 165. Se conservan y no se afirma typecheck global aprobado. ESLint global heredado presenta un error circular de FlatCompat; no se ha cambiado su configuración para ocultarlo.
+La nueva cobertura contrasta las tres fixtures, los diez sectores y ochenta referencias, la base de capacidad, horas propias, ceros, técnico/`F`/`U`, oportunidad fuera del plan, procesos de inicio dentro del plan, rampa, año 1, meses seis/doce, inventario, caja, PDF real y filtro seguro.
 
-Los resultados financieros proceden de referencias históricas del material original, no de datos confirmados de IO. El caso IO no incluye cifras. El original aporta preguntas sectoriales ampliadas para cinco sectores; en los otros cinco se conservan preguntas de tarea y se declara la ampliación humana pendiente. No hay IA generativa ejecutándose, envío externo, correo automático ni pago online.
+Ejecución focal local del 25/12/2026: **29/29 PASS**, con once tests de calibración y dieciocho de QA. La regresión integrada definitiva da **154/154 PASS**, incluidas dos nuevas pruebas de presentación PDF. Se conservan los logs fallidos de expectativas de etiquetas anteriores y de la llamada previa del botón PDF. Se adaptaron a la nueva semántica y se reforzó el contraste numérico sin cambiar oráculos, tolerancias ni negativas.
+
+| Comprobación actual | Estado |
+| --- | --- |
+| Tests focales de la calibración integrada | 29/29 PASS local, con el comando anterior; no acredita UI desplegada. |
+| Regresión completa M17 y PDF/UI coordinada | 154/154 PASS local. Originales/XLSX11, negativos, perfiles, filtros y controles intactos. |
+| Navegador y PDF | Seis subcasos / siete TAP PASS; tres casos a 390/1280 px, tres descargas PDF reales, geometría de página y revisión visual de columnas. API simulada, no QA autenticada. |
+| Build/CI | Primer build exit 0; se repite tras el ajuste visual PDF antes del push. El resultado final consta en la PR. |
+| Preview | Pendiente de URL, SHA y comprobación reales. |
+| Stage | Pendiente del paso posterior y recibo real. |
+
+Las cifras históricas de pruebas iniciales o del fix anterior —incluidos los 47 tests de una ejecución previa— no acreditan un PASS nuevo. La QA de navegador histórica era sintética, con API simulada; no acreditaba Next desplegado ni revisión autenticada. Los resultados PostgreSQL y los historiales de la entrega inicial tampoco se repiten por esta calibración.
+
+`pnpm build` sigue siendo obligatorio antes de cada push. El proyecto heredado omite el typecheck global en Next. El chequeo estricto focal conserva únicamente dos errores transitivos existentes de Área 4 en `section-assignments.ts:71,165`, cero M17. No se declara un verde global ni se cambia ESLint o la configuración para eludir fallos.
+
+Los resultados financieros proceden de referencias históricas, no de datos confirmados de IO. El caso IO no incluye cifras. No hay IA generativa ejecutándose, envío externo de las respuestas, correo automático ni pago online.

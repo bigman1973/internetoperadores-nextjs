@@ -1,106 +1,182 @@
-# M17: modelo local y trazabilidad
+# M17: modelo local, calibración y trazabilidad
 
-## Fuente y ámbito
+## Material de origen y ejecución
 
-`model.ts` conserva el snapshot de España de `simulador-ia.html` y las fórmulas de `Modelo_calculo_Simulador_IA.xlsx` facilitados, con fecha de referencia **25-11-2026**. Incluye diez sectores, ochenta tareas, porcentajes técnicos, paquetes de implantación, perfiles, seis dimensiones de madurez y preguntas sectoriales disponibles. `diagnostico.html`, `Propuesta_Implantacion.md` (contenido HTML) e `informe_ejemplo.pdf` orientan oferta, estructura y cautelas. No validan precios vigentes ni afirmaciones legales. No se han añadido fuentes externas.
+`model.ts` conserva el snapshot de España de `simulador-ia.html` y las fórmulas de `Modelo_calculo_Simulador_IA.xlsx`, con fecha de referencia **25-11-2026**. Incluye diez sectores, ochenta tareas, porcentajes técnicos, paquetes de implantación, perfiles, dimensiones de madurez y preguntas sectoriales. Los demás documentos facilitados orientan oferta, estructura y cautelas. Los precios y los casos del snapshot siguen siendo referencias históricas.
 
-La ejecución no lee esos archivos, fuentes internas, nóminas ni bases de datos. No llama a IA generativa, APIs o terceros. Solo procesa el DTO recibido. El snapshot estático histórico permanece intacto y congelado en `ORIGINAL`; navegador y servidor comparten las reglas.
+El snapshot `ORIGINAL` permanece intacto y congelado. La nueva calibración modifica únicamente la base ilustrativa de horas cuando no hay procesos aportados. Las fuentes externas citadas más abajo sirven para contrastar el orden de magnitud, no para reemplazar porcentajes técnicos ni fórmulas financieras.
 
-## API y unidades
+La ejecución es local y determinista. Procesa el DTO recibido; no lee los documentos de referencia en ejecución, fuentes internas, nóminas ni bases de datos. No llama a IA generativa, APIs o terceros. Navegador y servidor comparten las reglas.
+
+## API, unidades y entradas propias
 
 - `savingSchema`, `SavingsInput`, `createSavingsInput(sector?)`, `calculateSavings(input)` → `SavingsResult`, `kind: 'ahorro'`.
-- `typicalTaskHours(input: Pick<SavingsInput, 'sector' | 'employees' | 'intensity'>, taskId: number)` → **horas de equipo/mes estimadas**, nunca horas por persona ni una medición. Un identificador de tarea inexistente devuelve cero. Esta es la referencia central para el formulario y el cálculo sin procesos aportados; mostrarla o editarla en la UI no debe convertirla automáticamente en una medición.
-- `savingsQuickSummary(result: SavingsResult)` → `{ hoursMonthly: { conservative, likely }, annualTimeValue: { conservative, likely }, startingProcesses: [{ id, name }], firstStep, usesTypicalProcesses }`. Los identificadores son `String(task.id)`, de `'0'` a `'7'`.
+- `typicalTaskHours(input: Pick<SavingsInput, 'sector' | 'employees' | 'intensity'>, taskId: number)` → horas de equipo/mes estimadas. Es la referencia central para formulario y cálculo sin procesos aportados. Una tarea inexistente devuelve cero.
+- `savingsQuickSummary(result: SavingsResult)` → oportunidad de todas las filas, métricas separadas del plan seleccionado y hasta tres procesos de inicio. Su contrato se detalla abajo.
 - `cyberSchema`, `CyberInput`, `CYBER_QUESTIONS`, `calculateCyber(input)` → `CyberResult`, `kind: 'ciberseguridad'`.
 - `paidDiagnosticSchema`, `PaidDiagnosticInput`, `calculatePaidDiagnostic(input)` → `PaidDiagnosticResult`, `kind: 'diagnostico'`, estado `borrador-sin-cobro`.
-- `SECTORS`, `MATURITY_DIMENSIONS`, `PAID_BLOCKERS`, `PAID_SECTOR_QUESTIONS`, `REFERENCE_SOURCES` para formularios y explicaciones.
+- `SECTORS`, `MATURITY_DIMENSIONS`, `PAID_BLOCKERS`, `PAID_SECTOR_QUESTIONS`, `REFERENCE_SOURCES` → referencias para formularios y explicaciones.
+- `CALIBRATION_SOURCES` → tres fuentes externas de contraste, con título, fecha, URL y límites de interpretación; el informe conserva esos límites.
 - `DiagnosticResult`, `diagnosisDraft(result)` y `diagnosticReport(result, now?)` → `ReportDocument` M11. El modelo no importa el renderer PDF.
 
-Los DTO son estrictos, acotados y sin coerción numérica. Se rechazan NaN, infinitos, campos extra, identificadores y orígenes duplicados y horas incompatibles con la plantilla. `usesTypicalProcesses` se conserva en el resultado porque la UI puede no disponer de la entrada original; es `true` solo si `processes` está vacío. Una fila aportada con cero horas sigue siendo una entrada explícita y no activa defaults.
+`diagnosticPdfReport(result, now?)` obtiene primero el mismo informe seguro y crea una copia congelada con números de tabla presentados a dos decimales. Evita solapes de decimales largos entre columnas; no muta el resultado, el borrador ni el DTO preciso. Conserva negativos, null, filas, columnas y filtros. El botón descarga esta copia sin modificar M11 ni ampliar permisos.
 
-## Calibración ilustrativa de procesos típicos
+Los DTO son estrictos, acotados y sin coerción numérica. Rechazan NaN, infinitos, campos extra, identificadores u orígenes duplicados y horas incompatibles con la plantilla. `usesTypicalProcesses` es `true` solo cuando `processes` está vacío. Mostrar una referencia editable no la convierte automáticamente en una medición.
 
-**No existe evidencia empírica nueva para calibrar los volúmenes de estas empresas.** La referencia siguiente es una decisión editorial prudente para mostrar un ejemplo, no una media sectorial validada, percentil, intervalo estadístico ni compromiso de ahorro. Se ha elegido un recorte explícito en lugar de conservar como supuesto invisible la captura de 216,5 h/mes del snapshot de una asesoría de diez personas.
+**Una sola fila propia sustituye toda la referencia típica.** Las horas semanales son las mensuales aportadas divididas por 4,33; las tareas omitidas son cero. Ni plantilla ni intensidad escalan esas horas. Una fila explícita a cero no reactiva defaults. El DTO valida la capacidad física, sin recortar silenciosamente mediciones válidas.
 
-Para cada sector, sean `hᵢ` las horas semanales de equipo del snapshot histórico, `N` las personas e `I` la intensidad:
+## Base típica: hipótesis común de capacidad repetitiva
+
+El **20 % de la capacidad de equipo** es una hipótesis ilustrativa explícita y común a los diez sectores. No es una media validada de España, una probabilidad, un percentil sectorial ni un intervalo estadístico. Los pesos históricos distinguen la distribución entre tareas, no la proporción total de capacidad repetitiva de cada sector.
+
+Sean `N` las personas, `I` la intensidad y `hᵢ` las horas semanales originales de la tarea:
 
 ```text
-wᵢ = hᵢ × 0,20 × (N / 10) × I
-C = N × 40 × 0,10
-f = min(1, C / Σwᵢ)
-horas típicas mensuales de la tarea i = wᵢ × f × 4,33
+C = N × 40 × 4,33                         capacidad física mensual del equipo
+R = C × min(1, 0,20 × I)                  base repetitiva mensual ilustrativa
+Hᵢ = R × hᵢ / Σ hⱼ                       horas mensuales estimadas de la tarea
+Σ Hᵢ = R
 ```
 
-El 20 % del snapshot y el techo del 10 % de la capacidad semanal son **supuestos ilustrativos**, no coeficientes observados. El segundo limita el conjunto de procesos, no cada fila por separado. Las tareas mantienen sus pesos relativos; no se añade otra multiplicación por empleados. Con intensidad fija, el techo y las horas escalan linealmente con `N`, de modo que la referencia es monótona para 1, 5, 10 y 25 personas. La capacidad física total sigue siendo `N × 40 × 4,33` h/mes.
+La suma de pesos se toma dentro del sector. La plantilla se aplica una sola vez; las unidades son horas de equipo, no horas por persona. Ya no se aplica el recorte del 20 % del snapshot ni el antiguo techo conjunto del 10 % de capacidad. Para las intensidades admitidas, la hipótesis ocupa un 10 %, 20 % o 30 % de capacidad con intensidad 0,5, 1 o 1,5. El límite físico de la fórmula es el 100 %.
 
-Se elige `0,20` para reducir de forma transparente un 80 % la base orientativa excesiva conservando sus pesos; no se sostiene que ese factor sea estadísticamente correcto u óptimo. La base de **diez personas** procede de la normalización del prototipo (`hᵢ × N/10`), no de una plantilla mínima ni de diez personas adicionales. No hay nuevas tarifas o importes financieros manuales detrás de este recorte.
+`SECTORS.tasks.hoursPerWeek` representa la misma referencia para diez personas e intensidad 1. Para cualquier otra plantilla/intensidad se consulta `typicalTaskHours`. Los minutos por unidad y los volúmenes de referencia no constituyen mediciones de la empresa ni una fuente independiente para añadir horas. No se inventan volúmenes donde faltaban.
 
-En S2, con diez personas e intensidad 1, captura pasa de **216,5 a 43,3 h/mes de equipo**, antes de atribuir ningún ahorro de IA. El conjunto de ocho procesos pasa a 139,426 h/mes; esta cifra tampoco es una medición. Con intensidad 1,5 se activa el techo conjunto en S2. No se ajustan adopción, captura, costes ni umbrales para compensar la menor base o forzar rentabilidad.
+El caso principal se identifica por nombre: **S2, Asesorías y despachos (fiscal, laboral, contable, jurídico)**. Su tarea 0 es captura de facturas, tickets y justificantes. **S1 es Clínicas privadas**; su tarea 5 es facturas de proveedores y tickets.
 
-Ejemplo principal: **S2, Asesorías y despachos (fiscal, laboral, contable, jurídico)**, tarea 0, captura de facturas, tickets y justificantes; intensidad 1. S1 no es asesoría: es Clínicas privadas; su tarea 5 es facturas de proveedores y tickets.
+| Personas, intensidad 1 | R, h/mes de equipo | S2: captura, h/mes estimadas | S1: facturas de proveedores, h/mes estimadas |
+| ---: | ---: | ---: | ---: |
+| 1 | 34,64 | 10,757764 | 3,260235 |
+| 5 | 173,20 | 53,788820 | 16,301176 |
+| 10 | 346,40 | 107,577640 | 32,602353 |
+| 25 | 866,00 | 268,944099 | 81,505882 |
 
-| Personas | S2: captura, h/mes estimadas | S1: facturas de proveedores, h/mes estimadas |
-| ---: | ---: | ---: |
-| 1 | 4,33 | 0,6928 |
-| 5 | 21,65 | 3,464 |
-| 10 | 43,3 | 6,928 |
-| 25 | 108,25 | 17,32 |
+Estas son bases de tiempo, antes de atribuir ahorro a IA. Sin procesos propios se muestra una sola vez por borrador/PDF: **«Ejemplo con datos típicos de tu sector; añade tus procesos para afinar»**. Las filas se identifican como estimadas y se pueden sustituir por horas propias.
 
-Son horas de equipo de un **ejemplo estimado**, no ahorro de IA, mediciones ni evidencia sectorial. El caso principal se identifica por su nombre real y no se intercambian los identificadores de sector.
+Una calibración empírica requeriría registros anonimizados de tiempo y volumen, actividad normal y estacional, revisión y excepciones, funciones ya automatizadas y controles de doble conteo. Hasta disponer de esos registros, el modelo conserva la etiqueta de hipótesis.
 
-`SECTORS.tasks.hoursPerWeek` refleja esta misma referencia ilustrativa para diez personas e intensidad 1. Los volúmenes orientativos disponibles se reducen también al 20 %; los minutos por unidad, las preguntas y el snapshot histórico permanecen intactos. No se crean volúmenes donde faltaban. Para otras plantillas/intensidades se usa `typicalTaskHours`, no estos metadatos estáticos.
+## Fuentes de contraste y denominadores
 
-Si no se aportan procesos, se presenta una sola vez en cada borrador/PDF: **«Ejemplo con datos típicos de tu sector; añade tus procesos para afinar»**. Las filas se identifican como base estimada, sin inventar una ubicación pendiente por tarea. La UI debe permitir introducir horas propias y distinguirlas del ejemplo.
+Las siguientes publicaciones se usan para contrastar órdenes de magnitud. El 20 % de base repetitiva y los porcentajes técnicos del prototipo siguen siendo supuestos del modelo. Las cifras publicadas no generan nuevos coeficientes por sector.
 
-Si se aporta al menos un proceso, **sustituye por completo** la referencia: horas semanales = horas mensuales aportadas / 4,33; tareas omitidas = cero. No se aplica ni el recorte, ni el techo ilustrativo, ni la intensidad, ni el factor de plantilla a horas aportadas. Solo se conserva la validación física del DTO; no se recortan silenciosamente mediciones válidas.
+| Fuente | Dato y población | Uso y límite |
+| --- | --- | --- |
+| [NBER, Dinamarca, mayo de 2025](https://www.nber.org/system/files/working_papers/w33777/revisions/w33777.rev0.pdf) | Ahorro autodeclarado del 2,8 % del tiempo entre usuarios. El estudio abarca aproximadamente 25.000 trabajadores y 7.000 centros de trabajo en once ocupaciones. Para contables aparecen 0,9 % sin apoyo y 2,2 % con apoyo. | Son grupos con distinto apoyo, no los extremos de un intervalo estadístico ni una calibración de pymes españolas. |
+| [Federal Reserve Bank of St. Louis, noviembre de 2025](https://www.stlouisfed.org/on-the-economy/2025/nov/state-generative-ai-adoption-2025) | El tiempo ahorrado equivale al 1,6 % de las horas de todos los trabajadores en 2025, incluidos los no usuarios. | El denominador ya incorpora a los no usuarios. No se aplica otra adopción a esa cifra para compararla. |
+| [UK GDS, experimento M365 Copilot, junio de 2025](https://assets.publishing.service.gov.uk/media/683db42bd23a62e5d32680d0/M365_Copilot_Experiment_Findings_Report.pdf) | Media autodeclarada de 26 minutos diarios, con 7.115 respuestas en un piloto de unas 20.000 personas. | Es un piloto de la administración británica. No acredita ahorro de caja ni representa una pyme española. |
 
-Para una futura calibración defendible hacen falta registros anonimizados de tiempo y volumen, muestras representativas de actividad normal y estacional, revisión/excepciones, funciones ya automatizadas y ausencia de doble conteo. Hasta disponer de ellos, se mantiene la etiqueta de supuesto y se prefiere medir el proceso real. No se incorporan resultados de proveedor como datos de la empresa.
+El escenario prudente y el probable son simulaciones condicionales. Sus etiquetas no expresan probabilidades de éxito. El modelo conserva revisión humana y exige medir el proceso antes de presupuestar o decidir.
 
-## Fórmulas financieras conservadas
+## Horas técnicas, horas liberadas y horas reutilizables
 
-Se conservan **4,33 semanas/mes (~52/año)** para reproducir el XLSX con procesos aportados; no se cambia silenciosamente a 46 semanas. Los volúmenes deben ser medias representativas, no semanas pico.
+Para cada tarea y escenario se distinguen tres magnitudes:
 
-Capacidad mensual estimada = horas × porcentaje técnico de tarea/escenario × adopción × aprovechamiento. Adopción base prudente/probable/optimista = 35/60/80 %, multiplicada por `(0,75 + 0,5 × madurez/100)`, con máximo 1. Captura = 25/50/70 %, limitada por la declarada si existe. Rampa = 10/6/4 meses; inicios de fase = meses 1/4/7. La fecha deseada de empezar expresa intención y no cambia el calendario del motor.
+```text
+Tᵢ = Hᵢ × porcentaje técnico original de tarea/escenario
+Fᵢ = Tᵢ × adopción                        hoursFreedMonthly
+Uᵢ = Fᵢ × aprovechamiento                 hoursUsefulMonthly
+valor mensual del tiempo = Uᵢ × coste-hora del perfil
+```
 
-Se conservan porcentajes técnicos de las ochenta tareas, costes históricos por perfil, tarifa, cambio, factor de tamaño 0,8–2, modos externo/mixto/guiado, formación, gestión del cambio 20 %, contingencia 15 %, sobrecoste prudente 25 %, licencias, consumo, mantenimiento y gobierno. La selección sigue usando valor/coste a 36 meses ≥1,2; con presupuesto positivo conserva el prefijo voraz por ratio que cabe en año 1 y señala selecciones por debajo del umbral. Un cambio de plan al cambiar la plantilla puede romper monotonicidad del resumen seleccionado: la garantía de monotonicidad anterior se refiere a la base típica, no a la selección financiera.
+`F` expresa tiempo liberado después de adopción y antes de aprovechamiento. `U` expresa la parte que se estima reutilizable. El valor económico usa `U`, nunca `F` directamente. Ninguna de estas magnitudes es automáticamente dinero en caja.
 
-Las curvas, cascadas, negativos, caja, netos, ROI y recuperación no se recalibran. **Cambian los resultados financieros de ejemplos sin mediciones porque cambia su entrada de horas**, no las fórmulas. El inventario no es necesario para calcular procesos.
+Una fila exclusivamente `sin-ia` mantiene sus horas, origen, prioridad y alternativa convencional. Su tasa técnica de IA y sus horas de IA son cero. También se mantiene como pendiente de medición cualquier mejora convencional de filas con técnico cero; el modelo no inventa un ahorro auxiliar ni un nuevo coeficiente. El aviso global es «Ahorro convencional pendiente de medición». Cero de IA no acredita ausencia de mejora convencional.
 
-### Resumen compartido de UI y PDF
+## Contrato de `savingsQuickSummary`
 
-`hoursMonthly.conservative/likely` toma `scenarios.pru/pro.hoursMonthly`: capacidad del plan tras adopción y aprovechamiento, en régimen; no potencial técnico ni horas previas al aprovechamiento, ni promesa del primer año.
+Cada rango tiene `{ conservative, likely }`, correspondientes a prudente y probable. La oportunidad principal agrega **todas las filas cuantificadas**, incluidas las que no están en el plan financiero seleccionado. El helper no muta el resultado.
 
-`annualTimeValue.conservative/likely` toma `scenarios.pru/pro.timeValueYear1`: suma del valor mensual de los primeros doce meses de curva, con rampa y calendario. **No** usa software, caja, neto, potencial técnico bruto, `annualConservative/annualLikely` ni doce veces el valor mensual en régimen.
+| Campo | Alcance y unidad |
+| --- | --- |
+| `repetitiveHoursMonthly` | Número: suma de todas las horas base `Hᵢ`, típicas o aportadas, en h/mes. |
+| `technicalHoursMonthly` | Rango: suma de `Tᵢ`, antes de adopción, en h/mes. |
+| `hoursMonthly` | Rango: suma de `Fᵢ` de todas las tareas, en régimen y en h/mes. |
+| `reusableHoursMonthly` | Rango: suma de `Uᵢ` de todas las tareas, en régimen y en h/mes. |
+| `hoursYear1` | Rango: suma de `Fᵢ` con la rampa y el calendario de cada iniciativa durante los primeros doce meses, en horas. |
+| `averageHoursMonthlyYear1` | Rango: `hoursYear1 / 12`, en h/mes. |
+| `hoursMonth6`, `hoursMonth12` | Rangos: `F` de todas las tareas en esos meses, aplicando la rampa de su fase, en h/mes. |
+| `regimeFromMonth` | Rango: primer mes en que las tareas con horas liberadas positivas alcanzan conjuntamente su régimen completo. No es un plazo universal de 6–12 meses. |
+| `annualTimeValue` | Rango: valor del tiempo de todas las tareas, `Uᵢ × coste-hora del perfil`, con rampa durante el año 1, en EUR. Excluye inventario, caja y costes. |
+| `planHoursMonthly` | Rango legacy del plan: `scenarios.pru/pro.hoursMonthly`, suma de `Uᵢ` solo de las iniciativas seleccionadas. |
+| `planAnnualTimeValue` | Rango legacy del plan: `scenarios.pru/pro.timeValueYear1`, suma de los doce primeros valores de su curva financiera. |
+| `startingProcesses` | Hasta tres `{ id, name }`; identificadores `String(task.id)`, de `'0'` a `'7'`. Solo procesos existentes dentro del plan, con horas base y reutilizables positivas. |
+| `firstStep`, `usesTypicalProcesses` | Primer paso descriptivo y origen de las horas; se conservan. |
 
-Se ofrecen **hasta tres** procesos del plan con horas base y capacidad cuantificada positivas. Se ordenan por prioridad alta/media/baja, fase más temprana, mayor capacidad mensual estimada y, en empate, identificador. No se rellenan huecos con tareas omitidas, a cero, fuera del plan o exclusivamente sin IA. Si no hay candidatos, el primer paso invita a medir y comparar sin IA, sin inventar una recomendación de compra. El helper no muta el resultado.
+Los procesos de inicio mantienen el orden de prioridad alta/media/baja, fase más temprana, mayor capacidad reutilizable y, en empate, identificador. No se añaden procesos fuera del plan para rellenar tres puestos. Sin candidatos, el primer paso invita a medir y comparar sin IA, sin inventar una recomendación de compra.
 
-El PDF usa exactamente `savingsQuickSummary`; muestra primero rango de horas/mes, valor del tiempo €/año prudente–probable, procesos de inicio y primer paso. M11 imprime las secciones antes de las tablas. Las tablas de procesos preceden a las tablas financieras. Cada proceso con horas positivas conserva una alternativa descriptiva **Sin IA** y otra **Con IA**. El aviso de ahorro convencional no medido y las cautelas sobre revisión/rampa se explican una vez, no se anexan a cada alternativa. El inventario de programas es una sección opcional posterior a los procesos. Las etiquetas públicas usan horas/mes u horas/año; los nombres de campos internos se conservan por compatibilidad.
+Una restricción presupuestaria puede dejar `startingProcesses` y las métricas del plan vacíos, aunque siga existiendo oportunidad en todas las filas. Captura cero conserva `F`, pero deja `U` y su valor a cero. El inventario opcional no cambia estas magnitudes. Si no hay tareas con `F` positiva, `regimeFromMonth` devuelve cero y el informe no asigna un mes de régimen.
 
-## Otras adaptaciones y límites
+### Rampa por iniciativa
 
-- España/EUR; personas 1–250 e intensidad 0,5–1,5. No se cambian límites ni guardas de entorno.
-- Precios, tarifa, costes por perfil y cambio son referencias históricas, no revalidadas. Inversión, netos y payback son simulaciones condicionales, no oferta ni ROI definitivo. Sin presupuesto positivo los ratios ROI permanecen `null`.
-- Un proceso exclusivamente `sin-ia` no recibe ahorro ni costes de IA. Cero en ese escenario no prueba ausencia de mejoras convencionales. Con volumen cero no se generan costes, valor ni payback ficticios.
-- Un asistente compatible ya pagado evita recomprar esa licencia, no vuelve gratuitas las demás herramientas o consumos. Se conserva `copilotPaid`.
-- Caja solo por extras/subcontratación o contratación evitada, con destino e importe declarados; se limita a ese gasto y permanece dentro del valor del tiempo. Sin importe, caja cero. Facturación por hora no se transforma en caja.
-- Cuotas mensuales totales por programa, nunca por usuario. Solo uso bajo aporta rango suplementario bruto 20/40 % (regla propia explícita). No se suma a curva, neto, ROI ni caja. No hay bajas automáticas: verificar dependencias, permanencia, exportación/restauración, conservación contable y RGPD.
-- `annualConservative/annualLikely` siguen siendo valor del tiempo año 1 más cuotas potenciales, un agregado bruto, no caja ni neto. `hoursConservative/hoursLikely` siguen siendo horas anuales en régimen. Se conserva su contrato, pero no son las cifras del nuevo resumen rápido.
-- El original contiene doce preguntas ampliadas para cinco sectores; en los otros cinco se reutilizan las ocho preguntas de tarea. Se declara la necesidad de ampliación humana y no se inventan volúmenes faltantes.
-- Madurez: seis áreas × tres preguntas 0–4 o desconocido; cada área necesita dos respuestas conocidas y solo se promedian las seis si todas están evaluadas. En otro caso, referencia 50 expresamente no evaluada. `score` superior entero; `maturity.score` conserva precisión.
-- El diagnóstico produce borrador en tres fases, riesgos y criterios de parar. Respuestas libres no crean finanzas. No es compra, pago, correo ni dictamen revisado.
+Se conservan `K = 10/6/4` meses para prudente/probable/optimista y los inicios de fase `s = 1/4/7`. Para el mes calendario `m`:
 
-## Ciber e informes seguros M11
+```text
+q = m − s + 1
+r(m) = 0                                  si q ≤ 0
+r(m) = min(1, (q − 1) / (K − 1))           si q > 0
+F(m) = Σ Fᵢ × rᵢ(m)
+valor(m) = Σ Uᵢ × coste-horaᵢ × rᵢ(m)
+```
 
-Ciber conserva quince controles ponderados: sí=0, parcial=0,5 y no/no sé=1. Copias, restauración y MFA: una ausencia/desconocimiento impone mínimo 50; dos, mínimo 75. Tres recomendaciones y advertencia de que riesgo bajo no garantiza seguridad. No se ejecutan pruebas técnicas ni análisis de vulnerabilidades.
+El primer mes de cada fase aporta cero. La primera fase alcanza régimen en el mes 10 prudente y en el 6 probable; la optimista, en el 4. El total depende de la última fase con horas positivas. Una tercera fase activa alcanza régimen en el mes 16 prudente y el 12 probable. Una segunda fase como última fase activa lo hace en los meses 13 y 9.
 
-Los autoinformes mantienen `buildSafeReport`, sensibilidad declarada `public`, audiencia `internal` y **`canReadPayroll=false`**, exclusivamente para el DTO local. La audiencia evita que la heurística cliente descarte recomendaciones benignas sobre contraseñas o coste; no concede acceso a fuentes. Si un nombre arbitrario de programa activa el filtro de información de personas, se devuelve error explícito: no se exporta un informe mutilado ni se elevan permisos.
+### Fixtures solicitadas de los nuevos defaults
 
-Se conservan oferta opcional de 100 € + IVA, descuento en 60 días, sesión de 30 minutos con David, ausencia de cobro automático y caso IO sin cifras. La frase pública de revisión es **«Un consultor de Internet Operadores revisa tu caso antes de la sesión»**. No se presenta el cálculo como una revisión profesional ya realizada. Ciber mantiene `/cero-riesgos`.
+Son escenarios de prueba, **no datos reales medidos**. Todos usan intensidad 1 y M365, sin presupuesto, procesos propios ni programas. Las cifras siguientes se redondean solo para lectura; los tests conservan los valores numéricos esperados y la tolerancia histórica.
 
-La extensión del borrador cambia al eliminar duplicados, no por recortes silenciosos. Se mantiene el contenido financiero completo de 36 meses y los límites de almacenamiento y cuerpo existentes; este cambio no modifica backend, DB, perfiles ni permisos.
+| Fixture | R h/mes | Técnico h/mes | F h/mes | U h/mes | F año 1, horas | Valor del tiempo año 1, EUR | Régimen prudente/probable |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| S2 asesoría, 10 personas | 346,4 | 36,791553–89,827329 | 12,877043–53,896398 | 3,219261–26,948199 | 59,264522–349,519752 | 319,170773–3.774,838013 | 16 / 12 |
+| S4 comercio, 5 personas | 173,2 | 19,485–38,97 | 6,81975–23,382 | 1,704938–11,691 | 37,671–170,911286 | 201,660502–1.789,975372 | 13 / 9 |
+| S6 logística, 30 personas | 1.039,2 | 132,897692–256,802308 | 46,514192–154,081385 | 11,628548–77,040692 | 187,105962–904,703538 | 935,028997–9.043,977676 | 16 / 12 |
 
-## Pruebas y diferencias autorizadas frente al original
+Las cifras salen del cálculo; no se ajustan coeficientes para alcanzar una franja de ahorro deseada. Comparar 53,9 h/mes `F` de todas las filas con un valor anterior cercano a 2,4 h/mes `U` de un plan seleccionado mezcla alcances y bases de entrada. La trazabilidad requiere distinguir total frente a seleccionado, antes frente a después de aprovechamiento y defaults nuevos frente a anteriores. No son dos mediciones equivalentes.
 
-`tests/m17-qa-model.test.ts` comprueba referencia central, monotonía por 1/5/10/25 personas en diez sectores, las ochenta tareas, techo ilustrativo y físico, captura S2 de diez personas a 43,3 h/mes, sustitución por procesos aportados, resumen compartido, advertencias únicas, alternativas, borrador/PDF real y rechazo de informes filtrados. Comprueba además fixtures financieros originales con **horas aportadas**, incluidos resultados negativos, y coherencia de cascadas y curvas. No necesita nuevas fuentes ni servicios externos.
+## Fórmulas financieras y campos legacy conservados
 
-El oráculo congelado de `tests/m17-model.test.ts` llamado `equivalencia con motor original: diez sectores y tres escenarios` ya no describe los nuevos defaults sin mediciones. No debe regenerarse para aparentar equivalencia: puede conservar sus cifras originales usando explícitamente las horas históricas de equipo como procesos aportados. La prueba XLSX de once personas ya aporta procesos y debe conservar sus cifras. También quedan obsoletas las expectativas de nombres personales y de la nota convencional pegada a cada alternativa. La adaptación de pruebas existentes corresponde al coordinador; no se han editado ni ejecutado en esta tarea.
+Se conservan 4,33 semanas/mes para reproducir el XLSX con procesos aportados. No se sustituye por 46 semanas. Los volúmenes deben representar actividad media, no semanas pico.
+
+Adopción base prudente/probable/optimista = 35/60/80 %, multiplicada por `(0,75 + 0,5 × madurez/100)`, con máximo 1. Aprovechamiento = 25/50/70 %, limitado por el máximo declarado. Se conservan porcentajes técnicos, costes históricos por perfil, tarifa, cambio, factor de tamaño 0,8–2, modos externo/mixto/guiado, formación, gestión del cambio 20 %, contingencia 15 %, sobrecoste prudente 25 %, licencias, consumo, mantenimiento y gobierno.
+
+La selección sigue usando valor/coste a 36 meses ≥1,2. Con presupuesto positivo conserva el prefijo voraz por ratio que cabe en año 1 y señala selecciones por debajo del umbral. La base típica es monótona con plantilla e intensidad; un cambio de plan puede romper la monotonía de las métricas seleccionadas.
+
+Las curvas financieras de 36 meses, cascadas, negativos, inversión, caja, netos, ROI y recuperación mantienen su alcance de **plan seleccionado** y sus fórmulas. Cambiar los defaults cambia la entrada de los ejemplos sin mediciones. No cambia los resultados del motor para las mismas horas propias. Un resumen de oportunidad de todas las filas no se usa como ingreso del plan ni se resta de su inversión para inventar rentabilidad.
+
+- `SavingsScenario.hoursMonthly` sigue siendo `U` seleccionado, no el nuevo `SavingsQuickSummary.hoursMonthly`, que es `F` total.
+- `SavingsScenario.hoursFreedMonthly` sigue siendo `F` seleccionado. Su curva de valor y `timeValueYear1` siguen siendo seleccionados.
+- `annualConservative/annualLikely` siguen siendo valor del tiempo seleccionado año 1 más cuotas potenciales: agregado bruto, no caja ni neto.
+- `hoursConservative/hoursLikely` siguen siendo horas reutilizables seleccionadas anuales en régimen. `timeValueConservative/timeValueLikely` siguen el valor año 1 del plan.
+- Sin presupuesto positivo, los ratios ROI permanecen `null`. Los demás resultados financieros son simulaciones con referencias históricas, no una oferta vigente.
+- Caja exige destino e importe declarado para extras/subcontratación o contratación evitada. Se limita a ese gasto y forma parte del valor del tiempo, sin sumarse de nuevo. Sin importe, caja cero. Facturación por hora no se convierte en caja.
+- Un asistente compatible ya pagado evita recomprar esa licencia, no vuelve gratuitas otras herramientas o consumos. Se conserva `copilotPaid`.
+- Las cuotas de programas son totales por mes, nunca por usuario. Solo uso bajo aporta el rango bruto suplementario 20/40 % como regla propia. No entra en curvas, caja ni ROI. No hay bajas automáticas: verificar dependencias, permanencias, exportación/restauración, conservación contable y RGPD.
+
+## Pantalla, borrador y PDF
+
+Pantalla y PDF deben consumir el mismo `savingsQuickSummary` y distinguir base repetitiva, potencial técnico, `F`, `U`, año 1 y rampa. La oportunidad principal puede incluir filas fuera del plan; los procesos de inicio, inversión y retorno permanecen vinculados al plan. Las etiquetas públicas explican el alcance sin presentar nombres internos como conceptos intercambiables.
+
+M11 imprime las secciones antes de las tablas. Los procesos preceden al inventario opcional y a las tablas financieras. Cada proceso con horas positivas conserva una alternativa **Sin IA** y otra **Con IA**. El aviso de mejora convencional pendiente se explica una sola vez. Las tablas mantienen visibles las filas fuera del plan, la condición estimada/aportada y el estado pendiente donde falta cuantificación convencional.
+
+Los autoinformes mantienen `buildSafeReport`, sensibilidad declarada `public`, audiencia `internal` y **`canReadPayroll=false`**, exclusivamente para el DTO local. La audiencia permite recomendaciones benignas sobre contraseñas y coste; no concede acceso a fuentes. Si un nombre arbitrario de programa activa el filtro de información de personas, se devuelve error explícito: no se exporta un informe mutilado ni se elevan permisos.
+
+Se conservan oferta opcional de 100 € + IVA, descuento en 60 días, sesión de 30 minutos con David, ausencia de cobro automático y caso IO sin cifras. La frase pública es **«Un consultor de Internet Operadores revisa tu caso antes de la sesión»**. El cálculo no acredita una revisión profesional ya realizada.
+
+## Otros límites conservados
+
+España/EUR, personas 1–250 e intensidad 0,5–1,5. No se cambian límites de almacenamiento, cuerpo, backend, DB, perfiles, permisos ni guardas de entorno.
+
+Madurez mantiene seis áreas de tres preguntas 0–4 o desconocido. Cada área necesita dos respuestas conocidas. Solo se promedian las seis áreas si están evaluadas; en otro caso se usa la referencia 50 expresamente no evaluada. El `score` superior es entero; `maturity.score` conserva precisión. El diagnóstico es un borrador en tres fases, con riesgos y criterios de parar. Las respuestas libres no crean finanzas.
+
+El original contiene doce preguntas ampliadas para cinco sectores. En los demás se conservan las ocho preguntas de tarea y la necesidad de ampliación humana. No se inventan volúmenes. Ciber conserva quince controles ponderados y sus mínimos por copias, restauración y MFA; mantiene `/cero-riesgos` y no ejecuta pruebas técnicas.
+
+## Pruebas y validación de esta calibración
+
+`tests/m17-calibration.test.ts` cubre los tres casos solicitados, la base común de capacidad, separación técnico/`F`/`U`, oportunidad de todas las filas, métricas legacy seleccionadas, rampa por fase, año 1, meses seis/doce, presupuesto, inventario, horas propias, cero explícito y captura cero.
+
+`tests/m17-qa-model.test.ts` adapta únicamente las expectativas de defaults y de alcance del resumen. Conserva sus fixtures finales `ORIGINAL_WEEKLY`, `ORIGINAL_EXPECTED` y XLSX de once personas, sus importes negativos y la tolerancia original. También conserva los controles de procesos de inicio dentro del plan, alternativas, informes seguros, PDF real y ausencia de servicios externos.
+
+`tests/m17-model.test.ts` no se modifica. Su oráculo financiero usa las horas históricas como procesos aportados y sigue siendo el contrato de equivalencia con el motor original. Las cifras originales y del XLSX no se regeneran para ajustarlas a los defaults.
+
+La ejecución local de `pnpm exec tsx --test tests/m17-qa-model.test.ts tests/m17-calibration.test.ts` del 25/12/2026 dio **29/29 PASS**. Incluye once tests de calibración y dieciocho de QA. La ejecución inicial dio 25/27 por dos expectativas textuales antiguas; se corrigieron al contrato actual y se reforzó el contraste numérico F/U. El bloque QA de oráculos originales y XLSX conserva su SHA-256 anterior a las ediciones.
+
+La validación final de la implementación coordinada y sus recibos de Preview y Stage quedan pendientes hasta las ejecuciones correspondientes. Los resultados históricos de pruebas o despliegues no acreditan esta calibración.
