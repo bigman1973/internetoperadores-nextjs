@@ -99,9 +99,13 @@ const B6_RETURNS_SQL = `SELECT a.id::text AS id,a.remesa_id AS "remittanceId",a.
  ) closure ON TRUE
  WHERE a.estado::text='CONFIRMADA' ORDER BY a.id LIMIT 25001`
 type B6ReturnRow = Omit<B6ReturnInput, 'sumAllActiveCents'> & { sumAllActiveCents: string | null }
-const BALANCES_SQL = `SELECT m.id,m.cuenta_id AS "cuentaId",m.fecha_operacion AS "fechaOperacion",m.importe,m.saldo
- FROM movimientos_bancarios m WHERE m.duplicado_de_id IS NULL AND m.fecha_operacion::date=(
- SELECT MAX(x.fecha_operacion::date) FROM movimientos_bancarios x WHERE x.cuenta_id=m.cuenta_id AND x.duplicado_de_id IS NULL AND x.saldo IS NOT NULL)
+const BALANCES_SQL = `WITH latest_balance_day AS (
+ SELECT x.cuenta_id,MAX(x.fecha_operacion::date) AS day FROM movimientos_bancarios x
+ WHERE x.duplicado_de_id IS NULL AND x.saldo IS NOT NULL GROUP BY x.cuenta_id
+)
+ SELECT m.id,m.cuenta_id AS "cuentaId",m.fecha_operacion AS "fechaOperacion",m.importe,m.saldo
+ FROM movimientos_bancarios m JOIN latest_balance_day d ON d.cuenta_id=m.cuenta_id AND m.fecha_operacion::date=d.day
+ WHERE m.duplicado_de_id IS NULL
  ORDER BY m.cuenta_id,m.fecha_operacion,m.id LIMIT 25001`
 
 export async function readTreasurySnapshot(now = new Date()): Promise<TreasurySnapshot> {

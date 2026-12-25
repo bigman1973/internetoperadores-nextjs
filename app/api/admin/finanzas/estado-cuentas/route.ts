@@ -55,7 +55,10 @@ export async function GET() {
       : []
     const movimientosPorCuenta = new Map<string, any[]>()
     for (const movimiento of movimientos) {
-      movimientosPorCuenta.set(movimiento.cuentaId, [...(movimientosPorCuenta.get(movimiento.cuentaId) ?? []), movimiento])
+      // Conservar el orden del lector sin copiar todos los apuntes anteriores en cada fila.
+      const lista = movimientosPorCuenta.get(movimiento.cuentaId)
+      if (lista) lista.push(movimiento)
+      else movimientosPorCuenta.set(movimiento.cuentaId, [movimiento])
     }
     const estadoCuentas = cuentas.map((cuenta: any) => {
       const movimientosCuenta = movimientosPorCuenta.get(cuenta.id) ?? []
