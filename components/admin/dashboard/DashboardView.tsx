@@ -27,7 +27,7 @@ function Rows({ rows }: { rows?: DashboardRow[] }) {
   return <div className="dashboard-items">
     {rows.map((row, index) => {
       const content = <><Status row={row} /><div><div className="dashboard-item-title">{emptyValue(row.title)}</div><div className="dashboard-item-detail">{emptyValue(row.detail)}</div></div>{row.action ? <span className="dashboard-item-action">{row.action}</span> : <span aria-hidden="true" />}</>
-      return row.href ? <Link className="dashboard-item" href={row.href} key={`${row.title}-${index}`}>{content}</Link> : <div className="dashboard-item" key={`${row.title}-${index}`}>{content}</div>
+      return row.href ? <Link className="dashboard-item" href={row.href} prefetch={false} key={`${row.title}-${index}`}>{content}</Link> : <div className="dashboard-item" key={`${row.title}-${index}`}>{content}</div>
     })}
   </div>
 }
@@ -37,7 +37,7 @@ function Checks({ checks }: { checks?: DashboardCheck[] }) {
   return <div className="dashboard-checks">
     {checks.map((check, index) => {
       const content = <><span className={`dashboard-check-box ${check.done === true ? 'on' : ''}`} aria-hidden="true" /> <span>{emptyValue(check.label)}</span><span className="dashboard-check-detail">{emptyValue(check.detail)}</span></>
-      return check.href ? <Link className="dashboard-check" href={check.href} key={`${check.label}-${index}`}>{content}</Link> : <div className="dashboard-check" key={`${check.label}-${index}`}>{content}</div>
+      return check.href ? <Link className="dashboard-check" href={check.href} prefetch={false} key={`${check.label}-${index}`}>{content}</Link> : <div className="dashboard-check" key={`${check.label}-${index}`}>{content}</div>
     })}
   </div>
 }
@@ -103,13 +103,13 @@ function Bars({ points, chart, title }: { points?: DashboardPoint[]; chart: 'mon
 
 function Block({ block }: { block: DashboardBlock }) {
   const body = block.state === 'soon' ? <p className="dashboard-empty">Próximamente</p> : block.state === 'unavailable' ? <p className="dashboard-empty">{emptyValue(block.message)}</p> : block.state === 'empty' ? <p className="dashboard-empty">{emptyValue(block.message) || 'No hay pendientes.'}</p> : block.chart ? <Bars points={block.points} chart={block.chart} title={block.title} /> : block.checks ? <Checks checks={block.checks} /> : block.goals ? <Goals goals={block.goals} /> : <Rows rows={block.rows} />
-  const title = block.href ? <Link className="dashboard-panel-link" href={block.href}>{block.title}</Link> : block.title
+  const title = block.href ? <Link className="dashboard-panel-link" href={block.href} prefetch={false}>{block.title}</Link> : block.title
   return <div data-dashboard-block={block.id}><Panel title={title} help={block.help}>{body}</Panel></div>
 }
 
 function Kpi({ kpi }: { kpi: DashboardKpi }) {
   const content = <><div className="eyebrow">{emptyValue(kpi.label)}</div><div className={`v ${kpi.tone ?? ''}`}>{emptyValue(kpi.value)}</div><div className="s">{emptyValue(kpi.sub)}</div></>
-  return kpi.href ? <Link className="kpi dashboard-kpi" href={kpi.href}>{content}</Link> : <div className="kpi dashboard-kpi">{content}</div>
+  return kpi.href ? <Link className="kpi dashboard-kpi" href={kpi.href} prefetch={false}>{content}</Link> : <div className="kpi dashboard-kpi">{content}</div>
 }
 
 export function DashboardView({ model, controls }: DashboardViewProps) {
