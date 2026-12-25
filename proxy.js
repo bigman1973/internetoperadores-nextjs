@@ -530,6 +530,7 @@ function financeAreas(pathname) {
   const section = pathname.slice('/api/admin/finanzas/'.length).split('/')[0];
   const aliases = {
     dashboard: ['admin.finanzas'],
+    tesoreria: pathname === '/api/admin/finanzas/tesoreria' ? ['admin.finanzas.tesoreria'] : [],
     'analitica-costes': ['admin.finanzas.analitica_costes'],
     'costes-operadora': ['admin.finanzas.analitica_costes'],
     'reparto-clientes': ['admin.finanzas.analitica_costes'],
