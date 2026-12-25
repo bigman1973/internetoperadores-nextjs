@@ -2,11 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getServerSession } from 'next-auth';
 import { authOptions } from '@/lib/auth';
 import { prisma } from '@/lib/prisma';
+import { rejectDisabledReportsHistory } from '@/lib/grandes-cuentas-informes/history-disabled';
 
 export const dynamic = 'force-dynamic';
 
 // GET: listar informes o obtener uno por mes/anio
 export async function GET(req: NextRequest) {
+  const disabledHistory = rejectDisabledReportsHistory(req);
+  if (disabledHistory) return disabledHistory;
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -23,6 +26,8 @@ export async function GET(req: NextRequest) {
 
 // POST: crear o actualizar informe
 export async function POST(req: NextRequest) {
+  const disabledHistory = rejectDisabledReportsHistory(req);
+  if (disabledHistory) return disabledHistory;
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -40,6 +45,8 @@ export async function POST(req: NextRequest) {
 
 // PUT: actualizar estado (borrador → revisado → entregado)
 export async function PUT(req: NextRequest) {
+  const disabledHistory = rejectDisabledReportsHistory(req);
+  if (disabledHistory) return disabledHistory;
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
@@ -63,6 +70,8 @@ export async function PUT(req: NextRequest) {
 
 // DELETE
 export async function DELETE(req: NextRequest) {
+  const disabledHistory = rejectDisabledReportsHistory(req);
+  if (disabledHistory) return disabledHistory;
   const session = await getServerSession(authOptions);
   if (!session) return NextResponse.json({ error: 'No autorizado' }, { status: 401 });
 
