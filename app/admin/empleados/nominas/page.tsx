@@ -315,7 +315,13 @@ export default function NominasPage() {
                   ) : (
                     <XCircleIcon className="h-3.5 w-3.5 text-red-500" />
                   )}
-                  <span>{MESES[r.mes]}: {r.success ? `${r.summary?.empleados || 0} empleados; ${r.documentos || 0} documentos ${syncResult.dryRun ? 'previstos' : 'vinculados'}` : r.error}</span>
+                  <span>{MESES[r.mes]}: {r.success ? `${r.summary?.empleados || 0} empleados; ${r.documentos || 0} documentos ${syncResult.dryRun ? 'previstos' : 'vinculados'}` : r.error?.split(' Fichero: ')[0]}</span>
+                  {!r.success && syncResult.dryRun === true && r.error?.includes(' Fichero: ') && (
+                    <details className="w-full mt-1">
+                      <summary className="cursor-pointer font-medium">Ver motivo</summary>
+                      <p className="mt-1 break-words">Fichero: {r.error.split(' Fichero: ')[1]}</p>
+                    </details>
+                  )}
                   {r.success && (r.liquidacionesEnResumen || r.sinReciboIndividual) ? <span className="text-xs text-amber-800">
                     {r.liquidacionesEnResumen || 0} liquidaciones incluidas en resumen; {r.sinReciboIndividual || 0} personas sin recibo individual.
                   </span> : null}

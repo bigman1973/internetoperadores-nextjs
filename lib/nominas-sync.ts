@@ -47,7 +47,7 @@ function sum(a: NominaParseResult, b: NominaParseResult): NominaParseResult {
 }
 
 /** Un mes se prepara por completo antes de escribir nada; los documentos ambiguos lo bloquean. */
-export async function syncPayrollMonth(year: number, month: number, files: PayrollDriveFile[], dryRun = false): Promise<Result> {
+export async function syncPayrollMonth(year: number, month: number, files: PayrollDriveFile[], dryRun = false, options: { diagnosticoSinImportes?: boolean } = {}): Promise<Result> {
   const candidates = files.filter(f => f.monthNum === month);
   const bulk = candidates.filter(f => f.tipo === 'costes_io');
   if (bulk.length > 1) return { mes: month, success: false, empleados: 0, documentos: 0, incidencias: [], error: 'Hay más de un resumen de costes: revisar manualmente' };
@@ -190,8 +190,20 @@ export async function syncPayrollMonth(year: number, month: number, files: Payro
               error: 'El PDF individual no tiene un componente correspondiente en el resumen de costes. Se requiere conciliación manual.' };
           }
           if (!payrollAmountsMatch(component, record)) {
+            // La API habilita este detalle únicamente con identidad SUPER_ADMIN SQL viva.
+            // Nunca incluir cifras, NIF ni valores del resumen/recibo en la respuesta.
+            const labels = { devengadoTotal: 'bruto', netoPercibir: 'líquido', irpf: 'IRPF', ssTrabajador: 'Seguridad Social trabajador', ssEmpresa: 'Seguridad Social empresa', baseIrpf: 'base IRPF', costeTotalEmpresa: 'coste total empresa' } as const;
+            const fields = (Object.keys(labels) as (keyof typeof labels)[])
+              .filter(field => !(Math.abs(cents(component[field]) - cents(record[field])) <= 1))
+              .map(field => labels[field]);
+            const name = pdf.file.name;
+            const safeName = name.length <= 240 && /^N[ÓO]MINAS? (?:IO|INTERNET OPERADORES) (?:ENERO|FEBRERO|MARZO|ABRIL|MAYO|JUNIO|JULIO|AGOSTO|SEPTIEMBRE|OCTUBRE|NOVIEMBRE|DICIEMBRE) 20\d{2}_+[\p{L} .'-]+\.pdf$/iu.exec(name)?.[0] === name
+              && !/[^A-Z0-9_ .'-]/.test(normaliseName(name))
+              && !/\b(?:SQLSTATE|Prisma|Postgres|SELECT|INSERT|UPDATE|DELETE)\b/i.test(name);
+            const detail = dryRun && options.diagnosticoSinImportes === true && safeName
+              ? ` Fichero: ${name}. Campos: ${fields.join(', ')}.` : '';
             return { mes: month, success: false, empleados: 0, documentos: 0, incidencias,
-              error: 'Los importes de un PDF individual no concuerdan con el resumen de costes. No se ha contabilizado el mes.' };
+              error: `Los importes de un PDF individual no concuerdan con el resumen de costes. No se ha contabilizado el mes.${detail}` };
           }
         }
       }
