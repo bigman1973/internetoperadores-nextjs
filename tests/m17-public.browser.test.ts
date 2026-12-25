@@ -206,7 +206,7 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
     })
     await t.test('recalibración: asesoría 10, comercio 5 y logística 30 a 390/1280 px, sin confundir oportunidad y plan', async () => {
       const decimal = (value: number) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: value > 0 && value < 1 ? 1 : 0 }).format(value)
-      const euro = (value: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(value)
+      const euro = (value: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0, useGrouping: true }).format(value)
       const compact = (text: string) => text.replace(/\s+/g, '')
       for (const [sector, employees] of [['S2', 10], ['S4', 5], ['S6', 30]] as [SectorId, number][]) for (const width of [390, 1280]) {
         const input = { ...createSavingsInput(sector), employees }
@@ -233,6 +233,7 @@ test('M17 navegador sintético: formularios, PDF, idempotencia y 390 px, sin bac
         }
         assert.equal(compact(await blocks.nth(2).locator('.m17-stat').innerText()), compact(`${euro(expected.annualRegimeTimeValue.conservative)} y ${euro(expected.annualRegimeTimeValue.likely)} al año`))
         assert.notEqual(compact(await blocks.nth(2).locator('.m17-stat').innerText()), compact(`${euro(expected.annualTimeValue.conservative)} y ${euro(expected.annualTimeValue.likely)} al año`))
+        if (sector === 'S2') assert.equal(compact(await blocks.nth(2).locator('.m17-stat').innerText()), '3.376€y14.119€alaño')
         assert.deepEqual(await blocks.locator('.m17-stat-label').allTextContents(), ['Dedicáis unas', 'Podríais ahorrar entre', 'Eso equivale a entre', 'El primer año, con el arranque, ahorraríais entre'])
         assert.deepEqual(await blocks.locator('.m17-stat-note').allTextContents(), ['a tareas repetitivas.', 'cuando esté en marcha.', 'en horas ahorrables al coste de cada perfil.', 'de tiempo.'])
         assert.deepEqual(await blocks.locator('small.m17-stat-unit').allTextContents(), ['h al mes', 'h al mes', 'al año', 'h'])

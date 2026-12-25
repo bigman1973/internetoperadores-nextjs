@@ -4,7 +4,7 @@ import type { ReactNode } from 'react'
 export const PRIVACY_PATH = '/politica-privacidad'
 // Ruta comprobada en app/cero-riesgos/page.js. /informe-cero-riesgos no existe.
 export const ZERO_RISK_PATH = '/cero-riesgos'
-export const euro = (value: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }).format(value)
+export const euro = (value: number) => new Intl.NumberFormat('es-ES', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0, useGrouping: true }).format(value)
 export const decimal = (value: number, digits = 1) => new Intl.NumberFormat('es-ES', { maximumFractionDigits: digits }).format(value)
 
 export function PageIntro({ title, description, current, eyebrow = 'Herramientas gratuitas para empresas' }: { title: string; description: string; current?: string; eyebrow?: string }) {

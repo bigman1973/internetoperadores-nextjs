@@ -306,3 +306,25 @@ test('QA convencional: la tarjeta no convierte una medición pendiente en cero a
   assert.doesNotMatch(text(html), /0 [–y] 0 h|0 € y 0 €|desde el mes 0|Un proceso por donde empezar/)
   assert.equal(occurrences(html, '<li>'), 0)
 })
+
+test('QA euros: punto de miles desde cuatro dígitos, también en negativos y sin agrupar menores', () => {
+  for (const [value, expected] of [[3376, '3.376 €'], [14119, '14.119 €'], [1000, '1.000 €'], [999, '999 €'], [100, '100 €'], [0, '0 €'], [-3376, '-3.376 €'], [-14119, '-14.119 €'], [-999, '-999 €']] as const) {
+    assert.equal(text(euro(value)), expected)
+  }
+})
+
+test('QA euros: conserva redondeo sin decimales de moneda y no cambia el formato de horas', () => {
+  for (const [value, expected] of [[3375.538528933565, '3.376 €'], [14119.196932656894, '14.119 €'], [999.4, '999 €'], [999.6, '1.000 €'], [-3376.25, '-3.376 €'], [12.25, '12 €']] as const) {
+    assert.equal(text(euro(value)), expected)
+  }
+  assert.equal(decimal(3376.25, 2), '3376,25')
+  assert.equal(summaryHours(1039.2), '1039')
+  assert.equal(summaryHours(0.4), '0,4')
+})
+
+test('QA tarjeta real: 3.376 € y 14.119 €, con las otras tres cifras y el modelo intactos', () => {
+  const before = structuredClone(typical)
+  const blocks = statBlocks(render(<QuickSummary result={typical} />))
+  assert.deepEqual(blocks.map(stat), ['350 h al mes', '13 y 54 h al mes', '3.376 € y 14.119 € al año', '59 y 350 h'])
+  assert.deepEqual(typical, before)
+})
