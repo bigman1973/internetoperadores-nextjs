@@ -88,7 +88,7 @@ export function FastSummaryTables({ summary, annualOnly = false }: { summary: Fa
     const content = <section className="panel" key={title}>
     <h2>{title}</h2>
     {period.periodState?.state === 'ABIERTO' && <p role="status"><strong>Mes abierto.</strong> Margen y resultado pendientes; los costes disponibles no indican una pérdida definitiva.</p>}
-    <CompactBusinessSummary<SummaryMetric> label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => row?.summaryCostPart && field !== 'cost' ? '—' : compactFormat(row?.[field], field)} classForValue={summaryMetricClass} zero={summaryZeroMetric} />
+    <CompactBusinessSummary<SummaryMetric> deferDetails label={title} rows={[...period.blocks, period.unclassified, period.total].map(summaryRow)} value={(row, field) => row?.summaryCostPart && field !== 'cost' ? '—' : compactFormat(row?.[field], field)} classForValue={summaryMetricClass} zero={summaryZeroMetric} />
     <p className="small">Incluye costes pendientes y estimados. La falta de datos no significa cero.</p>
     <DeferredSummaryDetails title="Ver material y conciliación">
       <Material value={material} />
@@ -157,7 +157,7 @@ export default function FastSummaryClient({ initialSummary, costReview, publicat
       ]} /></div>
     </TopBar>
     <main className="wrap"><section className="view" aria-label="Resumen de rentabilidad">
-      {costReview && <CostReviewPanel review={costReview} />}
+      {costReview && <CostReviewPanel review={costReview} deferBody />}
       <DerivedPublicationNotice publicationStatus={publicationStatus} readOnly={publicationReadOnly} />
       <InvoiceMissingPanel period={period} compact />
       {busy && <Note><span role="status">Cargando el detalle. El resumen sigue disponible.</span></Note>}{error && <Note tone="bad"><span role="alert">No se pudo cargar el detalle.</span> <button type="button" className="btn" onClick={() => void open(legacyView)}>Volver a intentar</button></Note>}

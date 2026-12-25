@@ -42,14 +42,16 @@ export function CostReviewLink() {
   return <a href={HASH} onClick={openReviewAnchor}>Revisión de costes</a>;
 }
 
-export default function CostReviewPanel({ review }: { review: CostReview }) {
+export default function CostReviewPanel({ review, deferBody = false }: { review: CostReview; deferBody?: boolean }) {
   const panel = useRef<HTMLDetailsElement>(null);
   const [topic, setTopic] = useState<'TODOS' | CostReview['invoices'][number]['topic']>('TODOS');
   const [page, setPage] = useState(0);
+  const [opened, setOpened] = useState(false);
   useEffect(() => {
     const readHash = () => {
       if (window.location.hash !== HASH || !panel.current) return;
       panel.current.open = true;
+      setOpened(true);
       panel.current.scrollIntoView({ block: 'start' });
     };
     readHash();
@@ -68,8 +70,9 @@ export default function CostReviewPanel({ review }: { review: CostReview }) {
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
-  return <details id="revision-costes" className="panel" ref={panel}>
+  return <details id="revision-costes" className="panel" ref={panel} onToggle={event => { if (event.currentTarget.open) setOpened(true); }}>
     <summary><strong>Archivo de revisión PR17 · superado por PR18</strong></summary>
+    {(!deferBody || opened) && <>
     <p role="note"><strong>ARCHIVO HISTÓRICO · NO VIGENTE.</strong> La decisión de Víctor del 06/12 a las 18:00 sustituye esta propuesta. PR18 casa Zoom por cliente final sin exigir cuenta, licencia ni período; los abonos de Telefónica se quedan en IO y se descartan los escenarios A y B. Abril e IT 5125 se corrigen en el informe PR18.</p>
     <p className="small">Fuente: {review.sourceLabel} · corte: {review.asOf} · versión: {review.version}.</p>
     <p>Se conserva únicamente la evidencia y la hipótesis de la revisión anterior a esa decisión. Sus estados pendientes y sus simulaciones no describen PR18. No guarda, aplica ni recalcula cambios. Consulta el resumen vigente y Por producto · Zoom para las cifras actuales.</p>
@@ -101,5 +104,6 @@ export default function CostReviewPanel({ review }: { review: CostReview }) {
     <ul>{review.pending.map((line, index) => <li key={index}>{line}</li>)}</ul>
     <button type="button" onClick={download}>Exportar CSV · propuesta no aplicada</button>
     <p className="small">Descarga local de la comparativa, todas las facturas y pendientes, sin filtrar; no envía datos ni guarda cambios.</p>
+    </>}
   </details>;
 }
