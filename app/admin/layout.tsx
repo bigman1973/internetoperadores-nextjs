@@ -44,6 +44,8 @@ import AdminMobileContent from '@/components/admin/mobile/AdminMobileContent'
 import '@/components/admin/mobile/admin-shell-mobile.css'
 import '@/components/admin/mobile/admin-content-mobile.css'
 import PanelReports from '@/components/admin/m11/PanelReports'
+import Link from 'next/link'
+import { m16Staging } from '@/lib/m16/core'
 
 type SidebarInitialModel = Readonly<{
   mode: 'easy' | 'privileged' | 'seed'
@@ -313,6 +315,7 @@ export default async function AdminLayout({
                   stagingHomeItems={stagingHomeEnabled ? stagingHomeItems(initialSidebar?.navigation ?? []) : undefined}
                   stagingHomeName={stagingHomeEnabled ? session.user.name ?? 'Usuario' : undefined}>
                   {!draxtonRestricted && process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
+                  {isOwner && m16Staging() && <div className="mb-4 flex justify-end"><Link prefetch={false} href="/admin/preguntale-al-panel" className="inline-flex min-h-11 items-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-orange-600">Pregúntale al panel</Link></div>}
                   {panelReportsEnabled ? <PanelReports printedBy={session.user.name || 'Usuario'} payrollAllowed={payrollAllowed}>{children}</PanelReports> : children}
                 </ProtectedRoute>}
                 </AdminMobileContent>

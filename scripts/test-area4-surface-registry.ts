@@ -269,7 +269,12 @@ test('PDF propio de nóminas: Portal V no-baseline y delegación Stage exacta si
   // Removing precisely the new metadata must restore EVERY old byte, not a
   // regenerated baseline: no parent actions, identity, hashes or admin changes.
   const newSurface = '      {\n        path: "/api/empleado/nominas/documento/[fileId]",\n        kind: "api",\n        actions: ["V"],\n      },\n'
-  const registryText = readFileSync(join(root, 'lib/area4/section-registry.ts'), 'utf8')
+  const m16ActualRegistry = readFileSync(join(root, 'lib/area4/section-registry.ts'), 'utf8')
+  const m16Import = "import { M16_SECTIONS } from '@/lib/m16/registry'\n"
+  const m16Spread = '  ...M16_SECTIONS,\n'
+  assert.equal(m16ActualRegistry.split(m16Import).length, 2)
+  assert.equal(m16ActualRegistry.split(m16Spread).length, 2)
+  const registryText = m16ActualRegistry.replace(m16Import, '').replace(m16Spread, '')
   // M9: quitar SOLO estas tres superficies exactas debe conservar todo el registro anterior.
   const m9Surfaces = `      {
         path: "/admin/finanzas/facturas/entrada-auto",
