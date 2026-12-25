@@ -3,6 +3,9 @@
 import { useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { filtrarPeticiones } from '@/lib/peticiones-filtros'
+import AdminMobileContent from '@/components/admin/mobile/AdminMobileContent'
+import '@/components/admin/mobile/admin-shell-mobile.css'
+import '@/components/admin/mobile/admin-content-mobile.css'
 
 interface PeticionMensaje {
   id: number
@@ -215,8 +218,10 @@ export default function PeticionesPage() {
   }[seccion] || seccion)
 
   return (
-    <div className="min-h-screen bg-gray-50 text-gray-900" style={{ colorScheme: 'light' }}>
-    <div className="mx-auto max-w-5xl p-4 sm:p-6">
+    <div data-admin-shell className="min-h-screen bg-gray-50 text-gray-900" style={{ colorScheme: 'light' }}>
+    <a href="#io-requests-content" className="io-admin-skip-link">Ir al contenido</a>
+    <main id="io-requests-content" tabIndex={-1} className="mx-auto max-w-5xl p-4 sm:p-6">
+    <AdminMobileContent>
       <Link href="/empleado" className="mb-5 inline-flex min-h-10 items-center gap-2 rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-semibold text-gray-800 hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-orange-500">
         <span aria-hidden="true">←</span> Volver al Portal Empleado
       </Link>
@@ -251,7 +256,7 @@ export default function PeticionesPage() {
       {error && <div className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</div>}
 
       <div className="mb-5 rounded-xl border border-gray-200 bg-white p-4">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+        <div data-io-mobile-filter-group className="flex flex-col gap-3 sm:flex-row sm:items-end">
           <div className="flex-1">
             <label htmlFor="peticiones-estado" className="mb-1 block text-sm font-semibold text-gray-700">Estado</label>
             <select id="peticiones-estado" value={filtroEstado} onChange={e => setFiltroEstado(e.target.value)} className="min-h-10 w-full rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm font-medium text-gray-900 focus:ring-2 focus:ring-orange-500">
@@ -512,7 +517,8 @@ export default function PeticionesPage() {
           })}
         </div>
       )}
-    </div>
+    </AdminMobileContent>
+    </main>
     </div>
   )
 }

@@ -9,6 +9,9 @@ import { ImpersonationProvider } from '../../components/empleado/ImpersonationCo
 import ImpersonationBannerWrapper from '../../components/empleado/ImpersonationBannerWrapper'
 import prisma from '../../lib/prisma'
 import { canAccessAdminPanel } from '../../lib/admin-panel-access'
+import AdminMobileContent from '../../components/admin/mobile/AdminMobileContent'
+import '../../components/admin/mobile/admin-shell-mobile.css'
+import '../../components/admin/mobile/admin-content-mobile.css'
 
 export default async function EmpleadoLayout({
   children,
@@ -76,9 +79,10 @@ export default async function EmpleadoLayout({
       } catch { return <main role="alert" className="p-6"><h1>{DRAXTON_PAGE_DENIED}</h1></main> }
     }
     return <DraxtonPageScopeProvider restricted={true}><SessionProvider session={session}>
-      <div className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
+      <div data-admin-shell className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
+        <a href="#io-employee-content" className="io-admin-skip-link">Ir al contenido</a>
         <EmpleadoSidebar user={session.user} canAccessAdmin={false} />
-        <div className="min-w-0 lg:pl-64"><main className="min-w-0 p-4 sm:p-6 lg:p-8">{children}</main></div>
+        <div className="min-w-0 lg:pl-64"><main id="io-employee-content" tabIndex={-1} className="min-w-0 p-4 sm:p-6 lg:p-8"><AdminMobileContent>{children}</AdminMobileContent></main></div>
       </div>
     </SessionProvider></DraxtonPageScopeProvider>
   }
@@ -90,14 +94,17 @@ export default async function EmpleadoLayout({
   return (
     <SessionProvider session={session}>
       <ImpersonationProvider>
-        <div className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
+        <div data-admin-shell className="min-h-screen overflow-x-hidden bg-gray-50 text-gray-900">
+          <a href="#io-employee-content" className="io-admin-skip-link">Ir al contenido</a>
           <EmpleadoSidebar user={session.user} canAccessAdmin={canAccessAdmin} />
           <div className="min-w-0 lg:pl-64">
-            <main className="min-w-0 p-4 sm:p-6 lg:p-8">
+            <main id="io-employee-content" tabIndex={-1} className="min-w-0 p-4 sm:p-6 lg:p-8">
+              <AdminMobileContent>
               <div className={reservarBanner ? 'min-h-[52px]' : undefined}>
                 <ImpersonationBannerWrapper />
               </div>
               {children}
+              </AdminMobileContent>
             </main>
           </div>
         </div>

@@ -20,7 +20,7 @@ const AdminUserPreviewSelector = dynamic(loadAdminUserPreviewSelector, {
 
 export default function AdminHeader() {
   const { data: session } = useSession()
-  const { setIsOpen } = useSidebar()
+  const { isOpen, setIsOpen } = useSidebar()
   const { isSuperAdmin, isViewingAs, isViewingAsUser, viewingUser, activeRole, setViewAsRole, setViewAsUser } = useRole()
   const { canStart, isActing } = useActuation()
   const [showUserSelector, setShowUserSelector] = useState(false)
@@ -35,6 +35,9 @@ export default function AdminHeader() {
         className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-gray-700 active:bg-gray-100 disabled:opacity-50 lg:hidden"
         disabled={!menuReady}
         aria-busy={!menuReady}
+        aria-expanded={isOpen}
+        aria-controls={isOpen ? 'io-admin-mobile-menu' : undefined}
+        aria-haspopup="dialog"
         onClick={() => setIsOpen(true)}
       >
         <span className="sr-only">Abrir menú</span>
@@ -66,7 +69,7 @@ export default function AdminHeader() {
                 }}
                 aria-label="Previsualizar rol"
                 className={`
-                  min-h-11 max-w-24 cursor-pointer rounded-lg border px-2 py-1.5 text-xs font-medium sm:max-w-40 sm:text-sm
+                  min-h-11 max-w-24 cursor-pointer rounded-lg border px-2 py-1.5 text-base font-medium sm:max-w-40 sm:text-sm
                   focus:ring-2 focus:ring-orange-500 focus:border-orange-500
                   ${isViewingAs && !isViewingAsUser
                     ? 'border-amber-300 bg-amber-50 text-amber-800' 
@@ -84,22 +87,22 @@ export default function AdminHeader() {
               </select>
 
               {/* Selector de usuario */}
-              <div className="relative">
+              <div className="relative min-w-11 max-w-32">
                 <button
                   type="button"
                   onClick={() => setShowUserSelector(!showUserSelector)}
                   aria-expanded={showUserSelector}
                   aria-label="Previsualizar usuario"
                   className={`
-                    flex h-11 min-w-11 cursor-pointer items-center justify-center gap-1 rounded-lg border px-2 text-xs font-medium sm:min-w-0 sm:text-sm
+                    flex h-11 w-full min-w-11 max-w-32 cursor-pointer items-center justify-center gap-1 rounded-lg border px-2 text-xs font-medium sm:text-sm
                     ${isViewingAsUser
                       ? 'border-purple-300 bg-purple-50 text-purple-800' 
                       : 'border-gray-300 bg-white text-gray-700 hover:bg-gray-50'
                     }
                   `}
                 >
-                  <UserIcon className="h-3.5 w-3.5" />
-                  <span className="hidden sm:inline">
+                  <UserIcon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span title={isViewingAsUser ? viewingUser?.nombre : undefined} className="hidden min-w-0 truncate sm:inline">
                     {isViewingAsUser ? viewingUser?.nombre?.split(' ')[0] : 'Usuario...'}
                   </span>
                 </button>
@@ -118,6 +121,8 @@ export default function AdminHeader() {
               {/* Botón salir de simulación */}
               {isViewingAs && (
                 <button
+                  type="button"
+                  aria-label="Volver a Super Admin"
                   onClick={() => { setViewAsRole(null); setViewAsUser(null); setShowUserSelector(false) }}
                   className="inline-flex h-11 min-w-11 items-center justify-center gap-1 rounded-lg bg-amber-100 px-2 text-xs font-medium text-amber-700 transition-colors hover:bg-amber-200"
                   title="Volver a Super Admin"
@@ -147,7 +152,7 @@ export default function AdminHeader() {
 
           {/* Banner de simulación */}
           {isViewingAsUser && viewingUser && (
-            <div className="hidden md:flex items-center gap-1 px-2 py-1 rounded-md bg-purple-100 text-purple-700 text-[10px] font-medium">
+            <div title={`Viendo como: ${viewingUser.nombre}`} className="hidden max-w-40 truncate rounded-md bg-purple-100 px-2 py-1 text-xs font-medium text-purple-800 xl:block">
               Viendo como: {viewingUser.nombre}
             </div>
           )}
@@ -159,10 +164,13 @@ export default function AdminHeader() {
           <div className="flex h-11 w-11 shrink-0 sm:w-auto">
             {session?.user && (
               <button
+                type="button"
+                aria-label="Cerrar sesión"
+                title="Cerrar sesión"
                 onClick={() => signOut({ callbackUrl: '/login' })}
                 className="flex h-full w-full items-center justify-center gap-x-2 rounded-full text-sm font-semibold text-gray-700 hover:bg-gray-100 hover:text-orange-600 sm:w-auto sm:px-2"
               >
-                <span className="hidden sm:inline">{session.user.name || session.user.email}</span>
+                <span className="hidden max-w-36 truncate sm:inline lg:max-w-52">{session.user.name || session.user.email}</span>
                 <ArrowRightOnRectangleIcon className="h-5 w-5" aria-hidden="true" />
               </button>
             )}

@@ -226,7 +226,7 @@ test('wrapper auth posterior y selector header MAIN SuperAdmin&&!acting permanec
     'next/dynamic': { default: () => () => null }, 'next-auth/react': { useSession: () => ({ data: session }), signOut: () => {} },
     '@heroicons/react/24/outline': new Proxy({}, { get: () => () => React.createElement('svg') }),
     'next/link': { default: ({ children, ...props }: any) => React.createElement('a', props, children) },
-    './AdminSidebarContext': { useSidebar: () => ({ setIsOpen: () => {} }) },
+    './AdminSidebarContext': { useSidebar: () => ({ isOpen: false, setIsOpen: () => {} }) },
     './RoleContext': { useRole: () => ({ isSuperAdmin: superAdmin, isViewingAs: false, isViewingAsUser: false, activeRole: null, setViewAsRole: () => {}, setViewAsUser: () => {} }), ROLES_DISPONIBLES: [] },
     '@/components/impersonation/ActuationProvider': { useActuation: () => ({ canStart: true, isActing: acting }) },
     './AdminUserPreviewSelectorLoader': { loadAdminUserPreviewSelector: () => {} },

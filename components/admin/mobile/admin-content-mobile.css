@@ -1,0 +1,597 @@
+/*
+ * M1 · Contenido móvil del panel IO. No contiene reglas del shell ni lógica.
+ * Contrato de integración: un contenedor de CONTENIDO, bajo [data-admin-shell],
+ * lleva data-admin-mobile y data-admin-route={pathname} (sin query ni hash).
+ * Ejemplo: <div data-admin-mobile data-admin-route="/admin/crm/contactos">…</div>.
+ * /empleado necesita el mismo opt-in en su layout; no hereda el shell de /admin.
+ * Mantener fuera de este contenedor sidebar, cabecera global y sus controles.
+ * Importar después del kit IO; la especificidad vence globals.css incluso
+ * cuando éste convierte main table en block y fuerza nowrap a todas las celdas.
+ *
+ * Opt-in del observer del padre para tablas SIN contenedor existente:
+ *   <div data-admin-table-scroll role="region" aria-label="…" tabindex="0">
+ *     <table>…</table>
+ *   </div>
+ * Añadir data-admin-sticky-first SOLO si la primera columna identifica la fila.
+ * No envolver table.block de Contactos: son tarjetas hasta lg, no una tabla ancha.
+ * No se revelan [hidden], no se alteran permisos y no se ocultan columnas.
+ */
+
+@media (max-width: 1023px) {
+  /* El mínimo intrínseco termina en el scroll local, no en el viewport. */
+  [data-admin-shell] [data-admin-mobile],
+  [data-admin-shell] [data-admin-mobile] > :not(style):not(script) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* El kit compensa el padding del shell con márgenes negativos de 12/24 px.
+     Aquí el contenido ya tiene su propio contenedor: no debe ensancharlo. */
+  [data-admin-shell] [data-admin-mobile] .io-ui {
+    min-width: 0;
+    max-width: 100%;
+    margin-inline: 0;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.wrap, .view, .panel, .foldbody, .bar, .brand, .scn, .row, .phead),
+  [data-admin-shell] [data-admin-mobile] :is(.compact-summary, .contract-table-wrap, .invoice-table-scroll, .rentab-desglose .dtable) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  /* Barras propias de las páginas; la cabecera global pertenece al shell. */
+  [data-admin-shell] [data-admin-mobile] .io-ui header.top {
+    position: static;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.brand, .scn, .phead, .seg) {
+    flex-wrap: wrap;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.brand, .scn, .phead) > :not(svg) {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.brand, .scn, .kpi, .note, .help) {
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui .kpi :is(.s, .v),
+  [data-admin-shell] [data-admin-mobile] .io-ui .cname,
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar .mv .c > div:first-child {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    overflow-wrap: anywhere;
+  }
+
+  /* Sólo rejillas de layout verificadas: nunca .grid, tablas heat, ni SVG. */
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-resumen :is(.g2, .g3),
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-ficha :is(.lay, .ficha-two-panels),
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar :is(.lay, .steps),
+  [data-admin-shell] [data-admin-mobile] .io-ui .fac :is(.g2, .g2b),
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/rentabilidad"] .io-ui :is(.grid2, .grid2b, .grid3) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar .side {
+    position: static;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar .kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  /* Controles reales de estas rutas. No se aplica a otras áreas del panel,
+     ni a celdas interactivas de un calendario con role=gridcell. */
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/rentabilidad"], [data-admin-route="/admin/facturacion"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route="/admin/finanzas/conciliar"], [data-admin-route^="/empleado"]) :is(button:not([role="gridcell"]), a[role="button"], .btn, summary) {
+    min-height: 44px;
+    min-width: 44px;
+    touch-action: manipulation;
+  }
+
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/rentabilidad"], [data-admin-route="/admin/facturacion"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route="/admin/finanzas/conciliar"], [data-admin-route^="/empleado"]) :is(button:not([role="gridcell"]), .btn) {
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/rentabilidad"], [data-admin-route="/admin/facturacion"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route="/admin/finanzas/conciliar"], [data-admin-route^="/empleado"]) :is(input:not([type="checkbox"]):not([type="radio"]):not([type="hidden"]):not([type="range"]), select, textarea) {
+    box-sizing: border-box;
+    min-width: 0;
+    max-width: 100%;
+    min-height: 44px;
+    font-size: 16px;
+  }
+
+  /* Checkboxes/radios conservan su tamaño visual; ampliar la etiqueta asociada
+     no desplaza columnas ni añade pseudo-elementos que tapen otros enlaces. */
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.chk, .invoice-check, .reconciliation-check),
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm"] label:has(> :is(input[type="checkbox"], input[type="radio"])),
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/clientes/ggcc/draxton"] label:has(> :is(input[type="checkbox"], input[type="radio"])),
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/empleado"] label:has(> :is(input[type="checkbox"], input[type="radio"])) {
+    min-height: 44px;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.expand, .mnav button, .monthsel button, .compact-summary-toggle) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .compact-summary .compact-summary-toggle {
+    flex-basis: 44px;
+    margin: 0;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.btn[href], nav.tabs a, .subnav a),
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar a[class~="min-h-10"],
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/clientes/ggcc/draxton"] nav a,
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/actuaciones-facturables"] a[aria-label^="Exportar"],
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/empleado"] a.rounded-lg,
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm"] :is(a[class~="min-h-9"], a[class~="min-h-10"]),
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm"] nav[aria-label="Paginación"] a {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 44px;
+    min-width: 44px;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* Un único dueño del scroll por tabla. No usar overflow:hidden en el shell.
+     Mantener los mínimos de cada fuente (960/680/1300 px) dentro del wrapper. */
+  [data-admin-shell] [data-admin-mobile] :is(.tablewrap, .contract-table-wrap, .invoice-table-scroll, .rentab-desglose .dtable, [data-admin-table-scroll]),
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route^="/empleado"]) .overflow-x-auto {
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  [data-admin-shell] [data-admin-mobile] :is(.tablewrap, .contract-table-wrap, .invoice-table-scroll, .rentab-desglose .dtable, [data-admin-table-scroll]) > table:not(.block),
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route^="/empleado"]) .overflow-x-auto > table:not(.block) {
+    display: table;
+    max-width: none;
+    overflow: visible;
+  }
+
+  /* Sticky sólo en tablas cuya primera columna está identificada en la fuente.
+     Excluir colspan evita fijar totales y paneles de detalle sobre otros datos. */
+  [data-admin-shell] [data-admin-mobile] .compact-summary > table > thead > tr > th:first-child,
+  [data-admin-shell] [data-admin-mobile] .compact-summary > table > tbody > tr > th[scope="row"],
+  [data-admin-shell] [data-admin-mobile] .contract-table > :is(thead, tbody, tfoot) > tr > :first-child:not([colspan]),
+  [data-admin-shell] [data-admin-mobile] .invoice-matrix > :is(thead, tbody) > tr > th:first-child,
+  [data-admin-shell] [data-admin-mobile] [data-admin-table-scroll][data-admin-sticky-first] > table:not(.block) > :is(thead, tbody, tfoot) > tr > :first-child:not([colspan]),
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/finanzas"] .overflow-x-auto > table > :is(thead, tbody, tfoot) > tr > :first-child:not([colspan]),
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/personal"] .overflow-x-auto > table > :is(thead, tbody) > tr > :first-child:not([colspan]) {
+    position: sticky;
+    left: 0;
+    z-index: 2;
+    background-color: var(--surface, #fff);
+    box-shadow: 1px 0 0 var(--line, #e2ded8);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .compact-summary > table > tbody > tr > th[scope="row"],
+  [data-admin-shell] [data-admin-mobile] .contract-table > :is(tbody, tfoot) > tr > :first-child:not([colspan]),
+  [data-admin-shell] [data-admin-mobile] .invoice-matrix > tbody > tr > th:first-child {
+    top: auto;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .compact-summary > table > thead > tr > th:first-child,
+  [data-admin-shell] [data-admin-mobile] .contract-table > thead > tr > th:first-child,
+  [data-admin-shell] [data-admin-mobile] .invoice-matrix > thead > tr > th:first-child {
+    z-index: 3;
+  }
+
+  /* Conceptos, avisos y documentos no deben heredar nowrap de globals.css. */
+  [data-admin-shell] [data-admin-mobile] :is(.contract-table, .invoice-table, .reconciliation-table) :is(th, td),
+  [data-admin-shell] [data-admin-mobile] .compact-summary .compact-summary-detail > td,
+  [data-admin-shell] [data-admin-mobile] .rentab-desglose .dtable td.concepto {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .invoice-matrix td {
+    width: 12rem;
+    min-width: 155px;
+    max-width: 18rem;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .invoice-table caption {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .invoice-missing :is(.invoice-amount, .invoice-table .invoice-amount) {
+    white-space: nowrap;
+    overflow-wrap: normal;
+  }
+
+  /* CRM: conservar tarjetas block hasta 1023 px. Nunca volverlas table-cell. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm"] table.block :is(th, td) {
+    white-space: normal;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route^="/empleado"]) .truncate {
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    max-width: 100%;
+  }
+
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/clientes/ggcc/draxton"]) .line-clamp-2 {
+    display: block;
+    -webkit-line-clamp: unset;
+    -webkit-box-orient: initial;
+    overflow: visible;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route^="/empleado"]) header :is(h1, h2, p),
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/empleado"] :is(h1, h2, dd) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route^="/empleado"]) :is(header > .flex, .flex.items-center.justify-between, .flex.items-start.justify-between) {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm"] header .flex > div {
+    min-width: 0;
+  }
+
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm"] main[class~="-m-3"] {
+    margin-inline: 0;
+  }
+
+  /* Kanban y organigrama mantienen su geometría y su scroll propios.
+     En particular NO reducir .org-tree, .org-ul ni .grid-cols-7. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/crm/pipelines"] .overflow-x-auto > section.w-72 {
+    max-width: calc(100vw - 48px);
+  }
+
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/organigrama"] .org-tree {
+    max-width: none;
+  }
+
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/organigrama"] main > .flex.items-center.gap-4 {
+    flex-wrap: wrap;
+  }
+
+  /* Diálogos CRM identificados por rol; no alterar overlays ni focus traps. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm"] [role="dialog"] {
+    min-width: 0;
+    max-width: 100%;
+    max-height: 94vh;
+    max-height: 94dvh;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm"] [role="dialog"][aria-label="Vincular empresa al contacto"] {
+    overflow-y: auto;
+  }
+
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/facturacion"] .fdrawer {
+    max-width: 100%;
+    overscroll-behavior-y: contain;
+    padding-bottom: max(18px, env(safe-area-inset-bottom, 0px));
+  }
+
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/facturacion"] .fdrawer .kv dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  /* Tablas sin wrapper de Facturación: conservar scroll en la propia tabla
+     hasta que el observer las envuelva. No se simula sticky en ellas. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/facturacion"] :is(.fdrawer, .fac .g2b) > table {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  [data-admin-shell] [data-admin-mobile] [data-admin-table-scroll]:focus-visible {
+    outline: 2px solid var(--accent, #ff5300);
+    outline-offset: -2px;
+  }
+}
+
+@media (max-width: 767px) {
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.wrap, .foldbody) {
+    padding-inline: 12px;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui .scn {
+    width: 100%;
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui nav.tabs {
+    flex-wrap: wrap;
+    overflow-x: visible;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(nav.tabs a, .pill, .tag, .st) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.kpis, .kpis.summary-kpis, .summary-kpis .kpis),
+  [data-admin-shell] [data-admin-mobile] .invoice-missing .invoice-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-resumen :is(.kpis.secundarios, .seg3),
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-ficha .ficha-extra-kpis {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  /* Una columna por formulario, incluidas las franjas 640–767 donde sm ya
+     activa dos/tres columnas. Sólo clases exactas presentes en estas fuentes. */
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/rentabilidad"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route="/admin/finanzas/conciliar"], [data-admin-route^="/empleado"]) form:is(.grid-cols-2, .grid-cols-3, [class~="sm:grid-cols-2"], [class~="sm:grid-cols-3"]),
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/rentabilidad"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route="/admin/finanzas/conciliar"], [data-admin-route^="/empleado"]) :is(form, fieldset, [role="dialog"], .fixed) :is(.grid-cols-2, .grid-cols-3, .grid-cols-4, [class~="sm:grid-cols-2"], [class~="sm:grid-cols-3"], [class~="sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"], [class~="md:grid-cols-2"], [class~="md:grid-cols-3"], [class~="lg:grid-cols-3"]),
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm"] [class~="sm:grid-cols-[minmax(0,1fr)_190px]"],
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/clientes/ggcc/draxton"] section[aria-label="Filtros de actuaciones"] .grid,
+  [data-admin-shell] [data-admin-mobile] .reconciliation-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/rentabilidad"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route="/admin/finanzas/conciliar"], [data-admin-route^="/empleado"]) form.grid > :is(.col-span-2, .col-span-3, [class~="sm:col-span-2"], [class~="md:col-span-2"], [class~="md:col-span-3"], [class~="xl:col-span-4"]),
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/rentabilidad"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route="/admin/finanzas/conciliar"], [data-admin-route^="/empleado"]) :is(form, fieldset, [role="dialog"], .fixed) .grid > :is(.col-span-2, .col-span-3, [class~="sm:col-span-2"], [class~="md:col-span-2"], [class~="md:col-span-3"], [class~="xl:col-span-4"]),
+  [data-admin-shell] [data-admin-mobile] .reconciliation-fields > * {
+    grid-column: auto;
+    min-width: 0;
+  }
+
+  [data-admin-shell] [data-admin-mobile]:is([data-admin-route^="/admin/crm"], [data-admin-route^="/admin/rentabilidad"], [data-admin-route^="/admin/clientes/ggcc/draxton"], [data-admin-route="/admin/finanzas/conciliar"], [data-admin-route^="/empleado"]) :is(form, fieldset) label {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui :is(.row, .scn) > :is(input.search, select.f),
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/empleado"] input[class~="min-w-[250px]"] {
+    width: 100%;
+    min-width: 0;
+    flex-basis: 100%;
+  }
+
+  /* Filtros de Facturación y de proveedores: no convertir las filas de datos
+     en flex ni tocar las medidas internas de los gráficos. */
+  [data-admin-shell] [data-admin-mobile] .invoice-missing form .row {
+    flex-wrap: wrap;
+    align-items: stretch;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .invoice-missing form .row > label,
+  [data-admin-shell] [data-admin-mobile] .reconciliation-filters > label {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .invoice-missing form :is(input:not([type="checkbox"]), select, textarea) {
+    width: 100%;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .invoice-missing form .invoice-amount {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* Evitar letra de 10 px en la conciliación: tabla ancha, no datos comprimidos. */
+  [data-admin-shell] [data-admin-mobile] .reconciliation-table {
+    min-width: 720px;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .reconciliation-table :is(th, td),
+  [data-admin-shell] [data-admin-mobile] .reconciliation-table .btn {
+    font-size: 13px;
+    padding: 8px;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .reconciliation-meta {
+    font-size: 12px;
+  }
+
+  /* Fuera de la franja histórica 760 px también se necesitan estos mínimos. */
+  [data-admin-shell] [data-admin-mobile] table.contract-table {
+    min-width: 680px;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .invoice-missing .invoice-compact {
+    min-width: 510px;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui .tablewrap > table :is(th.hide-sm, td.hide-sm) {
+    display: table-cell;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .compact-summary .compact-summary-col-label {
+    width: 11rem;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui .fac .tablewrap > table > :is(thead, tbody) > tr > :first-child:not([colspan]),
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/finanzas"] .overflow-x-auto > table > :is(thead, tbody, tfoot) > tr > :first-child:not([colspan]),
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/personal"] .overflow-x-auto > table > :is(thead, tbody) > tr > :first-child:not([colspan]) {
+    min-width: 9rem;
+    max-width: 12rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/finanzas"] .overflow-x-auto > table > tbody > tr > td:nth-child(12),
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/finanzas"] .overflow-x-auto > table > tbody > tr > td:nth-child(13) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* Datos bancarios y personas no compiten con una segunda columna fija. */
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-ficha .kv,
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar .kv,
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/facturacion"] .fdrawer .kv {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-ficha .kv dd,
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar .kv dd,
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/facturacion"] .fdrawer .kv dd {
+    margin: 0 0 8px;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-ficha .person,
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-resumen :is(.item, .q),
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/rentabilidad"] .io-ui .alert {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-ficha .person > :last-child,
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-resumen :is(.item, .q) > :last-child,
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/rentabilidad"] .io-ui .alert > :last-child {
+    grid-column: 2;
+    justify-self: start;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-ficha .alert {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar .mv {
+    grid-template-columns: 64px minmax(0, 1fr);
+    align-items: start;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar .mv .a {
+    grid-column: 2;
+    justify-self: start;
+    text-align: left;
+    max-width: 100%;
+    white-space: normal;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar :is(.sug, .chain),
+  [data-admin-shell] [data-admin-mobile] .io-ui .fac :is(.callout, .look) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-ficha :is(.person, .alert) > div,
+  [data-admin-shell] [data-admin-mobile] .io-ui.area3-conciliar :is(.sug, .chain) > div,
+  [data-admin-shell] [data-admin-mobile] .io-ui .fac :is(.callout, .look) > div {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  [data-admin-shell] [data-admin-mobile] .io-ui.area1-ficha .cons > div {
+    flex-wrap: wrap;
+  }
+
+  /* Mi espacio: tarjetas completas, sin forzar una única columna al calendario
+     semanal de imputaciones ni tocar los importes tabulares de nóminas. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/empleado"] section[aria-labelledby="mi-espacio-title"] > .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/empleado"] :is(a.rounded-xl, article.rounded-xl) {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+}
+
+@media (max-width: 1023px) {
+  /* Las pestañas horizontales conservan su anchura: nunca una letra por línea. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/clientes/ggcc/draxton"] nav.overflow-x-auto {
+    flex-wrap: nowrap;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/clientes/ggcc/draxton"] nav.overflow-x-auto > :is(a, button) {
+    flex: 0 0 auto;
+    max-width: none;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    min-height: 44px;
+  }
+  [data-admin-shell] [data-admin-mobile][data-admin-route] table.invoice-matrix tr > th:first-child {
+    min-width: 9rem;
+    max-width: 11rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-admin-shell] [data-admin-mobile][data-admin-route] table.invoice-matrix caption {
+    width: calc(100vw - 48px);
+    max-width: calc(100vw - 48px);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-admin-shell] [data-admin-mobile] .invoice-missing > :is(p, .help, .note) {
+    min-width: 0;
+    max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/clientes/ggcc/draxton"] :is(div, nav).flex.border-b:has(> button.border-b-2) {
+    flex-wrap: nowrap;
+    min-width: 0;
+    max-width: 100%;
+    overflow-x: auto;
+    overscroll-behavior-x: contain;
+  }
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/clientes/ggcc/draxton"] :is(div, nav).flex.border-b > button.border-b-2 {
+    flex: 0 0 auto;
+    max-width: none;
+    white-space: nowrap;
+    overflow-wrap: normal;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 1023px) {
+  /* Las iniciales enlazadas de la ficha también son un objetivo táctil propio. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/crm/contactos/"] aside a.min-w-0.break-words.font-bold {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
+@media (max-width: 1023px) {
+  /* M1 · Señal visible fuera de la franja que se desplaza, sin tapar enlaces. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route^="/admin/clientes/ggcc/draxton"] .border-b:not([hidden]):has(> nav.overflow-x-auto[aria-label="Tabs"]:not([hidden]) > a[href])::after {
+    content: "Desliza para ver más apartados →";
+    display: block;
+    padding: 6px 0 2px;
+    color: #475569;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.5;
+    pointer-events: none;
+  }
+
+  /* M1 · Sólo la fila original de informes y año de Actualizaciones. */
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/actualizaciones"] .p-6.max-w-7xl.mx-auto > .flex.justify-between.items-center.mb-6 > .flex.gap-2.items-center {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
+  }
+  [data-admin-shell] [data-admin-mobile][data-admin-route="/admin/clientes/ggcc/draxton/actualizaciones"] .p-6.max-w-7xl.mx-auto > .flex.justify-between.items-center.mb-6 > .flex.gap-2.items-center > select {
+    flex: 0 0 auto;
+    width: 6.5rem;
+    min-width: 6.5rem;
+    padding-right: 2rem;
+  }
+}

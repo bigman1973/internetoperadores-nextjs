@@ -269,6 +269,8 @@ const layout = loadActual('app/admin/layout.tsx', name => {
   if (name === '@/lib/area4/policy') return policy
   if (name === '@/lib/area1-puertas-produccion') return { importacionesCrmCerradas: () => true }
   if (name === '@/lib/produccion-disponibilidad') return { rentabilidadReadonlyMenuDisponible: unavailableIO }
+  if (name === '@/components/admin/mobile/AdminMobileContent') return { __esModule: true, default: ({ children }: any) => children }
+  if (name === '@/components/admin/mobile/admin-shell-mobile.css' || name === '@/components/admin/mobile/admin-content-mobile.css') return {}
   // Imports are inert for these pure helpers. No mocked authentication is invoked.
   return new Proxy({}, { get: () => unavailableIO })
 }, {}, '\nexport const __presentationSeedMatches = draxtonPermissionSeedMatches;\nexport const __presentationInitialModel = getSidebarInitialModel;\n')
