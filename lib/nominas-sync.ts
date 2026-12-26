@@ -34,9 +34,9 @@ export function liquidationFileMatchesPerson(fileName: string, fullName: string)
   return Boolean(suffix) && nameSuffixMatchesPerson(suffix, fullName);
 }
 function cents(n: number) { return Math.round((n + Number.EPSILON) * 100); }
-export function payrollAmountsMatch(summary: NominaParseResult, individual: NominaParseResult) {
+export function payrollAmountsMatch(summary: NominaParseResult, individual: NominaParseResult, tipo: 'NOMINA' | 'LIQUIDACION' = 'NOMINA') {
   const fields = ['devengadoTotal', 'netoPercibir', 'irpf', 'ssTrabajador', 'ssEmpresa', 'baseIrpf', 'costeTotalEmpresa'] as const;
-  return fields.every(field => Math.abs(cents(summary[field]) - cents(individual[field])) <= 1);
+  return fields.every(field => (tipo === 'NOMINA' && field === 'baseIrpf') || Math.abs(cents(summary[field]) - cents(individual[field])) <= 1);
 }
 function sum(a: NominaParseResult, b: NominaParseResult): NominaParseResult {
   const result = { ...a };
@@ -94,7 +94,7 @@ export async function syncPayrollMonth(year: number, month: number, files: Payro
       }
       if (file.tipo === 'costes_io' && !summary.verificado) throw new Error('El resumen de costes no cuadra: verificar con gestoría');
       if (file.tipo !== 'costes_io' && summary.nominas.length !== 1) throw new Error('Se esperaba una única persona en este PDF');
-      if (file.tipo === 'nomina_individual' && !summary.verificado) throw new Error('Los importes de la nómina individual no cuadran');
+      if (file.tipo === 'nomina_individual' && (!summary.verificado || !Number.isFinite(summary.nominas[0].baseIrpf) || summary.nominas[0].baseIrpf < 0)) throw new Error('Los importes de la nómina individual no cuadran');
       // Comprobar identidad por nombre para impedir asignar un PDF individual a otra persona.
       if (file.tipo !== 'costes_io') {
         const fileName = normaliseName(file.name);
@@ -171,7 +171,7 @@ export async function syncPayrollMonth(year: number, month: number, files: Payro
         docs.push({ file: pdf.file, tipo, category: pdf.category, seniority: pdf.seniority, reimbursements });
         linked.set(employeeId, docs);
         // La liquidación puede venir ya incluida en el resumen de gestoría. Ese resumen
-        // es la única fuente de cifras cuando existe la persona, pero conservamos ambos PDF.
+        // conserva las cifras conciliadas; la base IRPF de nómina procede del recibo individual.
         if (!fromBulk.has(employeeId)) {
           if (tipo === 'LIQUIDACION' && !pdf.verified) {
             return { mes: month, success: false, empleados: 0, documentos: 0, incidencias,
@@ -189,17 +189,27 @@ export async function syncPayrollMonth(year: number, month: number, files: Payro
             return { mes: month, success: false, empleados: 0, documentos: 0, incidencias,
               error: 'El PDF individual no tiene un componente correspondiente en el resumen de costes. Se requiere conciliación manual.' };
           }
-          if (!payrollAmountsMatch(component, record)) {
+          if (!payrollAmountsMatch(component, record, tipo)) {
             // La API habilita este detalle únicamente con identidad SUPER_ADMIN SQL viva.
             // Nunca incluir cifras, NIF ni valores del resumen/recibo en la respuesta.
             const labels = { devengadoTotal: 'bruto', netoPercibir: 'líquido', irpf: 'IRPF', ssTrabajador: 'Seguridad Social trabajador', ssEmpresa: 'Seguridad Social empresa', baseIrpf: 'base IRPF', costeTotalEmpresa: 'coste total empresa' } as const;
             const fields = (Object.keys(labels) as (keyof typeof labels)[])
-              .filter(field => !(Math.abs(cents(component[field]) - cents(record[field])) <= 1))
+              .filter(field => (tipo === 'LIQUIDACION' || field !== 'baseIrpf') && !(Math.abs(cents(component[field]) - cents(record[field])) <= 1))
               .map(field => labels[field]);
             const detail = dryRun && options.diagnosticoSinImportes === true
               ? ` Fichero: ${pdf.file.name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 240)}. Campos: ${fields.join(', ')}.` : '';
             return { mes: month, success: false, empleados: 0, documentos: 0, incidencias,
               error: `Los importes de un PDF individual no concuerdan con el resumen de costes. No se ha contabilizado el mes.${detail}` };
+          }
+          if (tipo === 'NOMINA') {
+            if (!(Math.abs(cents(component.baseIrpf) - cents(record.baseIrpf)) <= 1)) {
+              const warning = 'La base IRPF de una nómina individual difiere del resumen: se conserva la base del recibo individual. Esta diferencia no bloquea la importación.';
+              if (!incidencias.includes(warning)) incidencias.push(warning);
+            }
+            // Sustituir sólo la base del componente nómina; no perder la base de un finiquito.
+            const otherBase = [...bulkComponents.get(employeeId)!]
+              .reduce((total, [componentType, value]) => total + (componentType === 'NOMINA' ? 0 : cents(value.baseIrpf)), 0);
+            values.set(employeeId, { ...values.get(employeeId)!, baseIrpf: (cents(record.baseIrpf) + otherBase) / 100 });
           }
         }
       }
