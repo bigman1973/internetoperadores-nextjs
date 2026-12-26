@@ -10,6 +10,7 @@ import { dashboardRole, loadDashboardModel } from '../lib/area4/dashboard-model'
 import * as registry from '../lib/area4/section-registry'
 import * as surfaceContract from '../lib/area4/surface-access-contract'
 import { latestDashboardMarginSnapshot } from '../lib/area4/dashboard-native-projection'
+import { DASHBOARD_READER_TIMEOUT_MS } from '../lib/area4/dashboard-reader-budget'
 import type { ApprovedRoleKey } from '../lib/area4/users-contract'
 
 process.env.AREA4_OWNER_USER_ID = '3'
@@ -60,6 +61,7 @@ function serverHarness(revoked?: ApprovedRoleKey, deactivateAfterDirectory = fal
     './surface-access': { readArea4SurfacePermissionSeedWithFallback: async () => [] },
     './surface-access-contract': surfaceContract,
     './dashboard-model': { dashboardRole, loadDashboardModel },
+    './dashboard-reader-budget': { DASHBOARD_READER_TIMEOUT_MS },
     './dashboard-readers': { readDashboardRentabilidad: async (ctx: any) => { assert.equal(ctx.owner, true); assert.equal(ctx.acting, false); assert.equal(ctx.principal.id, 3); calls.push('private-margin'); return { state: 'ready', points: [{ month: '2026-11', value: 23.456 }], total: null, ytd: null, message: 'Resumen consolidado ficticio' } } },
     './section-registry': registry,
     './approved-roles': { protectedPersonReason },

@@ -30,6 +30,7 @@ function dashboard(model: Record<string, unknown>, staging = true) {
     } }
     if (path === '@/components/admin/DashboardClient') return { default: 'DashboardClient' }
     if (path === '@/components/admin/estado-panel/DashboardStatusClient') return { default: 'DashboardStatusClient' }
+    if (path === '@/components/admin/dashboard/DashboardLoadState') return { default: 'DashboardLoadState', DashboardReadySignal: 'DashboardReadySignal' }
     if (path === '@/lib/estado-panel/access') return { panelStatusStagingEnabled: () => panelStatusStagingEnabled({
       VERCEL_ENV: staging ? 'preview' : 'production', VERCEL_GIT_COMMIT_REF: 'staging',
     }) }
@@ -39,7 +40,7 @@ function dashboard(model: Record<string, unknown>, staging = true) {
   return { render: exports.default as (props: { searchParams: Promise<{ dashboardPersona?: string }> }) => Promise<Element>, events }
 }
 async function resolve(element: Element): Promise<Element> {
-  if (element.type === 'Suspense') return resolve(element.props.children)
+  if (['Suspense', 'DashboardLoadState', 'DashboardReadySignal'].includes(element.type as string)) return resolve(element.props.children)
   if (typeof element.type === 'function') return resolve(await element.type(element.props))
   return element
 }
@@ -49,7 +50,9 @@ test('Dashboard real monta el resumen diferido solamente después de autenticar 
   const real = dashboard(owner)
   const shell = await real.render({ searchParams: Promise.resolve({}) })
   assert.deepEqual(real.events, ['auth', 'prepare:undefined'])
-  assert.equal(shell.type, 'Suspense')
+  assert.equal(shell.type, 'DashboardLoadState')
+  assert.equal(shell.props.children.type, 'Suspense')
+  assert.equal(shell.props.children.props.fallback, null)
   const result = await resolve(shell)
   assert.deepEqual(real.events, ['auth', 'prepare:undefined', 'model:undefined'])
   assert.equal(result.type, 'DashboardStatusClient')
@@ -63,6 +66,7 @@ test('Dashboard real conserva el componente original fuera de Stage, sin propiet
     const real = dashboard(model, staging)
     const element = await real.render({ searchParams: Promise.resolve({ dashboardPersona: 'persona-sintetica' }) })
     assert.notEqual(element.type, 'Suspense')
+    assert.notEqual(element.type, 'DashboardLoadState')
     assert.deepEqual(real.events, ['auth', 'prepare:persona-sintetica', 'model:persona-sintetica'])
     const result = await resolve(element)
     assert.equal(result.type, 'DashboardClient')

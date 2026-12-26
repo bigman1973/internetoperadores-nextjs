@@ -50,6 +50,7 @@ function render(model: DashboardModel, text = source) {
           React.createElement('h2', null, title), children),
       }
       if (name === './dashboard.css') return {}
+      if (name === './DashboardLoadState') return { DashboardRetry: () => React.createElement('button', { type: 'button' }, 'Reintentar') }
       throw new Error(`Dependencia de Dashboard inesperada: ${name}`)
     },
   })
