@@ -37,8 +37,10 @@ export function realPolicyModules(env: Record<string, string> = { AREA4_OWNER_US
   const payroll = evaluate<typeof import('../../../lib/area4/payroll-access')>('payroll-access', {
     '@/lib/area5/core': { esRevisor }, './policy': policy,
   }, env)
+  const budget = evaluate<typeof import('../../../lib/area4/dashboard-reader-budget')>('dashboard-reader-budget', {}, env)
   const dashboard = evaluate<typeof import('../../../lib/area4/dashboard-model')>('dashboard-model', {
     './approved-roles': approvedRoles, './section-registry': registry, './policy': policy,
+    './dashboard-reader-budget': budget,
   }, env)
   return { policy, payroll, dashboard }
 }
