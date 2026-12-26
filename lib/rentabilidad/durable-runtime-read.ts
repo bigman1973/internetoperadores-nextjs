@@ -222,6 +222,25 @@ export async function readDurableRuntimePackageMetadataFromTransaction(
         JOIN public.rentabilidad_public_month_summaries f ON f.period=r.period AND f.revision=r.revision
           AND f.snapshot_id=r.snapshot_id::text AND f.snapshot_version=r.snapshot_version AND f.snapshot_hash=r.snapshot_hash
           AND f.scope_hash=$9 AND f.engine=$6 AND f.schema_version=$10`;
+      // Stage extracts top-level metadata together instead of repeatedly opening
+      // large toasted documents. Keep nested containers JSONB and leaves TEXT:
+      // missing/non-object paths retain the original ->>/#>> NULL semantics.
+      const documents = { detail: ['d.payload', 'md'], summary: ['f.payload', 'mf'],
+        runtimeSummary: ['r.summary', 'ms'], runtimeReport: ['r.report', 'mr'] } as const;
+      const jsonText = (document: keyof typeof documents, ...parts: string[]) => {
+        const [native, record] = documents[document];
+        if (production) return parts.length === 1 ? `${native}->>'${parts[0]}'` : `${native}#>>'{${parts.join(',')}}'`;
+        return `${record}."${parts[0]}"${parts.length === 1 ? '' : `#>>'{${parts.slice(1).join(',')}}'`}`;
+      };
+      const stageJsonJoins = production ? '' : `
+        LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(d.payload)='object' THEN d.payload ELSE '{}'::jsonb END)
+          AS md("reportHash" text,"parityHash" text,"sourcePin" text,seal text,schema text,conversion text,environment text,scope text,engine text,period text,mode text,head jsonb,report jsonb) ON true
+        LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(f.payload)='object' THEN f.payload ELSE '{}'::jsonb END)
+          AS mf("projectionHash" text,schema text,scope text,engine text,graph text,period text,revision text,snapshot jsonb) ON true
+        LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(r.summary)='object' THEN r.summary ELSE '{}'::jsonb END)
+          AS ms(schema text,scope text,engine text,graph text,period text,revision text,snapshot jsonb) ON true
+        LEFT JOIN LATERAL jsonb_to_record(CASE WHEN jsonb_typeof(r.report)='object' THEN r.report ELSE '{}'::jsonb END)
+          AS mr(period text,mode text,snapshot jsonb) ON true`;
       const publicationWhere = production ? ' AND r.publication_id=$13::uuid AND r.publication_version=$14 AND r.publication_hash=$15' : '';
       // Native metadata is checked against the ORIGINAL revision/publication, never
       // current MAX(snapshot/version). Runtime hashes differ from native hashes:
@@ -230,27 +249,27 @@ export async function readDurableRuntimePackageMetadataFromTransaction(
           r.snapshot_id AS id,r.snapshot_version AS version,r.snapshot_hash AS hash,r.actor_id AS actor,
           r.summary_hash AS "runtimeSummaryHash",r.report_hash AS "runtimeReportHash",
           d.report_hash AS "detailHash",f.projection_hash AS "summaryHash",d.source_pin AS "sourcePin",
-          d.payload->>'reportHash' AS "detailPayloadHash",d.payload->>'parityHash' AS "detailParityHash",d.payload->>'sourcePin' AS "detailSourcePin",
-          d.payload->>'seal' AS "detailSeal",f.payload->>'projectionHash' AS "summaryProjectionHash",
-          (d.payload->>'schema'=d.schema_version AND d.payload->>'conversion'=d.conversion_version
-            AND d.payload->>'environment'=d.environment AND d.payload->>'scope'=d.scope_hash AND d.payload->>'engine'=d.engine
-            AND d.payload->>'period'=d.period AND d.payload->>'mode'=d.mode
-            AND d.payload#>>'{head,revision}'=d.revision::text AND d.payload#>>'{head,id}'=d.head_id::text
-            AND d.payload#>>'{head,version}'=d.head_version::text AND d.payload#>>'{head,hash}'=d.head_hash
-            AND d.payload#>>'{report,snapshot,id}'=r.snapshot_id::text AND d.payload#>>'{report,snapshot,version}'=r.snapshot_version::text
-            AND d.payload#>>'{report,snapshot,sourceHash}'=r.snapshot_hash) AS "nativeDetailValid",
-          (f.payload->>'schema'=f.schema_version AND f.payload->>'scope'=f.scope_hash AND f.payload->>'engine'=f.engine
-            AND f.payload->>'graph'=$12 AND f.payload->>'period'=r.period AND f.payload->>'revision'=r.revision::text
-            AND f.payload#>>'{snapshot,id}'=${production ? 'r.publication_id' : 'r.snapshot_id'}::text
-            AND f.payload#>>'{snapshot,version}'=${production ? 'r.publication_version' : 'r.snapshot_version'}::text
-            AND f.payload#>>'{snapshot,sourceHash}'=${production ? 'r.publication_hash' : 'r.snapshot_hash'}) AS "nativeSummaryValid",
-          (r.summary->>'schema'=$${production ? 16 : 13} AND r.summary->>'scope'=$${production ? 17 : 14} AND r.summary->>'engine'=$6 AND r.summary->>'graph'=$12
-            AND r.summary->>'period'=r.period AND r.summary->>'revision'=r.revision::text
-            AND r.summary#>>'{snapshot,id}'=r.snapshot_id::text AND r.summary#>>'{snapshot,version}'=r.snapshot_version::text
-            AND r.summary#>>'{snapshot,sourceHash}'=r.snapshot_hash AND r.report->>'period'=r.period AND r.report->>'mode'='real'
-            AND r.report#>>'{snapshot,id}'=r.snapshot_id::text AND r.report#>>'{snapshot,version}'=r.snapshot_version::text
-            AND r.report#>>'{snapshot,sourceHash}'=r.snapshot_hash) AS "runtimeMetadataValid"
-        FROM ${TABLE} r ${originalJoins}
+          ${jsonText('detail', 'reportHash')} AS "detailPayloadHash",${jsonText('detail', 'parityHash')} AS "detailParityHash",${jsonText('detail', 'sourcePin')} AS "detailSourcePin",
+          ${jsonText('detail', 'seal')} AS "detailSeal",${jsonText('summary', 'projectionHash')} AS "summaryProjectionHash",
+          (${jsonText('detail', 'schema')}=d.schema_version AND ${jsonText('detail', 'conversion')}=d.conversion_version
+            AND ${jsonText('detail', 'environment')}=d.environment AND ${jsonText('detail', 'scope')}=d.scope_hash AND ${jsonText('detail', 'engine')}=d.engine
+            AND ${jsonText('detail', 'period')}=d.period AND ${jsonText('detail', 'mode')}=d.mode
+            AND ${jsonText('detail', 'head', 'revision')}=d.revision::text AND ${jsonText('detail', 'head', 'id')}=d.head_id::text
+            AND ${jsonText('detail', 'head', 'version')}=d.head_version::text AND ${jsonText('detail', 'head', 'hash')}=d.head_hash
+            AND ${jsonText('detail', 'report', 'snapshot', 'id')}=r.snapshot_id::text AND ${jsonText('detail', 'report', 'snapshot', 'version')}=r.snapshot_version::text
+            AND ${jsonText('detail', 'report', 'snapshot', 'sourceHash')}=r.snapshot_hash) AS "nativeDetailValid",
+          (${jsonText('summary', 'schema')}=f.schema_version AND ${jsonText('summary', 'scope')}=f.scope_hash AND ${jsonText('summary', 'engine')}=f.engine
+            AND ${jsonText('summary', 'graph')}=$12 AND ${jsonText('summary', 'period')}=r.period AND ${jsonText('summary', 'revision')}=r.revision::text
+            AND ${jsonText('summary', 'snapshot', 'id')}=${production ? 'r.publication_id' : 'r.snapshot_id'}::text
+            AND ${jsonText('summary', 'snapshot', 'version')}=${production ? 'r.publication_version' : 'r.snapshot_version'}::text
+            AND ${jsonText('summary', 'snapshot', 'sourceHash')}=${production ? 'r.publication_hash' : 'r.snapshot_hash'}) AS "nativeSummaryValid",
+          (${jsonText('runtimeSummary', 'schema')}=$${production ? 16 : 13} AND ${jsonText('runtimeSummary', 'scope')}=$${production ? 17 : 14} AND ${jsonText('runtimeSummary', 'engine')}=$6 AND ${jsonText('runtimeSummary', 'graph')}=$12
+            AND ${jsonText('runtimeSummary', 'period')}=r.period AND ${jsonText('runtimeSummary', 'revision')}=r.revision::text
+            AND ${jsonText('runtimeSummary', 'snapshot', 'id')}=r.snapshot_id::text AND ${jsonText('runtimeSummary', 'snapshot', 'version')}=r.snapshot_version::text
+            AND ${jsonText('runtimeSummary', 'snapshot', 'sourceHash')}=r.snapshot_hash AND ${jsonText('runtimeReport', 'period')}=r.period AND ${jsonText('runtimeReport', 'mode')}='real'
+            AND ${jsonText('runtimeReport', 'snapshot', 'id')}=r.snapshot_id::text AND ${jsonText('runtimeReport', 'snapshot', 'version')}=r.snapshot_version::text
+            AND ${jsonText('runtimeReport', 'snapshot', 'sourceHash')}=r.snapshot_hash) AS "runtimeMetadataValid"
+        FROM ${TABLE} r ${originalJoins}${stageJsonJoins}
         WHERE r.scope_hash=$1 AND r.schema_version=$2 AND r.revision=$3::bigint AND r.source_hash=$4
           AND r.period=ANY($11::text[])${publicationWhere} ORDER BY r.period LIMIT 13`,
       [c.scope, c.schema, candidate.revision, candidate.sourceHash, c.detail.detailCacheScope(environment), c.engine,
