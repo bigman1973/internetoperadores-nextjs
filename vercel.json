@@ -4,6 +4,7 @@
   "cleanUrls": true,
   "git": {
     "deploymentEnabled": {
+      "perf/m2-dashboard-timeout-production-20261228": false,
       "rel/m11-production-selective-20261228": false
     }
   },

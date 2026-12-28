@@ -8,6 +8,7 @@ import * as realJsx from 'react/jsx-runtime'
 import { renderToPipeableStream } from 'react-dom/server'
 import ts from 'typescript'
 import { panelStatusStagingEnabled } from '../lib/estado-panel/access'
+import DashboardLoadState, { DashboardReadySignal } from '../components/admin/dashboard/DashboardLoadState'
 
 // Main page body really executes. Only named IO/client boundaries are doubled.
 // Async server-component bridge is test transport, not Next Flight or HTTP QA.
@@ -86,6 +87,7 @@ function fixture(options: Options = {}) {
     } }
     if (path === '@/components/admin/DashboardClient') return client('DashboardClient')
     if (path === '@/components/admin/estado-panel/DashboardStatusClient') return client('DashboardStatusClient')
+    if (path === '@/components/admin/dashboard/DashboardLoadState') return { default: DashboardLoadState, DashboardReadySignal }
     if (path === '@/lib/estado-panel/access') return { panelStatusStagingEnabled: () => panelStatusStagingEnabled(env) }
     throw new Error(`Unexpected Main stream import: ${path}`)
   } })
@@ -116,7 +118,9 @@ for (const env of [prod, { VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'stagin
   test(`Main real ${env.VERCEL_ENV}: shell neutro antes de liberar el modelo y lectura una sola vez`, async t => {
     const gate = deferred<void>(), h = fixture({ env, read: gate })
     const page = await h.page()
-    assert.equal(page.type, React.Suspense)
+    assert.equal(page.type, DashboardLoadState)
+    assert.equal(page.props.children.type, React.Suspense)
+    assert.equal(page.props.children.props.fallback, null)
     assert.deepEqual(h.events, ['auth', 'headers', 'origin', 'home', 'prepare'])
     const stream = streamRoot(Promise.resolve(page), t)
     const shell = await stream.fallback.promise

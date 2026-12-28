@@ -12,6 +12,8 @@ import type { DashboardModel } from '../lib/area4/dashboard-contract'
 import { hasAccess } from '../components/admin/sidebar-access-evaluator'
 import * as registry from '../lib/area4/section-registry'
 import * as surfaceContract from '../lib/area4/surface-access-contract'
+import * as readerBudget from '../lib/area4/dashboard-reader-budget'
+import { panelStatusStagingEnabled } from '../lib/estado-panel/access'
 
 // Módulo SSR REAL; dobles explícitos sólo para IO/modelo. No SQL, HTTP, Flight,
 // seguridad global, benchmarks ni autoridad persistente probados por esta batería.
@@ -87,6 +89,8 @@ function harness() {
     './surface-access-contract': surfaceContract,
     './dashboard-model': { dashboardRole, loadDashboardModel: async (context: DashboardContext, readers: DashboardReaders) => {
       events.push(`model:${context.principal.id}`); captures.push({ context, readers }); const model = dto(context); models.push(model); snapshots.push(JSON.stringify(model)); return model } },
+    './dashboard-reader-budget': readerBudget,
+    '@/lib/estado-panel/access': { panelStatusStagingEnabled },
     './section-registry': registry, './approved-roles': { protectedPersonReason },
     './dashboard-person-preview': {
       parseDashboardPerson: (value: unknown) => { events.push('parse'); return parseDashboardPerson(value) },
