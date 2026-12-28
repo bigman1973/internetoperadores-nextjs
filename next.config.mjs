@@ -79,6 +79,16 @@ const nextConfig = {
           { key: 'Cache-Control', value: 'public, s-maxage=60, stale-while-revalidate=300' },
         ],
       },
+      // Instaladores originales: archivos estáticos, nunca una función/proxy.
+      // Los nombres son estables: revalidar en lugar de mantener versiones antiguas.
+      {
+        source: '/descargas/soporte-remoto/:archivo*',
+        headers: [
+          { key: 'Content-Disposition', value: 'attachment' },
+          { key: 'X-Content-Type-Options', value: 'nosniff' },
+          { key: 'Cache-Control', value: 'public, max-age=0, must-revalidate' },
+        ],
+      },
     ];
   },
 };

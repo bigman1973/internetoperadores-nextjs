@@ -1,0 +1,32 @@
+[
+  {
+    "filename": "SAT_IO-ANDROID.apk",
+    "bytes": 48401766,
+    "sha256": "497e773d23968f804a10f600de939a2e7a03457959aa59f67b165ee7ba02fcaa"
+  },
+  {
+    "filename": "SAT_IO-LINUX.deb",
+    "bytes": 23139988,
+    "sha256": "b189c5b05b152ab8cf0433abe3aee5ae906b4b3b82791709b502c985993619f1"
+  },
+  {
+    "filename": "SAT_IO-MAC_ARM.dmg",
+    "bytes": 24182709,
+    "sha256": "e1c1dc6d7d0e409be3ea18ed67db5bc90422ce45ac6e546f4755bad38507d284"
+  },
+  {
+    "filename": "SAT_IO-MAC_X86.dmg",
+    "bytes": 30095258,
+    "sha256": "edcdfe1f5d9779c86faad354dcc3e208443270a9ad3d4ce2b1b228021ff68d4a"
+  },
+  {
+    "filename": "SAT_IO-WIN-MSI.msi",
+    "bytes": 24686592,
+    "sha256": "e56361c69312ce392c60586eb1a93c577c90df5079e994e2dfe56a72f25edf9e"
+  },
+  {
+    "filename": "SAT_IO-WIN.exe",
+    "bytes": 27904024,
+    "sha256": "0d2b3bd641096e1e17ddbd8bab4d1ffe9657f852307f656cf3127eade78aed1f"
+  }
+]
