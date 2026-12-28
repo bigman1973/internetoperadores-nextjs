@@ -6,6 +6,7 @@ import { hasAltaContractCapability } from './lib/altas/contrato-access';
 import { isM365LegacyLocalActivity, m365LegacyLocalSandboxEnabled, m365LegacyMailRouteFromPath, m365LegacyPendingBody } from './lib/m365-legacy-policy';
 import { m365FichaLecturaRequestAllowed } from './lib/area1-m365';
 import { m9StagePostAllowed } from './lib/finanzas/m9-stage-boundary';
+import { m16QuestionPostAllowed } from './lib/m16/boundary';
 
 const SAFE_API_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const IMPERSONATION_HEADER = 'x-io-impersonation-context';
@@ -991,6 +992,8 @@ export async function proxy(request) {
       || crmImportAllowed
       || crmLocalActivityAllowed
       || m10LocalStageAllowed
+      // Sólo la pregunta M16 exacta; auditoría y propietario se exigen después.
+      || (!trustedHeaders.has(IMPERSONATION_HEADER) && m16QuestionPostAllowed(request, process.env))
       // El control valida su propia sesión real, CSRF/origen y entorno; esta
       // excepción no habilita ninguna API de negocio durante actuación.
       || path === '/api/admin/actuar-como'

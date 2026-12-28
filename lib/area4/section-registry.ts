@@ -6,6 +6,7 @@ import { M10_SECTIONS } from '@/lib/m10/registry'
 import { M13_SECTIONS } from '@/lib/m13/registry'
 import { M15_SECTIONS } from '@/lib/m15/registry'
 import { M12_SECTIONS } from '@/lib/m12/sections'
+import { M16_SECTIONS } from '@/lib/m16/registry'
 
 /** Canonical metadata only. Registration describes a surface; it never grants access.
  * The literal baseline evidence below was compiled ONCE from UI source4d03c9a3.
@@ -122,6 +123,7 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
   ...M13_SECTIONS,
   ...M15_SECTIONS,
   ...M12_SECTIONS,
+  ...M16_SECTIONS,
   {
     key: "estadisticas",
     areaCode: "admin.estadisticas",

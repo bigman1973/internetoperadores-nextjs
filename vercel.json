@@ -4,6 +4,7 @@
   "cleanUrls": true,
   "git": {
     "deploymentEnabled": {
+      "feat/m16-production-functional": false,
       "feat/m9-production-functional-20261228": false,
       "perf/m2-dashboard-timeout-production-20261228": false,
       "rel/m11-production-selective-20261228": false,

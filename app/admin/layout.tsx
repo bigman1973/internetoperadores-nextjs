@@ -1,6 +1,7 @@
 export const dynamic = "force-dynamic";
 import { requireAuth } from '../../lib/middleware/auth'
 import { redirect } from 'next/navigation'
+import Link from 'next/link'
 import AdminSidebar from '../../components/admin/AdminSidebar'
 import { headers } from 'next/headers'
 import { DraxtonPageScopeProvider } from '@/components/admin/DraxtonPageScope'
@@ -13,6 +14,7 @@ import SessionProvider from '../../components/SessionProvider'
 import { RoleProvider } from '../../components/admin/RoleContext'
 import ProtectedRoute from '../../components/admin/ProtectedRoute'
 import PanelReports from '@/components/admin/m11/PanelReports'
+import { m16Disponible } from '@/lib/m16/core'
 import prisma from '../../lib/prisma'
 import { canAccessAdminPanel } from '../../lib/admin-panel-access'
 import { countReadableAdminPermissionSeeds } from '../../lib/admin-permissions-ssr-contract'
@@ -308,6 +310,7 @@ export default async function AdminLayout({
                 {easyOnly ? (panelReportsEnabled ? <PanelReports printedBy={session.user.name || 'Usuario'} payrollAllowed={payrollAllowed}>{children}</PanelReports> : children) : <ProtectedRoute productionHomeEnabled={orderedEnabled}
                   productionHomeItems={productionHomeItems} productionHomeName={session.user.name || undefined} homePath={homePath}>
                   {process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
+                  {isOwner && m16Disponible() && <Link href="/admin/preguntale-al-panel" className="mb-4 inline-flex max-w-full rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-800 hover:bg-indigo-100">Pregúntale al panel</Link>}
                   {panelReportsEnabled ? <PanelReports printedBy={session.user.name || 'Usuario'} payrollAllowed={payrollAllowed}>{children}</PanelReports> : children}
                 </ProtectedRoute>}
                 </AdminMobileContent>
