@@ -2,6 +2,7 @@ import type { UsersSection } from './users-contract'
 import { TESORERIA_SECTIONS } from '@/lib/tesoreria/registry'
 import { ESTADO_PANEL_SECTIONS } from '@/lib/estado-panel/registry'
 import { RENOVACIONES_SECTIONS } from '../renovaciones/registry'
+import { M13_SECTIONS } from '@/lib/m13/registry'
 import { M12_SECTIONS } from '@/lib/m12/sections'
 
 /** Canonical metadata only. Registration describes a surface; it never grants access.
@@ -115,6 +116,7 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
   ...TESORERIA_SECTIONS,
   ...ESTADO_PANEL_SECTIONS,
   ...RENOVACIONES_SECTIONS,
+  ...M13_SECTIONS,
   ...M12_SECTIONS,
   {
     key: "estadisticas",
