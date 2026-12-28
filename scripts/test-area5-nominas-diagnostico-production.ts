@@ -66,7 +66,8 @@ const session = (id: unknown = '101', role = 'SUPER_ADMIN'): any => ({ user: {
   id, email: 'fixture-admin@example.invalid', userType: 'admin', role, roles: ['SUPER_ADMIN'],
 } });
 type Options = { name?: string; person?: string; diff?: Partial<typeof BASE>; session?: any;
-  principal?: Principal | null; discoveryError?: boolean; parserError?: boolean };
+  principal?: Principal | null; discoveryError?: boolean; parserError?: boolean;
+  tipo?: 'NOMINA' | 'LIQUIDACION' };
 
 function harness(options: Options = {}) {
   const calls: { name: string; args: any[] }[] = [];
@@ -87,11 +88,11 @@ function harness(options: Options = {}) {
   }
   const name = options.name ?? SAFE_NAME;
   const person = options.person ?? BASE.nombre;
-  const summary = { ...BASE, nombre: person };
+  const summary = { ...BASE, nombre: person, tipo: options.tipo ?? BASE.tipo };
   const individual = { ...summary, ...(options.diff ?? DEFAULT_DIFF) };
   const files = Object.freeze([
     Object.freeze({ id: 'fixture-summary', name: 'COSTES INTERNET OPERADORES OCTUBRE 2026.pdf', month: 'OCTUBRE', monthNum: 10, tipo: 'costes_io' }),
-    Object.freeze({ id: 'fixture-receipt', name, month: 'OCTUBRE', monthNum: 10, tipo: 'nomina_individual' }),
+    Object.freeze({ id: 'fixture-receipt', name, month: 'OCTUBRE', monthNum: 10, tipo: options.tipo === 'LIQUIDACION' ? 'liquidacion' : 'nomina_individual' }),
   ]);
   const sqlPrincipal = options.principal === undefined ? principal() : options.principal;
   const authSession = options.session === undefined ? session() : options.session;
@@ -326,26 +327,49 @@ async function main() {
     assert.doesNotMatch(sources.get(SOURCES.page)!, /fetchRespuestaNominas|puedeImportarMes/);
   });
   for (const field of FIELDS) {
-    await test('tolerancia', `${field}: igualdad, ±1 céntimo admitidos; ±2 rechazados en ambos sentidos`, () => {
+    await test('tolerancia', field === 'baseIrpf' ? 'baseIrpf: NOMINA no bloquea; LIQUIDACION conserva igualdad, ±1 y rechazo ±2 en ambos sentidos' : `${field}: igualdad, ±1 céntimo admitidos; ±2 rechazados en ambos sentidos`, () => {
       const h = harness();
       assert.equal(h.engine.payrollAmountsMatch(BASE, { ...BASE }), true);
       for (const delta of [-0.01, 0.01, -0.02, 0.02]) {
         const changed = { ...BASE, [field]: Math.round((BASE[field] + delta) * 100) / 100 };
-        assert.equal(h.engine.payrollAmountsMatch(BASE, changed), Math.abs(delta) <= 0.01);
-        assert.equal(h.engine.payrollAmountsMatch(changed, BASE), Math.abs(delta) <= 0.01);
+        if (field === 'baseIrpf') {
+          assert.equal(h.engine.payrollAmountsMatch(BASE, changed), true);
+          assert.equal(h.engine.payrollAmountsMatch(changed, BASE, 'NOMINA'), true);
+          assert.equal(h.engine.payrollAmountsMatch(BASE, changed, 'LIQUIDACION'), Math.abs(delta) <= 0.01);
+          assert.equal(h.engine.payrollAmountsMatch(changed, BASE, 'LIQUIDACION'), Math.abs(delta) <= 0.01);
+        } else {
+          assert.equal(h.engine.payrollAmountsMatch(BASE, changed), Math.abs(delta) <= 0.01);
+          assert.equal(h.engine.payrollAmountsMatch(changed, BASE), Math.abs(delta) <= 0.01);
+        }
       }
       h.noEffects();
     });
-    await test('motor', `${field}: mismatch >1 céntimo informa solo su etiqueta y no escribe`, async () => {
+    await test('motor', field === 'baseIrpf' ? 'baseIrpf: NOMINA genera aviso sin relajar David; LIQUIDACION conserva mismatch y etiqueta' : `${field}: mismatch >1 céntimo informa solo su etiqueta y no escribe`, async () => {
       const h = harness({ diff: { [field]: Math.round((BASE[field] + 0.02) * 100) / 100 } });
+      if (field === 'baseIrpf') {
+        const result = await h.engine.syncPayrollMonth(2026, 10, h.files, true, { diagnosticoSinImportes: true });
+        // La fixture original de octubre carece del PDF de David. Se llega al
+        // aviso NOMINA, pero se conserva ese preflight Production posterior.
+        assert.equal(result.success, false);
+        assert.match(result.error, /Falta el recibo individual separado de David/);
+        assert.doesNotMatch(result.error, /importes de un PDF individual|Fichero:|Campos:/);
+        const messages = Array.from(result.incidencias).filter(message => /base IRPF/i.test(String(message)));
+        assert.equal(messages.length, 1);
+        assert.doesNotMatch(String(messages[0]), /PERSONA|PRUEBA|00000000T|\.pdf|\d|Fichero:|NIF/i);
+        assert.equal(h.counters.employeeReads, 1); assert.equal(h.counters.parser, 2); assert.equal(h.counters.downloads, 2);
+        h.noEffects();
+        const settlement = harness({ tipo: 'LIQUIDACION', diff: { baseIrpf: 1000.02 } });
+        assert.equal((await settlement.mismatch()).error, diagnostic(SAFE_NAME, ['baseIrpf']));
+        return;
+      }
       const result = await h.mismatch();
       assert.equal(result.error, diagnostic(SAFE_NAME, [field]));
     });
   }
-  await test('motor', 'una fixture compuesta: siete campos discrepantes, nombre seguro y detalle sin valores', async () => {
+  await test('motor', 'una fixture compuesta: siete inputs discrepantes, solo seis campos NOMINA bloqueantes, nombre seguro y detalle sin valores', async () => {
     const diff = Object.fromEntries(FIELDS.map(field => [field, Math.round((BASE[field] + 0.03) * 100) / 100]));
     const h = harness({ diff }); const result = await h.mismatch();
-    assert.equal(result.error, diagnostic(SAFE_NAME, FIELDS));
+    assert.equal(result.error, diagnostic(SAFE_NAME, FIELDS.filter(field => field !== 'baseIrpf')));
     assert.doesNotMatch(JSON.stringify(result), /00000000T|1000[.,]03|900[.,]03|1200[.,]03/);
   });
   for (const [dryRun, flag, enabled] of [[true, true, true], [true, false, false], [false, true, false], [false, false, false], [true, 'true', false], [true, 1, false], [true, undefined, false]] as const) {
