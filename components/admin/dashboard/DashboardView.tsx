@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react'
 import Link from 'next/link'
 import { IoShell, Panel } from '@/components/io-ui/kit'
+import { DashboardRetry } from './DashboardLoadState'
 import type {
   DashboardBlock,
   DashboardCheck,
@@ -104,11 +105,12 @@ function Bars({ points, chart, title }: { points?: DashboardPoint[]; chart: 'mon
 function Block({ block }: { block: DashboardBlock }) {
   const body = block.state === 'soon' ? <p className="dashboard-empty">Próximamente</p> : block.state === 'unavailable' ? <p className="dashboard-empty">{emptyValue(block.message)}</p> : block.state === 'empty' ? <p className="dashboard-empty">{emptyValue(block.message) || 'No hay pendientes.'}</p> : block.chart ? <Bars points={block.points} chart={block.chart} title={block.title} /> : block.checks ? <Checks checks={block.checks} /> : block.goals ? <Goals goals={block.goals} /> : <Rows rows={block.rows} />
   const title = block.href ? <Link className="dashboard-panel-link" href={block.href} prefetch={false}>{block.title}</Link> : block.title
-  return <div data-dashboard-block={block.id}><Panel title={title} help={block.help}>{body}</Panel></div>
+  return <div data-dashboard-block={block.id}><Panel title={title} help={block.help}>{body}{block.retry && <DashboardRetry />}</Panel></div>
 }
 
 function Kpi({ kpi }: { kpi: DashboardKpi }) {
   const content = <><div className="eyebrow">{emptyValue(kpi.label)}</div><div className={`v ${kpi.tone ?? ''}`}>{emptyValue(kpi.value)}</div><div className="s">{emptyValue(kpi.sub)}</div></>
+  if (kpi.retry) return <div className="kpi dashboard-kpi">{content}<DashboardRetry /></div>
   return kpi.href ? <Link className="kpi dashboard-kpi" href={kpi.href} prefetch={false}>{content}</Link> : <div className="kpi dashboard-kpi">{content}</div>
 }
 

@@ -11,6 +11,8 @@ import * as registry from '../lib/area4/section-registry'
 import * as surfaceContract from '../lib/area4/surface-access-contract'
 import { latestDashboardMarginSnapshot } from '../lib/area4/dashboard-native-projection'
 import type { ApprovedRoleKey } from '../lib/area4/users-contract'
+import * as readerBudget from '../lib/area4/dashboard-reader-budget'
+import { panelStatusStagingEnabled } from '../lib/estado-panel/access'
 
 const now = new Date('2026-11-25T12:00:00Z')
 function execute(file: string, imports: Record<string, unknown>) {
@@ -59,6 +61,8 @@ function serverHarness(revoked?: ApprovedRoleKey, deactivateAfterDirectory = fal
     './surface-access': { readArea4SurfacePermissionSeedWithFallback: async () => [] },
     './surface-access-contract': surfaceContract,
     './dashboard-model': { dashboardRole, loadDashboardModel },
+    './dashboard-reader-budget': readerBudget,
+    '@/lib/estado-panel/access': { panelStatusStagingEnabled },
     './section-registry': registry,
     './approved-roles': { protectedPersonReason },
     './dashboard-person-preview': { parseDashboardPerson, selectDashboardPerson },
