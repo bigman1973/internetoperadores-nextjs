@@ -6,6 +6,7 @@ import { prepareDashboardForSession } from '@/lib/area4/dashboard-server'
 import DashboardClient from '@/components/admin/DashboardClient'
 import DashboardStatusClient from '@/components/admin/estado-panel/DashboardStatusClient'
 import { panelStatusStagingEnabled } from '@/lib/estado-panel/access'
+import DashboardLoadState, { DashboardReadySignal } from '@/components/admin/dashboard/DashboardLoadState'
 import { headers } from 'next/headers'
 import { redirect } from 'next/navigation'
 import prisma from '@/lib/prisma'
@@ -24,6 +25,10 @@ async function DashboardReady({ prepared }: { prepared: PreparedDashboard }) {
   return <DashboardClient model={model} />
 }
 
+async function DashboardStreamReady({ prepared }: { prepared: PreparedDashboard }) {
+  return <DashboardReadySignal>{await DashboardReady({ prepared })}</DashboardReadySignal>
+}
+
 export default async function AdminDashboard({ searchParams }: { searchParams: Promise<{ dashboardPersona?: string | string[] }> }) {
   const session = await requireAuth('admin')
   const home = await readProductionHomeForSession(prisma, session, productionPresentationOrigin(await headers()))
@@ -33,9 +38,9 @@ export default async function AdminDashboard({ searchParams }: { searchParams: P
   const params = await searchParams
   const prepared = await prepareDashboardForSession(session, new Date(), params.dashboardPersona)
   if (panelStatusStagingEnabled() && prepared.canStream) {
-    return <Suspense fallback={<section aria-busy="true"><p role="status">Cargando el panel…</p></section>}>
-      <DashboardReady prepared={prepared} />
-    </Suspense>
+    return <DashboardLoadState><Suspense fallback={null}>
+      <DashboardStreamReady prepared={prepared} />
+    </Suspense></DashboardLoadState>
   }
   // Non-owner, acting, person-preview and unreleased environments keep awaiting the complete model.
   return DashboardReady({ prepared })

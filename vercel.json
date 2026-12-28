@@ -2,6 +2,11 @@
   "version": 2,
   "framework": "nextjs",
   "cleanUrls": true,
+  "git": {
+    "deploymentEnabled": {
+      "perf/m2-dashboard-timeout-production-20261228": false
+    }
+  },
   "crons": [
     {
       "path": "/api/cron/abandoned-carts",

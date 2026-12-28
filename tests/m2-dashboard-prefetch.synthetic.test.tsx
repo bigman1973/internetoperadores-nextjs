@@ -6,6 +6,7 @@ import * as React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 import type { DashboardModel } from '../lib/area4/dashboard-contract'
+import { DashboardRetry } from '../components/admin/dashboard/DashboardLoadState'
 
 // Componentes reales con IO explícita. No HTTP/Flight, sesión, BD ni tiempos reales.
 const file = 'components/admin/dashboard/DashboardView.tsx'
@@ -49,6 +50,7 @@ function render(model: DashboardModel, text = source) {
         Panel: ({ title, help, children }: any) => React.createElement('section', { 'aria-label': help },
           React.createElement('h2', null, title), children),
       }
+      if (name === './DashboardLoadState') return { DashboardRetry }
       if (name === './dashboard.css') return {}
       throw new Error(`Dependencia de Dashboard inesperada: ${name}`)
     },
