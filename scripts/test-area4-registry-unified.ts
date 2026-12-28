@@ -52,7 +52,8 @@ test('source4d03 exacto (sin las 12 superficies del Área 5 revertidas): 427 bas
   assert.deepEqual(AREA4_SECTION_REGISTRY.filter(section => section.key === 'estado-panel'), ESTADO_PANEL_SECTIONS)
   assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.key === 'renovaciones').length, 1)
   assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.key === 'finanzas-tesoreria').length, 1)
-  assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.key !== 'finanzas-tesoreria').filter(section => section.key !== 'estado-panel').filter(section => section.key !== 'renovaciones').length, 80) // una sección nueva Draxton aditiva; no altera las 79 identidades baseline
+  assert.deepEqual(AREA4_SECTION_REGISTRY.filter(section => ['m10-cierre-mes', 'm10-tarifas-catalogo'].includes(section.key)).map(section => section.key).sort(), ['m10-cierre-mes', 'm10-tarifas-catalogo'])
+  assert.equal(AREA4_SECTION_REGISTRY.filter(section => !['m10-cierre-mes', 'm10-tarifas-catalogo'].includes(section.key)).filter(section => section.key !== 'finanzas-tesoreria').filter(section => section.key !== 'estado-panel').filter(section => section.key !== 'renovaciones').length, 80) // sólo se retiran las dos altas M10; las 79 identidades baseline siguen intactas
   const changedContracts = ['/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar']
   assert.deepEqual(matches.filter(match => !match.baseline).map(match => match.surface.path).sort(), changedContracts)
   assert.equal(matches.filter(match => match.baseline).length, 425)
@@ -99,7 +100,8 @@ test('Usuarios es un alias derivado: conserva 41 filas baseline y añade la fila
   assert.deepEqual(m5Rows[0].codes, ['admin.finanzas.renovaciones'])
   assert.equal(area4UsersRowIsBaseline(m5Rows[0]), false)
   assert.equal(USERS_SECTIONS.filter(row => row.key === 'finanzas-tesoreria').length, 1)
-  assert.equal(USERS_SECTIONS.filter(row => row.key !== 'finanzas-tesoreria').filter(row => row.key !== 'estado-panel').filter(row => row.key !== 'renovaciones').length, 42) // una fila nueva derivada de la sección Draxton aditiva
+  assert.deepEqual(USERS_SECTIONS.filter(row => ['m10-cierre-mes', 'm10-tarifas-catalogo'].includes(row.key)).map(row => row.key).sort(), ['m10-cierre-mes', 'm10-tarifas-catalogo'])
+  assert.equal(USERS_SECTIONS.filter(row => !['m10-cierre-mes', 'm10-tarifas-catalogo'].includes(row.key)).filter(row => row.key !== 'finanzas-tesoreria').filter(row => row.key !== 'estado-panel').filter(row => row.key !== 'renovaciones').length, 42) // sólo filas nuevas M10 retiradas; las filas baseline no cambian
   assert.equal(digest(USERS_SECTIONS.filter(row => area4UsersRowIsBaseline(row)).map(({ key, label, codes }) => ({ key, label, codes }))),
     '57c158ff63a8d85c8ee9f628d3d9ed9ec057c730b91cbb4e7c9decab4d583536')
   for (const section of AREA4_SECTION_REGISTRY.filter(section => section.baselineIdentity !== undefined)) {
@@ -224,6 +226,7 @@ test('las dos proyecciones conservan baseline y dos enlaces NEW registrados, cer
     { href: '/admin/renovaciones', section: 'renovaciones', code: 'admin.finanzas.renovaciones' },
     { href: '/admin/estado-panel', section: 'estado-panel', code: 'admin.sistemas.estado_panel' },
     { href: '/admin/finanzas/tesoreria', section: 'finanzas-tesoreria', code: 'admin.finanzas.tesoreria' },
+    { href: '/admin/finanzas/cierre-mes', section: 'm10-cierre-mes', code: 'admin.finanzas.cierre_mes' },
   ]
   for (const presentation of ['historico', 'agrupado'] as const) {
     const items = leaves(getSidebarNavigation('staging', true, presentation))
