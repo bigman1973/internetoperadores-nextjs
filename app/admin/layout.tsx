@@ -44,6 +44,8 @@ import { rentabilidadReadonlyMenuDisponible } from '@/lib/produccion-disponibili
 import AdminMobileContent from '@/components/admin/mobile/AdminMobileContent'
 import '@/components/admin/mobile/admin-shell-mobile.css'
 import '@/components/admin/mobile/admin-content-mobile.css'
+import Link from 'next/link'
+import { m16Disponible } from '@/lib/m16/core'
 
 type SidebarInitialModel = Readonly<{
   mode: 'easy' | 'privileged' | 'seed'
@@ -304,6 +306,7 @@ export default async function AdminLayout({
                 {easyOnly ? children : <ProtectedRoute productionHomeEnabled={orderedEnabled}
                   productionHomeItems={productionHomeItems} productionHomeName={session.user.name || undefined} homePath={homePath}>
                   {process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
+                  {isOwner && m16Disponible() && <Link href="/admin/preguntale-al-panel" className="mb-4 inline-flex min-h-11 items-center rounded-lg border border-slate-300 bg-white px-4 text-sm font-medium text-slate-800 hover:bg-slate-50">Pregúntale al panel</Link>}
                   {children}
                 </ProtectedRoute>}
                 </AdminMobileContent>
