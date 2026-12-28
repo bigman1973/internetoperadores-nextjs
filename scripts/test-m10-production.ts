@@ -77,6 +77,32 @@ test('exactly five NEW M10 surfaces registered once, visible Stage/Production, n
   assert.deepEqual(area4RegisteredSurface('/api/admin/finanzas/cierre-mes', 'api')?.surface.request?.requiredActions?.POST, ['V','E','C'])
   assert.deepEqual(area4RegisteredSurface('/api/admin/tarifas/catalogo/excel', 'api')?.surface.actions, ['V','X'])
 })
+test('normal aggregator merge keeps M10 and M13 once, all branch inhibitions OFF and existing cron schedules unchanged', () => {
+  const registry = readFileSync('lib/area4/section-registry.ts', 'utf8')
+  for (const name of ['M10_SECTIONS', 'M13_SECTIONS']) {
+    assert.equal((registry.match(new RegExp(`import \\{ ${name} \\}`, 'g')) ?? []).length, 1)
+    assert.equal((registry.match(new RegExp(`\\.\\.\\.${name},`, 'g')) ?? []).length, 1)
+  }
+  const m13 = area4RegistrySurfaceMatches().filter(match => match.section.key === 'm13-grupos')
+  assert.deepEqual(m13.map(match => match.surface.path).sort(), ['/admin/finanzas/grupos', '/api/admin/finanzas/grupos'])
+  assert(m13.every(match => !match.baseline && match.surface.baselineDescriptor === undefined))
+  const config = JSON.parse(readFileSync('vercel.json', 'utf8'))
+  assert.deepEqual(config.git.deploymentEnabled, {
+    'perf/m2-dashboard-timeout-production-20261228': false,
+    'rel/m11-production-selective-20261228': false,
+    'feat/m10-production-funcional-20261228': false,
+    'rel/m8-production-pendientes-20261228': false,
+  })
+  assert.deepEqual(config.crons, [
+    { path: '/api/cron/abandoned-carts', schedule: '*/10 * * * *' },
+    { path: '/api/cron/recordatorio-wizard', schedule: '0 9,15,21 * * *' },
+    { path: '/api/cron/keep-supabase-alive', schedule: '0 8 */3 * *' },
+    { path: '/api/cron/finance-sync-worker', schedule: '*/5 * * * *' },
+    { path: '/api/cron/finance-sync-daily', schedule: '0 1 * * *' },
+    { path: '/api/cron/asistente-informe', schedule: '0 6,7 * * *' },
+    { path: '/api/cron/rentabilidad-daily', schedule: '0 3 * * *' },
+  ])
+})
 test('Production uses published common M11; no alternate renderer, hidden errors or scheduler promise', () => {
   const page = readFileSync('app/admin/finanzas/cierre-mes/page.tsx', 'utf8')
   assert.doesNotMatch(page, /catch\s*\{\s*notFound\(\)/)

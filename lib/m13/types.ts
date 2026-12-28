@@ -1,0 +1,12 @@
+export type Company = { id: number; name: string; nif: string | null; email: string | null; code: string | null; ispId: string | null; contractClientId: string | null; groupId?: string | null };
+export type Group = { id: string; name: string; notes: string; version: number; companyIds: number[] };
+export type Invoice = { id: string; companyId: number; date: string; netCents: number; grossCents: number; pendingCents: number | null };
+export type Service = { id: string; companyId: number; key: string; label: string; start: string | null; end: string | null; active: boolean; quantity: string | null; priceCents: number | null };
+export type BilledService = { id: string; companyId: number; key: string; label: string; month: string; quantity: string | null; priceCents: number | null; netCents: number | null };
+export type Margin = { companyId: number; month: string; marginCents: number | null; pending: boolean };
+export type Summary = { companyId: number | null; name: string; invoiceCount: number; billedNetCents: number; billedGrossCents: number; collectedCents: number | null; debtCents: number | null; activeContracts: number; marginCents: number | null; marginPending: boolean };
+export type Alert = { id: string; type: 'TRANSFER' | 'QUANTITY' | 'PRICE' | 'NOT_BILLED' | 'UNVERIFIED'; title: string; detail: string; fromCompanyId: number; toCompanyId: number | null; serviceKey: string; severity: 'warning' | 'danger'; evidence: string[] };
+export type Proposal = { key: string; companyIds: number[]; suggestedName: string; reasons: string[]; confidence: 'high' | 'medium'; existingGroupId: string | null };
+export type GroupDetail = { group: Group; companies: Company[]; summaries: Summary[]; total: Summary; alerts: Alert[]; services: Service[]; warnings: string[]; month: string; previousMonth: string; sourceAt: string | null };
+export type Workspace = { groups: Group[]; companies: Company[]; proposals: Proposal[]; canManage: boolean; canConfirm: boolean; canExport: boolean; schemaReady: boolean; warnings: string[] };
+export type GroupCommand = { action: 'create'; name: string; notes: string; companyIds: number[] } | { action: 'update'; id: string; version: number; name: string; notes: string; companyIds: number[] } | { action: 'delete'; id: string; version: number } | { action: 'confirm'; proposalKey: string; name: string; notes: string } | { action: 'dismiss'; proposalKey: string };

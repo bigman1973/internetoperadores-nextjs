@@ -1,0 +1,123 @@
+/* Import from the M13 page/layout. All selectors are scoped to this workspace. */
+.m13-workspace {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.m13-workspace *,
+.m13-workspace *::before,
+.m13-workspace *::after {
+  box-sizing: border-box;
+}
+
+.m13-workspace :is(input, textarea, select, fieldset, section, article, aside, dl, dd) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.m13-workspace :is(button, input, textarea, summary):focus-visible {
+  outline: 2px solid #ea580c;
+  outline-offset: 3px;
+}
+
+.m13-workspace :is(button, input:not([type='checkbox']), summary) {
+  min-height: 44px;
+}
+
+.m13-workspace summary {
+  display: list-item;
+  padding-block: 10px;
+}
+
+.m13-workspace button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.m13-workspace button:disabled,
+.m13-workspace fieldset:disabled {
+  cursor: not-allowed;
+}
+
+.m13-workspace input:disabled,
+.m13-workspace textarea:disabled {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.m13-workspace .m13-primary {
+  color: #fff;
+  background-color: #c2410c;
+  border-color: #c2410c;
+}
+
+.m13-workspace .m13-primary:hover:not(:disabled) {
+  background-color: #9a3412;
+}
+
+.m13-workspace .m13-empty {
+  padding: 16px;
+  border: 1px dashed #cbd5e1;
+  border-radius: 12px;
+  background: #f8fafc;
+  color: #475569;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.m13-workspace .m13-error {
+  padding: 12px 16px;
+  border: 1px solid #fca5a5;
+  border-radius: 12px;
+  background: #fef2f2;
+  color: #991b1b;
+  font-size: 0.875rem;
+  line-height: 1.5;
+}
+
+.m13-workspace .m13-company-picker {
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.m13-workspace .m13-group-option[aria-pressed='true'] {
+  box-shadow: inset 3px 0 0 #c2410c;
+}
+
+.m13-workspace .m13-service-data dd,
+.m13-workspace .m13-metrics dd {
+  margin-left: 0;
+}
+
+@media (max-width: 639px) {
+  .m13-workspace .m13-layout,
+  .m13-workspace .m13-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .m13-workspace .m13-toolbar > div {
+    flex-basis: 100%;
+  }
+
+  .m13-workspace .m13-actions > button {
+    flex: 1 1 140px;
+  }
+
+  .m13-workspace .m13-selected > button {
+    max-width: 100%;
+  }
+
+  .m13-workspace input[type='month'] {
+    width: 100%;
+    max-width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m13-workspace * {
+    scroll-behavior: auto;
+    transition: none;
+  }
+}
