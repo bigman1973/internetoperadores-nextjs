@@ -13,6 +13,8 @@ import { AREA4_DRAXTON_TECHNICAL_MENU, area4SectionByKey } from './section-regis
 import { protectedPersonReason } from './approved-roles'
 import { parseDashboardPerson, selectDashboardPerson } from './dashboard-person-preview'
 import type { DashboardPerson, DashboardPoint } from './dashboard-contract'
+import { DASHBOARD_READER_TIMEOUT_MS } from './dashboard-reader-budget'
+import { panelStatusStagingEnabled } from '@/lib/estado-panel/access'
 /** One authenticated SSR response. No persistent caches, HTTP/Graph, sync or writes. */
 export async function prepareDashboardForSession(session: Session, now = new Date(), personSelector?: unknown) {
   const viewerId = Number(session.user.id)
@@ -124,7 +126,10 @@ export async function prepareDashboardForSession(session: Session, now = new Dat
   return {
     canStream: owner && principal.rol === 'SUPER_ADMIN' && !acting && !selected,
     read: async () => {
-      const model = await loadDashboardModel({ principal, name, profile: profile?.perfilAsignado, owner, acting, now, canRead }, readers)
+      const model = await loadDashboardModel({ principal, name, profile: profile?.perfilAsignado, owner, acting, now, canRead }, readers, panelStatusStagingEnabled() ? {
+        timeoutMs: DASHBOARD_READER_TIMEOUT_MS,
+        onMetric: metric => console.info('[dashboard-reader]', JSON.stringify(metric)),
+      } : undefined)
       return { ...model, owner: realOwner, viewerId, previewingPerson: Boolean(selected), people: realOwner ? people : undefined,
         notice: selected ? `Vista de ${name}, de solo lectura. Usa sus permisos y su ámbito de datos; no cambia el menú, la sesión ni «Actuar como».` : model.notice,
         kpis: selected ? model.kpis.map(({ href, ...k }) => k) : model.kpis,

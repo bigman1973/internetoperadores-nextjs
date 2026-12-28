@@ -74,6 +74,7 @@ function dashboard(
     } }
     if (path === '@/components/admin/DashboardClient') return { default: 'DashboardClient' }
     if (path === '@/components/admin/estado-panel/DashboardStatusClient') return { default: 'DashboardStatusClient' }
+    if (path === '@/components/admin/dashboard/DashboardLoadState') return { default: 'DashboardLoadState', DashboardReadySignal: 'DashboardReadySignal' }
     if (path === '@/lib/estado-panel/access') return { panelStatusStagingEnabled: () => panelStatusStagingEnabled(env) }
     throw new Error(`Unexpected import in Dashboard SSR: ${path}`)
   }
@@ -85,20 +86,23 @@ const prefix = (kind: ProductionHomeDecision['kind']) => ['auth', 'headers', 'or
 
 // Explicit server-child IO bridge, not Next Flight, HTTP or a paint benchmark.
 async function resolveBoundary(result: any, events: string[]) {
-  if (result.type !== Suspense) return result
+  if (result.type !== 'DashboardLoadState') return result
   assert.ok(!events.some(event => event.startsWith('model:')), 'the complete model is not read before the shell')
-  assert.equal(result.props.fallback.type, 'section')
-  assert.equal(result.props.fallback.props['aria-busy'], 'true')
-  const child = result.props.children
+  const boundary = result.props.children
+  assert.equal(boundary.type, Suspense)
+  assert.equal(boundary.props.fallback, null)
+  const child = boundary.props.children
   assert.equal(typeof child.type, 'function')
-  return child.type(child.props)
+  const ready = await child.type(child.props)
+  assert.equal(ready.type, 'DashboardReadySignal')
+  return ready.props.children
 }
 
 test('Dashboard real monta el resumen diferido después de autenticar y resolver ambas decisiones nativas permitidas', async () => {
   for (const env of allowedEnvironments) for (const kind of ['legacy', 'dashboard'] as const) {
     const real = dashboard(owner, env, { kind })
     const shell = await real.render({ searchParams: Promise.resolve({}) })
-    assert.equal(shell.type, Suspense)
+    assert.equal(shell.type, 'DashboardLoadState')
     assert.deepEqual(real.events, [...prefix(kind), 'prepare:undefined'])
     const result = await resolveBoundary(shell, real.events)
     assert.deepEqual(real.events, [...prefix(kind), 'prepare:undefined', 'model:undefined'])
@@ -169,7 +173,7 @@ test('el error del modelo tras el shell no se oculta, ni se cambia por cero o é
   const error = new Error('SOURCE_UNAVAILABLE')
   const real = dashboard(owner, allowedEnvironments[2], { kind: 'dashboard' }, { read: error })
   const shell = await real.render({ searchParams: Promise.resolve({}) })
-  assert.equal(shell.type, Suspense)
+  assert.equal(shell.type, 'DashboardLoadState')
   await assert.rejects(resolveBoundary(shell, real.events), failure => failure === error)
   assert.deepEqual(real.events, [...prefix('dashboard'), 'prepare:undefined', 'model:undefined'])
 })

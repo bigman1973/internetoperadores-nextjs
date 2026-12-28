@@ -12,6 +12,7 @@ import AdminHeader from '../../components/admin/AdminHeader'
 import SessionProvider from '../../components/SessionProvider'
 import { RoleProvider } from '../../components/admin/RoleContext'
 import ProtectedRoute from '../../components/admin/ProtectedRoute'
+import PanelReports from '@/components/admin/m11/PanelReports'
 import prisma from '../../lib/prisma'
 import { canAccessAdminPanel } from '../../lib/admin-panel-access'
 import { countReadableAdminPermissionSeeds } from '../../lib/admin-permissions-ssr-contract'
@@ -189,6 +190,9 @@ export default async function AdminLayout({
     roles: userRoles,
   } : null
   const isOwner = !isViewingAsUser && isArea4Owner(livePrincipal)
+  // Reuse Main's verified owner; no new payroll grants or Stage-only policy.
+  const payrollAllowed = isOwner
+  const panelReportsEnabled = process.env.VERCEL_ENV === 'preview' || process.env.VERCEL_ENV === 'production'
   // Esta foto pertenece sólo a este render y al actor efectivo que requireAuth
   // acaba de comprobar. No es autoridad para APIs ni se conserva entre requests.
   const permissionSeed = !isOwner
@@ -301,10 +305,10 @@ export default async function AdminLayout({
               <AdminHeader />
               <main id="io-admin-content" tabIndex={-1} className="min-w-0 px-3 py-4 sm:p-6 lg:p-8">
                 <AdminMobileContent>
-                {easyOnly ? children : <ProtectedRoute productionHomeEnabled={orderedEnabled}
+                {easyOnly ? (panelReportsEnabled ? <PanelReports printedBy={session.user.name || 'Usuario'} payrollAllowed={payrollAllowed}>{children}</PanelReports> : children) : <ProtectedRoute productionHomeEnabled={orderedEnabled}
                   productionHomeItems={productionHomeItems} productionHomeName={session.user.name || undefined} homePath={homePath}>
                   {process.env.FINANCE_STAGING_SANDBOX === '1' && <PendingTicketsNotice />}
-                  {children}
+                  {panelReportsEnabled ? <PanelReports printedBy={session.user.name || 'Usuario'} payrollAllowed={payrollAllowed}>{children}</PanelReports> : children}
                 </ProtectedRoute>}
                 </AdminMobileContent>
               </main>

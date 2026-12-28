@@ -4,6 +4,7 @@ import type { ApprovedRoleKey } from './users-contract'
 import type { Area4Principal } from './policy'
 import type { DashboardBlock, DashboardData, DashboardKpi, DashboardModel, DashboardPoint, DashboardRow } from './dashboard-contract'
 import type { ResumenCrm } from '../area1-crm-resumen'
+import { readDashboardSource, type DashboardReaderBudget } from './dashboard-reader-budget'
 export type DashboardContext = { principal: Area4Principal; name: string; profile?: string | null; owner: boolean; acting: boolean; now: Date; canRead: (sectionKey: string, sourcePath: string) => boolean }
 export type DashboardFinance = { points: DashboardPoint[]; yearTotal: number | null; monthTotal: number | null; invoiceCount: number | null; monthCount: number | null; confirmed: number | null; pendingReal: number | null; withoutStatement: number | null; revisionCount: number | null; cutoff: string | null }
 export type DashboardReaders = { finance: () => Promise<DashboardFinance>; clients: () => Promise<{ total: number; empresas: number; particulares: number }>; contracts: () => Promise<{ total: number; tarifas: number | null }>; crm: () => Promise<ResumenCrm>; rentabilidad: () => Promise<DashboardPoint[]>; decisions?: () => Promise<DashboardRow[]> }
@@ -31,7 +32,7 @@ function allowed(context: DashboardContext, definition: { sectionKey: string; so
   return Boolean(section && surface && surface.section.areaCode === section.areaCode && context.canRead(definition.sectionKey, definition.sourcePath))
 }
 /** No globals, no cross-person cache. The reader is never called without its source V. */
-export async function loadDashboardModel(context: DashboardContext, readers: DashboardReaders): Promise<DashboardModel> {
+export async function loadDashboardModel(context: DashboardContext, readers: DashboardReaders, budget?: DashboardReaderBudget): Promise<DashboardModel> {
   const technical = AREA4_DRAXTON_TECHNICAL_MENU.some(m => context.canRead(m.section, m.href))
   const role = dashboardRole(context, technical)
   const layout = AREA4_DASHBOARD_LAYOUTS[role]
@@ -47,8 +48,18 @@ export async function loadDashboardModel(context: DashboardContext, readers: Das
   // CRM summary is broad: only run when both CRM and Leads are readable. It never goes to Graph.
   if (!context.canRead('crm', '/admin/crm') || !context.canRead('leads', '/admin/leads') || !context.canRead('crm.contactos', '/admin/crm/contactos') || !context.canRead('crm', '/admin/crm/pipelines')) needed.delete('crm')
   const data: Partial<{ finance: DashboardFinance; clients: { total: number; empresas: number; particulares: number }; contracts: { total: number; tarifas: number | null }; crm: ResumenCrm; rentabilidad: DashboardPoint[]; decisions: DashboardRow[] }> = {}
+  const failed = new Set<Area4DashboardReader>()
   await Promise.all([...needed].filter((key): key is Exclude<Area4DashboardReader,'soon'> => key !== 'soon').map(async key => {
-    try { if (readers[key]) { const value = await readers[key](); Object.assign(data, { [key]: value }) } } catch { /* Failure = unknown, never fabricated 0. */ }
+    try {
+      if (!readers[key]) return
+      const read = async () => readers[key]!()
+      if (!budget) Object.assign(data, { [key]: await read() })
+      else {
+        const result = await readDashboardSource(key, read, budget)
+        if (result.state === 'ready') Object.assign(data, { [key]: result.value })
+        else failed.add(key)
+      }
+    } catch { if (budget) failed.add(key) /* Failure = unknown, never fabricated 0. */ }
   }))
   const w = words(context)
   const financeRows = (): DashboardRow[] => !data.finance ? [] : [
@@ -80,7 +91,8 @@ export async function loadDashboardModel(context: DashboardContext, readers: Das
   const columns = layout.columns.map(ids => ids.flatMap(id => {
     const d = blockDefinitions.find(b => b.id === id)
     if (!d) return []
-    const b: DashboardBlock = { ...blockData(id), id, sectionKey: d.sectionKey, title: w.label(d.title), help: w.label(d.help), href: d.sourcePath, chart: d.chart }
+    const body: DashboardData = failed.has(d.reader) ? { state: 'unavailable', message: 'Sin dato, reintentar', retry: true } : blockData(id)
+    const b: DashboardBlock = { ...body, id, sectionKey: d.sectionKey, title: w.label(d.title), help: w.label(d.help), href: d.sourcePath, chart: d.chart }
     // Every drill-down intersects current V; no arbitrary/private URLs from helpers.
     if (b.rows) b.rows = b.rows.filter(row => {
       if (!row.href) return true
@@ -107,7 +119,7 @@ export async function loadDashboardModel(context: DashboardContext, readers: Das
       case 'mis-negocios': if (c) { value = fmt(c.pipelines.reduce((s,p) => s + p.total,0)); sub = 'Solo los negocios de esta persona' } break
       case 'ganado': if (c) { value = fmt(c.kpis.ganadosMes); sub = 'Negocios ganados este mes; sin inventar cuota mensual' } break
     }
-    return { id: d.id, sectionKey: d.sectionKey, label: w.label(d.label), value, sub, href: d.sourcePath }
+    return { id: d.id, sectionKey: d.sectionKey, label: w.label(d.label), value, sub: failed.has(d.reader) ? 'Sin dato, reintentar' : sub, href: d.sourcePath, ...(failed.has(d.reader) ? { retry: true } : {}) }
   })
   const hour = Number(context.now.toLocaleTimeString('en-GB', { hour: '2-digit', hourCycle: 'h23', timeZone: 'Europe/Madrid' }))
   return { version: 1, role, roleLabel: APPROVED_ROLES.find(r => r.key === role)!.name, userName: context.name, greeting: hour < 14 ? 'Buenos días' : hour < 21 ? 'Buenas tardes' : 'Buenas noches', dateLabel: context.now.toLocaleDateString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/Madrid' }), month: `${w.year}-${String(context.now.toLocaleDateString('en-GB', { month: '2-digit', timeZone: 'Europe/Madrid' }))}`, owner: context.owner && !context.acting, acting: context.acting, actorId: context.principal.id, kpis, columns, notice: 'Datos de los lectores reales del panel. Sin dato significa que no se ha podido comprobar la fuente; Próximamente, que el lector aún no está disponible.', permissionText: 'Cada bloque sale solo si la persona tiene permiso en Usuarios y permisos. Los permisos de la fuente y el ámbito propio siguen vigentes.' }
