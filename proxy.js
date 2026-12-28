@@ -533,6 +533,7 @@ function financeAreas(pathname) {
   const aliases = {
     dashboard: ['admin.finanzas'],
     tesoreria: pathname === '/api/admin/finanzas/tesoreria' ? ['admin.finanzas.tesoreria'] : [],
+    grupos: pathname === '/api/admin/finanzas/grupos' ? ['admin.finanzas.grupos'] : [],
     'analitica-costes': ['admin.finanzas.analitica_costes'],
     'costes-operadora': ['admin.finanzas.analitica_costes'],
     'reparto-clientes': ['admin.finanzas.analitica_costes'],
