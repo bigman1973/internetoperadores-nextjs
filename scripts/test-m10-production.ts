@@ -12,6 +12,18 @@ import { getSidebarNavigation, isSidebarNavigationGroup, type SidebarNavigationE
 
 // Synthetic fixtures only. No database, real session, ACL, HTTP or financial write.
 const period = '2026-11', observed = '2026-12-05T07:00:00.000Z'
+test('M10 migration complies with the existing Area3 name/additive gate; old name and destructive SQL remain rejected', async () => {
+  const { migrationNameValid, additiveSqlCheck } = await import('./areas/check-migrations.mjs')
+  const name = '20261228_071000_area3_m10_cierre_mes_production'
+  const sql = readFileSync(`prisma/migrations/${name}/migration.sql`, 'utf8')
+  assert.equal(migrationNameValid(name), true)
+  assert.equal(migrationNameValid('20261228071000_m10_cierre_mes_production'), false)
+  assert.equal(additiveSqlCheck(sql, name), true)
+  assert.equal(additiveSqlCheck(sql + '\nDROP TABLE m10_cierres_mensuales;', name), false)
+  assert.equal(additiveSqlCheck(sql + '\nTRUNCATE TABLE m10_cierre_auditoria;', name), false)
+  assert.equal((sql.match(/CREATE TABLE /g) ?? []).length, 2)
+  assert.equal((sql.match(/CREATE TRIGGER /g) ?? []).length, 6)
+})
 function cacheFixture(environment: 'STAGING' | 'PRODUCTION') {
   const payload = { period, mode: 'real', clients: [], alerts: [], businessBlocks: null }
   const head = { id: '11111111-1111-4111-8111-111111111111', version: 1, hash: sourceHash({ month: period, kind: 'PROYECCION', semantic: payload }), payload, observed }

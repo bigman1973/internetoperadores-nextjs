@@ -19,7 +19,7 @@
     "realMetadataVerification": "A4 only; this contract does not certify actual flag values, owner or compatible schema"
   },
   "migration": {
-    "path": "prisma/migrations/20261228071000_m10_cierre_mes_production/migration.sql",
+    "path": "prisma/migrations/20261228_071000_area3_m10_cierre_mes_production/migration.sql",
     "executor": "A4 only after compatible catalog inspection and the authorized single restorable backup",
     "tables": ["m10_cierres_mensuales", "m10_cierre_auditoria"],
     "triggers": ["m10_cierre_no_change", "m10_cierre_no_truncate", "m10_cierre_audit_no_change", "m10_cierre_audit_no_truncate", "m10_cierre_insert_check", "m10_cierre_audit_insert_check"],
@@ -34,6 +34,7 @@
     "review": "Independent static review noBLOCK; not a real Production acceptance",
     "build": "Exact pnpm build required before push; final receipt belongs to candidate PR, not inferred from this file",
     "preservedFailure": "Initial 458-test run: 457 PASS/1 FAIL because the new static test referenced cierre-pdf.tsx instead of the existing cierre-pdf.ts; fixed test path only, final 430+28 PASS",
+    "preservedCiFailure": "PR91 f444e8b7/run52239829987 FAILURE: migration folder lacked the required YYYYMMDD_HHMMSS_area3 prefix; 27/27 pure Area3 suites passed but migrationGate=false. Own folder/reference rename only, SQL unchanged; checker/workflow/baselines unchanged, no rerun or bypass. New affected tests/build/current CI receipt required before integration.",
     "authenticatedQA": "SKIPPED: exclusively Victor/Claude; no login, bypass or real user credentials used",
     "realProductionSchema": "Not inspected or installed by M10; A4 verifies once",
     "preview": "Candidate branch deploymentEnabled=false: no isolated profile; not a functional Preview or READY receipt"

@@ -185,7 +185,7 @@ test('PDF paginates all content and caveats without truncating the final invoice
   assert.match(text, /ENVÍO DESHABILITADO/); assert.doesNotMatch(text, /nombres ni salarios/)
 })
 test('schema is additive, immutable and keyed exactly; no existing users/ISP/financial writes', () => {
-  const sql = readFileSync('prisma/migrations/20261228071000_m10_cierre_mes_production/migration.sql', 'utf8')
+  const sql = readFileSync('prisma/migrations/20261228_071000_area3_m10_cierre_mes_production/migration.sql', 'utf8')
   assert.match(sql, /current_database\(\) <> 'railway' OR current_user <> 'postgres'/)
   assert.match(sql, /current_database\(\)<>'railway' OR current_user<>'postgres'/)
   assert.equal((sql.match(/CREATE TABLE /g) ?? []).length, 2)
