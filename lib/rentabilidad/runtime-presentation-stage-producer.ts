@@ -19,6 +19,7 @@ import { decorateRedCostPresentation, redPresentationRuleHash } from './red-cost
 import type { ReconciliationResponse } from './reconciliation-types';
 import { projectStagingClassifications } from './staging-classification';
 import { projectStagingDocumentaryReports } from './staging-documentary';
+import { m2DashboardStagingEnabled } from '../m2/dashboard-summary-access';
 
 export const STAGE_RUNTIME_PERIODS = Array.from({ length: 12 }, (_, i) => `2026-${String(i + 1).padStart(2, '0')}`);
 export type StageRuntimeInputs = { context: Pr25PanelContext | null; annual: DacastAnnualServiceSource | null;
@@ -123,4 +124,18 @@ export async function prepareStageRuntimePresentations(principal: DetailPrincipa
   const after = await snapshot(false);
   if (sourceHash(after.source) !== sourceHash(before.source)) throw Error('RUNTIME_PRESENTATION_SOURCE_CHANGED');
   return rows;
+}
+
+/** Publisher-owned hook: await only AFTER publishRuntimePresentations has resolved its final
+ * transaction. Preparation, beforeInsert/fence callbacks and per-month inserts must NOT call it.
+ * The publisher lives outside this module; no publication success is claimed by this helper. */
+export async function afterFinalCommitStageRuntimePresentation() {
+  if (!m2DashboardStagingEnabled()) return null;
+  try {
+    const { notifyM2DashboardImport } = await import('../m2/dashboard-summary-import');
+    return await notifyM2DashboardImport('rentabilidad-durable-publication');
+  } catch {
+    console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_IMPORT_FAILED' }));
+    return { state: 'error' as const, code: 'M2_IMPORT_FAILED' as const };
+  }
 }

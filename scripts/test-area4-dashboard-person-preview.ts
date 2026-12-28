@@ -12,6 +12,9 @@ import * as surfaceContract from '../lib/area4/surface-access-contract'
 import { latestDashboardMarginSnapshot } from '../lib/area4/dashboard-native-projection'
 import { DASHBOARD_READER_TIMEOUT_MS } from '../lib/area4/dashboard-reader-budget'
 import type { ApprovedRoleKey } from '../lib/area4/users-contract'
+import * as m2Access from '../lib/m2/dashboard-summary-access'
+import * as m2Store from '../lib/m2/dashboard-summary-store'
+import * as m2Reader from '../lib/m2/dashboard-summary-reader'
 
 process.env.AREA4_OWNER_USER_ID = '3'
 const now = new Date('2026-11-25T12:00:00Z')
@@ -76,6 +79,9 @@ function serverHarness(revoked?: ApprovedRoleKey, deactivateAfterDirectory = fal
     '@/lib/rentabilidad/store': { listSnapshots: async () => [{ month: '2026-10', version: 11 }] },
     '@/lib/rentabilidad/report': { getRentabilidadReport: async () => ({ period: '2026-10', monthly: [] }) },
     '@/app/admin/rentabilidad/io-model': { monthProducts: () => [] },
+    '@/lib/m2/dashboard-summary-access': m2Access,
+    '@/lib/m2/dashboard-summary-store': m2Store,
+    '@/lib/m2/dashboard-summary-reader': m2Reader,
   }
   const server = execute('lib/area4/dashboard-server.ts', imports)
   return { ...server, calls, people, session: { user: { id: '3', userType: 'admin', name: owner.nombre, role: 'SUPER_ADMIN' } } }

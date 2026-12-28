@@ -51,17 +51,22 @@ export function projectDashboardDurableMargin(presentation: DashboardDurablePres
     message: 'Fuente: resumen durable mensual de Rentabilidad, total consolidado publicado. Sin recálculos.' }
 }
 
-/** Server adapter only. No cache, HTTP, Graph, writes, snapshot scan or twelve-report year reader. */
-export async function readDashboardRentabilidad(context: DashboardContext): Promise<DashboardRentabilidad> {
-  const period = new Intl.DateTimeFormat('en-GB', { year: 'numeric', month: '2-digit', timeZone: 'Europe/Madrid' })
-    .formatToParts(context.now)
-  const month = `${period.find(p => p.type === 'year')!.value}-${period.find(p => p.type === 'month')!.value}`
+/** Native live-session/owner guard, also required before every M2 summary read. */
+export async function authorizeDashboardRentabilidad(context: DashboardContext): Promise<void> {
   if (!dashboardMarginOwnerAllowed(context)) throw new Error('DASHBOARD_OWNER_REQUIRED')
   // Preserve the native live-session guard before EVERY durable read.
   const { requireRentabilidadAdmin } = await import('../rentabilidad/auth')
   const auth = await requireRentabilidadAdmin()
   if ('error' in auth || auth.userId !== 3 || auth.userId !== context.principal.id || auth.session?.impersonation
     || auth.principal?.id !== 3 || !isArea4Owner(auth.principal)) throw new Error('DASHBOARD_SOURCE_DENIED')
+}
+
+/** Server adapter only. No cache, HTTP, Graph, writes, snapshot scan or twelve-report year reader. */
+export async function readDashboardRentabilidad(context: DashboardContext): Promise<DashboardRentabilidad> {
+  const period = new Intl.DateTimeFormat('en-GB', { year: 'numeric', month: '2-digit', timeZone: 'Europe/Madrid' })
+    .formatToParts(context.now)
+  const month = `${period.find(p => p.type === 'year')!.value}-${period.find(p => p.type === 'month')!.value}`
+  await authorizeDashboardRentabilidad(context)
   if (!/^2026-(0[1-9]|1[0-2])$/.test(month)) return unavailable(month, pendingMessage)
   // The native reader owns and proves its RepeatableRead / READ ONLY transaction.
   const { readDurableRuntimePresentation } = await import('../rentabilidad/durable-runtime-read')

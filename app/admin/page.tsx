@@ -1,5 +1,6 @@
 export const dynamic = 'force-dynamic'
 export const revalidate = 0
+export const maxDuration = 300
 import { Suspense } from 'react'
 import { requireAuth } from '@/lib/middleware/auth'
 import { prepareDashboardForSession } from '@/lib/area4/dashboard-server'
@@ -12,7 +13,7 @@ type PreparedDashboard = Awaited<ReturnType<typeof prepareDashboardForSession>>
 
 async function DashboardReady({ prepared }: { prepared: PreparedDashboard }) {
   const model = await prepared.read()
-  if (panelStatusStagingEnabled() && model.owner && model.role === 'superadmin' && !model.acting && !model.previewingPerson) {
+  if (!model.summaryMode && panelStatusStagingEnabled() && model.owner && model.role === 'superadmin' && !model.acting && !model.previewingPerson) {
     return <DashboardStatusClient model={model} />
   }
   return <DashboardClient model={model} />

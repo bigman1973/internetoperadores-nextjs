@@ -12,7 +12,8 @@
       "feat/m10-cierre-catalogo-20261225": false,
       "perf/m10-catalogo-r2-20261225": false,
       "perf/m2-dashboard-timeout-20261226": false,
-      "perf/m2-dashboard-durable-stage-20261226": false
+      "perf/m2-dashboard-durable-stage-20261226": false,
+      "feat/m2-dashboard-summary-staging-20261228": false
     }
   },
   "crons": [

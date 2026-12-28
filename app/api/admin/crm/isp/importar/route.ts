@@ -5,6 +5,7 @@ import { autorizarSuperadminIsp } from '@/lib/crm-isp-auth'
 import { ErrorFicheroIsp, leerFicheroIsp } from '@/lib/crm-isp-import-core'
 import { aplicarImportacion, obtenerBajas, planificarImportacion } from '@/lib/crm-isp-import'
 import { aplicarIspConRecibo, ErrorImportacionNoAuditada, propietarioImportacion } from '@/lib/area1-import-recibo'
+import { m2DashboardStagingEnabled } from '@/lib/m2/dashboard-summary-access'
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
@@ -67,6 +68,12 @@ export async function POST(request: Request) {
     const plan = await planificarImportacion(prisma, datos, fuente)
     if (modo === 'simular') return NextResponse.json({ modo, hash: datos.hash, resumen: plan.resumen })
     const r = await aplicarIspConRecibo(prisma, plan, propietarioId!, (dentroTx) => aplicarImportacion(prisma, plan, { ficheroNombre: fichero.name, bytes: datos.bytes, actorId: propietarioId!, actorEmail: auth.actor!.email }, dentroTx))
+    if (m2DashboardStagingEnabled()) {
+      try {
+        const { notifyM2DashboardImport } = await import('@/lib/m2/dashboard-summary-import')
+        await notifyM2DashboardImport('crm-isp')
+      } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_IMPORT_FAILED' })) }
+    }
     return NextResponse.json({ modo, hash: datos.hash, ...r, recibo: { resultado: r.recibo.resultado } })
   } catch (error) {
     if (error instanceof ErrorImportacionNoAuditada) return NextResponse.json({ error: 'La importación ha fallado y no se ha guardado nada. Además, no se pudo registrar en la auditoría.', auditoria: 'NO_REGISTRADA' }, { status: 500 })
