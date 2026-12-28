@@ -120,11 +120,14 @@ export async function runSupportDownloadCheck(
   }
 }
 
-/** Convierte únicamente recibos completos y coherentes del manifiesto vigente; elimina campos no permitidos. */
+/** LIVE v1: sólo su contrato exacto. Nunca elimina etiquetas/procedencia TEST para convertirlas en LIVE. */
 export function parseSupportDownloadCheck(value: unknown): SupportDownloadCheck | null {
   try {
     const row = (typeof value === 'string' ? JSON.parse(value) : value) as SupportDownloadCheck
-    if (!row || row.schemaVersion !== 1 || row.environment !== 'staging' || typeof row.ok !== 'boolean'
+    const exactKeys = (item: object, keys: string[]) => Object.keys(item).length === keys.length
+      && keys.every(key => Object.prototype.hasOwnProperty.call(item, key))
+    if (!row || !exactKeys(row, ['schemaVersion', 'environment', 'day', 'startedAt', 'completedAt', 'results', 'ok'])
+      || row.schemaVersion !== 1 || row.environment !== 'staging' || typeof row.ok !== 'boolean'
       || typeof row.startedAt !== 'string' || typeof row.completedAt !== 'string'
       || !Number.isFinite(Date.parse(row.startedAt)) || !Number.isFinite(Date.parse(row.completedAt))
       || new Date(row.startedAt).toISOString() !== row.startedAt || new Date(row.completedAt).toISOString() !== row.completedAt
@@ -136,7 +139,8 @@ export function parseSupportDownloadCheck(value: unknown): SupportDownloadCheck 
       const matches = row.results.filter(result => result?.filename === entry.filename)
       if (matches.length !== 1) return null
       const result = matches[0]
-      if (result.bytes !== entry.bytes || result.sha256 !== entry.sha256) return null
+      if (!exactKeys(result, ['filename', 'bytes', 'sha256', 'httpStatus', 'observedBytes', 'code'])
+        || result.bytes !== entry.bytes || result.sha256 !== entry.sha256) return null
       const validSize = Number.isSafeInteger(result.observedBytes) && result.observedBytes! > 0
       const validStatus = Number.isInteger(result.httpStatus) && result.httpStatus! >= 100 && result.httpStatus! <= 599
       const valid = result.code === 'OK' ? result.httpStatus === 200 && result.observedBytes === entry.bytes

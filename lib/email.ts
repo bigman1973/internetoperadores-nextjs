@@ -84,7 +84,9 @@ function recipientList(value?: string | string[]) {
   }))
 }
 
-async function sendGraphEmail(options: EmailOptions): Promise<CrmEmailResult> {
+type EmailFailureObserver = (code: 'HTTP_REJECTED' | 'TRANSPORT_FAILED') => void
+
+async function sendGraphEmail(options: EmailOptions, onFailure?: EmailFailureObserver): Promise<CrmEmailResult> {
   const sender = (options.from || getDefaultEmailSender()).trim().toLowerCase()
   let requestStarted = false
 
@@ -143,12 +145,14 @@ async function sendGraphEmail(options: EmailOptions): Promise<CrmEmailResult> {
     } catch {
       errorMessage = errorText || errorMessage
     }
-    console.error('Error Microsoft Graph sendMail:', errorMessage)
+    if (onFailure) onFailure('HTTP_REJECTED')
+    else console.error('Error Microsoft Graph sendMail:', errorMessage)
     const uncertain = response.status === 408 || response.status >= 500
     return { success: false, sender, status: response.status, error: errorMessage, uncertain }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'Error desconocido enviando correo'
-    console.error('Error enviando email:', message)
+    if (onFailure) onFailure('TRANSPORT_FAILED')
+    else console.error('Error enviando email:', message)
     return {
       success: false,
       sender,
@@ -171,6 +175,7 @@ export async function sendEmail(options: EmailOptions): Promise<{ success: boole
  * Envío CRM con remitente explícito y resultado suficiente para gestionar
  * idempotencia, reintentos seguros y estados inciertos.
  */
-export async function sendCrmEmail(options: EmailOptions): Promise<CrmEmailResult> {
-  return sendGraphEmail(options)
+export async function sendCrmEmail(options: EmailOptions, onFailure?: EmailFailureObserver): Promise<CrmEmailResult> {
+  // El observador opt-in recibe sólo códigos, nunca errores raw. Sin él, contrato/logs históricos intactos.
+  return sendGraphEmail(options, onFailure)
 }

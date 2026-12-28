@@ -1,7 +1,10 @@
 import type { ProcessStatus } from '../estado-panel/types'
 import { withReadDeadline } from '../estado-panel/read-deadline'
-import { parseSupportDownloadCheck, requireSupportDownloadConfig, type SupportEnvironment } from './check'
+import { requireSupportDownloadConfig, type SupportEnvironment } from './check'
 import { assertSupportDownloadDatabaseIdentity, SUPPORT_DOWNLOAD_SOURCE, type SupportMailReceipt } from './store'
+import {
+  parseSupportDownloadReceipt, parseSupportOperatorTestMailReceipt, supportOperatorTestCheckId,
+} from './operator-test-receipt'
 
 export type SupportLogReceipt = {
   id: string
@@ -38,10 +41,23 @@ function baseStatus(): ProcessStatus {
 function mailDetail(row: SupportLogReceipt | null, now: Date): string {
   if (!row) return ' Correo: sin recibo; no acredita ningún resultado HTTP.'
   try {
-    const mail = JSON.parse(row.mensaje || '') as SupportMailReceipt
+    const value = JSON.parse(row.mensaje || '')
+    const test = parseSupportOperatorTestMailReceipt(value, row.id)
+    if (test) {
+      const at = Date.parse(test.at)
+      if (!Number.isFinite(now.getTime()) || at > now.getTime()
+        || new Date(row.ejecutadoAt).getTime() !== at || test.state !== row.estado) throw new Error('M18_INVALID_TEST_MAIL')
+      const prefix = ` Correo TEST [STAGING][TEST] ${test.day}: ${test.state}`
+      if (test.state === 'SENT') return prefix + ' (aceptado por el proveedor; entrega no confirmada). No acredita disponibilidad LIVE.'
+      if (test.state === 'FAILED') return prefix + '; no enviado correctamente, sin reenvío automático. No acredita disponibilidad LIVE.'
+      return prefix + '; reserva/envío inciertos, sin reenvío ciego. No acredita disponibilidad LIVE.'
+    }
+    const mail = value as SupportMailReceipt
     const at = Date.parse(mail.at)
     const recordedAt = new Date(row.ejecutadoAt).getTime()
-    if (mail.schemaVersion !== 1 || mail.environment !== 'staging' || mail.kind !== 'mail'
+    const liveKeys = ['schemaVersion', 'environment', 'kind', 'day', 'checkId', 'state', 'acceptedHttpStatus', 'at']
+    if (Object.keys(mail).length !== liveKeys.length || !liveKeys.every(key => Object.prototype.hasOwnProperty.call(mail, key))
+      || mail.schemaVersion !== 1 || mail.environment !== 'staging' || mail.kind !== 'mail'
       || !/^\d{4}-\d{2}-\d{2}$/.test(mail.day) || row.id !== `m18-mail-staging-${mail.day}`
       || !Number.isFinite(at) || !Number.isFinite(recordedAt) || at > now.getTime() || recordedAt > at
       || mail.state !== row.estado) throw new Error('M18_INVALID_MAIL_RECEIPT')
@@ -63,13 +79,27 @@ export function supportDownloadStatusFromReceipts(
   const status = baseStatus()
   const suffix = mailDetail(mail, now)
   if (!row) return { ...status, detail: status.detail + suffix }
-  const check = parseSupportDownloadCheck(row.mensaje)
+  const check = parseSupportDownloadReceipt(row.mensaje)
   const executedAt = new Date(row.ejecutadoAt).getTime()
   const completedAt = check ? Date.parse(check.completedAt) : NaN
   if (!check || !Number.isFinite(now.getTime()) || !Number.isFinite(executedAt)
     || executedAt !== completedAt || completedAt > now.getTime() || Date.parse(check.startedAt) > now.getTime()
     || row.estado !== (check.ok ? 'OK' : 'FAILED')) {
     return { ...status, result: 'Revisar', detail: 'Recibo de comprobación inválido o fecha futura; no acredita disponibilidad.' + suffix }
+  }
+  if ('mode' in check && check.mode === 'TEST') {
+    if (row.id !== supportOperatorTestCheckId(check.day, check.runId)) {
+      return { ...status, result: 'Revisar', detail: 'Recibo TEST con identidad no válida; no acredita disponibilidad.' + suffix }
+    }
+    const failedHeads = check.results.filter(item => item.provenance === 'HEAD' && item.code !== 'OK')
+    return {
+      ...status, lastRunAt: check.completedAt, processedRows: 5, light: 'red', result: 'TEST: fallo simulado',
+      error: failedHeads.length ? 'TEST: fallo simulado y fallos adicionales en HEAD reales.' : 'TEST: fallo simulado; no acredita disponibilidad LIVE.',
+      detail: `TEST ${check.scenario}: 1 resultado 404 simulado (${check.filename}, sin petición) + 5 HEAD reales. `
+        + (check.scenarioPassed ? 'Los cinco HEAD reales fueron correctos; no es una comprobación LIVE.'
+          : `Simulacro NO superado: ${failedHeads.length} de 5 HEAD reales con fallo: ${failedHeads.map(item => `${item.filename} (${item.code})`).join(', ')}.`)
+        + ' Sólo un nuevo LIVE correcto de seis HEAD reales puede acreditar verde.' + suffix,
+    }
   }
   const ageHours = (now.getTime() - completedAt) / 3_600_000
   const failed = check.results.filter(item => item.code !== 'OK')
