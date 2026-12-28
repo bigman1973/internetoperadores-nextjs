@@ -9,7 +9,15 @@ const hashContent = args.includes('--sha256')
 const output = args.find(arg => arg.startsWith('--output='))?.slice('--output='.length)
 const manifest = JSON.parse(await readFile(new URL('../lib/soporte-remoto/manifest.json', import.meta.url), 'utf8'))
 const report = { checkedAt: new Date().toISOString(), base: base.origin, page: null, files: [], ok: false }
-const request = (url, method) => fetch(url, { method, redirect: 'manual', headers: { 'accept-encoding': 'identity', 'cache-control': 'no-cache' }, signal: AbortSignal.timeout(90_000) })
+const stageAuth = process.env.SUPPORT_DOWNLOAD_STAGING_AUTHORIZATION
+const ownedPreview = base.origin === 'https://staging.internetoperadores.com'
+  || (base.protocol === 'https:' && !base.port && /^internetoperadores-nextjs-[a-z0-9-]+-internet-operadores\.vercel\.app$/.test(base.hostname))
+if (stageAuth && (!ownedPreview || !/^Basic [A-Za-z0-9+/]+={0,2}$/.test(stageAuth) || stageAuth.length > 1024)) {
+  throw new Error('Credencial Stage fuera de dominio autorizado o mal formada')
+}
+const request = (url, method) => fetch(url, { method, redirect: 'manual', headers: {
+  'accept-encoding': 'identity', 'cache-control': 'no-cache', ...(stageAuth ? { Authorization: stageAuth } : {}),
+}, signal: AbortSignal.timeout(90_000) })
 try {
   const page = await request(new URL('/soporte', base), 'GET')
   const html = await page.text()
