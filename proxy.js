@@ -1006,6 +1006,7 @@ export async function proxy(request) {
       || (['/api/admin/finanzas/modo-facil/terceros', '/api/admin/finanzas/modo-facil/automaticas', '/api/admin/finanzas/reparto-clientes'].includes(path) && request.method === 'POST')
       || (['/api/admin/finanzas/modo-facil/terceros/bloque', '/api/admin/finanzas/modo-facil/cobros'].includes(path) && request.method === 'POST')
       || (path === '/api/admin/finanzas/conciliar' && request.method === 'POST')
+      || (path === '/api/admin/finanzas/grupos' && request.method === 'POST')
       // PR25 native decisions only; live V/E/C and global read-only remain below.
       || (path === '/api/admin/rentabilidad/reconciliation' && request.method === 'POST')
       || (['/api/admin/rentabilidad/imputaciones/instalaciones', '/api/admin/rentabilidad/instalaciones-base', '/api/admin/rentabilidad/recalculate', '/api/admin/rentabilidad/rules', '/api/admin/rentabilidad/exceptions', '/api/admin/rentabilidad/external-costs', '/api/admin/rentabilidad/sync'].includes(path) && request.method === 'POST')
