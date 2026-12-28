@@ -2894,6 +2894,23 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersCodeOrder: 1,
     surfaces: [
       {
+        path: "/admin/finanzas/facturas/entrada-auto",
+        kind: "page",
+        actions: ["V"],
+      },
+      {
+        path: "/api/admin/finanzas/facturas/entrada-auto",
+        kind: "api",
+        actions: ["V", "E"],
+        request: { commandBodyLimit: 8192, requiredActions: { GET: ["V"], POST: ["V", "E"] } },
+      },
+      {
+        path: "/api/admin/finanzas/facturas/entrada-auto/exportar",
+        kind: "api",
+        actions: ["V", "E", "X"],
+        request: { commandBodyLimit: 8192, requiredActions: { POST: ["V", "E", "X"] } },
+      },
+      {
         path: "/admin/finanzas/facturas",
         kind: "page",
         actions: ["V"],
