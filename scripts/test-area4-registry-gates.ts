@@ -7,6 +7,8 @@ import { impersonationRequestAllowed, isSensitiveImpersonationPath } from '../li
 import { appendArea4Audit } from '../lib/area4/audit'
 import * as crmStagingImport from '../lib/area4/crm-staging-import'
 import * as m365LegacyPolicy from '../lib/m365-legacy-policy'
+import * as m10Boundary from '../lib/m10/boundary'
+import { m9StagePostAllowed } from '../lib/finanzas/m9-stage-boundary'
 import { NextRequest } from 'next/server'
 
 // Runs the exact sandbox block copied from current middleware source in a VM.
@@ -26,7 +28,11 @@ const boundaryStart = source.indexOf('async function draxtonPersonalPageBoundary
 const boundaryEnd = source.indexOf('\n}', boundaryStart) + 2
 assert.ok(cookieStart >= 0 && cookieEnd > cookieStart && boundaryStart >= 0 && boundaryEnd > boundaryStart)
 const dependencies = source.slice(cookieStart, cookieEnd) + '\n' + source.slice(boundaryStart, boundaryEnd)
-const code = ts.transpileModule(`${dependencies}\n${parser}\n(async function(request) { const personal = await draxtonPersonalPageBoundary(request); if (personal.response) return personal.response; ${block}\n return null; })(request)`, {
+const m10Start = source.indexOf('  const m10LocalStageAllowed =')
+const m10End = source.indexOf(';', m10Start) + 1
+assert.ok(m10Start >= 0 && m10End > m10Start && m10End < start, 'la dependencia M10 real debe preceder el bloque sandbox')
+const m10Dependency = source.slice(m10Start, m10End)
+const code = ts.transpileModule(`${dependencies}\n${parser}\n(async function(request) { const personal = await draxtonPersonalPageBoundary(request); if (personal.response) return personal.response; ${m10Dependency}\n${block}\n return null; })(request)`, {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
 }).outputText
 async function gate(sandbox: string | undefined, path: string, method: string): Promise<{ status: number } | null> {
@@ -35,11 +41,15 @@ async function gate(sandbox: string | undefined, path: string, method: string): 
       DATABASE_URL: 'postgresql://io_staging_finanzas:synthetic@fixture.invalid/io_staging_finanzas' } },
     request: new NextRequest('https://fixture.example.test' + path, { method }),
     ...m365LegacyPolicy,
+    m9StagePostAllowed,
+    trustedHeaders: new Headers(),
+    IMPERSONATION_HEADER: 'x-io-impersonation-context',
     TextDecoder,
     NextResponse: { json: (_body: unknown, options: { status: number }) => ({ status: options.status }) },
     isAuthorizedP2Path: () => false,
     require(name: string) {
       if (name === '@/lib/area4/crm-staging-import') return crmStagingImport
+      if (name === '@/lib/m10/boundary') return m10Boundary
       throw new Error(`Unexpected sandbox module: ${name}`)
     },
   })

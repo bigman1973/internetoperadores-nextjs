@@ -4,7 +4,7 @@ import {B4ServiceError} from '@/lib/finanzas/reconciliation-db'
 import { getServerSession } from 'next-auth'
 import { authOptions } from '@/lib/auth'
 import { privateJson, requireB4FinanceAccess } from '@/lib/finanzas/reconciliation-auth'
-import { B6ProposalServiceError, readPropuestaConciliacionB6 } from '@/lib/finanzas/reconciliation-proposals-db'
+import { B6ProposalServiceError, readPropuestaConciliacionB6, readPropuestasFacturaM8 } from '@/lib/finanzas/reconciliation-proposals-db'
 
 export const dynamic = 'force-dynamic'
 
@@ -32,6 +32,11 @@ export async function GET(req: NextRequest) {
     const access = await requireB4FinanceAccess('lectura', await getServerSession(authOptions))
     if ('response' in access) return access.response
     const movimientoId = opaqueId(req.nextUrl.searchParams.get('movimientoId'))
+    const facturaEmitidaId = opaqueId(req.nextUrl.searchParams.get('facturaEmitidaId'))
+    if (facturaEmitidaId) {
+      if (movimientoId) return privateJson({ error: 'Consulta una factura o un movimiento, no ambos.' }, 400)
+      return privateJson(await readPropuestasFacturaM8(facturaEmitidaId))
+    }
     if (!movimientoId) return privateJson({ error: 'movimientoId es obligatorio y debe ser un identificador opaco válido.' }, 400)
     return privateJson(await readPropuestaConciliacionB6(movimientoId))
   } catch (error) {

@@ -1,0 +1,46 @@
+{
+  "module": "M8",
+  "scope": "Recorte selectivo autorizado desde main02590: cantidades, propuestas de cobro, alertas y consumidor del M11 ya publicado; no staging entero.",
+  "status": "PENDIENTE_PUBLICACION_NO_INSERTADO",
+  "writer": "A4",
+  "gate": "Usar sólo el SHA final realmente publicado en main y READY de Production; deduplicar, insertar sólo faltantes, COMMIT y verificar en conexión nueva de lectura. Una Action omitida o SUCCESS no acredita inserción.",
+  "preserve": "Staging 1357–1359 y 1390 cerrados: no repetir, actualizar ni reinsertar. Este archivo no registra ningún desarrollo en base de datos.",
+  "records": [
+    {
+      "titulo": "M8 Production · Cantidades por precio en rentabilidad y reparto",
+      "descripcion": "Recorte selectivo de M8: cantidad por precio neto exacto, descuentos y totales acreditados sin doble multiplicación; desconocidos permanecen pendientes y no se asignan costes por ingresos no acreditados. Conserva el mes nativo Zoom de main. Cierra la pérdida de precisión del neto generado al releer importaciones mediante reconfirmación exacta con la fórmula original, sin ampliar los límites de fuente ni redondear antes de sumar. No se han reimportado ni regenerado datos históricos.",
+      "tipo": "privada",
+      "estado": "completado",
+      "autor": "bigman1973",
+      "rama": "main",
+      "hash_commit": "PENDIENTE_SHA_FINAL_READY"
+    },
+    {
+      "titulo": "M8 Production · Propuestas de cobro asistidas con evidencia",
+      "descripcion": "Consulta factura a banco con confianza y evidencia de referencias, cliente, remesas y confirming existentes. Nada se confirma solo: la autoridad y revalidación de la confirmación explícita permanecen en B4. El recorte cierra los prefiltros que omitían facturas de otros clientes citadas en el concepto y movimientos de remesa documentada sin nombre ni número. Mantiene fechas, capacidad, unicidad, límites y lectura transaccional; sin escrituras ISP ni nuevas reglas financieras. QA bancaria autenticada y aceptación de propuestas reales pendientes de Víctor/Claude.",
+      "tipo": "privada",
+      "estado": "completado",
+      "autor": "bigman1973",
+      "rama": "main",
+      "hash_commit": "PENDIENTE_SHA_FINAL_READY"
+    },
+    {
+      "titulo": "M8 Production · Alertas de margen de clientes y servicios en consulta",
+      "descripcion": "Lista de clientes y servicios con margen negativo o inferior al 5 por ciento, coste sin venta y venta sin coste, utilizando las métricas existentes y conservando desconocidos. Filtros locales y páginas de 25 filas; sólo consulta, sin recalcular fuentes ni introducir escrituras. Se conserva readOnly y la navegación de main.",
+      "tipo": "privada",
+      "estado": "completado",
+      "autor": "bigman1973",
+      "rama": "main",
+      "hash_commit": "PENDIENTE_SHA_FINAL_READY"
+    },
+    {
+      "titulo": "M8 Production · Consumidor de informes internos M11",
+      "descripcion": "Propuestas de cobro y alertas de margen registran en el sistema común M11 únicamente los datos visibles ya autorizados mediante payload memoizado y un hook por vista. Informe interno sin versión cliente; carga, errores, lectura incompleta, truncación y cifras desconocidas bloquean la exportación. No incluye código común M11, motor PDF paralelo, nuevas consultas ni cambios de ACL. QA autenticada y descargas reales reservadas a Víctor/Claude; pruebas sintéticas no equivalen a aceptación global.",
+      "tipo": "privada",
+      "estado": "completado",
+      "autor": "bigman1973",
+      "rama": "main",
+      "hash_commit": "PENDIENTE_SHA_FINAL_READY"
+    }
+  ]
+}

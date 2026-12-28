@@ -1,0 +1,64 @@
+{
+  "module": "M10",
+  "authorization": "WEB/Claude 28-12-2026 07:10: functional Production adaptation; priority monthly close; PR68/R2 excluded",
+  "candidateBranch": "feat/m10-production-funcional-20261228",
+  "baseMain": "02590f7a5d5f80f85333b98f663e13cf772149a7",
+  "stageSourceThroughPR63": "de28307cb65318fe1e5bd00b6c7d335515cc3547",
+  "publishedDependency": "M11 already present in authorized main; no alternate report/PDF implementation",
+  "runtimeContract": {
+    "productionBranch": "main",
+    "VERCEL_ENV": "production",
+    "FINANCE_MODEL_PRODUCTION_ENABLED": "1",
+    "FINANCE_AUTOMATIC_LINKS_DISABLED": "1",
+    "FINANCE_STAGING_SANDBOX": "must not equal 1",
+    "AREA4_OWNER_USER_ID": "3, existing value required; never create/change a user or ACL",
+    "database": "railway",
+    "databaseUser": "postgres",
+    "readOnly": "FINANCE_DEPLOYMENT_READ_ONLY=1 or IO_PRODUCTION_READ_ONLY=1 permits configured Production reads, denies generation/review",
+    "authority": "fresh exact child V/E/C for manual commands, V/X for exports; no impersonation; active owner 3 only for generation/review",
+    "realMetadataVerification": "A4 only; this contract does not certify actual flag values, owner or compatible schema"
+  },
+  "migration": {
+    "path": "prisma/migrations/20261228_071000_area3_m10_cierre_mes_production/migration.sql",
+    "executor": "A4 only after compatible catalog inspection and the authorized single restorable backup",
+    "tables": ["m10_cierres_mensuales", "m10_cierre_auditoria"],
+    "triggers": ["m10_cierre_no_change", "m10_cierre_no_truncate", "m10_cierre_audit_no_change", "m10_cierre_audit_no_truncate", "m10_cierre_insert_check", "m10_cierre_audit_insert_check"],
+    "functions": ["m10_cierre_append_only", "m10_cierre_insert_guard"],
+    "derivation": "Exact original Stage SQL except database/user guards, their error labels and comments; mechanical comparison PASS; no SQL executed by M10",
+    "preserved": "BORRADOR/mail false, exact id/period/version/hash audit FK, owner3 active SUPER_ADMIN, advisory lock, sequential versions, append-only UPDATE/DELETE/TRUNCATE"
+  },
+  "verification": {
+    "ownSyntheticTests": "430 PASS, 0 FAIL, 0 SKIP",
+    "affectedRegistryTests": "28 PASS, 0 FAIL, 0 SKIP; baseline hashes/fixtures and negative checks unchanged",
+    "focusedTypes": "tsc --noEmit --project /tmp/m10-final-tsconfig.json EXIT0 against main/M11",
+    "review": "Independent static review noBLOCK; not a real Production acceptance",
+    "build": "Exact pnpm build required before push; final receipt belongs to candidate PR, not inferred from this file",
+    "preservedFailure": "Initial 458-test run: 457 PASS/1 FAIL because the new static test referenced cierre-pdf.tsx instead of the existing cierre-pdf.ts; fixed test path only, final 430+28 PASS",
+    "preservedCiFailure": "PR91 f444e8b7/run52239829987 FAILURE: migration folder lacked the required YYYYMMDD_HHMMSS_area3 prefix; 27/27 pure Area3 suites passed but migrationGate=false. Own folder/reference rename only, SQL unchanged; checker/workflow/baselines unchanged, no rerun or bypass. New affected tests/build/current CI receipt required before integration.",
+    "authenticatedQA": "SKIPPED: exclusively Victor/Claude; no login, bypass or real user credentials used",
+    "realProductionSchema": "Not inspected or installed by M10; A4 verifies once",
+    "preview": "Candidate branch deploymentEnabled=false: no isolated profile; not a functional Preview or READY receipt"
+  },
+  "unchangedStops": ["single monthly scheduler STOP/READY receipt pending", "mail OFF", "0 cron execution", "0 sync/worker", "0 ISP writes", "0 Production variable changes", "0 Azure/user/ACL changes", "0 October import", "0 M18"],
+  "historialWritePolicy": "PENDING ONLY. A4 solewriter inserts missing new Production records after actual final Production READY, with final Production commit_hash, deduplication, COMMIT and a new read-only verification. GitHub Action success is not insertion evidence. Never repeat or update closed Stage records 1386-1389/1394/1400 or previous Production publication.",
+  "historialPending": [
+    {
+      "titulo": "M10 Production: cierre mensual BORRADOR con revisión de Víctor e informes M11",
+      "descripcion": "Publicación funcional de Cierre del mes desde el recorte Stage hasta PR63: registro y rutas propias, identidad fresca railway/postgres en main, consulta nativa RR/READ ONLY, generación manual y revisión exacta sólo por Víctor activo 3, snapshots y auditoría append-only, PDF e informes M11 común. Migración propia de dos tablas y seis triggers aplicada/verificada sólo por A4 cuando corresponda. Scheduler STOP y correo apagado; sin cron/sync/worker/ISP/usuarios/ACL/variables. Pruebas sintéticas no equivalen a aceptación auténtica ni SLA.",
+      "tipo": "feat",
+      "estado": "completado",
+      "autor": "Manus",
+      "rama": "production",
+      "commit_hash": "REPLACE_WITH_ACTUAL_FINAL_PRODUCTION_SHA_AFTER_READY"
+    },
+    {
+      "titulo": "M10 Production: catálogo de tarifas de consulta y Excel hasta PR63",
+      "descripcion": "Publicación funcional del catálogo M10 en /admin/tarifas con búsqueda, filtros, venta/coste/margen/proveedor/clientes, diferencias e historial nativo y precio 2027 propuesto cuando existe. Lector hasta PR63 con GLOBAL/latest y datos frescos; consulta sin escrituras en ISP, exportación Excel con V/X propios del hijo, identidad y guardas frescas. M11 común para informe autorizado; PR68/R2 explícitamente excluida. No se acredita API/Excel auténtica Production ni objetivo de latencia global; aceptación comunicada Stage no se traslada a Production.",
+      "tipo": "feat",
+      "estado": "completado",
+      "autor": "Manus",
+      "rama": "production",
+      "commit_hash": "REPLACE_WITH_ACTUAL_FINAL_PRODUCTION_SHA_AFTER_READY"
+    }
+  ]
+}

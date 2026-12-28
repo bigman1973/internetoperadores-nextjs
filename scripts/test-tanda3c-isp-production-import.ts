@@ -151,7 +151,14 @@ shared['./lib/high-risk-api-policy'] = load('lib/high-risk-api-policy.ts')
 shared['./lib/altas/contrato-access'] = load('lib/altas/contrato-access.ts')
 shared['./lib/m365-legacy-policy'] = load('lib/m365-legacy-policy.ts')
 shared['./lib/area1-m365'] = load('lib/area1-m365.ts')
+shared['./lib/finanzas/m9-stage-boundary'] = load('lib/finanzas/m9-stage-boundary.ts')
 shared['@/lib/finanzas/easy-access-core'] = load('lib/finanzas/easy-access-core.ts')
+// The full proxy imports M16's REAL pure boundary. Keep its exact dependencies
+// explicit, with the same isolated env and forbidden-I/O traps; no boundary stub.
+shared['@/lib/asistente/text'] = load('lib/asistente/text.ts')
+shared['../asistente/guard'] = load('lib/asistente/guard.ts')
+shared['./core'] = load('lib/m16/core.ts')
+const m16Boundary = shared['./lib/m16/boundary'] = load('lib/m16/boundary.ts')
 const staging = shared['./crm-staging-import'] = shared['@/lib/area4/crm-staging-import'] = load('lib/area4/crm-staging-import.ts')
 const production = shared['@/lib/area4/crm-isp-production-import'] = load('lib/area4/crm-isp-production-import.ts')
 shared['@/lib/area1-puertas-produccion'] = load('lib/area1-puertas-produccion.ts')
@@ -217,6 +224,7 @@ after(() => {
   assert.equal(totals.forbiddenIoAttempts, 0)
   assert.equal(totals.unexpectedDependencies, 0)
   console.log(JSON.stringify({ ...totals, actualHelper: true, actualFullProxy: true, actualHandler: true,
+    actualM16Boundary: true,
     actualOwnerAndAuth: true, memoryOnly: true, realEnvModified: false,
     networkRequests: 0, databaseConnections: 0, realDatabaseWrites: 0,
     nativeParserExecuted: false, nativePlannerExecuted: false, nativeApplierExecuted: false,
@@ -628,6 +636,50 @@ check('fallo de identidad DB o audit de INTENTO no despacha handler, parser, neg
 check('perfil mínimo vivo no adquiere excepción owner: fence completo precede dispatch', async () => {
   env.FINANCE_MODEL_PRODUCTION_ENABLED = '1'; easyOnly = true
   const wire = sim(); denied(await boundary(request(wire), wire), 403)
+  zeroDispatch(); assert.equal(entries.length, 0)
+})
+
+check('M16 módulo REAL: sólo POST JSON exacto, origen canónico y sin actuación; IA Production siempre off', () => {
+  env = { ...PROD, VERCEL_GIT_COMMIT_REF: 'main', PANEL_AI_ENABLED: '1', PANEL_AI_API_KEY: 'synthetic', PANEL_AI_MODEL: 'synthetic' }
+  const url = 'https://www.internetoperadores.com/api/admin/preguntale-al-panel'
+  const question = (options: Parameters<typeof request>[1] = {}) => request(json({ pregunta: '¿Qué vence en enero?' }), {
+    url, ...options, headers: { origin: 'https://www.internetoperadores.com', ...options.headers },
+  })
+  assert.equal(m16Boundary.m16QuestionPostAllowed(question(), env), true)
+  assert.equal(shared['./core'].m16IaEnabled(env), false)
+  for (const options of [
+    { url: `${url}/auditoria` }, { url: `${url}?x=1` }, { url: url.replace('https:', 'http:') },
+    { url: url.replace('www.internetoperadores.com', 'other.example.test'), headers: { origin: 'https://other.example.test' } },
+    { headers: { origin: 'https://other.example.test' } }, { headers: { 'sec-fetch-site': 'cross-site' } },
+    { headers: { 'content-type': 'multipart/form-data' } }, { headers: { 'next-action': 'synthetic' } },
+    { headers: { 'x-io-acting-session': 'synthetic' } }, { omitHeaders: ['origin'] },
+  ]) assert.equal(m16Boundary.m16QuestionPostAllowed(question(options), env), false)
+  assert.equal(m16Boundary.m16QuestionPostAllowed(request(undefined, { url, method: 'GET' }), env), false)
+  zeroDispatch(); assert.equal(entries.length, 0)
+})
+check('M16 módulo REAL conserva cierres nativos de entorno y sólo permite Stage aislado', () => {
+  env = { ...PROD, VERCEL_GIT_COMMIT_REF: 'main' }
+  const q = request(json({ pregunta: 'fixture' }), { url: 'https://www.internetoperadores.com/api/admin/preguntale-al-panel', headers: { origin: 'https://www.internetoperadores.com' } })
+  for (const patch of [
+    { VERCEL_GIT_COMMIT_REF: 'other' }, { VERCEL_ENV: 'preview' }, { VERCEL_TARGET_ENV: 'custom' },
+    { FINANCE_STAGING_SANDBOX: '1' }, { FINANCE_DEPLOYMENT_READ_ONLY: '1' }, { IO_PRODUCTION_READ_ONLY: '1' },
+    { DATABASE_URL: STAGE.DATABASE_URL }, { DATABASE_URL: 'postgresql://postgres:synthetic@other.invalid:34880/railway' },
+  ]) assert.equal(m16Boundary.m16QuestionPostAllowed(q, { ...env, ...patch }), false)
+  env = { ...STAGE }
+  const stageQ = request(json({ pregunta: 'fixture' }), { path: '/api/admin/preguntale-al-panel' })
+  assert.equal(m16Boundary.m16QuestionPostAllowed(stageQ, env), true)
+  assert.equal(m16Boundary.m16QuestionPostAllowed(stageQ, { ...env, FINANCE_DEPLOYMENT_READ_ONLY: '1' }), false)
+  zeroDispatch(); assert.equal(entries.length, 0)
+})
+check('proxy REAL M16 registrado mantiene owner vivo y readonly global; continuar no equivale a respuesta de negocio', async () => {
+  env = { ...PROD, VERCEL_GIT_COMMIT_REF: 'main' }
+  const q = () => request(json({ pregunta: 'fixture' }), { url: 'https://www.internetoperadores.com/api/admin/preguntale-al-panel', headers: { origin: 'https://www.internetoperadores.com' } })
+  continues(await boundary(q()))
+  env.FINANCE_DEPLOYMENT_READ_ONLY = '1'; denied(await boundary(q()), 403)
+  env.FINANCE_DEPLOYMENT_READ_ONLY = '0'
+  principal = { ...principal, id: 8 }; token = { ...token, id: '8' }; denied(await boundary(q()), 403)
+  principal = { ...principal, id: 3 }; token = { ...token, id: '3', impersonation: { synthetic: true } }; denied(await boundary(q()), 403)
+  token = { id: '3', userType: 'admin' }; dbFailure = true; denied(await boundary(q()), 503)
   zeroDispatch(); assert.equal(entries.length, 0)
 })
 

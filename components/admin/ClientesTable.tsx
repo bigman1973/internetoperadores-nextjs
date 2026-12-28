@@ -95,6 +95,7 @@ interface Cliente {
 
 interface ClientesTableProps {
   clientes: Cliente[]
+  fichaCompletaHabilitada?: boolean
 }
 
 function getDireccionCompleta(c: Cliente): string {
@@ -159,7 +160,7 @@ function FacturacionBadges({ tipos }: { tipos: TiposFacturacion | null | undefin
   )
 }
 
-export default function ClientesTable({ clientes }: ClientesTableProps) {
+export default function ClientesTable({ clientes, fichaCompletaHabilitada = false }: ClientesTableProps) {
   const [localClientes, setLocalClientes] = useState(clientes)
   const [expandedId, setExpandedId] = useState<number | null>(null)
 
@@ -290,6 +291,7 @@ export default function ClientesTable({ clientes }: ClientesTableProps) {
                   </td>
                   <td className="px-4 py-3 whitespace-nowrap text-right text-sm font-medium" onClick={(e) => e.stopPropagation()}>
                     <div className="flex items-center justify-end gap-x-2">
+                      {fichaCompletaHabilitada && <Link prefetch={false} href={`/admin/clientes/${cliente.id}/ficha`} className="inline-flex min-h-11 items-center justify-center rounded-md px-2 text-orange-700 hover:bg-orange-50">Ver ficha</Link>}
                       <Link href={`/admin/clientes/${cliente.id}/editar`} className="inline-flex min-h-11 min-w-11 items-center justify-center text-orange-600 hover:text-orange-900">
                         <PencilIcon className="h-5 w-5" />
                       </Link>
