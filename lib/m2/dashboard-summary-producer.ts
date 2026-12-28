@@ -204,22 +204,8 @@ export async function recalculateM2DashboardSummary(
           }
         }),
         capture('rentabilidad', 'global', async () => {
-          // Native Main read configuration and real DB identity remain required. No fake SSR.
-          const { assertRentabilidadReadIdentity, listSnapshots } = await import('../rentabilidad/store')
-          await assertRentabilidadReadIdentity(prisma)
-          const { getRentabilidadReport } = await import('../rentabilidad/report')
-          const { monthProducts } = await import('../../app/admin/rentabilidad/io-model')
-          const { projectDashboardMargin, latestDashboardMarginSnapshot } = await import('../area4/dashboard-native-projection')
-          const snapshots = await listSnapshots()
-          const latest = latestDashboardMarginSnapshot(snapshots, year, monthNumber)
-          if (!latest) throw new Error('DASHBOARD_NO_PREPARED_REPORT')
-          const report = await getRentabilidadReport(latest.month, 'real')
-          const reportYear = report.period.slice(0, 4)
-          const reportMonth = Number(report.period.slice(5, 7))
-          return Array.from({ length: reportMonth }, (_, i) => {
-            const m = `${reportYear}-${String(i + 1).padStart(2, '0')}`
-            return projectDashboardMargin(monthProducts(report, m), m, report.period)
-          })
+          const { readM2DashboardMargin } = await import('./dashboard-summary-margin')
+          return readM2DashboardMargin(actorId, fixedNow)
         }),
       ])
       // Bounded keyset pages: existing active users only, no emails/profiles/ACL/auth snapshots.

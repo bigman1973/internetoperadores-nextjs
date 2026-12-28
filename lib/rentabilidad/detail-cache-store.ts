@@ -91,6 +91,8 @@ function pin(environment:DetailEnvironment,pins:Record<string,string>) {
   return sourceHash({schema:DETAIL_CACHE_SCHEMA,conversion:DETAIL_CACHE_CONVERSION,engine:BUSINESS_BLOCKS_ENGINE,environment,pins});
 }
 /** Caller MUST run requireRentabilidadAdmin/Page live on EVERY request before this.
+ * Internal M2 summary jobs instead use readM2DashboardMargin: live actor-3/owner/capability,
+ * M2 environment and native read-identity authorization; never a caller-provided auth bypass.
  * RR/RO, one JSON at most, no full pin scan, publication payload, source graph or in-memory cache on HIT. */
 export async function readDetailCache(period:string,mode:DetailMode='real') {
   if(!/^20\d{2}-(0[1-9]|1[0-2])$/.test(period)||!['real','contratado'].includes(mode))throw Error('DETAIL_CACHE_PERIOD_MODE_INVALID');
