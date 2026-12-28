@@ -27,7 +27,7 @@ const source = (path: string) => readFileSync(resolve(root, path), 'utf8')
 const now = new Date('2026-11-25T11:00:00.000Z') // Existing closed dashboard fixture clock.
 const environment = {
   VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main', AREA4_OWNER_USER_ID: '3',
-  RENTABILIDAD_SYSTEM_ACTOR_ID: '3',
+  RENTABILIDAD_SYSTEM_ACTOR_ID: '3', RENTABILIDAD_ENABLED: '1',
 }
 
 function evaluate(code: string, file: string, imports: Record<string, unknown>, env: Record<string, string | undefined>, logs: string[] = []) {
@@ -223,6 +223,13 @@ function harness(options: Options = {}) {
     '../rentabilidad/report': { getRentabilidadReport: async (month: string, mode: string) => {
       assert.equal(month, '2026-10'); assert.equal(mode, 'real'); calls.push('native-report'); return { period: month }
     } },
+    '../rentabilidad/detail-cache-store': {
+      detailCacheEnvironment: () => m2DashboardSummaryEnvironment(env),
+      readDetailCache: async (month: string, mode: string) => {
+        assert.equal(month, '2026-10'); assert.equal(mode, 'real'); calls.push('native-detail-cache')
+        return { report: { period: month } }
+      },
+    },
     '../../app/admin/rentabilidad/io-model': { monthProducts: (_report: unknown, month: string) => {
       calls.push(`native-products:${month}`); return marginFixture()
     } },
@@ -240,6 +247,10 @@ function harness(options: Options = {}) {
     } },
   }
   const producer = evaluate(source('lib/m2/dashboard-summary-producer.ts'), 'candidate-producer', imports, env, logs)
+  const margin = evaluate(source('lib/m2/dashboard-summary-margin.ts'), 'candidate-margin', {
+    ...imports, './dashboard-summary-producer': producer.module,
+  }, env, logs)
+  Object.assign(imports, { './dashboard-summary-margin': margin.module })
   const notifier = evaluate(source('lib/m2/dashboard-summary-import.ts'), 'candidate-import', {
     './dashboard-summary-store': store, './dashboard-summary-producer': producer.module, '../prisma': { prisma: db },
     'next/server': { after: (callback: () => Promise<void>) => {
@@ -253,7 +264,7 @@ function harness(options: Options = {}) {
     notify: (reason: string) => notifier.module.notifyM2DashboardImport(reason),
     logs, calls, sql, financeTransactions, vistas, afterCallbacks,
     get entries() { return entries }, get publications() { return publications },
-    assertImports: () => assert.deepEqual([...producer.unexpected, ...notifier.unexpected, ...nativeDecisions.unexpected, ...nativeAudit.unexpected], []),
+    assertImports: () => assert.deepEqual([...producer.unexpected, ...margin.unexpected, ...notifier.unexpected, ...nativeDecisions.unexpected, ...nativeAudit.unexpected], []),
   }
 }
 
