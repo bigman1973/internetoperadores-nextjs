@@ -195,9 +195,12 @@ export type EasyCollectionSelectionFacts = Readonly<{
   estadoPropuesto: EasyCollectionState
   movimientoParId: string | null
   parValido: boolean
+  /** Fuente revalidada por el servidor; una etiqueta EXACTA no suple la prueba. */
+  evidenciaCompleta?: boolean
 }>
 /** Regla visible. La transacción vuelve a evaluar todos estos datos con los bloqueos puestos. */
 export function easyCollectionSelection(facts: EasyCollectionSelectionFacts): { seleccionable: boolean; motivoNoSeleccionable: string | null } {
+  if (facts.evidenciaCompleta === false) return { seleccionable: false, motivoNoSeleccionable: 'La propuesta necesita evidencia explícita de sus diferencias; no se puede confirmar ni absorber el residual.' }
   if (facts.estadoPropuesto === 'JUSTIFICADO' && facts.importeMovimientoCentimos < 0) return { seleccionable: false, motivoNoSeleccionable: 'Los cargos justificados necesitan un archivo controlado y no se pueden confirmar desde esta lista.' }
   if (facts.metodo === 'TRASPASO_PROPIO') {
     return facts.importeMovimientoCentimos > 0 && !!facts.movimientoParId && facts.parValido
