@@ -151,6 +151,7 @@ shared['./lib/high-risk-api-policy'] = load('lib/high-risk-api-policy.ts')
 shared['./lib/altas/contrato-access'] = load('lib/altas/contrato-access.ts')
 shared['./lib/m365-legacy-policy'] = load('lib/m365-legacy-policy.ts')
 shared['./lib/area1-m365'] = load('lib/area1-m365.ts')
+shared['./lib/finanzas/m9-stage-boundary'] = load('lib/finanzas/m9-stage-boundary.ts')
 shared['@/lib/finanzas/easy-access-core'] = load('lib/finanzas/easy-access-core.ts')
 // The full proxy imports M16's REAL pure boundary. Keep its exact dependencies
 // explicit, with the same isolated env and forbidden-I/O traps; no boundary stub.
