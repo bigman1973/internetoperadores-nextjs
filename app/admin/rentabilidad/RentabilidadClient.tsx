@@ -28,6 +28,7 @@ import { categoryOptions, clientPresentation, contractMbps, contractPresentation
 import { clientMoney, contractMoney, ContractCost, ContractIdentity, ContractIncomeNote, ContractInfo, ContractPercent, ContractRedCostNote, ContractSortHeader, ContractSourceList, ContractTable, displayedContractCost, PartialMarginNote, ProvisionalCost, sortedContracts, sortContractRows } from './ContractTable';
 import DerivedPublicationNotice from './DerivedPublicationNotice';
 import type { DerivedPublicationStatus } from '@/lib/rentabilidad/derived-publication-status';
+import MarginAlertsPanel from './MarginAlertsPanel';
 
 // The public static telecom evidence is split away from the initial client shell
 // and loaded only for the version-gated PR18 product detail view.
@@ -220,7 +221,7 @@ export default function RentabilidadClient({ initialReport, initialView = 'resum
       {view === 'clientes' && <Clientes key={preset.n} report={report} mode={mode} preset={preset} abrir={setDesg} />}
       {desg && <Desglose month={period} sel={desg} snapshotId={report.snapshot?.id} onClose={() => setDesg(null)} />}
       {view === 'meses' && <Meses report={report} mode={mode} months={months} mi={mi} />}
-      {view === 'alertas' && <Alertas report={report} groups={groups} focusType={focusType} mutate={mutate} busy={!!busy} readOnly={readOnly} showClients={showClients} />}
+      {view === 'alertas' && <><MarginAlertsPanel key={`${period}-${mode}`} report={busy || error ? null : report} /><Alertas report={report} groups={groups} focusType={focusType} mutate={mutate} busy={!!busy} readOnly={readOnly} showClients={showClients} /></>}
       {view === 'excel' && <Excel report={report} mode={mode} />}
       {(view === 'reglas' || view === 'estado') && <section className="view">
         <div className="panel"><div className="row" style={{ justifyContent: 'space-between' }}><h2>{view === 'reglas' ? 'Reglas y costes de proveedor' : 'Estado de las sincronizaciones'}</h2><button type="button" className="btn small" onClick={() => go('resumen')}>Volver al resumen</button></div>

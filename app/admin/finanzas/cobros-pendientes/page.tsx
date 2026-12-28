@@ -1,6 +1,7 @@
 'use client';
 import { useState, useEffect } from 'react';
 import { MagnifyingGlassIcon, ExclamationTriangleIcon, ClockIcon, BanknotesIcon, UserGroupIcon } from '@heroicons/react/24/outline';
+import PendingCollectionProposals from '@/components/finanzas/easy/PendingCollectionProposals';
 
 interface Factura {
   id: string;
@@ -40,6 +41,7 @@ export default function CobrosPendientesPage() {
   const [page, setPage] = useState(1);
   const [vista, setVista] = useState<'facturas' | 'clientes'>('facturas');
   const [searchVersion, setSearchVersion] = useState(0);
+  const [facturaPropuestas, setFacturaPropuestas] = useState<string | null>(null);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -99,6 +101,8 @@ export default function CobrosPendientesPage() {
           <p className="text-sm text-gray-500 mt-1">Facturas emitidas pendientes de cobro (excluye remesas)</p>
         </div>
       </div>
+      <p className="mb-4 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-950">Busca una propuesta desde la factura y revisa el movimiento en <a href="/admin/finanzas/conciliar?vista=cobros" className="font-semibold underline">Conciliar · Cobros</a>. Ninguna propuesta confirma ni marca pagado automáticamente.</p>
+      {facturaPropuestas && <PendingCollectionProposals key={facturaPropuestas} facturaId={facturaPropuestas} onClose={() => setFacturaPropuestas(null)} />}
 
       {/* Mantiene el hueco de los KPIs durante la misma lectura inicial. */}
       {(loading || resumen) && (
@@ -191,13 +195,14 @@ export default function CobrosPendientesPage() {
                 <th className="px-4 py-3 text-center font-medium text-gray-600">Forma Cobro</th>
                 <th className="px-4 py-3 text-center font-medium text-gray-600">Estado</th>
                 <th className="px-4 py-3 text-center font-medium text-gray-600">Antigüedad</th>
+                <th className="px-4 py-3 text-center font-medium text-gray-600">Propuesta de cobro</th>
               </tr>
             </thead>
             <tbody className="divide-y">
               {loading ? (
-                <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">Cargando...</td></tr>
+                <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-400">Cargando...</td></tr>
               ) : facturas.length === 0 ? (
-                <tr><td colSpan={8} className="px-4 py-8 text-center text-gray-400">No hay facturas pendientes de cobro</td></tr>
+                <tr><td colSpan={9} className="px-4 py-8 text-center text-gray-400">No hay facturas pendientes de cobro</td></tr>
               ) : facturas.map(f => (
                 <tr key={f.id} className="hover:bg-gray-50">
                   <td className="px-4 py-3">
@@ -221,6 +226,7 @@ export default function CobrosPendientesPage() {
                       {estadoLabel(f.diasPendiente)}
                     </span>
                   </td>
+                  <td className="px-4 py-3 text-center"><button type="button" onClick={() => setFacturaPropuestas(f.id)} className="min-h-11 rounded-lg border border-blue-200 px-3 py-2 text-xs font-semibold text-blue-800 hover:bg-blue-50" aria-label={`Buscar propuestas para la factura ${f.numFactura}`}>Buscar propuesta</button></td>
                 </tr>
               ))}
             </tbody>
