@@ -989,6 +989,11 @@ export async function proxy(request) {
     && ['/api/admin/finanzas/cierre-mes', '/api/cron/cierre-mes'].includes(request.nextUrl.pathname)
     && !trustedHeaders.has(IMPERSONATION_HEADER)
     && (await import('./lib/m10/boundary')).m10StageRequestAllowed(request, process.env);
+  // M18: una sola ruta/GET del staging canónico. No autentica ni abre otros cron;
+  // el handler exige Bearer y base aislada; la ventana readonly sigue debajo.
+  const supportDownloadsAllowed = request.nextUrl.pathname === '/api/cron/soporte-remoto-check'
+    && !trustedHeaders.has(IMPERSONATION_HEADER)
+    && (await import('./lib/soporte-remoto/boundary')).supportDownloadRequestAllowed(request, process.env);
   if (process.env.FINANCE_STAGING_SANDBOX === '1' && request.nextUrl.pathname.startsWith('/api/')) {
     const path = request.nextUrl.pathname;
     const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
@@ -1091,7 +1096,7 @@ export async function proxy(request) {
       || (/^\/api\/admin\/asistente\/(leads|escalados|aprendizaje|huecos|informes\/propuestas)\/[^/]{1,100}$/.test(path) && request.method === 'PATCH')
       || path.startsWith('/api/auth/')
       || draxtonNativeMutationAllowed;
-    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET') && !m10LocalStageAllowed) || (mutating && !allowed)) {
+    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET') && !m10LocalStageAllowed && !supportDownloadsAllowed) || (mutating && !allowed)) {
       if (request.method === 'POST' && (m365LegacyMailRouteFromPath(path) || crmActivityPath)) {
         return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
       }
@@ -1188,7 +1193,7 @@ export async function proxy(request) {
     const crmOutlookReadAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
       && !request.headers.has(EXPECTED_IMPERSONATION_SESSION_HEADER)
       && m365FichaLecturaRequestAllowed(request);
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed) return blockedBoundary(
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed && !supportDownloadsAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
     );

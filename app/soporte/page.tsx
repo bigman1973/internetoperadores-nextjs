@@ -203,11 +203,11 @@ export default function SoportePage() {
                   <h3 className="font-bold text-gray-900 mb-1">Windows</h3>
                   <p className="text-sm text-gray-500 mb-4">Windows 10 / 11</p>
                   <div className="space-y-2">
-                    <a href="https://gjdfjawxpneglbivplfs.supabase.co/storage/v1/object/public/downloads/soporte-remoto/SAT_IO-WIN.exe" 
+                    <a href="/descargas/soporte-remoto/SAT_IO-WIN.exe" download
                        className="block w-full bg-orange-500 hover:bg-orange-600 text-white py-2.5 px-4 rounded-lg font-semibold text-sm transition-all">
                       Descargar .EXE
                     </a>
-                    <a href="https://gjdfjawxpneglbivplfs.supabase.co/storage/v1/object/public/downloads/soporte-remoto/SAT_IO-WIN-MSI.msi" 
+                    <a href="/descargas/soporte-remoto/SAT_IO-WIN-MSI.msi" download
                        className="block w-full bg-gray-200 hover:bg-gray-300 text-gray-700 py-2.5 px-4 rounded-lg font-semibold text-sm transition-all">
                       Descargar .MSI
                     </a>
@@ -224,11 +224,11 @@ export default function SoportePage() {
                   <h3 className="font-bold text-gray-900 mb-1">macOS</h3>
                   <p className="text-sm text-gray-500 mb-4">Apple Silicon / Intel</p>
                   <div className="space-y-2">
-                    <a href="https://gjdfjawxpneglbivplfs.supabase.co/storage/v1/object/public/downloads/soporte-remoto/SAT_IO-MAC_ARM.dmg" 
+                    <a href="/descargas/soporte-remoto/SAT_IO-MAC_ARM.dmg" download
                        className="block w-full bg-orange-500 hover:bg-orange-600 text-white py-2.5 px-4 rounded-lg font-semibold text-sm transition-all">
                       Apple Silicon (M1/M2/M3)
                     </a>
-                    <a href="https://gjdfjawxpneglbivplfs.supabase.co/storage/v1/object/public/downloads/soporte-remoto/SAT_IO-MAC_X86.dmg" 
+                    <a href="/descargas/soporte-remoto/SAT_IO-MAC_X86.dmg" download
                        className="block w-full bg-gray-200 hover:bg-gray-300 text-gray-700 py-2.5 px-4 rounded-lg font-semibold text-sm transition-all">
                       Intel (x86)
                     </a>
@@ -245,7 +245,7 @@ export default function SoportePage() {
                   <h3 className="font-bold text-gray-900 mb-1">Linux</h3>
                   <p className="text-sm text-gray-500 mb-4">Ubuntu / Debian</p>
                   <div className="space-y-2">
-                    <a href="https://gjdfjawxpneglbivplfs.supabase.co/storage/v1/object/public/downloads/soporte-remoto/SAT_IO-LINUX.deb" 
+                    <a href="/descargas/soporte-remoto/SAT_IO-LINUX.deb" download
                        className="block w-full bg-orange-500 hover:bg-orange-600 text-white py-2.5 px-4 rounded-lg font-semibold text-sm transition-all">
                       Descargar .DEB
                     </a>
@@ -261,7 +261,7 @@ export default function SoportePage() {
                   </div>
                   <h3 className="font-bold text-gray-900 mb-1">Android</h3>
                   <p className="text-sm text-gray-500 mb-4">Smartphones y tablets</p>
-                  <a href="https://gjdfjawxpneglbivplfs.supabase.co/storage/v1/object/public/downloads/soporte-remoto/SAT_IO-ANDROID.apk" 
+                  <a href="/descargas/soporte-remoto/SAT_IO-ANDROID.apk" download
                      className="inline-block bg-orange-500 hover:bg-orange-600 text-white py-2.5 px-8 rounded-lg font-semibold text-sm transition-all">
                     Descargar .APK
                   </a>
