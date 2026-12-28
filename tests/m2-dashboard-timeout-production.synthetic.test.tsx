@@ -380,6 +380,10 @@ function serverGateHarness(env: Record<string, string | undefined>, dto: any) {
     './dashboard-person-preview': { parseDashboardPerson: (value: unknown) => { assert.equal(value, undefined); return null }, selectDashboardPerson: () => null },
     './dashboard-reader-budget': { DASHBOARD_READER_TIMEOUT_MS },
     '@/lib/estado-panel/access': { panelStatusStagingEnabled: () => panelStatusStagingEnabled(env) },
+    // This historical harness covers the native path; real summary-mode tests are separate.
+    '@/lib/m2/dashboard-summary-access': { m2DashboardSummaryEnabled: () => false, canRecalculateM2Dashboard: () => false },
+    '@/lib/m2/dashboard-summary-store': {},
+    '@/lib/m2/dashboard-summary-reader': {},
   }, { console: { info: (...values: unknown[]) => logs.push(values) } })
   return { ...module, captures, logs, events, prepare: () => module.exports.prepareDashboardForSession(session, context().now) }
 }

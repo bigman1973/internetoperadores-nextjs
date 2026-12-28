@@ -336,7 +336,7 @@ export function normalizeInitialPayload(raw: any): import('./types').ImportPaylo
 }
 
 /** Partial row validation is reported. Each bounded batch is atomic, guarded and replayable. */
-export async function importInitial(raw: any, actorId: number): Promise<ImportReport> {
+export async function importInitial(raw: any, actorId: number, onCommitted?: () => void): Promise<ImportReport> {
   actorSchema.parse(actorId); assertRentabilidadConfiguration()
   const payload = normalizeInitialPayload(raw)
   const hash = sourceHash(payload); const report = emptyReport(hash)
@@ -346,47 +346,63 @@ export async function importInitial(raw: any, actorId: number): Promise<ImportRe
     { name: 'contracts', rows: payload.contracts ?? [], kind: 'contract' }, { name: 'lines', rows: payload.lines ?? [] },
     { name: 'costs', rows: payload.costs ?? [], kind: 'cost' }, { name: 'references', rows: payload.references ?? [], kind: 'reference' },
   ]
-  for (const entry of collections) {
-    const summary = emptyReport(hash)
-    for (let start = 0; start < entry.rows.length; start += 250) {
-      const versions: VersionCandidate[] = []; const lines: BilledLine[] = []
-      for (let index = start; index < Math.min(start + 250, entry.rows.length); index++) {
-        summary.leidas++
-        try {
-          if (entry.name === 'lines') lines.push(prepareLine(entry.rows[index], payload.source === 'NORMALIZED_INITIAL' ? 'ISP_LISTADO299' : payload.source))
-          else if (entry.name === 'rules') versions.push(prepareRule(entry.rows[index]))
-          else versions.push(prepareVersion(entry.kind!, entry.rows[index], payload.source === 'NORMALIZED_INITIAL' ? (entry.name === 'contracts' ? 'LORENA' : 'COSTES_XLSX_INITIAL') : payload.source))
-        } catch (error) {
-          summary.rechazadas++; summary.errores.push({ collection: entry.name, row: index + 1, code: error instanceof RentabilidadError ? error.code : 'INVALID_ROW' })
+  let m2Committed = false
+  try {
+    for (const entry of collections) {
+      const summary = emptyReport(hash)
+      for (let start = 0; start < entry.rows.length; start += 250) {
+        const versions: VersionCandidate[] = []; const lines: BilledLine[] = []
+        for (let index = start; index < Math.min(start + 250, entry.rows.length); index++) {
+          summary.leidas++
+          try {
+            if (entry.name === 'lines') lines.push(prepareLine(entry.rows[index], payload.source === 'NORMALIZED_INITIAL' ? 'ISP_LISTADO299' : payload.source))
+            else if (entry.name === 'rules') versions.push(prepareRule(entry.rows[index]))
+            else versions.push(prepareVersion(entry.kind!, entry.rows[index], payload.source === 'NORMALIZED_INITIAL' ? (entry.name === 'contracts' ? 'LORENA' : 'COSTES_XLSX_INITIAL') : payload.source))
+          } catch (error) {
+            summary.rechazadas++; summary.errores.push({ collection: entry.name, row: index + 1, code: error instanceof RentabilidadError ? error.code : 'INVALID_ROW' })
+          }
         }
+        const delta = emptyReport(hash)
+        await transaction(actorId, async tx => { await applyVersions(tx, versions, actorId, delta); await applyLines(tx, lines, actorId, delta) })
+        if (delta.insertadas > 0 || delta.actualizadas > 0) m2Committed = true
+        for (const field of ['insertadas', 'actualizadas', 'sinCambios', 'rechazadas'] as const) summary[field] += delta[field]
+        summary.errores.push(...delta.errores)
       }
-      const delta = emptyReport(hash)
-      await transaction(actorId, async tx => { await applyVersions(tx, versions, actorId, delta); await applyLines(tx, lines, actorId, delta) })
-      for (const field of ['insertadas', 'actualizadas', 'sinCambios', 'rechazadas'] as const) summary[field] += delta[field]
-      summary.errores.push(...delta.errores)
+      for (const field of ['leidas', 'insertadas', 'actualizadas', 'sinCambios', 'rechazadas'] as const) report[field] += summary[field]
+      report.errores.push(...summary.errores)
+      const { sourceHash: ignored, byCollection: ignoredCollections, ...counts } = summary
+      report.byCollection[entry.name] = counts
     }
-    for (const field of ['leidas', 'insertadas', 'actualizadas', 'sinCambios', 'rechazadas'] as const) report[field] += summary[field]
-    report.errores.push(...summary.errores)
-    const { sourceHash: ignored, byCollection: ignoredCollections, ...counts } = summary
-    report.byCollection[entry.name] = counts
-  }
-  // Produce a durable unresolved-contract queue without creating a fake supplier.
-  const imported = await readInputs()
-  const tariffRules = imported.rules.filter(row => row.type === 'tariffRule' && row.active !== false)
-  const pending = imported.contracts.filter(row => {
-    if (row.proveedor || row.proveedorEntidadFiscalId || row.provider) return false
-    const tariff = String(row.tarifa ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
-    return !tariffRules.some(rule => {
-      const pattern = String(rule.pattern).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
-      return rule.matchType === 'EXACT' ? tariff === pattern : rule.matchType === 'PREFIX' ? tariff.startsWith(pattern) : tariff.includes(pattern)
+    // Produce a durable unresolved-contract queue without creating a fake supplier.
+    const imported = await readInputs()
+    const tariffRules = imported.rules.filter(row => row.type === 'tariffRule' && row.active !== false)
+    const pending = imported.contracts.filter(row => {
+      if (row.proveedor || row.proveedorEntidadFiscalId || row.provider) return false
+      const tariff = String(row.tarifa ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+      return !tariffRules.some(rule => {
+        const pattern = String(rule.pattern).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase()
+        return rule.matchType === 'EXACT' ? tariff === pattern : rule.matchType === 'PREFIX' ? tariff.startsWith(pattern) : tariff.includes(pattern)
+      })
     })
-  })
-  await ensureExceptions([
-    ...pending.map(row => ({ key: `proveedor:${row.codigoContratoIsp}`, type: 'CONTRATO_SIN_PROVEEDOR', codigoContratoIsp: row.codigoContratoIsp })),
-    ...imported.contracts.flatMap(row => contractReviewAlerts(row, new Date().toISOString().slice(0, 10))),
-  ], actorId)
-  await appendRun({ actorId, process: 'IMPORT_INITIAL', estado: report.rechazadas ? 'REVISION' : 'COMPLETADO', sourceHash: hash, report })
-  return report
+    await ensureExceptions([
+      ...pending.map(row => ({ key: `proveedor:${row.codigoContratoIsp}`, type: 'CONTRATO_SIN_PROVEEDOR', codigoContratoIsp: row.codigoContratoIsp })),
+      ...imported.contracts.flatMap(row => contractReviewAlerts(row, new Date().toISOString().slice(0, 10))),
+    ], actorId, () => { m2Committed = true })
+    await appendRun({ actorId, process: 'IMPORT_INITIAL', estado: report.rechazadas ? 'REVISION' : 'COMPLETADO', sourceHash: hash, report })
+    m2Committed = true
+    return report
+  } finally {
+    if (m2Committed) {
+      try {
+        // La petición sync puede asumir la única notificación tras sus commits posteriores.
+        if (onCommitted) onCommitted()
+        else {
+          const { notifyM2DashboardImport } = await import('../m2/dashboard-summary-import')
+          await notifyM2DashboardImport('rentabilidad-initial')
+        }
+      } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_IMPORT_FAILED' })) }
+    }
+  }
 }
 export function prepareRule(raw: JsonRecord): VersionCandidate {
   const row = safePayload(raw)
@@ -413,7 +429,7 @@ export async function saveRule(rule: any, actorId: number) {
   return { key: candidate.key, ...report }
 }
 /** Rebuild-owned materialisation of review cases. A resolved case is not silently reopened. */
-export async function ensureExceptions(alerts: any[], actorId: number) {
+export async function ensureExceptions(alerts: any[], actorId: number, onCommitted?: () => void) {
   if (!Array.isArray(alerts) || alerts.length > 100_000) throw new RentabilidadError('INVALID_EXCEPTION_BATCH')
   const report = emptyReport(sourceHash(alerts))
   for (let start = 0; start < alerts.length; start += 250) {
@@ -424,6 +440,7 @@ export async function ensureExceptions(alerts: any[], actorId: number) {
       const type = row.type ?? row.tipo ?? row.code ?? 'REVISION'
       return prepareVersion('exception', { ...row, key, exceptionKey: key, type, ...(code != null ? { codigoContratoIsp: String(code) } : {}), estado: 'PENDIENTE', source: 'REPORT_REBUILD' })
     })
+    const changedBefore = report.insertadas + report.actualizadas
     await transaction(actorId, async tx => {
       const existing = await tx.$queryRaw<SavedVersion[]>(Prisma.sql`SELECT DISTINCT ON (stable_key) kind,stable_key AS key,version,source_hash AS "sourceHash",payload FROM rentabilidad_versiones WHERE kind='exception' AND stable_key IN (${Prisma.join(prepared.map(row => row.key))}) ORDER BY stable_key,version DESC LIMIT ${prepared.length}`)
       const resolved = new Set(existing.filter(row => row.payload.estado === 'RESUELTA').map(row => row.key))
@@ -431,6 +448,9 @@ export async function ensureExceptions(alerts: any[], actorId: number) {
       report.leidas += prepared.length; report.sinCambios += prepared.length - candidates.length
       await applyVersions(tx, candidates, actorId, report)
     })
+    if (onCommitted && report.insertadas + report.actualizadas > changedBefore) {
+      try { onCommitted() } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_IMPORT_FAILED' })) }
+    }
   }
   return report
 }

@@ -31,8 +31,8 @@ function allowed(context: DashboardContext, definition: { sectionKey: string; so
   const surface = area4RegisteredSurface(definition.sourcePath, 'page')
   return Boolean(section && surface && surface.section.areaCode === section.areaCode && context.canRead(definition.sectionKey, definition.sourcePath))
 }
-/** No globals, no cross-person cache. The reader is never called without its source V. */
-export async function loadDashboardModel(context: DashboardContext, readers: DashboardReaders, budget?: DashboardReaderBudget): Promise<DashboardModel> {
+/** The exact native Main plan, shared by the model and the live-authorized summary SELECT. */
+export function dashboardReadPlan(context: DashboardContext) {
   const technical = AREA4_DRAXTON_TECHNICAL_MENU.some(m => context.canRead(m.section, m.href))
   const role = dashboardRole(context, technical)
   const layout = AREA4_DASHBOARD_LAYOUTS[role]
@@ -47,6 +47,11 @@ export async function loadDashboardModel(context: DashboardContext, readers: Das
   if (!context.owner || context.acting) needed.delete('decisions')
   // CRM summary is broad: only run when both CRM and Leads are readable. It never goes to Graph.
   if (!context.canRead('crm', '/admin/crm') || !context.canRead('leads', '/admin/leads') || !context.canRead('crm.contactos', '/admin/crm/contactos') || !context.canRead('crm', '/admin/crm/pipelines')) needed.delete('crm')
+  return { role, layout, blockDefinitions, kpiDefinitions, needed }
+}
+/** No globals, no cross-person cache. The reader is never called without its source V. */
+export async function loadDashboardModel(context: DashboardContext, readers: DashboardReaders, budget?: DashboardReaderBudget): Promise<DashboardModel> {
+  const { role, layout, blockDefinitions, kpiDefinitions, needed } = dashboardReadPlan(context)
   const data: Partial<{ finance: DashboardFinance; clients: { total: number; empresas: number; particulares: number }; contracts: { total: number; tarifas: number | null }; crm: ResumenCrm; rentabilidad: DashboardPoint[]; decisions: DashboardRow[] }> = {}
   const failed = new Set<Area4DashboardReader>()
   await Promise.all([...needed].filter((key): key is Exclude<Area4DashboardReader,'soon'> => key !== 'soon').map(async key => {

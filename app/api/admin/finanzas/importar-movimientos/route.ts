@@ -322,6 +322,7 @@ export async function POST(req: NextRequest) {
   const formulario = await leerFormularioImportacion(req)
   if (formulario.ok === false) return formulario.response
 
+  let m2Committed = false
   try {
     // La verificación fail-closed ocurre antes de cualquier create/update de B3.
     await assertFinanceRuntimeReady()
@@ -443,6 +444,7 @@ export async function POST(req: NextRequest) {
           },
           select: { id: true },
         })
+        m2Committed = true
         idsNuevos.push(creado.id)
         insertados++
         hashesExistentes.add(hashCuenta)
@@ -462,7 +464,7 @@ export async function POST(req: NextRequest) {
     if (errores.length === 0 && cortePropuesto) {
       // Corte y saldo se protegen independientemente: una carrera sólo puede
       // conservar el valor más reciente, nunca retrocederlo.
-      await (prisma.cuentaBancaria as any).updateMany({
+      const corte = await (prisma.cuentaBancaria as any).updateMany({
         where: {
           id: cuenta.id,
           OR: [
@@ -472,6 +474,7 @@ export async function POST(req: NextRequest) {
         },
         data: { fechaCorteExtracto: cortePropuesto },
       })
+      if (corte.count > 0) m2Committed = true
 
       if (continuidad.puedeActualizarSaldo && continuidad.ultimoSaldoConocido !== null) {
         const saldo = await (prisma.cuentaBancaria as any).updateMany({
@@ -485,6 +488,7 @@ export async function POST(req: NextRequest) {
           data: { saldoActual: continuidad.ultimoSaldoConocido, fechaSaldo: cortePropuesto },
         })
         saldoActualizado = saldo.count > 0
+        if (saldoActualizado) m2Committed = true
       }
 
       const final = await (prisma.cuentaBancaria as any).findUnique({
@@ -509,6 +513,7 @@ export async function POST(req: NextRequest) {
         fechaUltimoMov,
       },
     })
+    m2Committed = true
 
     const continuidadSerializada = serializarContinuidad(continuidad)
     return jsonPrivado({
@@ -536,6 +541,14 @@ export async function POST(req: NextRequest) {
     const status = codigo === 'STAGING_ISOLATION_REQUIRED' ? 503 : 500
     const mensaje = codigo === 'STAGING_ISOLATION_REQUIRED' ? 'Staging aislado no verificado' : 'No se pudo importar el extracto'
     return jsonPrivado({ error: mensaje }, status)
+  } finally {
+    // Incluye 207 y errores posteriores a escrituras confirmadas; el helper guarda el entorno.
+    if (m2Committed) {
+      try {
+        const { notifyM2DashboardImport } = await import('@/lib/m2/dashboard-summary-import')
+        await notifyM2DashboardImport('finance-movements')
+      } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_IMPORT_FAILED' })) }
+    }
   }
 }
 

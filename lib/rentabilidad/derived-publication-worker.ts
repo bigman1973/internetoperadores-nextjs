@@ -28,6 +28,7 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
   if (lease.environment !== 'PRODUCTION') throw Error('DERIVED_ENVIRONMENT_REQUIRED');
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
+  let m2Committed = false;
   const publicationReserve = lease.phase === 'SUMMARY' ? PUBLICATION_RESERVE_MS.SUMMARY[lease.environment]
     : lease.phase === 'DETAIL' ? PUBLICATION_RESERVE_MS.DETAIL[lease.environment] : PUBLICATION_RESERVE_MS.RUNTIME;
   const preparationBudget = BUDGET_MS - publicationReserve - PUBLICATION_MARGIN_MS;
@@ -79,6 +80,7 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
           hashes: prepared.rows.map(r => ({ period: r.period, hash: r.hash })) } })(tx);
         await native.publishProductionRuntimePresentationsFromTransaction(tx, prepared, principal);
       }, { isolationLevel: 'ReadCommitted', timeout: 60_000, maxWait: 15_000 });
+      m2Committed = true;
     return 'COMPLETED';
   };
   try {
@@ -94,5 +96,14 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
     await failDerivedPublication(principal, lease, error);
     return { status: safe === 'DERIVED_SOURCE_CHANGED' ? 'SUPERSEDED' : 'ERROR', pending: true,
       revision: lease.revision, phase: lease.phase, error: safe };
-  } finally { if (timer) clearTimeout(timer); }
+  } finally {
+    if (timer) clearTimeout(timer);
+    // Fuera del presupuesto/publicador nativo, sólo tras el commit final real de Main.
+    if (m2Committed) {
+      try {
+        const { notifyM2DashboardImport } = await import('../m2/dashboard-summary-import');
+        await notifyM2DashboardImport('rentabilidad-runtime-publication');
+      } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_DURABLE_NOTIFY_FAILED' })); }
+    }
+  }
 }
