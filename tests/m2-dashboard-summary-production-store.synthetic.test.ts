@@ -436,7 +436,7 @@ test('Madrid calendar: winter/summer midnight, DST transitions and leap days', (
   assert.throws(() => m2DashboardMadridCalendar(new Date('invalid')), errorCode('M2_INVALID_KEY'))
 })
 test('migration: one additive public table, one technical INSERT and no existing-table/ACL changes', () => {
-  const sql = readFileSync(resolve(__dirname, '../prisma/migrations/20261228142500_m2_dashboard_resumen/migration.sql'), 'utf8')
+  const sql = readFileSync(resolve(__dirname, '../prisma/migrations/20261228_142500_area4_m2_dashboard_resumen/migration.sql'), 'utf8')
   const executable = sql.replace(/--[^\n]*/g, '')
   assert.equal((executable.match(/\bCREATE TABLE\b/gi) || []).length, 1)
   assert.match(executable, /CREATE TABLE public\.m2_dashboard_resumen/)
