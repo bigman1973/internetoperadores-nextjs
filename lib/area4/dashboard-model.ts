@@ -47,8 +47,8 @@ export function dashboardMarginOwnerAllowed(context: DashboardContext): boolean 
   return context.owner && !context.acting && context.principal.id === 3 && isArea4Owner(context.principal)
     && context.canRead('rentabilidad', '/admin/rentabilidad')
 }
-/** No globals, no cross-person cache. The reader is never called without its source V. */
-export async function loadDashboardModel(context: DashboardContext, readers: DashboardReaders, budget?: DashboardReaderBudget): Promise<DashboardModel> {
+/** The same live V/scope intersection is used before selecting any summary source. */
+export function dashboardReadPlan(context: DashboardContext) {
   const technical = AREA4_DRAXTON_TECHNICAL_MENU.some(m => context.canRead(m.section, m.href))
   const role = dashboardRole(context, technical)
   const layout = AREA4_DASHBOARD_LAYOUTS[role]
@@ -63,6 +63,11 @@ export async function loadDashboardModel(context: DashboardContext, readers: Das
   if (!context.owner || context.acting) needed.delete('decisions')
   // CRM summary is broad: only run when both CRM and Leads are readable. It never goes to Graph.
   if (!context.canRead('crm', '/admin/crm') || !context.canRead('leads', '/admin/leads') || !context.canRead('crm.contactos', '/admin/crm/contactos') || !context.canRead('crm', '/admin/crm/pipelines')) needed.delete('crm')
+  return { role, layout, blockDefinitions, kpiDefinitions, needed }
+}
+/** No globals, no cross-person cache. The reader is never called without its source V. */
+export async function loadDashboardModel(context: DashboardContext, readers: DashboardReaders, budget?: DashboardReaderBudget): Promise<DashboardModel> {
+  const { role, layout, blockDefinitions, kpiDefinitions, needed } = dashboardReadPlan(context)
   const data: Partial<{ finance: DashboardFinance; clients: { total: number; empresas: number; particulares: number }; contracts: { total: number; tarifas: number | null }; crm: ResumenCrm; rentabilidad: DashboardRentabilidad; decisions: DashboardRow[] }> = {}
   const failed = new Set<Area4DashboardReader>()
   await Promise.all([...needed].filter((key): key is Exclude<Area4DashboardReader,'soon'> => key !== 'soon').map(async key => {

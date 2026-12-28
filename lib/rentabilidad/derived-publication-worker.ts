@@ -154,6 +154,14 @@ export async function runDerivedPublicationWorker(principal: DetailPrincipal): P
       await publishRuntimePresentations(rows, principal.actorId, fence('COMPLETED', {
         ...lease.checkpoint, runtime: { sourceHash: rows[0].sourceHash, hashes: rows.map(r => ({ period: r.period, hash: r.hash })) },
       }));
+      // Only the successful final commit notifies M2; failures never alter this worker's DTO.
+      const { m2DashboardStagingEnabled } = await import('../m2/dashboard-summary-access');
+      if (m2DashboardStagingEnabled()) {
+        try {
+          const { afterFinalCommitStageRuntimePresentation } = await import('./runtime-presentation-stage-producer');
+          await afterFinalCommitStageRuntimePresentation();
+        } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_DURABLE_NOTIFY_FAILED' })); }
+      }
     } else {
       const native = await loadProductionRuntimeAdapter();
       const prepared = await native.prepareProductionRuntimePresentations(principal); timeGuard();

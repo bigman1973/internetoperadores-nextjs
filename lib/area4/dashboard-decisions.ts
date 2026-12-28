@@ -7,6 +7,13 @@ export function dashboardPriceDeadline(now: Date): DashboardRow | null {
   return day < '2026-12-01' ? { badge: '1 dic', tone: 'w', title: 'Revisar la subida de precios 2027', detail: 'Aviso de fecha: antes del 1 de diciembre de 2026. No se aplica ni confirma ninguna subida.', href: '/admin/subida-precios', action: 'Revisar' } : null
 }
 
+/** Formato puro compartido; no autoriza ni lee gastos. */
+export function dashboardPendingExpenses(total: number): DashboardRow | null {
+  return Number.isSafeInteger(total) && total > 0
+    ? { badge: String(total), tone: 'w', title: 'Gastos de trabajadores por aprobar', detail: 'Recuento global de gastos pendientes de revisión, sin límite de lista.', href: '/admin/gastos-nominas', action: 'Revisar' }
+    : null
+}
+
 /** Solo propietario real. Reutiliza la guardia nativa; no basta el rol ni el V del menú. */
 export async function readDashboardDecisions(viewerId: number, now: Date, canRead: (key: string, path: string) => boolean): Promise<DashboardRow[]> {
   const rows: DashboardRow[] = []
@@ -18,7 +25,8 @@ export async function readDashboardDecisions(viewerId: number, now: Date, canRea
       // Mismo estado y población que GET Área 5; nunca gastos.length (lista limitada a 400).
       const counts = await prisma.$queryRaw<Array<{ total: number }>>`SELECT COUNT(*)::int AS total FROM area5_gastos WHERE estado = 'PENDIENTE' LIMIT 1`
       const total = counts[0]?.total
-      if (Number.isSafeInteger(total) && total > 0) rows.push({ badge: String(total), tone: 'w', title: 'Gastos de trabajadores por aprobar', detail: 'Recuento global de gastos pendientes de revisión, sin límite de lista.', href: '/admin/gastos-nominas', action: 'Revisar' })
+      const pending = dashboardPendingExpenses(total)
+      if (pending) rows.push(pending)
     } catch { /* Módulo ausente, guardia denegada o fallo de lectura: no mostrar un falso pendiente. */ }
   }
   if (canRead('subida-precios', '/admin/subida-precios')) {

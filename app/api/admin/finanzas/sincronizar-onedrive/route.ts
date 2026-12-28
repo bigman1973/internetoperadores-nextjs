@@ -4,6 +4,7 @@ import { Prisma } from '@prisma/client';
 import { prisma } from '@/lib/prisma';
 import { authOptions } from '@/lib/auth';
 import { checkAdminAreaRead, checkAdminAreaWrite } from '@/lib/api-admin-area-read';
+import { m2DashboardStagingEnabled } from '@/lib/m2/dashboard-summary-access';
 import { resolveInvoiceLibrary, listFolderContents, downloadFile, FACTURAS_BASE_PATH } from '@/lib/finanzas/microsoft-graph';
 import { extraerDatosFactura } from '@/lib/finanzas/ocr-facturas';
 import { INVOICE_FOLDERS, InvoiceFolderKey, invoiceFile, invoiceLocation, inventoryStatus, normalizeInvoiceFolder, unavailableFolder } from '@/lib/finanzas/onedrive-inventory';
@@ -149,6 +150,7 @@ export async function POST(req: NextRequest) {
   const limite = body?.limite ?? 10;
   const soloUbicaciones = body?.soloUbicaciones ?? false;
   if (!body || typeof body !== 'object' || Array.isArray(body) || !Number.isInteger(limite) || limite < 1 || limite > 20 || typeof soloUbicaciones !== 'boolean' || !['todas', 'ambas', ...Object.keys(INVOICE_FOLDERS)].includes(carpeta)) return json({ error: 'Parámetros de sincronización inválidos' }, 400);
+  let m2Committed = false;
   try {
     await isolationCheck();
     const data = await inventory();
@@ -194,20 +196,21 @@ export async function POST(req: NextRequest) {
       const revision = revisiones.get(item.id);
       if (revision && !invoice) {
         const { etiquetaMateriales: _etiqueta, ...nextLocation } = invoiceLocation(item, key, data.ubicacion.driveId);
-        updates.push(async () => { await prisma.$transaction(async tx => {
+        updates.push(async () => { const changed = await prisma.$transaction(async tx => {
           await tx.$queryRaw`SELECT id FROM revisiones_lectura_facturas_recibidas WHERE id = ${revision.id} FOR UPDATE`;
           const current = await tx.revisionLecturaFacturaRecibida.findUnique({ where: { id: revision.id } });
-          if (!current) return;
+          if (!current) return false;
           const anterior = { oneDriveDriveId: current.oneDriveDriveId, oneDriveRutaActual: current.oneDriveRutaActual, carpetaOrigen: current.carpetaOrigen, archivoOneDrive: current.archivoOneDrive, estadoCarpeta: current.estadoCarpeta };
-          if (Object.entries(nextLocation).every(([key, value]) => (current as unknown as Record<string, unknown>)[key] === value)) return;
+          if (Object.entries(nextLocation).every(([key, value]) => (current as unknown as Record<string, unknown>)[key] === value)) return false;
           await tx.revisionLecturaFacturaRecibida.update({ where: { id: current.id }, data: { ...nextLocation, version: { increment: 1 } } });
           await auditarCambioB2(tx, { revisionId: current.id, actorId: access.userId, accion: 'UBICACION_CUARENTENA_B2', detalle: { anterior, actual: nextLocation } });
           ubicacionesActualizadas++;
-        }, { maxWait: 10000, timeout: 15000 }); });
+          return true;
+        }, { maxWait: 10000, timeout: 15000 }); if (changed) m2Committed = true; });
       }
       if (invoice) {
         if (invoice.oneDriveDriveId && invoice.oneDriveDriveId !== data.ubicacion.driveId) throw new Error('DRIVE_MISMATCH');
-        updates.push(async () => { if (await updateLocation(invoice.id, invoiceLocation(item, key, data.ubicacion.driveId), access.userId, invoice.oneDriveDriveId ? 'LECTURA_ONEDRIVE' : 'VERIFICACION_BIBLIOTECA_HISTORICA')) ubicacionesActualizadas++; });
+        updates.push(async () => { if (await updateLocation(invoice.id, invoiceLocation(item, key, data.ubicacion.driveId), access.userId, invoice.oneDriveDriveId ? 'LECTURA_ONEDRIVE' : 'VERIFICACION_BIBLIOTECA_HISTORICA')) { m2Committed = true; ubicacionesActualizadas++; } });
       }
     }
     await boundedUpdates(updates);
@@ -215,7 +218,7 @@ export async function POST(req: NextRequest) {
     if (carpeta === 'todas') for (const invoice of data.existentes) {
       if (seen.has(invoice.oneDriveItemId!)) continue;
       const normalized = normalizeInvoiceFolder(invoice.carpetaOrigen);
-      if (normalized !== invoice.carpetaOrigen && await updateLocation(invoice.id, { carpetaOrigen: normalized }, access.userId, 'NORMALIZACION_ETIQUETA')) normalizadas++;
+      if (normalized !== invoice.carpetaOrigen && await updateLocation(invoice.id, { carpetaOrigen: normalized }, access.userId, 'NORMALIZACION_ETIQUETA')) { m2Committed = true; normalizadas++; }
     }
     if (!soloUbicaciones) for (const key of keys) for (const item of data.folders[key].items!) {
       if (!invoiceFile(item) || existing.has(item.id) || revisiones.has(item.id) || procesados + errores >= limite) continue;
@@ -245,6 +248,7 @@ export async function POST(req: NextRequest) {
           await tx.historialUbicacionFacturaRecibida.create({ data: { facturaId: invoice.id, autorId: access.userId, motivo: plan ? 'ALTA_ONEDRIVE_COPIA_B2' : 'ALTA_ONEDRIVE', anterior: {}, actual: location } });
           await auditarCambioB2(tx, { facturaId: invoice.id, actorId: access.userId, accion: plan?.canonica ? 'ALTA_ONEDRIVE_COPIA_B2' : 'ALTA_ONEDRIVE_B2', detalle: { canonKey: validacion.identidad, calidad: plan?.canonica ? 'COPIA' : 'VALIDA', copiaDeId: plan?.canonica?.id || null, conflictoIdentidad: Boolean(plan?.conflicto), ocr: { proveedor: datos.proveedor, cif: datos.cif, numFactura: datos.numFactura, fecha: datos.fecha, base: datos.base, importeIva: datos.importeIva, importeIrpf: datos.importeIrpf, total: datos.total } } });
         });
+        m2Committed = true;
         existing.set(item.id, { id: '', oneDriveItemId: item.id, ...location });
         procesados++;
         resultados.push({ archivo: item.name, carpeta: INVOICE_FOLDERS[key].nombre, estado: validacion.ok ? 'ok' : 'cuarentena_revisar_lectura' });
@@ -257,5 +261,12 @@ export async function POST(req: NextRequest) {
     return json({ mensaje: `${ubicacionesActualizadas} ubicaciones actualizadas, ${normalizadas} etiquetas normalizadas; ${procesados} documentos nuevos, ${errores} errores. No se han cambiado importes de facturas existentes, validaciones ni pagos.`, procesados, errores, ubicacionesActualizadas, normalizadas, resultados, inventarioCompleto: true });
   } catch {
     return json({ error: 'No se completó la actualización. Los cambios confirmados conservan historial; reintenta para continuar sin duplicarlos.' }, 503);
+  } finally {
+    if (m2Committed && m2DashboardStagingEnabled()) {
+      try {
+        const { notifyM2DashboardImport } = await import('@/lib/m2/dashboard-summary-import');
+        await notifyM2DashboardImport('finance-onedrive');
+      } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_IMPORT_FAILED' })); }
+    }
   }
 }
