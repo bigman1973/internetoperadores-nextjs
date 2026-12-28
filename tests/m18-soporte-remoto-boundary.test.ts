@@ -60,8 +60,10 @@ test('M18: sin secreto, Bearer incorrecto, producción y Preview vecina no impor
 
 test('M18: proxy conserva la ventana readonly y sólo añade una excepción de ruta exacta', () => {
   const proxy = readFileSync(new URL('../proxy.js', import.meta.url), 'utf8')
-  assert.match(proxy, /const supportDownloadsAllowed = request\.nextUrl\.pathname === '\/api\/cron\/soporte-remoto-check'/)
+  assert.match(proxy, /const supportDownloadsAllowed = \(request\.nextUrl\.pathname === '\/api\/cron\/soporte-remoto-check'\s*\|\| request\.nextUrl\.pathname === '\/api\/cron\/soporte-remoto-test'\)/)
+  assert.match(proxy, /supportDownloadRequestAllowed\(request, process\.env\) \|\| supportDownloadOperatorTestRequestAllowed\(request, process\.env\)/)
   assert.match(proxy, /!m10LocalStageAllowed && !supportDownloadsAllowed/)
   assert.match(proxy, /FINANCE_DEPLOYMENT_READ_ONLY === '1'[^]*?const blockedReadPath = path\.startsWith\('\/api\/cron\/'\)/)
-  assert.equal((proxy.match(/supportDownloadsAllowed/g) ?? []).length, 3)
+  assert.match(proxy, /mutating && !allowed && !supportDownloadsAllowed/)
+  assert.equal((proxy.match(/supportDownloadsAllowed/g) ?? []).length, 4)
 })

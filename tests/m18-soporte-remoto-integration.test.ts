@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { timingSafeEqual } from 'node:crypto'
 import vm from 'node:vm'
 import ts from 'typescript'
-import { supportDownloadRequestAllowed } from '../lib/soporte-remoto/boundary'
+import { supportDownloadRequestAllowed, supportDownloadOperatorTestRequestAllowed } from '../lib/soporte-remoto/boundary'
 
 // Integración de código real en VM, sin red, DB, sesiones reales ni cambios de process.env.
 // El extracto NO acredita el proxy completo, autenticación HTTP, ACL ni proveedores.
@@ -131,7 +131,10 @@ async function proxyHarness(options: ProxyOptions = {}) {
     },
     require(name: string) {
       if (name === './lib/soporte-remoto/boundary') {
-        return { supportDownloadRequestAllowed: (r: Request, runtime: Env) => supportDownloadRequestAllowed(r, runtime) }
+        return {
+          supportDownloadRequestAllowed: (r: Request, runtime: Env) => supportDownloadRequestAllowed(r, runtime),
+          supportDownloadOperatorTestRequestAllowed: (r: Request, runtime: Env) => supportDownloadOperatorTestRequestAllowed(r, runtime),
+        }
       }
       if (name === '@/lib/m16/boundary') return { m16QuestionPostAllowed: () => false }
       throw new Error(`Dependencia no autorizada en proxy VM: ${name}`)
