@@ -539,6 +539,7 @@ function financeAreas(pathname) {
     clientes: pathname.startsWith('/api/admin/finanzas/clientes/ggcc-draxton')
       ? ['admin.finanzas.ggcc_draxton'] : [],
     'cobros-pendientes': ['admin.finanzas.cobros_pendientes'],
+    'cierre-mes': ['admin.finanzas.cierre_mes'],
     conciliacion: ['admin.finanzas.conciliacion'],
     'conciliacion-v2': ['admin.finanzas.conciliacion'],
     'conciliacion-propuestas': ['admin.finanzas.conciliacion'],
@@ -955,6 +956,10 @@ export async function proxy(request) {
   // No early return: the profile and financial middleware below must evaluate
   // every acting request with its effective target JWT.
   const trustedHeaders = actingBoundary.headers;
+  // Exact local M10 Stage requests only; Production cron stays closed.
+  // This is not authorization: live profile, V/E/C/X, owner and readonly remain below.
+  const m10LocalStageAllowed = ['/api/admin/finanzas/cierre-mes', '/api/cron/cierre-mes'].includes(request.nextUrl.pathname)
+    && (await import('@/lib/m10/boundary')).m10StageRequestAllowed(request, process.env);
   const conciliarRuntime = conciliarRuntimeConfigured();
   // Presentation only: replace any browser value with the exact URL/flag. This
   // hint cannot bypass the live profile, authorization or runtime checks below.
@@ -985,6 +990,7 @@ export async function proxy(request) {
       // confirmation and durable audit are mandatory below, before dispatch.
       || crmImportAllowed
       || crmLocalActivityAllowed
+      || m10LocalStageAllowed
       // El control valida su propia sesión real, CSRF/origen y entorno; esta
       // excepción no habilita ninguna API de negocio durante actuación.
       || path === '/api/admin/actuar-como'
@@ -1026,7 +1032,7 @@ export async function proxy(request) {
       || (['/api/admin/asistente/derechos', '/api/admin/asistente/retencion'].includes(path) && request.method === 'POST')
       || (/^\/api\/admin\/asistente\/(leads|escalados|aprendizaje|huecos|informes\/propuestas)\/[^/]{1,100}$/.test(path) && request.method === 'PATCH')
       || path.startsWith('/api/auth/');
-    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET')) || (mutating && !allowed)) {
+    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET') && !m10LocalStageAllowed) || (mutating && !allowed)) {
       if (request.method === 'POST' && (m365LegacyMailRouteFromPath(path) || crmActivityPath)) {
         return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
       }
@@ -1108,7 +1114,7 @@ export async function proxy(request) {
     const crmOutlookReadAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
       && !request.headers.has(EXPECTED_IMPERSONATION_SESSION_HEADER)
       && m365FichaLecturaRequestAllowed(request);
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed) return blockedBoundary(
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
     );
