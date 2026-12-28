@@ -1,0 +1,154 @@
+{
+  "table": "public.m16_preguntas_auditoria",
+  "columns": [
+    {
+      "name": "id",
+      "type": "uuid",
+      "nullable": false,
+      "default": null,
+      "primaryKey": true
+    },
+    {
+      "name": "consulta_id",
+      "type": "uuid",
+      "nullable": false,
+      "default": null
+    },
+    {
+      "name": "actor_id",
+      "type": "integer",
+      "nullable": false,
+      "default": null
+    },
+    {
+      "name": "fecha",
+      "type": "timestamp with time zone",
+      "nullable": false,
+      "default": "now()"
+    },
+    {
+      "name": "pregunta",
+      "type": "text",
+      "nullable": false,
+      "default": null
+    },
+    {
+      "name": "respuesta",
+      "type": "text",
+      "nullable": true,
+      "default": null
+    },
+    {
+      "name": "estado",
+      "type": "text",
+      "nullable": false,
+      "default": null
+    },
+    {
+      "name": "modo",
+      "type": "text",
+      "nullable": false,
+      "default": null
+    },
+    {
+      "name": "fuentes",
+      "type": "jsonb",
+      "nullable": false,
+      "default": "'[]'::jsonb"
+    }
+  ],
+  "checks": [
+    "actor_id > 0",
+    "length(pregunta) <= 1000",
+    "length(respuesta) <= 16000",
+    "estado IN ('PREGUNTA','RESPUESTA','ERROR')",
+    "modo IN ('consultas','ia')",
+    "jsonb_typeof(fuentes) = 'array'"
+  ],
+  "indexes": [
+    {
+      "name": "m16_preguntas_auditoria_pkey",
+      "unique": true,
+      "primary": true,
+      "keys": [
+        "id"
+      ],
+      "predicate": null
+    },
+    {
+      "name": "m16_audit_pregunta_unica",
+      "unique": true,
+      "primary": false,
+      "keys": [
+        "consulta_id"
+      ],
+      "predicate": "estado = 'PREGUNTA'"
+    },
+    {
+      "name": "m16_audit_resultado_unico",
+      "unique": true,
+      "primary": false,
+      "keys": [
+        "consulta_id"
+      ],
+      "predicate": "estado IN ('RESPUESTA','ERROR')"
+    },
+    {
+      "name": "m16_audit_actor_fecha",
+      "unique": false,
+      "primary": false,
+      "keys": [
+        "actor_id ASC",
+        "fecha DESC"
+      ],
+      "predicate": "estado = 'PREGUNTA'"
+    }
+  ],
+  "function": {
+    "name": "public.m16_audit_append_only()",
+    "returns": "trigger",
+    "language": "plpgsql",
+    "securityDefiner": false,
+    "body": "BEGIN RAISE EXCEPTION 'M16 auditoría inmutable: sólo INSERT'; END",
+    "mustNeverReturnOrMutateInsteadOfRaising": true
+  },
+  "triggers": [
+    {
+      "name": "m16_audit_no_update_delete",
+      "when": "BEFORE",
+      "events": [
+        "UPDATE",
+        "DELETE"
+      ],
+      "forEach": "ROW",
+      "function": "public.m16_audit_append_only()",
+      "enabledRequired": true
+    },
+    {
+      "name": "m16_audit_no_truncate",
+      "when": "BEFORE",
+      "events": [
+        "TRUNCATE"
+      ],
+      "forEach": "STATEMENT",
+      "function": "public.m16_audit_append_only()",
+      "enabledRequired": true
+    }
+  ],
+  "publicPrivileges": "ALL revocados a PUBLIC en el contrato original; no conceder nuevos grants para superar pruebas.",
+  "runtimeNeeds": {
+    "nativeEnvironment": "Production/main/target Production o ausente, conexión PostgreSQL exacta nativa MAIN railway/postgres; sin sandbox ni cierres globales",
+    "verifiedDatabase": "railway",
+    "verifiedCurrentUser": "postgres",
+    "effectiveTablePrivilegesNeeded": [
+      "SELECT",
+      "INSERT"
+    ],
+    "sequenceOrExtensionNeeded": false,
+    "businessSources": "Sólo SELECT, RepeatableRead y SET TRANSACTION READ ONLY; lectores MAIN intactos",
+    "writes": "Sólo eventos INSERT propios: PREGUNTA antes de consultar, RESPUESTA o ERROR antes de entregar; ninguna UPDATE/DELETE/TRUNCATE",
+    "rate": "10 preguntas/minuto y 200/día por actor, mismo pg_advisory_xact_lock(1616, actor_id)::text; UUID generados en Node",
+    "failure": "Sin recibo de pregunta: HTTP503 y cero lecturas financieras. Sin recibo de respuesta: no entrega cifras. Rate:429. Sin bypass ni fallback financiero.",
+    "limitations": "Contrato de esquema propio, no prueba de instalación Production ni autorización SQL Source. A4 solewriter. Stage ya aplicado: no repetir."
+  }
+}
