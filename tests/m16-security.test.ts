@@ -48,6 +48,7 @@ type RigOptions = {
   query?: (sql: string, args: unknown[]) => unknown | Promise<unknown>; invoices?: InvoiceSettlement[]; coverage?: string
   detailEnvironment?: 'STAGING' | 'PRODUCTION' | null; presentation?: any; presentationError?: Error
   bankError?: Error; renovation?: any; providerAnswer?: any; providerError?: Error; overrides?: Record<string, any>
+  execute?: (sql: string, args: unknown[]) => number | Promise<number>
 }
 function rig(options: RigOptions = {}) {
   const env = { ...(options.env ?? STAGE) }
@@ -70,7 +71,7 @@ function rig(options: RigOptions = {}) {
       if (sql.includes("estado='PREGUNTA'")) return [{ minute: 0, day: 0 }]
       return trap(`unconfigured synthetic SQL: ${sql}`)
     },
-    async $executeRawUnsafe(sql: string, ...args: unknown[]) { writes.push({ sql, args }); events.push(sql === 'SET TRANSACTION READ ONLY' ? 'read-only' : 'audit-write'); return 1 },
+    async $executeRawUnsafe(sql: string, ...args: unknown[]) { writes.push({ sql, args }); events.push(sql === 'SET TRANSACTION READ ONLY' ? 'read-only' : 'audit-write'); return options.execute ? options.execute(sql, args) : 1 },
     usuarioAdmin: { async findUnique(input: any) { counts.principal++; events.push('principal'); assert.equal(input.where.id, Number((options.session ?? session()).user.id)); return structuredClone(principal) } },
     permisoArea: { findUnique: acl }, permisoUsuario: { findMany: acl }, auditoriaPermisosArea4: { findFirst: acl },
     async $transaction(callback: (tx: any) => Promise<any>, settings: any) {
@@ -969,4 +970,24 @@ test('commons M16 son adiciones únicas; los cierres globales y baseline permane
   assert.match(proxy, /if \(isMutatingApiMethod && !\(path === '\/api\/admin\/permisos' && request\.method === 'POST'\)\)/)
   assert.match(text('app/admin/layout.tsx'), /isOwner && m16Disponible\(\) && <Link href="\/admin\/preguntale-al-panel"/)
   const config = JSON.parse(text('vercel.json')); assert.equal(config.git.deploymentEnabled['feat/m16-produccion-selectiva'], false)
+})
+
+for (const [name, env, row] of [['STAGING', STAGE, identity()], ['PRODUCTION', PRODUCTION, productionIdentity()]] as const) {
+  for (const inserted of [0, 2]) test(`recibo durable rechaza ${inserted} filas en ${name}, pregunta y respuesta`, async () => {
+    const r = rig({ env, identityRows: [row], execute: () => inserted })
+    await assert.rejects(() => r.actual(AUDIT).registrarPreguntaM16(r.db, OWNER, 'deuda de Acme'), /M16_AUDIT_RECEIPT_REQUIRED/)
+    await assert.rejects(() => r.actual(AUDIT).registrarRespuestaM16(r.db, OWNER, '00000000-0000-4000-8000-000000000001', pure.sinDato('fixture')), /M16_AUDIT_RECEIPT_REQUIRED/)
+    assert.equal(r.writes.length, 2); noFinancialEffects(r)
+  })
+}
+for (const phase of ['PREGUNTA', 'RESPUESTA']) test(`recibo durable API Production ${phase} sin fila da 503, nunca cifra sin auditar`, async () => {
+  const r = rig({ env: PRODUCTION, identityRows: [productionIdentity()], execute: sql => {
+    if (!sql.startsWith('INSERT INTO m16_preguntas_auditoria(')) return 1
+    return (phase === 'PREGUNTA' ? sql.includes(' VALUES ') : sql.includes(' SELECT ')) ? 0 : 1
+  } })
+  const body = await privateResponse(await r.actual(API).POST(productionRequest()), 503)
+  assert.doesNotMatch(JSON.stringify(body), /100,00|"fuentes"\s*:|M16_AUDIT_RECEIPT_REQUIRED/)
+  if (phase === 'PREGUNTA') noFinancialEffects(r)
+  else assert.equal(r.counts.bank, 1)
+  assert.equal(r.counts.provider, 0); assert.equal(r.counts.network, 0); assert.equal(r.counts.acl, 0)
 })

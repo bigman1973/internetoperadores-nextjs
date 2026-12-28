@@ -14,7 +14,8 @@ export async function registrarPreguntaM16(db:PrismaClient,actorId:number,pregun
     await tx.$queryRawUnsafe('SELECT pg_advisory_xact_lock(1616,$1::integer)::text AS lock_result',actorId)
     const rows = await tx.$queryRawUnsafe<Array<{minute:number;day:number}>>("SELECT count(*) FILTER (WHERE fecha >= now()-interval '1 minute')::integer AS minute,count(*)::integer AS day FROM m16_preguntas_auditoria WHERE actor_id=$1 AND estado='PREGUNTA' AND fecha >= now()-interval '1 day' LIMIT 1",actorId)
     if (rows[0]?.minute>=10 || rows[0]?.day>=200) throw Error('M16_RATE_LIMIT')
-    await tx.$executeRawUnsafe("INSERT INTO m16_preguntas_auditoria(id,consulta_id,actor_id,pregunta,estado,modo,fuentes) VALUES ($1::uuid,$1::uuid,$2,$3,'PREGUNTA','consultas','[]'::jsonb)",consultaId,actorId,preguntaAuditable(pregunta))
+    const inserted = await tx.$executeRawUnsafe("INSERT INTO m16_preguntas_auditoria(id,consulta_id,actor_id,pregunta,estado,modo,fuentes) VALUES ($1::uuid,$1::uuid,$2,$3,'PREGUNTA','consultas','[]'::jsonb)",consultaId,actorId,preguntaAuditable(pregunta))
+    if (inserted !== 1) throw Error('M16_AUDIT_RECEIPT_REQUIRED')
   },{timeout:5000,maxWait:5000})
   return consultaId
 }
@@ -22,7 +23,8 @@ export async function registrarRespuestaM16(db:PrismaClient,actorId:number,consu
   if (!m16Disponible()) throw Error('M16_ENVIRONMENT_REQUIRED')
   await db.$transaction(async tx=>{
     await verificarIdentidadM16(tx)
-    await tx.$executeRawUnsafe("INSERT INTO m16_preguntas_auditoria(id,consulta_id,actor_id,pregunta,respuesta,estado,modo,fuentes) SELECT $1::uuid,$2::uuid,$3,'',$4,$5,$6,$7::jsonb WHERE EXISTS (SELECT 1 FROM m16_preguntas_auditoria WHERE id=$2::uuid AND actor_id=$3 AND estado='PREGUNTA' LIMIT 1)",randomUUID(),consultaId,actorId,redactarPIILocal(result.respuesta).slice(0,16000),estado,result.modo,JSON.stringify(result.fuentes))
+    const inserted = await tx.$executeRawUnsafe("INSERT INTO m16_preguntas_auditoria(id,consulta_id,actor_id,pregunta,respuesta,estado,modo,fuentes) SELECT $1::uuid,$2::uuid,$3,'',$4,$5,$6,$7::jsonb WHERE EXISTS (SELECT 1 FROM m16_preguntas_auditoria WHERE id=$2::uuid AND actor_id=$3 AND estado='PREGUNTA' LIMIT 1)",randomUUID(),consultaId,actorId,redactarPIILocal(result.respuesta).slice(0,16000),estado,result.modo,JSON.stringify(result.fuentes))
+    if (inserted !== 1) throw Error('M16_AUDIT_RECEIPT_REQUIRED')
   },{timeout:5000,maxWait:5000})
 }
 export async function leerAuditoriaM16(db:PrismaClient,actorId:number) {
