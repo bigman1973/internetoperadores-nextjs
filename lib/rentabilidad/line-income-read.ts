@@ -33,13 +33,30 @@ export function readRentabilidadLineIncome(row: Row): RentabilidadLineIncome {
   const qKey = first(row, ['quantity', 'cantidad', 'unidades']);
   const pKey = first(row, ['unitPrice', 'precioUnitario', 'precio_unitario', 'precio']);
   const quantity = qKey ? decimal(row[qKey]) : null, unitPrice = pKey ? decimal(row[pKey]) : null;
+  const formula = () => {
+    const kind = row.discountKind ?? row.descuentoTipo;
+    const discountKind: BilledLineDiscountKind = kind === 'NONE' || kind === 'AMOUNT' || kind === 'PERCENT' ? kind : 'UNKNOWN';
+    return computeBilledLineIncome({ invoiceId: 'NORMALIZED-READ', lineId: 'LINE', quantity,
+      unitPrice: unitPrice ?? (row.amountBasis === 'UNIT' ? decimal(row.amount) : null), discountKind,
+      discountAmount: row.discountAmount == null ? null : decimal(row.discountAmount) ?? '',
+      discountPercent: row.discountPercent == null ? null : decimal(row.discountPercent) ?? '',
+    });
+  };
   const totalKey = row.amountBasis === 'UNIT' ? undefined : first(row, [
     'importeBaseDecimal', 'importeBaseExacto', 'explicitNet', 'importeNeto', 'netAmount',
     'baseAmount', 'amount', 'importe', 'importeBase',
   ]);
   const centsKey = row.amountBasis === 'UNIT' ? undefined : first(row, ['importeBaseCentimos', 'amountCents']);
-  const total = totalKey ? decimal(row[totalKey]) : centsKey ? fromCents(row[centsKey])
+  let total = totalKey ? decimal(row[totalKey]) : centsKey ? fromCents(row[centsKey])
     : row.amountBasis === 'TOTAL' ? unitPrice : null;
+  // Only our quantity-derived normalized NET can exceed the source-input bound.
+  // Provenance alone is not authority: recompute from the original bounded inputs
+  // and require the entire exact decimal to agree, never just the rounded cents.
+  if (total === null && totalKey === 'importeBaseExacto' && row.amountBasis === 'TOTAL'
+    && row.incomeSource === 'QUANTITY_PRICE' && typeof row[totalKey] === 'string' && row[totalKey].length <= 250) {
+    const computed = formula();
+    if (computed.status === 'KNOWN' && computed.netDecimalExact === row[totalKey]) total = computed.netDecimalExact;
+  }
   let netDecimalExact: string | null = null, netCents: string | null = null;
   let source: RentabilidadLineIncome['source'] = null;
   if (totalKey || centsKey || row.amountBasis === 'TOTAL') {
@@ -48,13 +65,7 @@ export function readRentabilidadLineIncome(row: Row): RentabilidadLineIncome {
       netDecimalExact = computed.netDecimalExact; netCents = computed.netCents; source = 'TOTAL';
     }
   } else {
-    const kind = row.discountKind ?? row.descuentoTipo;
-    const discountKind: BilledLineDiscountKind = kind === 'NONE' || kind === 'AMOUNT' || kind === 'PERCENT' ? kind : 'UNKNOWN';
-    const computed = computeBilledLineIncome({ invoiceId: 'NORMALIZED-READ', lineId: 'LINE', quantity,
-      unitPrice: unitPrice ?? (row.amountBasis === 'UNIT' ? decimal(row.amount) : null), discountKind,
-      discountAmount: row.discountAmount == null ? null : decimal(row.discountAmount) ?? '',
-      discountPercent: row.discountPercent == null ? null : decimal(row.discountPercent) ?? '',
-    });
+    const computed = formula();
     if (computed.status === 'KNOWN') {
       netDecimalExact = computed.netDecimalExact; netCents = computed.netCents; source = 'QUANTITY_PRICE';
     }

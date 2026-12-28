@@ -30,7 +30,7 @@ vm.compileFunction(compiled, ['module', 'exports', 'require'], { filename: repor
 });
 const calculateReport = reportModule.exports.calculateReport as (input: any, month: string, mode?: string, extra?: any) => any;
 const baseLine = (patch: Record<string, any> = {}) => ({ contractCode: 'SYNTHETIC-A', clientCode: 'SYNTHETIC-CLIENT-A', date: '2026-11-03', month: '2026-11', concept: 'Synthetic monthly service', periodicityMonths: 1, cantidad: '45', precio: '8.10', discountKind: 'NONE', ...patch });
-function input(lines = [baseLine(), baseLine({ contractCode: 'SYNTHETIC-B', clientCode: 'SYNTHETIC-CLIENT-B', cantidad: '6' })]) {
+function input(lines: Array<Record<string, any>> = [baseLine(), baseLine({ contractCode: 'SYNTHETIC-B', clientCode: 'SYNTHETIC-CLIENT-B', cantidad: '6' })]) {
   return { contracts: [
     { contractCode: 'SYNTHETIC-A', clientCode: 'SYNTHETIC-CLIENT-A', clientName: 'Synthetic A', product: 'Google Workspace', provider: 'Google Workspace', active: true, startDate: '2026-01-01' },
     { contractCode: 'SYNTHETIC-B', clientCode: 'SYNTHETIC-CLIENT-B', clientName: 'Synthetic B', product: 'Google Workspace', provider: 'Google Workspace', active: true, startDate: '2026-01-01' },
@@ -89,6 +89,35 @@ test('M8 importer consumes quantity-aware price and retains source precision and
   const discounted = normalizeImportRow('lines', importedLine({ TIPODESCUENTO: 'PERCENT', DESCUENTOPORCENTAJE: '10' })); assert.equal(discounted.importeBaseExacto, '328.05');
   const total = normalizeImportRow('lines', importedLine({ IMPORTEBASE: '328,05', TIPODESCUENTO: 'PERCENT', DESCUENTOPORCENTAJE: '10' })); assert.equal(total.importeBaseExacto, '328.05');
 });
+test('M8 importador conserva el neto generado con más de 40 decimales sin ampliar límites de entrada ni redondear por línea', () => {
+  const tiny = '0.0000000000000000000000000000000000000001';
+  const imported = normalizeImportRow('lines', importedLine({ CANTIDAD: tiny, PRECIO: tiny }));
+  const read = readRentabilidadLineIncome(imported);
+  assert.equal(read.netDecimalExact, imported.importeBaseExacto);
+  assert.equal(read.netCents, '0'); assert.equal(read.income, 0);
+  const report = calculateReport(input([{ ...imported, contractCode: 'SYNTHETIC-A', month: '2026-11', date: '2026-11-03' }]), '2026-11');
+  assert.equal(row(report, 'SYNTHETIC-A').income, 0);
+  assert.notEqual(row(report, 'SYNTHETIC-A').incomePending, true);
+  for (const patch of [{ incomeSource: 'TOTAL' }, { discountKind: 'UNKNOWN' }, { unitPrice: null },
+    { importeBaseExacto: `${imported.importeBaseExacto}1` }, { importeBaseExacto: `0.${'0'.repeat(251)}1` }]) {
+    assert.equal(readRentabilidadLineIncome({ ...imported, ...patch }).income, null);
+  }
+  assert.equal(readRentabilidadLineIncome({ quantity: `${tiny}1`, unitPrice: tiny, discountKind: 'NONE' }).income, null);
+});
+test('M8 neto generado de abonos y descuentos porcentuales conserva todos sus decimales en la relectura', () => {
+  const tiny = '0.0000000000000000000000000000000000000001';
+  for (const patch of [
+    { CANTIDAD: `-${tiny}` },
+    { TIPODESCUENTO: 'PERCENT', DESCUENTOPORCENTAJE: '10' },
+    { CANTIDAD: `-${tiny}`, TIPODESCUENTO: 'PERCENT', DESCUENTOPORCENTAJE: tiny },
+  ]) {
+    const imported = normalizeImportRow('lines', importedLine({ CANTIDAD: tiny, PRECIO: tiny, ...patch }));
+    const read = readRentabilidadLineIncome(imported);
+    assert.equal(read.netDecimalExact, imported.importeBaseExacto);
+    assert.equal(read.netCents, imported.importeBaseCentimos);
+    assert.equal(read.income, 0);
+  }
+});
 test('M8 legacy import totals keep provenance; empty quantity columns must not imply one unit', () => {
   const legacy: Record<string, any> = importedLine(); delete legacy.CANTIDAD; delete legacy.TIPODESCUENTO;
   assert.equal(normalizeImportRow('lines', legacy).importeBaseExacto, '8.1');
@@ -123,6 +152,17 @@ test('M8 REAL unknown quantity propagates null and leaves revenue-based cost una
 test('M8 REAL subcent quantities sum before rounding at contract boundary', () => {
   const report = calculateReport(input([baseLine({ cantidad: '1', precio: '0.005' }), baseLine({ cantidad: '1', precio: '0.005' })]), '2026-11');
   assert.equal(row(report, 'SYNTHETIC-A').income, 0.01);
+});
+test('M8 port a main conserva Zoom en el mes de factura, sin extender ingreso desconocido a otros meses', () => {
+  const source = input([baseLine({ month: '2026-10', date: '2026-10-03', periodicityMonths: 12, cantidad: null })]);
+  source.contracts = source.contracts.slice(0, 1).map(contract => ({ ...contract, product: 'Zoom', provider: 'Zoom' }));
+  const invoiceMonth = calculateReport(source, '2026-10');
+  assert.equal(row(invoiceMonth, 'SYNTHETIC-A').product, 'Zoom');
+  assert.equal(row(invoiceMonth, 'SYNTHETIC-A').income, null);
+  assert.equal(row(invoiceMonth, 'SYNTHETIC-A').incomePending, true);
+  const laterMonth = calculateReport(source, '2026-11');
+  assert.equal(row(laterMonth, 'SYNTHETIC-A').income, 0, 'fuera del mes nativo no existe ingreso Zoom de esa línea');
+  assert.notEqual(row(laterMonth, 'SYNTHETIC-A').incomePending, true);
 });
 test('M8 REAL decimal just below half cent must not round up after binary conversion', () => {
   const report = calculateReport(input([baseLine({ cantidad: '1', precio: '1.0049999999999999999999999999999999999999' })]), '2026-11');

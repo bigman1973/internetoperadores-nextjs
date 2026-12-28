@@ -162,7 +162,8 @@ test('M8 frontera: panel y módulo no introducen IO, acciones de escritura, alma
   const source = fs.readFileSync('app/admin/rentabilidad/RentabilidadClient.tsx', 'utf8');
   assert.match(source, /view === 'alertas' && <>\s*<MarginAlertsPanel/);
   const fast = fs.readFileSync('app/admin/rentabilidad/FastSummaryClient.tsx', 'utf8');
-  assert.match(fast, /\['alertas', 'Alertas'\]/);
+  // Conserva la etiqueta exacta MAIN; no cambia navegación ni permiso de lectura.
+  assert.match(fast, /\['alertas', 'Alertas · cargar'\]/);
   assert.match(fast, /void open\(view\)/);
   assert.match(fast, /initialReport=\{legacy\} initialView=\{legacyView\}/);
   assert.match(fast, /const \[legacyView, setLegacyView\]/);

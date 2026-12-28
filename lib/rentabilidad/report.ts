@@ -247,7 +247,7 @@ export function calculateReport(input:any,month:string,mode='real',extra:any={})
     for(const r of rows){r.incomeIT=0;r.incomeOneOff=0;}
     const exactMonthly=new Map<string,Array<{net:string;nature:string}>>(),mixedPeriod=new Set<string>(),knownIncomeCodes=new Set<string>();
     for(const l of lines){const r=map.get(l.contractCode);if(!r)continue;
-      const k=Number(l.periodicityMonths)>1?Number(l.periodicityMonths):1;
+      const k=byCode.get(l.contractCode)?.product==='Zoom'?1:Number(l.periodicityMonths)>1?Number(l.periodicityMonths):1;
       const relevantIncome=l.month===m||k>1&&l.month<=m&&m<shiftMonth(l.month,k);
       if(l.incomeRead.income===null&&relevantIncome){r.incomePending=true;continue;}
       if(relevantIncome&&l.incomeRead.income!==null)knownIncomeCodes.add(r.contractCode);
