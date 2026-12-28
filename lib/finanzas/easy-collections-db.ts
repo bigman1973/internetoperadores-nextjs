@@ -27,6 +27,7 @@ import {
 import { signEasyCollectionsPreview, verifiedEasyCollectionsRemittanceSeal, verifyEasyCollectionsPreview } from '@/lib/finanzas/easy-collections-preview'
 import { confirmarReciboRemesaCompuestaTx, remittanceSealForProposal, RemittancePaymentReceiptError } from '@/lib/finanzas/remittance-payment-receipts-db'
 import { parseReceiptComposition } from '@/lib/finanzas/remittance-payment-receipts-core'
+import { m8DifferencesProved, m8ExplicitBankDifferences } from './easy-collections-matching'
 
 type Db = PrismaClient & Record<string, any>
 type Tx = Prisma.TransactionClient & Record<string, any>
@@ -90,6 +91,7 @@ type ProposalRow = Raw & {
   importePropuesto: unknown; metodo: unknown; nivel: unknown; estadoPropuesto: unknown; motivoNoRequiere: unknown
   lineas: unknown; composicion?: unknown; explicacion: unknown; fingerprint: unknown
   fecha: unknown; banco: unknown; cuentaAlias: unknown; concepto: unknown; importeBanco: unknown; cuentaId: unknown; estadoB4: unknown; versionB4: unknown
+  referenciaBanco?: unknown; infoAdicional?: unknown
   parFecha?: unknown; parCuentaAlias?: unknown; parConcepto?: unknown; parImporteBanco?: unknown; parCuentaId?: unknown; parEstadoB4?: unknown; parVersionB4?: unknown
 }
 type CheckedProposal = Readonly<{
@@ -97,6 +99,7 @@ type CheckedProposal = Readonly<{
   importeMovimientoCentimos: number; metodo: EasyCollectionMethod; nivel: EasyCollectionLevel; estadoPropuesto: EasyCollectionState; motivoNoRequiere: 'TRASPASO_INTERNO_SIN_DOCUMENTO' | null
   lineas: readonly ReturnType<typeof parseEasyCollectionLines>[number][]; fingerprint: string; explicacion: string
   fecha: string; banco: string; cuentaAlias: string | null; concepto: string; cuentaId: string; version: number
+  textoBanco: string
   par: null | { movimientoId: string; fecha: string; cuentaAlias: string | null; concepto: string; importeCentimos: number; cuentaId: string; estado: string; version: number }
 }>
 
@@ -134,6 +137,7 @@ function proposalFromRow(row: ProposalRow): CheckedProposal {
   return {
     propuestaId, generacionId, movimientoId, movimientoParId, importeMovimientoCentimos, metodo, nivel, estadoPropuesto, motivoNoRequiere,
     lineas, fingerprint, explicacion: string(row.explicacion, 'La explicación', 600), fecha, banco, cuentaAlias: optionalText(row.cuentaAlias, 240), concepto, cuentaId, version, par,
+    textoBanco: [concepto, optionalText(row.referenciaBanco, 1_000) ?? '', optionalText(row.infoAdicional, 4_000) ?? ''].join('\n'),
   }
 }
 function transferValid(item: CheckedProposal): boolean {
@@ -141,7 +145,11 @@ function transferValid(item: CheckedProposal): boolean {
     && !!item.par && sinDocumento(item.par.estado) && item.par.importeCentimos === -item.importeMovimientoCentimos && item.par.cuentaId !== item.cuentaId
 }
 function selectionFacts(item: CheckedProposal) {
-  return { importeMovimientoCentimos: item.importeMovimientoCentimos, metodo: item.metodo, nivel: item.nivel, estadoPropuesto: item.estadoPropuesto, movimientoParId: item.movimientoParId, parValido: transferValid(item) }
+  const differences = item.lineas.filter((line): line is Extract<typeof line, { tipo: 'DIFERENCIA' }> => line.tipo === 'DIFERENCIA')
+  // C11 y los recibos de remesa conservan sus validadores documentales propios.
+  // En el flujo genérico una diferencia no se justifica por el fingerprint ni por EXACTA.
+  const evidenciaCompleta = m8DifferencesProved(differences, m8ExplicitBankDifferences(item.movimientoId, item.textoBanco))
+  return { importeMovimientoCentimos: item.importeMovimientoCentimos, metodo: item.metodo, nivel: item.nivel, estadoPropuesto: item.estadoPropuesto, movimientoParId: item.movimientoParId, parValido: transferValid(item), evidenciaCompleta }
 }
 
 async function currentGenerationTx(tx: QueryDb, lock = false): Promise<{ id: string; creadaAt: string; fuente: string } | null> {
@@ -164,6 +172,7 @@ function proposalPopulationSql(generationId: string, proposalIds?: readonly stri
       p.importe_movimiento_centimos AS "importePropuesto",p.metodo,p.nivel,p.estado_propuesto AS "estadoPropuesto",p.motivo_no_requiere AS "motivoNoRequiere",p.lineas,p.explicacion,p.fingerprint,
       m.fecha_operacion AS fecha,c.banco,c.alias AS "cuentaAlias",m.concepto,b4_importe_bancario_centimos(m.importe) AS "importeBanco",m.cuenta_id AS "cuentaId",
       COALESCE(e.estado::text,'SIN_DOCUMENTO') AS "estadoB4",e.version AS "versionB4",
+      m.referencia AS "referenciaBanco",m.info_adicional AS "infoAdicional",
       pm.fecha_operacion AS "parFecha",pc.alias AS "parCuentaAlias",pm.concepto AS "parConcepto",b4_importe_bancario_centimos(pm.importe) AS "parImporteBanco",pm.cuenta_id AS "parCuentaId",
       COALESCE(pe.estado::text,'SIN_DOCUMENTO') AS "parEstadoB4",pe.version AS "parVersionB4"
     FROM modo_facil_propuestas_cobro p
@@ -174,6 +183,9 @@ function proposalPopulationSql(generationId: string, proposalIds?: readonly stri
     LEFT JOIN cuentas_bancarias pc ON pc.id=pm.cuenta_id
     LEFT JOIN estado_justificacion_movimientos pe ON pe.movimiento_id=pm.id
     WHERE p.generacion_id=CAST(${generationId} AS uuid) ${idClause}
+      AND m.duplicado_de_id IS NULL
+      AND m.factura_id IS NULL AND m.factura_emitida_id IS NULL AND m.gasto_id IS NULL AND m.nomina_id IS NULL AND m.entrega_a_cuenta_empleado_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM vinculos_movimiento_documento used WHERE used.movimiento_id=m.id AND used.activo)
     ORDER BY p.movimiento_id ASC
     LIMIT ${boundedLimit}
     ${lock ? Prisma.sql`FOR UPDATE OF p` : Prisma.empty}
@@ -608,6 +620,16 @@ function b4Lines(item: CheckedProposal, wrappers: Map<number, string>) {
 }
 async function applyItemTx(tx: Tx, actorId: number, item: CheckedProposal, idempotencyKey: string) {
   if (isRemittanceMethod(item.metodo)) fail(422, 'REMESA_REQUIERE_RECIBO_VERSIONADO', 'Una remesa requiere un recibo versionado con composición sellada.')
+  const invoiceIds = item.lineas.flatMap(line => line.tipo === 'DOCUMENTO' && line.tipoDocumento === 'FACTURA_EMITIDA' ? [line.sourceId] : [])
+  if (invoiceIds.length) {
+    const dates = await tx.$queryRaw<Array<{ id: string; fecha: string | null }>>(Prisma.sql`
+      SELECT id,fecha::date::text AS fecha FROM facturas_emitidas
+      WHERE id IN (${Prisma.join(invoiceIds)}) ORDER BY id LIMIT ${invoiceIds.length + 1} FOR SHARE
+    `)
+    if (dates.length !== invoiceIds.length || dates.some(invoice => !iso(invoice.fecha) || invoice.fecha! > item.fecha)) {
+      fail(409, 'SELECCION_CAMBIADA', 'Falta una fecha de emisión verificable no posterior al banco; no se ha confirmado nada.')
+    }
+  }
   const wrappers = new Map<number, string>()
   for (let index = 0; index < item.lineas.length; index += 1) {
     const line = item.lineas[index]
