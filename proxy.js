@@ -989,11 +989,13 @@ export async function proxy(request) {
     && ['/api/admin/finanzas/cierre-mes', '/api/cron/cierre-mes'].includes(request.nextUrl.pathname)
     && !trustedHeaders.has(IMPERSONATION_HEADER)
     && (await import('./lib/m10/boundary')).m10StageRequestAllowed(request, process.env);
-  // M18: una sola ruta/GET del staging canónico. No autentica ni abre otros cron;
+  // M18: LIVE/GET y TEST/POST exactos del staging canónico. No abre otros cron;
   // el handler exige Bearer y base aislada; la ventana readonly sigue debajo.
-  const supportDownloadsAllowed = request.nextUrl.pathname === '/api/cron/soporte-remoto-check'
+  const supportDownloadsAllowed = (request.nextUrl.pathname === '/api/cron/soporte-remoto-check'
+    || request.nextUrl.pathname === '/api/cron/soporte-remoto-test')
     && !trustedHeaders.has(IMPERSONATION_HEADER)
-    && (await import('./lib/soporte-remoto/boundary')).supportDownloadRequestAllowed(request, process.env);
+    && await import('./lib/soporte-remoto/boundary').then(({ supportDownloadRequestAllowed, supportDownloadOperatorTestRequestAllowed }) =>
+      supportDownloadRequestAllowed(request, process.env) || supportDownloadOperatorTestRequestAllowed(request, process.env));
   if (process.env.FINANCE_STAGING_SANDBOX === '1' && request.nextUrl.pathname.startsWith('/api/')) {
     const path = request.nextUrl.pathname;
     const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
@@ -1096,7 +1098,7 @@ export async function proxy(request) {
       || (/^\/api\/admin\/asistente\/(leads|escalados|aprendizaje|huecos|informes\/propuestas)\/[^/]{1,100}$/.test(path) && request.method === 'PATCH')
       || path.startsWith('/api/auth/')
       || draxtonNativeMutationAllowed;
-    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET') && !m10LocalStageAllowed && !supportDownloadsAllowed) || (mutating && !allowed)) {
+    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET') && !m10LocalStageAllowed && !supportDownloadsAllowed) || (mutating && !allowed && !supportDownloadsAllowed)) {
       if (request.method === 'POST' && (m365LegacyMailRouteFromPath(path) || crmActivityPath)) {
         return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
       }

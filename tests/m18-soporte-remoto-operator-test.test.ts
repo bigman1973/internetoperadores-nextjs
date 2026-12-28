@@ -530,7 +530,7 @@ test('TEST transporte Graph real en VM: observador sólo recibe códigos, cero r
   }
 })
 
-test('TEST alcance: sin nuevo endpoint, modo request/env, scheduler, UPDATE ni cambio de LIVE', () => {
+test('TEST alcance: LIVE sin selector request/env, scheduler ni UPDATE; motor inalterado', () => {
   const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
   const operator = read('lib/soporte-remoto/operator-test.ts'), cli = read('scripts/run-soporte-remoto-staging-operator-test.ts')
   for (const path of ['lib/soporte-remoto/boundary.ts', 'app/api/cron/soporte-remoto-check/route.ts', 'proxy.js']) {
