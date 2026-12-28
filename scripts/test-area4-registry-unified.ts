@@ -55,7 +55,9 @@ test('source4d03 exacto (sin las 12 superficies del Área 5 revertidas): 427 bas
   assert.deepEqual(AREA4_SECTION_REGISTRY.filter(section => ['m10-cierre-mes', 'm10-tarifas-catalogo'].includes(section.key)).map(section => section.key).sort(), ['m10-cierre-mes', 'm10-tarifas-catalogo'])
   assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.key === 'm13-grupos').length, 1)
   assert.equal(area4SectionByKey('m13-grupos')?.baselineIdentity, undefined)
-  assert.equal(AREA4_SECTION_REGISTRY.filter(section => !['m10-cierre-mes', 'm10-tarifas-catalogo', 'm13-grupos'].includes(section.key)).filter(section => section.key !== 'finanzas-tesoreria').filter(section => section.key !== 'estado-panel').filter(section => section.key !== 'renovaciones').length, 80) // sólo se retiran las altas M10/M13 comprobadas; las 79 identidades baseline siguen intactas
+  assert.equal(AREA4_SECTION_REGISTRY.filter(section => section.key === 'm15-copias-seguridad').length, 1)
+  assert.equal(area4SectionByKey('m15-copias-seguridad')?.baselineIdentity, undefined)
+  assert.equal(AREA4_SECTION_REGISTRY.filter(section => !['m10-cierre-mes', 'm10-tarifas-catalogo', 'm13-grupos', 'm15-copias-seguridad'].includes(section.key)).filter(section => section.key !== 'finanzas-tesoreria').filter(section => section.key !== 'estado-panel').filter(section => section.key !== 'renovaciones').length, 80) // sólo se retiran las altas M10/M13/M15 comprobadas; las 79 identidades baseline siguen intactas
   const changedContracts = ['/api/admin/crm/hubspot/historial', '/api/admin/crm/isp/importar']
   assert.deepEqual(matches.filter(match => !match.baseline).map(match => match.surface.path).sort(), changedContracts)
   assert.equal(matches.filter(match => match.baseline).length, 425)
@@ -107,7 +109,11 @@ test('Usuarios es un alias derivado: conserva 41 filas baseline y añade la fila
   assert.equal(m13Rows.length, 1)
   assert.deepEqual(m13Rows[0].codes, ['admin.finanzas.grupos'])
   assert.equal(area4UsersRowIsBaseline(m13Rows[0]), false)
-  assert.equal(USERS_SECTIONS.filter(row => !['m10-cierre-mes', 'm10-tarifas-catalogo', 'm13-grupos'].includes(row.key)).filter(row => row.key !== 'finanzas-tesoreria').filter(row => row.key !== 'estado-panel').filter(row => row.key !== 'renovaciones').length, 42) // sólo filas nuevas M10/M13 comprobadas retiradas; las filas baseline no cambian
+  const m15Rows = USERS_SECTIONS.filter(row => row.key === 'm15-copias-seguridad')
+  assert.equal(m15Rows.length, 1)
+  assert.deepEqual(m15Rows[0].codes, ['admin.sistemas.copias_seguridad'])
+  assert.equal(area4UsersRowIsBaseline(m15Rows[0]), false)
+  assert.equal(USERS_SECTIONS.filter(row => !['m10-cierre-mes', 'm10-tarifas-catalogo', 'm13-grupos', 'm15-copias-seguridad'].includes(row.key)).filter(row => row.key !== 'finanzas-tesoreria').filter(row => row.key !== 'estado-panel').filter(row => row.key !== 'renovaciones').length, 42) // sólo filas nuevas M10/M13/M15 comprobadas retiradas; las filas baseline no cambian
   assert.equal(digest(USERS_SECTIONS.filter(row => area4UsersRowIsBaseline(row)).map(({ key, label, codes }) => ({ key, label, codes }))),
     '57c158ff63a8d85c8ee9f628d3d9ed9ec057c730b91cbb4e7c9decab4d583536')
   for (const section of AREA4_SECTION_REGISTRY.filter(section => section.baselineIdentity !== undefined)) {
@@ -226,7 +232,8 @@ test('las dos proyecciones conservan baseline y dos enlaces NEW registrados, cer
   assert.deepEqual(Object.keys(AREA4_GROUPED_MENU), AREA4_MENU_GROUPS)
   assert.equal(AREA4_HISTORICAL_MENU.filter(item => item.href === '/admin/estado-panel').length, 1)
   assert.equal(AREA4_HISTORICAL_MENU.filter(item => item.href === '/admin/finanzas/grupos').length, 1)
-  assert.equal(AREA4_HISTORICAL_MENU.filter(item => !['/admin/estado-panel', '/admin/finanzas/grupos'].includes(item.href)).length, 26)
+  assert.equal(AREA4_HISTORICAL_MENU.filter(item => item.href === '/admin/herramientas/copias-seguridad').length, 1)
+  assert.equal(AREA4_HISTORICAL_MENU.filter(item => !['/admin/estado-panel', '/admin/finanzas/grupos', '/admin/herramientas/copias-seguridad'].includes(item.href)).length, 26)
   const newMenu = [
     { href: '/admin/clientes/ggcc/draxton/actuaciones-facturables', section: 'draxton-actuaciones-facturables', code: 'admin.clientes.ggcc.draxton.actuaciones_facturables' },
     { href: '/admin/finanzas/analitica-costes/red-propia', section: 'finanzas.analitica_costes', code: 'admin.finanzas.analitica_costes' },
@@ -235,6 +242,7 @@ test('las dos proyecciones conservan baseline y dos enlaces NEW registrados, cer
     { href: '/admin/finanzas/tesoreria', section: 'finanzas-tesoreria', code: 'admin.finanzas.tesoreria' },
     { href: '/admin/finanzas/cierre-mes', section: 'm10-cierre-mes', code: 'admin.finanzas.cierre_mes' },
     { href: '/admin/finanzas/grupos', section: 'm13-grupos', code: 'admin.finanzas.grupos', actions: ['V', 'X'] },
+    { href: '/admin/herramientas/copias-seguridad', section: 'm15-copias-seguridad', code: 'admin.sistemas.copias_seguridad' },
   ]
   for (const presentation of ['historico', 'agrupado'] as const) {
     const items = leaves(getSidebarNavigation('staging', true, presentation))

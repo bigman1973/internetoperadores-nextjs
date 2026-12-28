@@ -79,7 +79,7 @@ test('exactly five NEW M10 surfaces registered once, visible Stage/Production, n
 })
 test('normal aggregator merge keeps M10 and M13 once, all branch inhibitions OFF and existing cron schedules unchanged', () => {
   const registry = readFileSync('lib/area4/section-registry.ts', 'utf8')
-  for (const name of ['M10_SECTIONS', 'M13_SECTIONS']) {
+  for (const name of ['M10_SECTIONS', 'M13_SECTIONS', 'M15_SECTIONS']) {
     assert.equal((registry.match(new RegExp(`import \\{ ${name} \\}`, 'g')) ?? []).length, 1)
     assert.equal((registry.match(new RegExp(`\\.\\.\\.${name},`, 'g')) ?? []).length, 1)
   }
@@ -88,10 +88,12 @@ test('normal aggregator merge keeps M10 and M13 once, all branch inhibitions OFF
   assert(m13.every(match => !match.baseline && match.surface.baselineDescriptor === undefined))
   const config = JSON.parse(readFileSync('vercel.json', 'utf8'))
   assert.deepEqual(config.git.deploymentEnabled, {
+    'feat/m9-production-functional-20261228': false,
     'perf/m2-dashboard-timeout-production-20261228': false,
     'rel/m11-production-selective-20261228': false,
     'feat/m10-production-funcional-20261228': false,
     'rel/m8-production-pendientes-20261228': false,
+    'rel/m15-production-pendientes-20261228-0710': false,
   })
   assert.deepEqual(config.crons, [
     { path: '/api/cron/abandoned-carts', schedule: '*/10 * * * *' },

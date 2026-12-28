@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState, useEffect, useCallback, useRef } from 'react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { 
   DocumentTextIcon, CheckCircleIcon, ClockIcon, XCircleIcon, 
@@ -56,7 +57,7 @@ const ESTADOS = {
 
 export default function FacturasPage() {
   const router = useRouter();
-  const { hasAreaAccess } = useRole();
+  const { hasAreaAccess, hasSurfaceAccess } = useRole();
   const [facturas, setFacturas] = useState<Factura[]>([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
@@ -268,6 +269,9 @@ export default function FacturasPage() {
           <p className="text-sm text-gray-500 mt-1">{total} facturas registradas</p>
         </div>
         <div className="flex gap-2 flex-wrap">
+          {hasSurfaceAccess('/admin/finanzas/facturas/entrada-auto') && (
+            <Link href="/admin/finanzas/facturas/entrada-auto" className="border border-orange-600 text-orange-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-orange-50">M9 · Entrada automática</Link>
+          )}
           <button disabled={!canWrite} title={!canWrite ? 'No tienes permiso de escritura en Finanzas' : undefined} className="bg-orange-600 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-orange-700 flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed">
             <ArrowUpTrayIcon className="h-4 w-4" />
             Subir Factura

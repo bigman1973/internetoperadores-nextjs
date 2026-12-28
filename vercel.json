@@ -4,10 +4,12 @@
   "cleanUrls": true,
   "git": {
     "deploymentEnabled": {
+      "feat/m9-production-functional-20261228": false,
       "perf/m2-dashboard-timeout-production-20261228": false,
       "rel/m11-production-selective-20261228": false,
       "feat/m10-production-funcional-20261228": false,
-      "rel/m8-production-pendientes-20261228": false
+      "rel/m8-production-pendientes-20261228": false,
+      "rel/m15-production-pendientes-20261228-0710": false
     }
   },
   "crons": [

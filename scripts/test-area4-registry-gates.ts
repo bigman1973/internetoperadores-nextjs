@@ -8,6 +8,7 @@ import { appendArea4Audit } from '../lib/area4/audit'
 import * as crmStagingImport from '../lib/area4/crm-staging-import'
 import * as m365LegacyPolicy from '../lib/m365-legacy-policy'
 import * as m10Boundary from '../lib/m10/boundary'
+import { m9StagePostAllowed } from '../lib/finanzas/m9-stage-boundary'
 import { NextRequest } from 'next/server'
 
 // Runs the exact sandbox block copied from current middleware source in a VM.
@@ -40,6 +41,9 @@ async function gate(sandbox: string | undefined, path: string, method: string): 
       DATABASE_URL: 'postgresql://io_staging_finanzas:synthetic@fixture.invalid/io_staging_finanzas' } },
     request: new NextRequest('https://fixture.example.test' + path, { method }),
     ...m365LegacyPolicy,
+    m9StagePostAllowed,
+    trustedHeaders: new Headers(),
+    IMPERSONATION_HEADER: 'x-io-impersonation-context',
     TextDecoder,
     NextResponse: { json: (_body: unknown, options: { status: number }) => ({ status: options.status }) },
     isAuthorizedP2Path: () => false,

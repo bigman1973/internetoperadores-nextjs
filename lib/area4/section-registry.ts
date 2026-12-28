@@ -4,6 +4,7 @@ import { ESTADO_PANEL_SECTIONS } from '@/lib/estado-panel/registry'
 import { RENOVACIONES_SECTIONS } from '../renovaciones/registry'
 import { M10_SECTIONS } from '@/lib/m10/registry'
 import { M13_SECTIONS } from '@/lib/m13/registry'
+import { M15_SECTIONS } from '@/lib/m15/registry'
 
 /** Canonical metadata only. Registration describes a surface; it never grants access.
  * The literal baseline evidence below was compiled ONCE from UI source4d03c9a3.
@@ -118,6 +119,7 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
   ...RENOVACIONES_SECTIONS,
   ...M10_SECTIONS,
   ...M13_SECTIONS,
+  ...M15_SECTIONS,
   {
     key: "estadisticas",
     areaCode: "admin.estadisticas",
@@ -2893,6 +2895,23 @@ export const AREA4_SECTION_REGISTRY: readonly Area4Section[] = [
     usersRowKey: "facturacion",
     usersCodeOrder: 1,
     surfaces: [
+      {
+        path: "/admin/finanzas/facturas/entrada-auto",
+        kind: "page",
+        actions: ["V"],
+      },
+      {
+        path: "/api/admin/finanzas/facturas/entrada-auto",
+        kind: "api",
+        actions: ["V", "E"],
+        request: { commandBodyLimit: 8192, requiredActions: { GET: ["V"], POST: ["V", "E"] } },
+      },
+      {
+        path: "/api/admin/finanzas/facturas/entrada-auto/exportar",
+        kind: "api",
+        actions: ["V", "E", "X"],
+        request: { commandBodyLimit: 8192, requiredActions: { POST: ["V", "E", "X"] } },
+      },
       {
         path: "/admin/finanzas/facturas",
         kind: "page",
