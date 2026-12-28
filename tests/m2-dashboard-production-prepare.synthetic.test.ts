@@ -91,6 +91,10 @@ function harness() {
       events.push(`model:${context.principal.id}`); captures.push({ context, readers }); const model = dto(context); models.push(model); snapshots.push(JSON.stringify(model)); return model } },
     './dashboard-reader-budget': readerBudget,
     '@/lib/estado-panel/access': { panelStatusStagingEnabled },
+    // Legacy native-path harness; the production summary mode is covered separately.
+    '@/lib/m2/dashboard-summary-access': { m2DashboardSummaryEnabled: () => false, canRecalculateM2Dashboard: () => false },
+    '@/lib/m2/dashboard-summary-store': {},
+    '@/lib/m2/dashboard-summary-reader': {},
     './section-registry': registry, './approved-roles': { protectedPersonReason },
     './dashboard-person-preview': {
       parseDashboardPerson: (value: unknown) => { events.push('parse'); return parseDashboardPerson(value) },

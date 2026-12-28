@@ -3,7 +3,7 @@ import { NextResponse } from 'next/server'
 import { importacionesCrmCerradas } from '@/lib/area1-puertas-produccion'
 import { authOptions } from '@/lib/auth'
 import { ejecutarHistorialHubspot } from '@/lib/area1-hubspot-historial'
-import { ErrorAuditoriaImportacion, ErrorImportacionNoAuditada, propietarioImportacion } from '@/lib/area1-import-recibo'
+import { ErrorAuditoriaImportacion, ErrorImportacionNoAuditada, propietarioImportacion, registrarReciboImportacion } from '@/lib/area1-import-recibo'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 300
@@ -19,8 +19,19 @@ async function ejecutar(modo: 'simular' | 'importar', actorId?: number) {
   const session = await getServerSession(authOptions)
   if (!session?.user?.id || session.user.userType !== 'admin') return NextResponse.json({ error: 'No autorizado.' }, { status: 401 })
   if (session.user.role !== 'SUPER_ADMIN') return NextResponse.json({ error: 'Solo superadministrador.' }, { status: 403 })
+  let m2Committed = false
   try {
-    const resultado = await ejecutarHistorialHubspot(modo, String(session.user.email || session.user.id), undefined, actorId ? { actorId } : undefined)
+    const resultado = await ejecutarHistorialHubspot(modo, String(session.user.email || session.user.id), undefined, actorId ? {
+      actorId,
+      ...(modo === 'importar' ? {
+        registrar: async (...args: Parameters<typeof registrarReciboImportacion>) => {
+          // El recibo nativo describe lotes y un journal ya confirmados, incluso si falla su auditoría.
+          if (args[1].despues.journalId) m2Committed = true
+          return registrarReciboImportacion(...args)
+        },
+      } : {}),
+    } : undefined)
+    if (modo === 'importar') m2Committed = true
     return NextResponse.json(resultado, { headers: { 'Cache-Control': 'private, no-store' } })
   } catch (e) {
     if (e instanceof ErrorAuditoriaImportacion) return NextResponse.json({ error: 'La importación ha terminado, pero no se pudo registrar en la auditoría. Avisa al Área 4.', auditoria: 'NO_REGISTRADA' }, { status: 500 })
@@ -28,6 +39,13 @@ async function ejecutar(modo: 'simular' | 'importar', actorId?: number) {
     const msg = e instanceof Error ? e.message : 'Error'
     const status = /P2002|Unique constraint/.test(msg) ? 409 : 500
     return NextResponse.json({ error: status === 409 ? 'Ya hay una sincronización de HubSpot en curso.' : msg.slice(0, 300) }, { status })
+  } finally {
+    if (m2Committed) {
+      try {
+        const { notifyM2DashboardImport } = await import('@/lib/m2/dashboard-summary-import')
+        await notifyM2DashboardImport('crm-hubspot-history')
+      } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_IMPORT_FAILED' })) }
+    }
   }
 }
 

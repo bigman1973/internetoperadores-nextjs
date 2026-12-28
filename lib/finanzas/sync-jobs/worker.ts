@@ -77,6 +77,7 @@ export class FinanceSyncWorker<Tx> {
     const claim = await this.deps.repository.claimNextJob({ now: start, leaseUntil, maxRecoveries, token })
     if (!claim) return result
     result.claimedJobId = claim.job.id
+    let m2Committed = false
 
     try {
       if (claim.job.status === 'CANCEL_REQUESTED' || claim.job.cancelRequestedAt) {
@@ -157,7 +158,7 @@ export class FinanceSyncWorker<Tx> {
             }
           },
         })
-        if (applied.kind === 'applied') result.appliedItems++
+        if (applied.kind === 'applied') { m2Committed = true; result.appliedItems++ }
         if (applied.kind === 'cancelled') {
           result.cancelled = !!await this.deps.repository.finalizeCancellation({ jobId: job.id, token, now: clock.now() })
           return result
@@ -177,7 +178,17 @@ export class FinanceSyncWorker<Tx> {
       await this.deps.repository.recordWorkerFailure?.({jobId:claim.job.id,token,safeError:safeError(error),maxRecoveries,detail:syncFailureDetail(error)})
       throw error
     } finally {
-      await this.deps.repository.releaseJob({ jobId: claim.job.id, token, now: clock.now() })
+      try {
+        await this.deps.repository.releaseJob({ jobId: claim.job.id, token, now: clock.now() })
+      } finally {
+        // Una notificación por invocación tras commits, incluso si release falla; nunca desde apply(tx).
+        if (m2Committed) {
+          try {
+            const { notifyM2DashboardImport } = await import('../../m2/dashboard-summary-import')
+            await notifyM2DashboardImport('finance-sync-worker')
+          } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_IMPORT_FAILED' })) }
+        }
+      }
     }
   }
 }

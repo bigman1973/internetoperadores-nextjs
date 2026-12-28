@@ -8,13 +8,16 @@ import { isArea4Owner } from './policy'
 import { resolveLiveAdminPrincipal, readLiveArea4Adoption } from './live-admin'
 import { readArea4SurfacePermissionSeedWithFallback } from './surface-access'
 import { area4SurfaceSeedAllows } from './surface-access-contract'
-import { dashboardRole, loadDashboardModel, type DashboardFinance, type DashboardReaders } from './dashboard-model'
-import { AREA4_DRAXTON_TECHNICAL_MENU, area4SectionByKey } from './section-registry'
+import { dashboardRole, dashboardReadPlan, loadDashboardModel, type DashboardContext, type DashboardFinance, type DashboardReaders } from './dashboard-model'
+import { AREA4_DRAXTON_TECHNICAL_MENU, area4RegisteredSurface, area4SectionByKey } from './section-registry'
 import { protectedPersonReason } from './approved-roles'
 import { parseDashboardPerson, selectDashboardPerson } from './dashboard-person-preview'
 import type { DashboardPerson, DashboardPoint } from './dashboard-contract'
 import { DASHBOARD_READER_TIMEOUT_MS } from './dashboard-reader-budget'
 import { panelStatusStagingEnabled } from '@/lib/estado-panel/access'
+import { m2DashboardSummaryEnabled, canRecalculateM2Dashboard } from '@/lib/m2/dashboard-summary-access'
+import { readM2DashboardSummary, m2DashboardMadridCalendar, type Source, type M2DashboardSummaryReadResult } from '@/lib/m2/dashboard-summary-store'
+import { createM2DashboardSummaryReaders, parseM2DecisionEnvelope } from '@/lib/m2/dashboard-summary-reader'
 /** One authenticated SSR response. No persistent caches, HTTP/Graph, sync or writes. */
 export async function prepareDashboardForSession(session: Session, now = new Date(), personSelector?: unknown) {
   const viewerId = Number(session.user.id)
@@ -51,6 +54,19 @@ export async function prepareDashboardForSession(session: Session, now = new Dat
   const canRead = (sectionKey: string, sourcePath: string) => (owner || permissions !== null) && hasAccess({ section: sectionKey, effectiveRole: principal.rol, isSuperAdmin: principal.rol === 'SUPER_ADMIN', isArea4Owner: owner, isViewingAs: false, isViewingAsUser: previewing, viewAsRole: null, userRoles: [...(principal.roles || [])], viewingUser: previewing ? { id: principal.id, nombre: name, email: '', rol: principal.rol, roles: [...(principal.roles || [])] } : null, permisosGranulares: permissions || [], tienePermisosGranulares: adopted || (permissions?.length || 0) > 0, permissionsAdopted: adopted, surfacePermissions: surfaces }) && (owner || area4SurfaceSeedAllows(surfaces, sourcePath))
   const year = Number(now.toLocaleDateString('en-GB', { year: 'numeric', timeZone: 'Europe/Madrid' }))
   const monthNumber = Number(now.toLocaleDateString('en-GB', { month: '2-digit', timeZone: 'Europe/Madrid' }))
+  const context: DashboardContext = { principal, name, profile: profile?.perfilAsignado, owner, acting, now, canRead }
+  const authorizeFinance = async () => {
+    if (selected) {
+      const { verificarPermisoServer } = await import('@/lib/permisos')
+      if (!(await verificarPermisoServer(principal.id, 'admin.facturacion', principal.rol)).lectura) throw new Error('DASHBOARD_SOURCE_DENIED')
+    } else if (await checkAdminAreaRead('admin.facturacion', [], session)) throw new Error('DASHBOARD_SOURCE_DENIED')
+  }
+  const authorizeRentabilidad = async () => {
+    if (!owner || acting || selected) throw new Error('DASHBOARD_OWNER_REQUIRED')
+    const { requireRentabilidadAdmin } = await import('@/lib/rentabilidad/auth')
+    const auth = await requireRentabilidadAdmin()
+    if ('error' in auth || auth.userId !== principal.id) throw new Error('DASHBOARD_SOURCE_DENIED')
+  }
   const readers: DashboardReaders = {
     finance: async (): Promise<DashboardFinance> => {
       // Native source guard is retained in addition to registry V.
@@ -126,12 +142,80 @@ export async function prepareDashboardForSession(session: Session, now = new Dat
   return {
     canStream: owner && principal.rol === 'SUPER_ADMIN' && !acting && !selected,
     read: async () => {
-      const model = await loadDashboardModel({ principal, name, profile: profile?.perfilAsignado, owner, acting, now, canRead }, readers, panelStatusStagingEnabled() ? {
+      const summaryMode = m2DashboardSummaryEnabled()
+      let snapshot: M2DashboardSummaryReadResult | undefined
+      let effectiveReaders = readers
+      const failures = new Set<Source>()
+      let authorizedSources: Source[] = []
+      if (summaryMode) {
+        const plan = dashboardReadPlan(context)
+        const needed = [...plan.needed].filter((source): source is Source => source !== 'soon')
+        const authorization = new Map<Source, Promise<void>>()
+        const authorize = (source: Source): Promise<void> => {
+          if (!needed.includes(source)) return Promise.reject(new Error('DASHBOARD_SOURCE_DENIED'))
+          if (!authorization.has(source)) authorization.set(source, (async () => {
+            if (source === 'finance') {
+              await authorizeFinance()
+              const { assertFinanceRuntimeReady } = await import('@/lib/finanzas/finance-runtime-safety')
+              await assertFinanceRuntimeReady(prisma)
+            } else if (source === 'rentabilidad') await authorizeRentabilidad()
+            else if (source === 'decisions' && (!owner || acting || selected)) throw new Error('DASHBOARD_OWNER_REQUIRED')
+          })())
+          return authorization.get(source)!
+        }
+        let pendingSnapshot: Promise<M2DashboardSummaryReadResult> | undefined
+        const getSnapshot = () => pendingSnapshot ||= (async () => {
+          // All live registry and native guards run BEFORE the single m2_ source SELECT.
+          await Promise.all(needed.map(async source => { try { await authorize(source) } catch { failures.add(source) } }))
+          authorizedSources = needed.filter(source => !failures.has(source))
+          try {
+            snapshot = await readM2DashboardSummary(prisma, { ...m2DashboardMadridCalendar(now), userId, sources: authorizedSources })
+            return snapshot
+          } catch {
+            authorizedSources.forEach(source => failures.add(source))
+            throw new Error('M2_SUMMARY_UNAVAILABLE')
+          }
+        })()
+        const summaryReaders = createM2DashboardSummaryReaders(context, async source => {
+          await authorize(source)
+          const data = await getSnapshot()
+          return data.entries.find(entry => entry.source === source)
+        }, { finance: () => authorize('finance'), rentabilidad: () => authorize('rentabilidad'), decisions: () => authorize('decisions') })
+        effectiveReaders = Object.fromEntries(Object.entries(summaryReaders).map(([source, read]) => [source, async () => {
+          try { return await read() } catch { failures.add(source as Source); throw new Error('M2_SUMMARY_UNAVAILABLE') }
+        }])) as DashboardReaders
+      }
+      let model = await loadDashboardModel(context, effectiveReaders, summaryMode || panelStatusStagingEnabled() ? {
         timeoutMs: DASHBOARD_READER_TIMEOUT_MS,
         onMetric: metric => console.info('[dashboard-reader]', JSON.stringify(metric)),
       } : undefined)
+      if (summaryMode && owner && !previewing && authorizedSources.includes('decisions')) {
+        const { withPanelStatusSummary, withPanelStatusUnavailable } = await import('@/lib/estado-panel/dashboard')
+        const entry = snapshot?.entries.find(row => row.source === 'decisions')
+        try {
+          if (entry?.state !== 'ready' || !entry.payload) throw new Error('M2_SUMMARY_UNAVAILABLE')
+          const envelope = parseM2DecisionEnvelope(entry.payload)
+          if (envelope.panelStatusUnavailable || !envelope.panelStatus) {
+            failures.add('decisions')
+            model = withPanelStatusUnavailable(model)
+          } else model = withPanelStatusSummary(model, envelope.panelStatus)
+        } catch {
+          failures.add('decisions')
+          model = withPanelStatusUnavailable(model)
+        }
+        // Stored M3 additions intersect the same live drill-down rule as native Main rows.
+        model = { ...model, columns: model.columns.map(column => column.map(block => ({ ...block, rows: block.rows?.filter(row => {
+          if (!row.href) return true
+          const target = area4RegisteredSurface(row.href, 'page')
+          return Boolean(target && canRead(target.section.key, row.href))
+        }) }))) }
+      }
       return { ...model, owner: realOwner, viewerId, previewingPerson: Boolean(selected), people: realOwner ? people : undefined,
-        notice: selected ? `Vista de ${name}, de solo lectura. Usa sus permisos y su ámbito de datos; no cambia el menú, la sesión ni «Actuar como».` : model.notice,
+        ...(summaryMode ? { summaryMode: true,
+          summaryUpdatedAt: snapshot?.entries.filter(entry => authorizedSources.includes(entry.source) && entry.calculatedAt !== null).map(entry => entry.calculatedAt!).sort()[0] ?? null,
+          canRecalculateSummary: !selected && !acting && canRecalculateM2Dashboard(session, viewer) } : {}),
+        notice: selected ? `Vista de ${name}, de solo lectura. Usa sus permisos y su ámbito de datos; no cambia el menú, la sesión ni «Actuar como».`
+          : summaryMode ? `Datos del último resumen calculado; los permisos y el ámbito se comprueban ahora.${failures.size ? ' Hay fuentes sin dato: resumen pendiente o no disponible. No se confirma que no haya incidencias.' : ''}` : model.notice,
         kpis: selected ? model.kpis.map(({ href, ...k }) => k) : model.kpis,
         columns: selected ? model.columns.map(c => c.map(({ href, ...b }) => ({ ...b, rows: b.rows?.map(({ href, action, ...r }) => r) }))) : model.columns,
       }

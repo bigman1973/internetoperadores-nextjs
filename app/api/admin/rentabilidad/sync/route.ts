@@ -10,6 +10,7 @@ export const dynamic = 'force-dynamic';
 export const maxDuration = 300;
 const schema = z.object({ month: monthSchema }).strict();
 export async function POST(req: NextRequest) {
+  let m2Committed = false;
   try {
     const auth = await requireRentabilidadAdmin({ write: true }); if ('error' in auth) return auth.error;
     const { month } = schema.parse(await readJson(req));
@@ -22,7 +23,7 @@ export async function POST(req: NextRequest) {
     }
     try {
       const input = await readConfiguredLineExport();
-      const result = await importInitial({ ...input.payload, products: [], rules: [] }, auth.userId);
+      const result = await importInitial({ ...input.payload, products: [], rules: [] }, auth.userId, () => { m2Committed = true; });
       const run = await appendRun({ actorId: auth.userId, process: 'ISP_LINE_EXPORT', estado: result.rechazadas ? 'REVISION' : 'COMPLETADO', sourceHash: input.sourceHash, report: result, createdAt: new Date().toISOString() });
       await rebuildRentabilidadReport(month, auth.userId);
       return reply({ ok: true, result, run, scheduled: false });
@@ -32,4 +33,12 @@ export async function POST(req: NextRequest) {
       throw new RentabilidadError(reason, 503);
     }
   } catch (error) { return failure(error); }
+  finally {
+    if (m2Committed) {
+      try {
+        const { notifyM2DashboardImport } = await import('@/lib/m2/dashboard-summary-import');
+        await notifyM2DashboardImport('rentabilidad-sync');
+      } catch { console.info('[m2-dashboard-import]', JSON.stringify({ code: 'M2_IMPORT_FAILED' })); }
+    }
+  }
 }

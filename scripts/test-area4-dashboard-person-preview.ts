@@ -63,6 +63,10 @@ function serverHarness(revoked?: ApprovedRoleKey, deactivateAfterDirectory = fal
     './dashboard-model': { dashboardRole, loadDashboardModel },
     './dashboard-reader-budget': readerBudget,
     '@/lib/estado-panel/access': { panelStatusStagingEnabled },
+    // Legacy native-path harness; summary-mode behaviour has separate real-module tests.
+    '@/lib/m2/dashboard-summary-access': { m2DashboardSummaryEnabled: () => false, canRecalculateM2Dashboard: () => false },
+    '@/lib/m2/dashboard-summary-store': {},
+    '@/lib/m2/dashboard-summary-reader': {},
     './section-registry': registry,
     './approved-roles': { protectedPersonReason },
     './dashboard-person-preview': { parseDashboardPerson, selectDashboardPerson },
