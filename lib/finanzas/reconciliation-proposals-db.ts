@@ -362,6 +362,18 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
     const confirmingMovement = available?.confirming ? Prisma.sql`OR (
       concat_ws(' ',m.concepto,m.referencia,m.info_adicional) ~* '(CONFIRMING|CESI[ÓO]N DE CR[EÉ]DITOS)'
       AND EXISTS (SELECT 1 FROM confirming_lineas cl WHERE cl.factura_emitida_id=${facturaEmitidaId})
+    ) OR EXISTS (
+      -- Discovery only: never filter out invalid documents/hashes/lines here.
+      -- C11 re-reads the full current/latest superset and live bank uniqueness.
+      SELECT 1 FROM liquidaciones_confirming_documentales l
+      JOIN lineas_liquidacion_confirming lc ON lc.liquidacion_id=l.id
+      WHERE lc.factura_emitida_id=${facturaEmitidaId}
+        AND NOT EXISTS (SELECT 1 FROM liquidaciones_confirming_documentales newer
+          WHERE newer.confirming_id=l.confirming_id AND newer.liquidacion_key=l.liquidacion_key AND newer.version>l.version)
+        AND m.cuenta_id=l.cuenta_depositaria_id
+        AND m.importe::text::numeric*100=l.neto_bancario_centimos
+        AND m.fecha_operacion::date>=l.fecha_liquidacion::date
+        AND m.fecha_operacion::date<=l.fecha_liquidacion::date+4
     )` : Prisma.empty
     const rows = await tx.$queryRaw<Array<BankRow & { version: number; utilizado: boolean }>>(Prisma.sql`
       SELECT m.id,m.fecha_operacion::date::text AS fecha,m.concepto,m.referencia,m.info_adicional AS "infoAdicional",m.tercero,
