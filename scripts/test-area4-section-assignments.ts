@@ -87,11 +87,8 @@ test('baseline-only no añade ni una consulta auditada y GET/snapshot no escribe
   const snapshot = snapshotFromUsersState(historical, OWNER_ID, TEST_ENV)
   assert.equal(snapshot.registry!.pending.length, 0)
 })
-test('catálogo real: 26 altas NEW, siete apartados pendientes y cero concesiones o escrituras sin ledger', async () => {
-  const current = area4RegistrySurfaceMatches()
-  const added = current.filter(m => !m.baseline)
-  assert.equal(added.length, 26) // Las 14 rutas originales y 12 altas adicionales ya presentes en main73b.
-  assert.deepEqual(added.map(m => m.surface.path).sort(), [
+test('fixture histórico de Production: las 26 rutas originales conservan siete apartados pendientes y cero escrituras', async () => {
+  const historicalPaths = [
     '/admin/clientes/ggcc/draxton/actuaciones-facturables',
     '/admin/crm/isp/vinculos-bloque',
     '/api/admin/clientes/ggcc/draxton/actuaciones-facturables',
@@ -106,7 +103,12 @@ test('catálogo real: 26 altas NEW, siete apartados pendientes y cero concesione
     '/api/admin/rentabilidad/invoices-native/[receiptId]/annul', '/api/admin/rentabilidad/invoices-native/destination',
     '/api/admin/rentabilidad/invoices-native/permissions', '/api/admin/rentabilidad/reconciliation',
     '/api/admin/rentabilidad/red-componentes',
-  ].sort())
+  ].sort()
+  // Mantener el fixture literal de main; las altas posteriores se prueban completas abajo.
+  const current = area4RegistrySurfaceMatches().filter(m => m.baseline || historicalPaths.includes(m.surface.path))
+  const added = current.filter(m => !m.baseline)
+  assert.equal(added.length, 26) // Las 14 rutas originales y 12 altas adicionales ya presentes en main73b.
+  assert.deepEqual(added.map(m => m.surface.path).sort(), historicalPaths)
   const stub = createProposalStub(fixtureState())
   const state = await loadArea4SectionAssignmentState(stub.db, OWNER_ID, current)
   const snapshot = buildArea4RegistrySnapshot(state, TEST_ENV, current)
@@ -121,6 +123,31 @@ test('catálogo real: 26 altas NEW, siete apartados pendientes y cero concesione
     assert.equal(area4SectionSurfaceAssigned(m, state, role), false)
     for (const capability of ['lectura', 'escritura', 'confirmar', 'exportar'] as const) {
       assert.equal(area4SectionSurfaceAssigned(m, state, role, capability), false, `${m.id}: ${role}/${capability} sin ledger`)
+    }
+  }
+})
+test('catálogo Production actual y futura ruta: todas las altas permanecen pendientes sin ledger, con una lectura por apartado y V/E/C/X denegadas', async () => {
+  const registered = area4RegistrySurfaceMatches()
+  const futureRoute = future('/api/admin/crm/fictional-review-only-growth')
+  for (const current of [registered, [...registered, futureRoute]]) {
+    const added = current.filter(m => !m.baseline)
+    const sectionKeys = [...new Set(added.map(m => m.section.key))].sort()
+    assert.ok(added.length > 0)
+    const stub = createProposalStub(fixtureState())
+    const state = await loadArea4SectionAssignmentState(stub.db, OWNER_ID, current)
+    const snapshot = buildArea4RegistrySnapshot(state, TEST_ENV, current)
+    assert.deepEqual(snapshot.pending.map(p => p.sectionKey).sort(), sectionKeys)
+    const pendingIds = snapshot.pending.flatMap(p => p.surfaces.map(s => s.id))
+    assert.equal(new Set(pendingIds).size, added.length)
+    assert.deepEqual(pendingIds.sort(), added.map(m => m.id).sort())
+    assert.equal(state.assignments.length, 0)
+    assert.equal(stub.stats.auditReads, sectionKeys.length, 'una lectura por apartado, también al añadir una ruta futura')
+    assert.equal(stub.stats.writes, 0); assert.equal(stub.stats.auditWrites, 0)
+    for (const m of added) for (const role of ['gerente', 'contabilidad', 'comercial', 'draxton', 'empleado'] as const) {
+      assert.equal(area4SectionSurfaceAssigned(m, state, role), false, `${m.id}: ${role} sin ledger`)
+      for (const capability of ['lectura', 'escritura', 'confirmar', 'exportar'] as const) {
+        assert.equal(area4SectionSurfaceAssigned(m, state, role, capability), false, `${m.id}: ${role}/${capability} sin ledger`)
+      }
     }
   }
 })
