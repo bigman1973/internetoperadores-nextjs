@@ -5,7 +5,8 @@ import prisma from '../lib/prisma'
 import {readBankInvoicing} from '../lib/finanzas/bank-invoicing-db'
 import {assertFinanceStagingIsolated} from '../lib/finanzas/staging-safety'
 import {parseBankInvoicingDto} from '../components/finanzas/facturacion-banco/typesparser'
-async function counts(){return Promise.all([prisma.facturaEmitida.count(),prisma.vinculoMovimientoDocumento.count(),prisma.eventoJustificacionB4.count(),prisma.auditoriaRemesaB6.count(),prisma.identidadFacturaISPEventoB7.count()])}
+// Mismo universo económico que B7; una anulación no equivale a un cobro.
+async function counts(){return Promise.all([prisma.facturaEmitida.count({where:{estado:{not:'ANULADA'}}}),prisma.vinculoMovimientoDocumento.count(),prisma.eventoJustificacionB4.count(),prisma.auditoriaRemesaB6.count(),prisma.identidadFacturaISPEventoB7.count()])}
 async function main(){
  await assertFinanceStagingIsolated();const before=await counts()
  const dto=await prisma.$transaction(tx=>readBankInvoicing(tx,{enabled:true,assertIsolatedStaging:async()=>{}},new URLSearchParams('limit=2')),{isolationLevel:'RepeatableRead',timeout:60000})

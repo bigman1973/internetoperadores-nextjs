@@ -47,7 +47,7 @@ export interface B7ReaderOptions {
 }
 
 export interface B7ReadDiagnostics {
-  canonicalPopulation: 'FACTURAS_EMITIDAS_TODAS'
+  canonicalPopulation: 'FACTURAS_EMITIDAS_NO_ANULADAS'
   ispIdentity: 'FACTURA_EMITIDA_FACTURA_ISP_ID_EXPLICITA_SOLO_METADATA'
   b4Proof: 'ACTIVO__OPERACION_APLICADA_NO_REVERTIDA__JUSTIFICADO__CIERRE_FISICO_EXACTO'
   b6Proof: 'FACTURA_REMESA_ID__AUDITORIA_HUMANA__FI_MAPA_COMPLETO__FUENTE_EXACTA'
@@ -203,9 +203,10 @@ function dateISO(value: string | Date | null): string | null {
 }
 
 /**
- * Canonical population: *all* FacturaEmitida. `total::text` preserves the current
- * Float representation and is revalidated by the core; no payment/status column
- * is selected. B2 economic eligibility for emitted FI is its canonical source row
+ * Canonical population: every non-annulled FacturaEmitida. An annulment removes
+ * an archived header from the collectible census; it is never payment evidence.
+ * `total::text` preserves the current Float representation and is revalidated by
+ * the core; no payment/status column is selected. B2 eligibility is the source row
  * itself — B2's received-invoice quality predicates are intentionally not applied.
  */
 const INVOICES_SQL = `
@@ -219,6 +220,7 @@ const INVOICES_SQL = `
     fe.fecha_vencimiento::date::text AS "fechaVencimientoISO",
     fe.factura_isp_id AS "facturaISPId"
   FROM facturas_emitidas fe
+  WHERE fe.estado::text <> 'ANULADA'
   ORDER BY fe.fecha DESC, fe.id ASC
   LIMIT ${B7_READ_LIMIT}
 `
@@ -226,6 +228,7 @@ const INVOICES_SQL = `
 const SERIES_SQL = `
   SELECT id, serie
   FROM facturas_emitidas
+  WHERE estado::text <> 'ANULADA'
   ORDER BY id ASC
   LIMIT ${B7_READ_LIMIT}
 `
@@ -828,7 +831,7 @@ export async function readBankInvoicing(
     recurso: 'facturacionBancoB7', query, pagination: { limit: query.limit, offset: query.offset, total: matching.length },
     summary, bankCoverage: calculated.bankCoverage, items, ...(analitica ? { analitica } : {}), calculationBasis: calculated.calculationBasis,
     diagnostics: {
-      canonicalPopulation: 'FACTURAS_EMITIDAS_TODAS',
+      canonicalPopulation: 'FACTURAS_EMITIDAS_NO_ANULADAS',
       ispIdentity: 'FACTURA_EMITIDA_FACTURA_ISP_ID_EXPLICITA_SOLO_METADATA',
       b4Proof: 'ACTIVO__OPERACION_APLICADA_NO_REVERTIDA__JUSTIFICADO__CIERRE_FISICO_EXACTO',
       b6Proof: 'FACTURA_REMESA_ID__AUDITORIA_HUMANA__FI_MAPA_COMPLETO__FUENTE_EXACTA',
