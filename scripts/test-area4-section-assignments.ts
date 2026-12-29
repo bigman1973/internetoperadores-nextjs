@@ -87,11 +87,8 @@ test('baseline-only no añade ni una consulta auditada y GET/snapshot no escribe
   const snapshot = snapshotFromUsersState(historical, OWNER_ID, TEST_ENV)
   assert.equal(snapshot.registry!.pending.length, 0)
 })
-test('catálogo real: CRM, Documentos, Rentabilidad, Red propia y Actuaciones pendientes, nueve lecturas auditadas y cero escrituras', async () => {
-  const current = area4RegistrySurfaceMatches()
-  const added = current.filter(m => !m.baseline)
-  assert.equal(added.length, 31)
-  assert.deepEqual(added.map(m => m.surface.path).sort(), [
+test('fixture histórico: las 31 rutas originales conservan nueve apartados pendientes y cero escrituras', async () => {
+  const historicalPaths = [
     '/admin/clientes/ggcc/draxton/actuaciones-facturables',
     '/admin/crm/isp/vinculos-bloque',
     '/admin/finanzas/analitica-costes/red-propia',
@@ -104,7 +101,12 @@ test('catálogo real: CRM, Documentos, Rentabilidad, Red propia y Actuaciones pe
     '/api/admin/rentabilidad/imputaciones', '/api/admin/rentabilidad/imputaciones/instalaciones',
     '/api/admin/rentabilidad/invoices', '/api/admin/rentabilidad/invoices/[receiptId]/annul', '/api/admin/rentabilidad/invoices/destination', '/api/admin/rentabilidad/invoices/permissions',
     '/api/admin/rentabilidad/plazas', '/api/admin/rentabilidad/reconciliation', '/api/admin/rentabilidad/red-componentes',
-  ])
+  ]
+  // Mantener el fixture literal; las altas posteriores se prueban completas abajo.
+  const current = area4RegistrySurfaceMatches().filter(m => m.baseline || historicalPaths.includes(m.surface.path))
+  const added = current.filter(m => !m.baseline)
+  assert.equal(added.length, 31)
+  assert.deepEqual(added.map(m => m.surface.path).sort(), historicalPaths)
   const stub = createProposalStub(fixtureState())
   const state = await loadArea4SectionAssignmentState(stub.db, OWNER_ID, current)
   const snapshot = buildArea4RegistrySnapshot(state, TEST_ENV, current)
@@ -114,6 +116,31 @@ test('catálogo real: CRM, Documentos, Rentabilidad, Red propia y Actuaciones pe
   assert.equal(stub.stats.writes, 0); assert.equal(stub.stats.auditWrites, 0)
   for (const m of added) for (const role of ['gerente', 'contabilidad', 'comercial', 'draxton', 'empleado'] as const) {
     assert.equal(area4SectionSurfaceAssigned(m, state, role), false)
+  }
+})
+test('catálogo actual y futura ruta: todas las altas permanecen pendientes sin ledger, con una lectura por apartado y V/E/C/X denegadas', async () => {
+  const registered = area4RegistrySurfaceMatches()
+  const futureRoute = future('/api/admin/crm/fictional-review-only-growth')
+  for (const current of [registered, [...registered, futureRoute]]) {
+    const added = current.filter(m => !m.baseline)
+    const sectionKeys = [...new Set(added.map(m => m.section.key))].sort()
+    assert.ok(added.length > 0)
+    const stub = createProposalStub(fixtureState())
+    const state = await loadArea4SectionAssignmentState(stub.db, OWNER_ID, current)
+    const snapshot = buildArea4RegistrySnapshot(state, TEST_ENV, current)
+    assert.deepEqual(snapshot.pending.map(p => p.sectionKey).sort(), sectionKeys)
+    const pendingIds = snapshot.pending.flatMap(p => p.surfaces.map(s => s.id))
+    assert.equal(new Set(pendingIds).size, added.length)
+    assert.deepEqual(pendingIds.sort(), added.map(m => m.id).sort())
+    assert.equal(state.assignments.length, 0)
+    assert.equal(stub.stats.auditReads, sectionKeys.length, 'una lectura por apartado, también al añadir una ruta futura')
+    assert.equal(stub.stats.writes, 0); assert.equal(stub.stats.auditWrites, 0)
+    for (const m of added) for (const role of ['gerente', 'contabilidad', 'comercial', 'draxton', 'empleado'] as const) {
+      assert.equal(area4SectionSurfaceAssigned(m, state, role), false, `${m.id}: ${role} sin ledger`)
+      for (const capability of ['lectura', 'escritura', 'confirmar', 'exportar'] as const) {
+        assert.equal(area4SectionSurfaceAssigned(m, state, role, capability), false, `${m.id}: ${role}/${capability} sin ledger`)
+      }
+    }
   }
 })
 test('apartado pendiente no hereda padre, Gerente ni plantilla, nueva ruta usa código CRM existente', async () => {
