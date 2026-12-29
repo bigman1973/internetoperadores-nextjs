@@ -22,7 +22,7 @@ function assertConfiguration(env, mode) {
   if (env.RAILWAY_PROJECT_ID !== PROJECT_ID
       || env.RAILWAY_ENVIRONMENT_NAME !== ENVIRONMENT_NAME
       || env.RAILWAY_SERVICE_NAME !== SERVICE_NAME
-      || (env.RAILWAY_SERVICE_ID !== undefined && env.RAILWAY_SERVICE_ID !== SERVICE_ID)
+      || env.RAILWAY_SERVICE_ID !== SERVICE_ID
       || mode !== 'LIVE') {
     throw new Error('CONFIGURATION');
   }

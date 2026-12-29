@@ -17,6 +17,7 @@ const baseEnv = Object.freeze({
   RAILWAY_PROJECT_ID: 'f752149b-1951-4fca-9c88-2a3e48f7a58f',
   RAILWAY_ENVIRONMENT_NAME: 'staging-m18',
   RAILWAY_SERVICE_NAME: 'm18-soporte-remoto-staging',
+  RAILWAY_SERVICE_ID: '73155758-e6f0-4e0d-bf0c-664cac875a2b',
   M18_PRODUCTION_CRON_SECRET: 'LOCAL_ONLY_FAKE_SECRET_123456789',
 });
 const permittedKeys = [
@@ -136,6 +137,7 @@ for (const [name, envChanges] of [
   ['missing environment', { RAILWAY_ENVIRONMENT_NAME: undefined }],
   ['wrong service', { RAILWAY_SERVICE_NAME: 'another-service' }],
   ['missing service', { RAILWAY_SERVICE_NAME: undefined }],
+  ['missing native service id', { RAILWAY_SERVICE_ID: undefined }],
   ['forbidden TEST mode', { M18_MODE: 'TEST' }],
   ['wrong native service id', { RAILWAY_SERVICE_ID: 'wrong' }],
   ['invalid mode', { M18_MODE: 'test' }],
