@@ -542,7 +542,7 @@ test('allowlisted technical DTO is detached, strips private extras at every leve
   Object.assign(result, {
     payload: PRIVATE, raw: PRIVATE, error: PRIVATE, secret: SECRET, CRON_SECRET: FALLBACK_SECRET,
     actorId: 904, reason: 'manual', runId: 'forged', environment: 'production',
-    scopeKey: 'person:904', userId: 'private-user', generation: 999n,
+    scopeKey: 'person:904', userId: 'private-user', generation: BigInt(999),
     toJSON() { throw new Error('RAW_ENGINE_RESULT_MUST_NOT_BE_SERIALIZED') },
   })
   for (const source of SOURCES) Object.assign(result.counts[source], {
