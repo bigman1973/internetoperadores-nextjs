@@ -996,6 +996,11 @@ export async function proxy(request) {
     && !trustedHeaders.has(IMPERSONATION_HEADER)
     && await import('./lib/soporte-remoto/boundary').then(({ supportDownloadRequestAllowed, supportDownloadOperatorTestRequestAllowed }) =>
       supportDownloadRequestAllowed(request, process.env) || supportDownloadOperatorTestRequestAllowed(request, process.env));
+  // M2: sólo POST vacío del staging canónico. Bearer y DB/actor vivos en handler;
+  // no abre otro cron, sesión, ámbito, actuación ni ventana readonly.
+  const m2DashboardNightAllowed = request.nextUrl.pathname === '/api/cron/m2-dashboard-night'
+    && !trustedHeaders.has(IMPERSONATION_HEADER)
+    && (await import('./lib/m2/dashboard-summary-night-boundary')).m2DashboardNightRequestAllowed(request, process.env);
   if (process.env.FINANCE_STAGING_SANDBOX === '1' && request.nextUrl.pathname.startsWith('/api/')) {
     const path = request.nextUrl.pathname;
     const mutating = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
@@ -1098,7 +1103,7 @@ export async function proxy(request) {
       || (/^\/api\/admin\/asistente\/(leads|escalados|aprendizaje|huecos|informes\/propuestas)\/[^/]{1,100}$/.test(path) && request.method === 'PATCH')
       || path.startsWith('/api/auth/')
       || draxtonNativeMutationAllowed;
-    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET') && !m10LocalStageAllowed && !supportDownloadsAllowed) || (mutating && !allowed && !supportDownloadsAllowed)) {
+    if ((path.startsWith('/api/cron/') && !(path === '/api/cron/rentabilidad-daily' && request.method === 'GET') && !m10LocalStageAllowed && !supportDownloadsAllowed && !m2DashboardNightAllowed) || (mutating && !allowed && !supportDownloadsAllowed && !m2DashboardNightAllowed)) {
       if (request.method === 'POST' && (m365LegacyMailRouteFromPath(path) || crmActivityPath)) {
         return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
       }
@@ -1195,7 +1200,7 @@ export async function proxy(request) {
     const crmOutlookReadAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
       && !request.headers.has(EXPECTED_IMPERSONATION_SESSION_HEADER)
       && m365FichaLecturaRequestAllowed(request);
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed && !supportDownloadsAllowed) return blockedBoundary(
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed && !supportDownloadsAllowed && !m2DashboardNightAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
     );

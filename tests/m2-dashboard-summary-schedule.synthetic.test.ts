@@ -275,6 +275,7 @@ test('vercel.json preserves all9 previous flags/all7 crons and inhibits only thi
     'perf/m10-catalogo-r2-20261225': false, 'perf/m2-dashboard-timeout-20261226': false,
     'perf/m2-dashboard-durable-stage-20261226': false,
     'feat/m2-dashboard-summary-staging-20261228': false,
+    'feat/m2-dashboard-night-railway-staging-20261229': false,
   })
   assert.deepEqual(config.crons, [
     { path: '/api/cron/abandoned-carts', schedule: '*/10 * * * *' },
