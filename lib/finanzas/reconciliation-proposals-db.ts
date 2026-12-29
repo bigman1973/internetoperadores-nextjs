@@ -17,6 +17,7 @@ import { readArea3RemittanceMapPreflightsTx } from './area3-remittance-map-db'
 import { B4ServiceError, readConciliacionB4 } from '@/lib/finanzas/reconciliation-db'
 import {
   extraerReferenciasFacturaLiterales,
+  normalizarReferenciaLiteral,
   normalizarTerceroExacto,
   proponerConciliacionB6,
   type DiferenciaConocidaB6,
@@ -333,12 +334,47 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
     if (selectedRows.length !== 1) fail(404, 'FACTURA_NO_ENCONTRADA', 'La factura emitida no existe.')
     const selected = m8Invoice(selectedRows[0])
     if (!m8CivilDate(selected.fecha) || selected.stale || selected.objetivoCentimos === null) fail(422, 'FACTURA_REQUIERE_REVISION', 'No se puede verificar la fecha, el importe o la capacidad documental de esta factura.')
-    const invoiceRows = await tx.$queryRaw<M8InvoiceRow[]>(Prisma.sql`
-      ${m8InvoiceProjection}
-      WHERE ${partyNorm(Prisma.raw('fe.cliente'))}=${normalizarTerceroExacto(selected.cliente ?? '')}
-        OR upper(btrim(fe.num_factura))=upper(btrim(${selected.numero ?? ''}))
-      ORDER BY fe.id LIMIT ${CANDIDATE_LIMIT}
+    // Optional evidence must be discovered before PostgreSQL parses any query
+    // referencing it. An absent projection is not permission to create one.
+    const availability = await tx.$queryRaw<Array<{ remittances: boolean; remittanceMap: boolean; confirming: boolean }>>(Prisma.sql`
+      SELECT (to_regclass('public.modo_facil_propuestas_cobro') IS NOT NULL
+        AND to_regclass('public.modo_facil_generaciones_cobro') IS NOT NULL) AS remittances,
+        (to_regclass('public.identidad_factura_isp_eventos_b7') IS NOT NULL) AS "remittanceMap",
+        (to_regclass('public.confirming_lineas') IS NOT NULL
+          AND to_regclass('public.facturas_recibidas') IS NOT NULL
+          AND to_regclass('public.historial_ubicaciones_facturas_recibidas') IS NOT NULL
+          AND to_regclass('public.cuentas_bancarias') IS NOT NULL
+          AND to_regclass('public.soportes_liquidacion_confirming') IS NOT NULL
+          AND to_regclass('public.liquidaciones_confirming_documentales') IS NOT NULL
+          AND to_regclass('public.documentos_liquidacion_confirming') IS NOT NULL
+          AND to_regclass('public.lineas_liquidacion_confirming') IS NOT NULL) AS confirming
     `)
+    const available = availability[0]
+    const storedRemittanceMovement = available?.remittances ? Prisma.sql`OR EXISTS (
+      SELECT 1 FROM modo_facil_propuestas_cobro p
+      WHERE p.movimiento_id=m.id
+        AND p.generacion_id=(SELECT id FROM modo_facil_generaciones_cobro ORDER BY creada_at DESC,id DESC LIMIT 1)
+        AND p.metodo IN ('REMESA_VENCIMIENTO','REMESA_UNION','REMESA_RESIDUO')
+        AND EXISTS (SELECT 1 FROM jsonb_array_elements(
+          CASE WHEN jsonb_typeof(p.composicion)='array' THEN p.composicion ELSE '[]'::jsonb END) entry
+          WHERE lower(entry->>'facturaEmitidaId')=${selected.id.toLowerCase()})
+    )` : Prisma.empty
+    const confirmingMovement = available?.confirming ? Prisma.sql`OR (
+      concat_ws(' ',m.concepto,m.referencia,m.info_adicional) ~* '(CONFIRMING|CESI[ÓO]N DE CR[EÉ]DITOS)'
+      AND EXISTS (SELECT 1 FROM confirming_lineas cl WHERE cl.factura_emitida_id=${facturaEmitidaId})
+    ) OR EXISTS (
+      -- Discovery only: never filter out invalid documents/hashes/lines here.
+      -- C11 re-reads the full current/latest superset and live bank uniqueness.
+      SELECT 1 FROM liquidaciones_confirming_documentales l
+      JOIN lineas_liquidacion_confirming lc ON lc.liquidacion_id=l.id
+      WHERE lc.factura_emitida_id=${facturaEmitidaId}
+        AND NOT EXISTS (SELECT 1 FROM liquidaciones_confirming_documentales newer
+          WHERE newer.confirming_id=l.confirming_id AND newer.liquidacion_key=l.liquidacion_key AND newer.version>l.version)
+        AND m.cuenta_id=l.cuenta_depositaria_id
+        AND m.importe::text::numeric*100=l.neto_bancario_centimos
+        AND m.fecha_operacion::date>=l.fecha_liquidacion::date
+        AND m.fecha_operacion::date<=l.fecha_liquidacion::date+4
+    )` : Prisma.empty
     const rows = await tx.$queryRaw<Array<BankRow & { version: number; utilizado: boolean }>>(Prisma.sql`
       SELECT m.id,m.fecha_operacion::date::text AS fecha,m.concepto,m.referencia,m.info_adicional AS "infoAdicional",m.tercero,
         m.cuenta_id AS "cuentaId",m.importe::text AS "importeDecimal",COALESCE(e.version,1) AS version,false AS utilizado
@@ -351,9 +387,29 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
         AND ((btrim(${selected.numero ?? ''})<>'' AND strpos(upper(concat_ws(' ',m.concepto,m.referencia,m.info_adicional)),upper(${selected.numero ?? ''}))>0)
           OR (btrim(${selected.cliente ?? ''})<>'' AND (${partyNorm(Prisma.raw('m.tercero'))}=${normalizarTerceroExacto(selected.cliente ?? '')}
             OR strpos(${partyNorm(Prisma.raw("concat_ws(' ',m.concepto,m.referencia,m.info_adicional)"))},${normalizarTerceroExacto(selected.cliente ?? '')})>0))
-          OR (concat_ws(' ',m.concepto,m.referencia,m.info_adicional) ~* '(CONFIRMING|CESI[ÓO]N DE CR[EÉ]DITOS)'
-            AND EXISTS (SELECT 1 FROM confirming_lineas cl WHERE cl.factura_emitida_id=${facturaEmitidaId})))
+          ${confirmingMovement} ${storedRemittanceMovement})
       ORDER BY m.fecha_operacion,m.id LIMIT ${CANDIDATE_LIMIT}
+    `)
+    // Literal SQL is only a superset prefilter; the unchanged canonical matcher
+    // decides boundaries/identity. Never restrict co-cited numbers by client,
+    // date, pending capacity or status: even an unusable duplicate is evidence.
+    const texts = rows.slice(0, 200).map(row => normalizarReferenciaLiteral(bankText(row)))
+    const normalizedInvoiceNumber = Prisma.sql`normalize(btrim(fe.num_factura,
+      ${' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'}),NFKC)`
+    const invoiceRows = await tx.$queryRaw<M8InvoiceRow[]>(Prisma.sql`
+      ${m8InvoiceProjection}
+      WHERE fe.id=${facturaEmitidaId} ${texts.length ? Prisma.sql`OR (
+        fe.num_factura IS NOT NULL AND btrim(fe.num_factura)<>'' AND (
+          -- JS Unicode uppercase can expand characters (ß -> SS), unlike PG C.
+          -- Include non-ASCII candidates conservatively; sentinel still fails closed.
+          ${normalizedInvoiceNumber} COLLATE "C" ~ '[^ -~]' OR EXISTS (
+            SELECT 1 FROM (VALUES ${Prisma.join(texts.map(text => Prisma.sql`(${text})`))}) candidate_text(texto)
+            WHERE strpos(candidate_text.texto,translate(${normalizedInvoiceNumber},
+              'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ'))>0
+          )
+        )
+      )` : Prisma.empty}
+      ORDER BY fe.id LIMIT ${CANDIDATE_LIMIT}
     `)
     const movements: M8Movement[] = rows.slice(0, 200).flatMap(row => {
       try { return [{ id: row.id, fecha: row.fecha, concepto: row.concepto, tercero: row.tercero, referencia: row.referencia,
@@ -361,9 +417,8 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
     })
     const groups: M8DocumentedGroup[] = []
     const warnings: string[] = []
-    const ready = await tx.$queryRaw<Array<{ ready: boolean }>>(Prisma.sql`SELECT (to_regclass('public.modo_facil_propuestas_cobro') IS NOT NULL AND to_regclass('public.modo_facil_generaciones_cobro') IS NOT NULL) AS ready`)
     let groupsTruncated = false
-    if (ready[0]?.ready && movements.length) {
+    if (available?.remittances && movements.length) {
       const stored = await tx.$queryRaw<Array<{ propuestaId: string; generacionId: string; movimientoId: string; metodo: string; fingerprint: string; importeMovimientoCentimos: number; lineas: unknown; composicion: unknown }>>(Prisma.sql`
         SELECT p.id::text AS "propuestaId",p.generacion_id::text AS "generacionId",p.movimiento_id AS "movimientoId",p.metodo,p.fingerprint,
           p.importe_movimiento_centimos AS "importeMovimientoCentimos",p.lineas,p.composicion
@@ -373,10 +428,21 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
         ORDER BY p.id LIMIT ${CANDIDATE_LIMIT}
       `)
       groupsTruncated = stored.length === CANDIDATE_LIMIT
-      const preflights = await readArea3RemittanceMapPreflightsTx(tx, stored.slice(0, 200))
+      const documentIds = new Set<string>()
+      for (const proposal of stored.slice(0, 200)) {
+        try { for (const entry of parseReceiptComposition(proposal.composicion).entries) documentIds.add(entry.facturaEmitidaId) } catch { /* seal/parser below rejects it */ }
+      }
+      if (documentIds.size > 2_000) { groupsTruncated = true; warnings.push('GRUPO_SUPERA_LIMITE_DOCUMENTAL') }
+      const preflights = available.remittanceMap && documentIds.size <= 2_000
+        ? await readArea3RemittanceMapPreflightsTx(tx, stored.slice(0, 200)) : new Map()
       for (const proposal of stored.slice(0, 200)) {
         const seal = remittanceSealForProposal(proposal)
-        if (!seal) { warnings.push('REMESA_SIN_COMPOSICION_SELLADA'); continue }
+        if (!seal) {
+          warnings.push('REMESA_SIN_COMPOSICION_SELLADA')
+          // Do not hide a rejected sibling and accidentally prove uniqueness.
+          groups.push({ movimientoId: proposal.movimientoId, tipo: 'REMESA', evidenciaId: '', validado: false, facturas: [], diferencias: [] })
+          continue
+        }
         try {
           const composition = parseReceiptComposition(proposal.composicion)
           groups.push({ movimientoId: proposal.movimientoId, tipo: 'REMESA', evidenciaId: `REMESA:${proposal.propuestaId}:${seal.compositionHash}`,
@@ -386,7 +452,7 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
       }
     }
     // C11/C9 conservan su autoridad: sólo se observa su resultado ya validado, no se parsean PDFs ni gastos históricos.
-    for (let offset = 0; offset < movements.length; offset += 100) {
+    for (let offset = 0; available?.confirming && offset < movements.length; offset += 100) {
       const confirming = await readConciliarConfirmingCandidates(tx as unknown as ConfirmingQueryClient, { movimientoIds: movements.slice(offset, offset + 100).map(movement => movement.id) })
       groupsTruncated ||= confirming.movimientosTruncados
       for (const candidate of confirming.candidates) {
