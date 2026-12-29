@@ -1,0 +1,190 @@
+'use strict';
+
+// Paste this complete file into Railway Source Code (Bun); no dependencies,
+// server, scheduler, database, Graph, retry, or configurable destination.
+// API maxDuration is 300 seconds; this caller budgets 315 seconds TOTAL.
+// The native engine owns publication, durable receipt and the Madrid business
+// day. A timeout/abort proves neither backend/SQL cancellation nor exactly-once.
+const SOURCES = Object.freeze(['finance', 'clients', 'contracts', 'rentabilidad', 'decisions', 'crm']);
+const DEADLINE_MS = 315000;
+const MAX_BYTES = 32768;
+const summary = {
+  invocation: 'RAILWAY_FUNCTION', environment: 'staging', httpStatus: null,
+  state: 'error', runId: null, counts: null, updatedAt: null,
+  equivalence: null, elapsedMs: null,
+};
+
+function invalid() { throw new Error('M2_RAILWAY_INVALID'); }
+function record(value) { return value !== null && typeof value === 'object' && !Array.isArray(value); }
+function integer(value) { return Number.isSafeInteger(value) && value >= 0; }
+
+function assertEnvironment() {
+  const env = process.env;
+  if (env.RAILWAY_PROJECT_ID !== 'f752149b-1951-4fca-9c88-2a3e48f7a58f'
+    || env.RAILWAY_ENVIRONMENT_ID !== '4bd2e2a7-cb20-49a9-81fb-f7ec7c656c27'
+    || env.RAILWAY_ENVIRONMENT_NAME !== 'staging-m18'
+    || env.RAILWAY_SERVICE_NAME !== 'm2-dashboard-night-staging') invalid();
+  const secret = env.M2_STAGING_CRON_SECRET;
+  if (typeof secret !== 'string' || secret.length < 16 || /[\r\n]/.test(secret)) invalid();
+  return secret;
+}
+
+function isoTimestamp(value) {
+  return typeof value === 'string'
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value)
+    && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+}
+
+function validRunId(value) {
+  if (typeof value !== 'string' || !/^railway_m2_staging_night_\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const day = value.slice(-10);
+  const date = new Date(`${day}T00:00:00.000Z`);
+  // Validate the calendar date, NOT the caller's current day/timezone.
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
+}
+
+function projectDto(dto, httpStatus) {
+  if (!record(dto) || dto.version !== 1 || dto.operation !== 'm2-dashboard-night'
+    || dto.environment !== 'staging' || !validRunId(dto.runId) || !record(dto.result)) invalid();
+  const result = dto.result;
+  const statuses = { ready: 200, busy: 409, forbidden: 403, pending: 503, error: 503 };
+  if (typeof result.state !== 'string' || !Object.hasOwn(statuses, result.state) || statuses[result.state] !== httpStatus
+    || !integer(result.elapsedMs) || !record(result.counts)
+    || !(result.updatedAt === null || isoTimestamp(result.updatedAt))
+    || !record(result.equivalence)) invalid();
+  const equivalence = result.equivalence;
+  if (!integer(equivalence.checked) || !integer(equivalence.matched)
+    || equivalence.matched > equivalence.checked || !Array.isArray(equivalence.differences)
+    || !equivalence.differences.every(source => SOURCES.includes(source))) invalid();
+  const counts = {};
+  for (const source of SOURCES) {
+    const count = result.counts[source];
+    if (!record(count) || !integer(count.ready) || !integer(count.error)) invalid();
+    counts[source] = { ready: count.ready, error: count.error };
+  }
+  if (result.state === 'ready' && (result.updatedAt === null || equivalence.checked === 0
+    || equivalence.checked !== equivalence.matched || equivalence.differences.length !== 0
+    || SOURCES.some(source => counts[source].ready === 0 || counts[source].error !== 0))) invalid();
+  return {
+    state: result.state, runId: dto.runId, counts, updatedAt: result.updatedAt,
+    equivalence: { checked: equivalence.checked, matched: equivalence.matched,
+      differences: [...equivalence.differences] }, elapsedMs: result.elapsedMs,
+  };
+}
+
+function jsonContentType(value) {
+  if (typeof value !== 'string') return false;
+  // RFC token/quoted-string parameters; JSON and application/*+json only.
+  const token = "[!#$%&'*+.^_`|~0-9A-Za-z-]+";
+  const quoted = '"(?:[\\t\\x20-\\x21\\x23-\\x5b\\x5d-\\x7e]|\\\\[\\t\\x20-\\x7e])*"';
+  const parameter = `[ \\t]*;[ \\t]*(${token})[ \\t]*=[ \\t]*(${token}|${quoted})`;
+  if (!new RegExp(`^application/(?:json|${token}\\+json)(?:${parameter})*[ \\t]*$`, 'i').test(value)) return false;
+  let charsetSeen = false;
+  for (const match of value.matchAll(new RegExp(parameter, 'g'))) {
+    if (match[1].toLowerCase() !== 'charset') continue;
+    const charset = match[2].replace(/^"|"$/g, '').replace(/\\(.)/g, '$1').toLowerCase();
+    if (charsetSeen || charset !== 'utf-8') return false;
+    charsetSeen = true;
+  }
+  return true;
+}
+
+function cancelWithoutWaiting(target) {
+  try {
+    const pending = target && target.cancel();
+    if (pending && typeof pending.catch === 'function') void pending.catch(() => {});
+  } catch { /* Cleanup must not reveal errors or wait for the remote peer. */ }
+}
+
+async function main() {
+  // Fail closed before the first and only network operation.
+  const secret = assertEnvironment();
+  const controller = new AbortController();
+  const started = performance.now();
+  let active = true;
+  let eof = false;
+  let completed = false;
+  let body;
+  let reader;
+  let timer;
+  function checkDeadline() {
+    if (!active || performance.now() - started >= DEADLINE_MS) invalid();
+  }
+  try {
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        active = false;
+        reject(new Error('M2_RAILWAY_DEADLINE'));
+        controller.abort();
+      }, DEADLINE_MS);
+    });
+    const operation = (async () => {
+      checkDeadline();
+      const response = await fetch('https://staging.internetoperadores.com/api/cron/m2-dashboard-night', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json', 'Content-Length': '0' },
+        credentials: 'omit', redirect: 'manual', cache: 'no-store', signal: controller.signal,
+      });
+      // Even a fetch mock/transport that ignores abort cannot publish late output.
+      // Dispose a response arriving AFTER the outer finally has already executed.
+      if (!active || performance.now() - started >= DEADLINE_MS) {
+        cancelWithoutWaiting(response.body);
+        invalid();
+      }
+      body = response.body;
+      if (Number.isInteger(response.status) && response.status >= 100 && response.status <= 599) {
+        summary.httpStatus = response.status;
+      }
+      if (![200, 409, 403, 503].includes(response.status)) invalid();
+      if (!jsonContentType(response.headers.get('content-type'))) invalid();
+      const lengthHeader = response.headers.get('content-length');
+      let expectedLength = null;
+      if (lengthHeader !== null) {
+        if (!/^[0-9]+$/.test(lengthHeader)) invalid();
+        expectedLength = Number(lengthHeader);
+        if (!integer(expectedLength) || expectedLength > MAX_BYTES) invalid();
+      }
+      if (!body || typeof body.getReader !== 'function') invalid();
+      reader = body.getReader();
+      const decoder = new TextDecoder('utf-8', { fatal: true });
+      let bytes = 0;
+      let text = '';
+      while (true) {
+        checkDeadline();
+        const chunk = await reader.read();
+        checkDeadline();
+        if (!record(chunk) || typeof chunk.done !== 'boolean') invalid();
+        if (chunk.done) { eof = true; break; }
+        if (!(chunk.value instanceof Uint8Array)) invalid();
+        bytes += chunk.value.byteLength;
+        if (bytes > MAX_BYTES || (expectedLength !== null && bytes > expectedLength)) invalid();
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+      if (expectedLength !== null && bytes !== expectedLength) invalid();
+      text += decoder.decode();
+      const projected = projectDto(JSON.parse(text), response.status);
+      checkDeadline();
+      return projected;
+    })();
+    const result = await Promise.race([operation, timeout]);
+    checkDeadline();
+    Object.assign(summary, result);
+    process.exitCode = result.state === 'ready' ? 0 : 2;
+    completed = true;
+  } finally {
+    active = false;
+    clearTimeout(timer);
+    if (!completed) controller.abort();
+    if (!eof) {
+      cancelWithoutWaiting(reader || body);
+    }
+    try { if (reader) reader.releaseLock(); } catch { /* Best-effort local cleanup. */ }
+  }
+  console.log(JSON.stringify(summary));
+}
+
+main().catch(() => {
+  // Never serialize a raw exception, remote error body, headers, URL or secret.
+  process.exitCode = 1;
+  console.log(JSON.stringify(summary));
+});

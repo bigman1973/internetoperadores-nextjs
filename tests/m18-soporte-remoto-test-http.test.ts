@@ -11,6 +11,7 @@ import {
   supportDownloadRequestAllowed, supportDownloadOperatorTestRequestAllowed,
 } from '../lib/soporte-remoto/boundary'
 import { SUPPORT_OPERATOR_TEST_CONFIRMATION } from '../lib/soporte-remoto/operator-test-receipt'
+import { m2DashboardNightRequestAllowed } from '../lib/m2/dashboard-summary-night-boundary'
 
 // Sólo código real + dobles en VM: sin servidor HTTP, DB, Graph, red o env real.
 type Env = Record<string, string | undefined>
@@ -275,6 +276,7 @@ function namedVariable(statements: ts.NodeArray<ts.Statement>, name: string) {
 }
 const proxyBody = namedFunction('proxy').body!
 const declaration = namedVariable(proxyBody.statements, 'supportDownloadsAllowed')
+const m2NightDeclaration = namedVariable(proxyBody.statements, 'm2DashboardNightAllowed')
 type Block = 'sandbox' | 'external' | 'readonly'
 const prefixes = { sandbox: "process.env.FINANCE_STAGING_SANDBOX === '1'",
   external: "process.env.FINANCE_EXTERNAL_ACTIONS_DISABLED === '1'", readonly: "process.env.FINANCE_DEPLOYMENT_READ_ONLY === '1'" }
@@ -294,6 +296,7 @@ async function proxyHarness(r = request(), delta: Env = {}, selected: Block[] = 
   const trace = { allowed: false, handlerCalls: 0, imports: 0 }
   const source = `async function isolatedProxy() {
     ${declaration.getText(proxyAst)}
+    ${m2NightDeclaration.getText(proxyAst)}
     trace.allowed = supportDownloadsAllowed;
     const path = request.nextUrl.pathname;
     const isMutatingApiMethod = !SAFE_API_METHODS.has(request.method);
@@ -318,6 +321,7 @@ async function proxyHarness(r = request(), delta: Env = {}, selected: Block[] = 
         return { supportDownloadRequestAllowed, supportDownloadOperatorTestRequestAllowed }
       }
       if (name === '@/lib/m16/boundary') return { m16QuestionPostAllowed: () => false }
+      if (name === './lib/m2/dashboard-summary-night-boundary') return { m2DashboardNightRequestAllowed }
       throw new Error('Dependencia no autorizada en proxy TEST')
     },
   }, { timeout: 1000 })
