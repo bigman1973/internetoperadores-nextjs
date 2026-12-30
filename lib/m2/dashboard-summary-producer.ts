@@ -212,13 +212,10 @@ export async function recalculateM2DashboardSummary(
           }
         }),
         capture('rentabilidad', 'global', async () => {
-          const { projectDashboardDurableMargin } = await import('../area4/dashboard-readers')
-          const { detailCacheEnvironment } = await import('../rentabilidad/detail-cache-store')
-          if (detailCacheEnvironment() !== 'STAGING' || !/^2026-(0[1-9]|1[0-2])$/.test(period)) {
-            return projectDashboardDurableMargin(null, period)
-          }
-          const { readDurableRuntimePresentation } = await import('../rentabilidad/durable-runtime-read')
-          return projectDashboardDurableMargin(await readDurableRuntimePresentation(period, 'summary'), period)
+          // Same consolidated monthly totals and native integrity/freshness guards.
+          // The open current month must not hide the last closed month with data.
+          const { readM2DashboardMarginSeries } = await import('./dashboard-summary-margin')
+          return readM2DashboardMarginSeries(period)
         }),
       ])
       // Bounded keyset pages: existing active users only, no emails/profiles/ACL/auth snapshots.

@@ -81,6 +81,11 @@ async function execute(options = {}) {
   const localProcess = { env, exitCode: undefined };
   const sandbox = {
     process: localProcess,
+    // Explicit daily-mode clock; execute the real artifact without replacements.
+    Date: class extends Date {
+      constructor(...args) { super(...(args.length ? args : ['2026-12-29T12:00:00.000Z'])); }
+      static now() { return Date.parse('2026-12-29T12:00:00.000Z'); }
+    },
     console: Object.fromEntries(['log', 'error', 'warn', 'info', 'debug'].map(level => [level,
       (...args) => logs.push({ level, args })])),
     fetch: (...args) => {

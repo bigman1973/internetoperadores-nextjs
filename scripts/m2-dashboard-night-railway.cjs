@@ -8,6 +8,9 @@
 const SOURCES = Object.freeze(['finance', 'clients', 'contracts', 'rentabilidad', 'decisions', 'crm']);
 const DEADLINE_MS = 315000;
 const MAX_BYTES = 32768;
+const MANUAL_DAY = '2026-12-30';
+const MANUAL_SELECTOR = 'manual-fresh-2026-12-30-margin-v1';
+const MANUAL_RUN_ID = 'railway_m2_staging_night_manual_2026-12-30_margin_v1';
 const summary = {
   invocation: 'RAILWAY_FUNCTION', environment: 'staging', httpStatus: null,
   state: 'error', runId: null, counts: null, updatedAt: null,
@@ -43,6 +46,21 @@ function validRunId(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
 }
 
+function madridBusinessDay(date) {
+  if (!Number.isFinite(date.getTime())) invalid();
+  const parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Madrid',
+    year: 'numeric', month: '2-digit', day: '2-digit' }).formatToParts(date);
+  const calendar = {};
+  for (const field of ['year', 'month', 'day']) {
+    const matches = parts.filter(part => part.type === field);
+    if (matches.length !== 1 || typeof matches[0].value !== 'string') invalid();
+    calendar[field] = matches[0].value;
+  }
+  const day = `${calendar.year}-${calendar.month}-${calendar.day}`;
+  if (!validRunId(`railway_m2_staging_night_${day}`)) invalid();
+  return day;
+}
+
 function partialSources(result, counts) {
   if (result.state !== 'error' || result.updatedAt === null) return null;
   const population = counts.crm.ready + counts.crm.error;
@@ -60,9 +78,14 @@ function partialSources(result, counts) {
   return warnings;
 }
 
-function projectDto(dto, httpStatus) {
+function projectDto(dto, httpStatus, manualFresh) {
   if (!record(dto) || dto.version !== 1 || dto.operation !== 'm2-dashboard-night'
-    || dto.environment !== 'staging' || !validRunId(dto.runId) || !record(dto.result)) invalid();
+    || dto.environment !== 'staging' || !record(dto.result)) invalid();
+  if (manualFresh) {
+    if (dto.runId !== MANUAL_RUN_ID || dto.invocation !== 'manual-fresh'
+      || !isoTimestamp(dto.requestedAt) || madridBusinessDay(new Date(dto.requestedAt)) !== MANUAL_DAY
+      || (dto.result.updatedAt !== null && dto.result.updatedAt !== dto.requestedAt)) invalid();
+  } else if (!validRunId(dto.runId) || Object.hasOwn(dto, 'invocation') || Object.hasOwn(dto, 'requestedAt')) invalid();
   const result = dto.result;
   const advertisesPartial = Object.hasOwn(dto, 'completion') || Object.hasOwn(dto, 'warningSources');
   const statuses = { ready: 200, busy: 409, forbidden: 403, pending: 503, error: 503 };
@@ -96,7 +119,8 @@ function projectDto(dto, httpStatus) {
   return {
     state: result.state, runId: dto.runId, counts, updatedAt: result.updatedAt,
     equivalence: { checked: equivalence.checked, matched: equivalence.matched,
-      differences: [...equivalence.differences] }, elapsedMs: result.elapsedMs, ...partial,
+      differences: [...equivalence.differences] }, elapsedMs: result.elapsedMs,
+    ...(manualFresh ? { requestedAt: dto.requestedAt } : {}), ...partial,
   };
 }
 
@@ -127,6 +151,10 @@ function cancelWithoutWaiting(target) {
 async function main() {
   // Fail closed before the first and only network operation.
   const secret = assertEnvironment();
+  // One local clock chooses the mode; the backend still owns the request time.
+  // Unknown/invalid calendar data fails closed, never defaults to manual.
+  const manualFresh = madridBusinessDay(new Date()) === MANUAL_DAY;
+  if (manualFresh) Object.assign(summary, { invocationMode: 'manual-fresh', requestedAt: null, requestDurationMs: null });
   const controller = new AbortController();
   const started = performance.now();
   let active = true;
@@ -135,6 +163,16 @@ async function main() {
   let body;
   let reader;
   let timer;
+  let fetchStarted;
+  let requestDuration;
+  function measureRequest() {
+    if (manualFresh && fetchStarted !== undefined && requestDuration === undefined) {
+      const duration = Math.floor(performance.now() - fetchStarted);
+      if (!integer(duration)) invalid();
+      requestDuration = duration;
+      summary.requestDurationMs = duration;
+    }
+  }
   function checkDeadline() {
     if (!active || performance.now() - started >= DEADLINE_MS) invalid();
   }
@@ -148,9 +186,11 @@ async function main() {
     });
     const operation = (async () => {
       checkDeadline();
+      fetchStarted = performance.now();
       const response = await fetch('https://staging.internetoperadores.com/api/cron/m2-dashboard-night', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json', 'Content-Length': '0' },
+        headers: { Authorization: `Bearer ${secret}`, Accept: 'application/json', 'Content-Length': '0',
+          ...(manualFresh ? { 'X-M2-Night-Invocation': MANUAL_SELECTOR } : {}) },
         credentials: 'omit', redirect: 'manual', cache: 'no-store', signal: controller.signal,
       });
       // Even a fetch mock/transport that ignores abort cannot publish late output.
@@ -190,8 +230,9 @@ async function main() {
       }
       if (expectedLength !== null && bytes !== expectedLength) invalid();
       text += decoder.decode();
-      const projected = projectDto(JSON.parse(text), response.status);
+      const projected = projectDto(JSON.parse(text), response.status, manualFresh);
       checkDeadline();
+      measureRequest();
       return projected;
     })();
     const result = await Promise.race([operation, timeout]);
@@ -202,6 +243,7 @@ async function main() {
     process.exitCode = result.state === 'ready' || result.completion === 'partial' ? 0 : 2;
     completed = true;
   } finally {
+    measureRequest();
     active = false;
     clearTimeout(timer);
     if (!completed) controller.abort();

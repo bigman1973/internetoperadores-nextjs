@@ -209,6 +209,13 @@ function harness(options: Options = {}) {
     '../area4/dashboard-native-projection': projection,
     '../area4/dashboard-decisions': nativeDecisions.module,
     '../area4/dashboard-readers': margin,
+    './dashboard-summary-margin': { readM2DashboardMarginSeries: async (period: string) => {
+      // Reader IO seam only; the original closed fixture/DTO and all expectations stay unchanged.
+      // The real new series reader/projector has its own causal/native-boundary battery.
+      if (options.nonStageMargin) return margin.projectDashboardDurableMargin(null, period)
+      calls.push('durable'); assert.equal(period, '2026-11')
+      return margin.projectDashboardDurableMargin(options.unavailableMargin ? null : marginFixture(), period)
+    } },
     '../rentabilidad/detail-cache-store': { detailCacheEnvironment: () => options.nonStageMargin ? null : 'STAGING' },
     '../rentabilidad/durable-runtime-read': { readDurableRuntimePresentation: async (period: string, kind: string) => {
       calls.push('durable'); assert.equal(period, '2026-11'); assert.equal(kind, 'summary')
