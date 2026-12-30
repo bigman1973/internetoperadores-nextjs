@@ -26,7 +26,7 @@ function assertConfiguration(env, mode) {
       || mode !== 'LIVE') {
     throw new Error('CONFIGURATION');
   }
-  const secret = env.M18_PRODUCTION_CRON_SECRET;
+  const secret = env.M18_CRON_SECRET;
   if (typeof secret !== 'string' || secret.length < 16 || /[\r\n]/.test(secret)) {
     throw new Error('CONFIGURATION');
   }

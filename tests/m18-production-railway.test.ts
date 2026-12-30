@@ -18,7 +18,7 @@ const baseEnv = Object.freeze({
   RAILWAY_ENVIRONMENT_NAME: 'staging-m18',
   RAILWAY_SERVICE_NAME: 'm18-soporte-remoto-staging',
   RAILWAY_SERVICE_ID: '73155758-e6f0-4e0d-bf0c-664cac875a2b',
-  M18_PRODUCTION_CRON_SECRET: 'LOCAL_ONLY_FAKE_SECRET_123456789',
+  M18_CRON_SECRET: 'LOCAL_ONLY_FAKE_SECRET_123456789',
 });
 const permittedKeys = [
   'invocation', 'environment', 'mode', 'httpStatus', 'ok', 'checkId', 'day',
@@ -90,7 +90,7 @@ async function run(envChanges = {}, result = payload(), options = {}) {
     clearTimeout(id) { timers.delete(id); },
     async fetch(url, request) {
       calls.push({ url, request });
-      if (options.fetchError) throw new Error('PRIVATE_FETCH_ERROR ' + env.M18_PRODUCTION_CRON_SECRET);
+      if (options.fetchError) throw new Error('PRIVATE_FETCH_ERROR ' + env.M18_CRON_SECRET);
       if (options.fetchHang) return new Promise(() => {});
       return stubResponse;
     },
@@ -104,6 +104,7 @@ async function run(envChanges = {}, result = payload(), options = {}) {
   assert.equal(logs.length, 1, 'one sanitized summary');
   assert.equal(timers.size, 0, 'no open scheduler/deadline timer');
   assert.ok(timerId <= 1, 'no retries or extra timers');
+  assert.equal(timerId, calls.length, 'invalid configuration creates no deadline or network call');
   assert.ok(calls.length <= 1, 'no redirects or retries');
   assert.equal(controllerSignals.length, 1);
   assert.equal(controllerSignals[0].aborted, true, 'always abort on completion');
@@ -112,13 +113,13 @@ async function run(envChanges = {}, result = payload(), options = {}) {
   assert.equal(summary.invocation, 'RAILWAY_FUNCTION');
   assert.equal(summary.environment, 'Production');
   assert.equal(summary.delivered, null, 'delivery always unknown');
-  assert.ok(!logs[0].includes(baseEnv.M18_PRODUCTION_CRON_SECRET));
+  assert.ok(!logs[0].includes(baseEnv.M18_CRON_SECRET));
   assert.ok(!logs[0].includes('PRIVATE_'));
   assert.ok(!logs[0].includes('https://'));
   for (const { request } of calls) {
     assert.equal(Object.hasOwn(request, 'body'), false, 'body property must be completely absent');
     assert.equal(request.headers.Accept, 'application/json');
-    assert.equal(request.headers.Authorization, 'Bearer ' + env.M18_PRODUCTION_CRON_SECRET);
+    assert.equal(request.headers.Authorization, 'Bearer ' + env.M18_CRON_SECRET);
     assert.equal(Object.keys(request.headers).some((key) => key.toLowerCase() === 'content-type'), false);
     assert.equal(request.redirect, 'manual');
     assert.equal(request.cache, 'no-store');
@@ -143,10 +144,10 @@ for (const [name, envChanges] of [
   ['invalid mode', { M18_MODE: 'test' }],
   ['empty mode', { M18_MODE: '' }],
   ['mode whitespace', { M18_MODE: ' LIVE' }],
-  ['missing secret', { M18_PRODUCTION_CRON_SECRET: undefined }],
-  ['short secret', { M18_PRODUCTION_CRON_SECRET: '123456789012345' }],
-  ['CR secret', { M18_PRODUCTION_CRON_SECRET: '1234567890123456\r' }],
-  ['LF secret', { M18_PRODUCTION_CRON_SECRET: '1234567890123456\n' }],
+  ['missing secret', { M18_CRON_SECRET: undefined }],
+  ['short secret', { M18_CRON_SECRET: '123456789012345' }],
+  ['CR secret', { M18_CRON_SECRET: '1234567890123456\r' }],
+  ['LF secret', { M18_CRON_SECRET: '1234567890123456\n' }],
 ]) {
   test(name + ': fails without network', async () => {
     const actual = await run(envChanges);
@@ -154,6 +155,24 @@ for (const [name, envChanges] of [
     assert.equal(actual.calls.length, 0);
     assert.equal(actual.summary.checkId, null);
     assert.equal(actual.summary.mailAccepted, null);
+  });
+}
+
+for (const key of ['CRON_SECRET', 'RENTABILIDAD_CRON_SECRET', 'RENTABILIDAD_STAGING_CRON_SECRET', 'M18_STAGING_CRON_SECRET', 'M18_PRODUCTION_CRON_SECRET']) {
+  for (const [name, own] of [['missing', undefined], ['empty', ''], ['short', 'short'], ['CR', '1234567890123456\r'], ['LF', '1234567890123456\n']]) {
+    test(key + ' with ' + name + ' M18 secret fails before network/deadline', async () => {
+      const actual = await run({ M18_CRON_SECRET: own, [key]: baseEnv.M18_CRON_SECRET });
+      assert.equal(actual.code, 1);
+      assert.equal(actual.calls.length, 0);
+      assert.equal(actual.summary.checkId, null);
+      assert.equal(actual.summary.mailAccepted, null);
+    });
+  }
+  test(key + ' cannot override configured M18 secret', async () => {
+    const actual = await run({ [key]: 'LOCAL_ONLY_LEGACY_NOT_AUTHORITY' });
+    assert.equal(actual.code, 0);
+    assert.equal(actual.calls.length, 1);
+    assert.equal(actual.calls[0].request.headers.Authorization, 'Bearer ' + baseEnv.M18_CRON_SECRET);
   });
 }
 
@@ -179,7 +198,7 @@ networkCase('confirmed LIVE healthy exits 0 with fixed GET', {}, payload(), {}, 
 });
 
 networkCase('explicit LIVE and minimum-length local secret are valid',
-  { M18_MODE: 'LIVE', M18_PRODUCTION_CRON_SECRET: '1234567890123456' }, payload(), {}, (actual) => {
+  { M18_MODE: 'LIVE', M18_CRON_SECRET: '1234567890123456' }, payload(), {}, (actual) => {
     assert.equal(actual.code, 0);
   });
 networkCase('LIVE UUIDv4 is general and not date-bound', {},

@@ -13,7 +13,7 @@ export async function GET(request: Request) {
   try { requireSupportDownloadConfig() } catch {
     return NextResponse.json({ code: 'PRODUCTION_CHECK_UNAVAILABLE' }, { status: 404, headers })
   }
-  const secret = process.env.CRON_SECRET
+  const secret = process.env.M18_CRON_SECRET
   const actual = request.headers.get('authorization') ?? ''
   const expected = `Bearer ${secret ?? ''}`
   if (!secret || secret.length < 16 || /[\r\n]/.test(secret)

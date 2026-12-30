@@ -15,7 +15,7 @@ const syntheticSecret = 'm18-synthetic-secret-not-a-real-credential'
 type Env = Record<string, string | undefined>
 const production: Env = {
   VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main',
-  FINANCE_EXTERNAL_ACTIONS_DISABLED: '1', CRON_SECRET: syntheticSecret,
+  FINANCE_EXTERNAL_ACTIONS_DISABLED: '1', M18_CRON_SECRET: syntheticSecret,
   DATABASE_URL: 'postgresql://postgres@fixture.invalid/railway',
 }
 function transpile(source: string, fileName: string) {
@@ -213,7 +213,7 @@ test('Handler VM: configuración rechazada 404 y secreto inválido 401 antes del
     assert.deepEqual(h.counts(), { imports: 0, executions: 0 })
   }
   for (const secret of [undefined, '', 'short', syntheticSecret + '\n', syntheticSecret + '\r']) {
-    const h = routeHarness({ ...production, CRON_SECRET: secret })
+    const h = routeHarness({ ...production, M18_CRON_SECRET: secret })
     assert.equal((await h.get(new Request(endpoint))).status, 401)
     assert.deepEqual(h.counts(), { imports: 0, executions: 0 })
   }
@@ -222,6 +222,24 @@ test('Handler VM: configuración rechazada 404 y secreto inválido 401 antes del
     assert.equal((await h.get(new Request(endpoint, { headers: { authorization: auth } }))).status, 401)
   }
   assert.deepEqual(h.counts(), { imports: 0, executions: 0 })
+})
+
+test('Handler VM: global/Rentabilidad/Stage/legacy no autorizan sin M18 ni con M18 inválido antes del import motor', async () => {
+  const keys = ['CRON_SECRET', 'RENTABILIDAD_CRON_SECRET', 'RENTABILIDAD_STAGING_CRON_SECRET', 'M18_STAGING_CRON_SECRET', 'M18_PRODUCTION_CRON_SECRET']
+  for (const key of keys) {
+    for (const own of [undefined, '', 'short', syntheticSecret + '\r', syntheticSecret + '\n']) {
+      const h = routeHarness({ ...production, M18_CRON_SECRET: own, [key]: syntheticSecret })
+      const reply = await h.get(new Request(endpoint, { headers: { authorization: `Bearer ${syntheticSecret}` } }))
+      assert.equal(reply.status, 401, key)
+      assert.deepEqual(JSON.parse(JSON.stringify(reply.body)), { code: 'CHECK_UNAUTHORIZED' })
+      assert.equal(reply.headers?.['Cache-Control'], 'private, no-store')
+      assert.deepEqual(h.counts(), { imports: 0, executions: 0 })
+    }
+    const h = routeHarness({ ...production, [key]: syntheticSecret + 'x' })
+    assert.equal((await h.get(new Request(endpoint, { headers: { authorization: `Bearer ${syntheticSecret}x` } }))).status, 401, key)
+    assert.deepEqual(h.counts(), { imports: 0, executions: 0 })
+    assert.equal((await h.get(new Request(endpoint, { headers: { authorization: `Bearer ${syntheticSecret}` } }))).status, 200, key)
+  }
 })
 
 test('Handler VM: persistencia/DB error conservan outcome 503 y throw responde código acotado', async () => {
