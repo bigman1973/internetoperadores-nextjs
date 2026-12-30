@@ -363,6 +363,16 @@ Promise<{ payload: any; publicationStatus: DerivedPublicationStatus } | null> {
   if (!PERIODS.includes(period) || !['summary', 'report'].includes(kind)) return fail('INVALID_MODE', 400);
   return read(async (q, p) => ({ payload: await readPayload(q, p, period, kind), publicationStatus: p.publicationStatus }));
 }
+export async function readDurableRuntimeSummaries(year: string):
+Promise<{ summaries: Array<{ payload: any; publicationStatus: DerivedPublicationStatus }>; publicationStatus: DerivedPublicationStatus } | null> {
+  if (year !== '2026') return fail('INVALID_MODE', 400);
+  return read(async (q, p) => {
+    // One package selection, one RR/RO snapshot, twelve exact persisted summaries.
+    const summaries: Array<{ payload: any; publicationStatus: DerivedPublicationStatus }> = [];
+    for (const period of PERIODS) summaries.push({ payload: await readPayload(q, p, period, 'summary'), publicationStatus: p.publicationStatus });
+    return { summaries, publicationStatus: p.publicationStatus };
+  });
+}
 export async function readDurableRuntimeYear(year: string):
 Promise<{ summary: FastSummary; reports: any[]; publicationStatus: DerivedPublicationStatus } | null> {
   if (year !== '2026') return fail('INVALID_MODE', 400);

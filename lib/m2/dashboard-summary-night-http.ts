@@ -8,7 +8,7 @@ export interface M2DashboardNightHttpDependencies {
   env?: M2DashboardNightEnvironment
   now?: () => Date
   loadRuntime?: () => Promise<{
-    recalculate(actorId: number, reason: 'night', now: Date, runId: string): Promise<M2DashboardSummaryRecalculation>
+    recalculate(actorId: number, reason: 'night' | 'manual', now: Date, runId: string): Promise<M2DashboardSummaryRecalculation>
   }>
 }
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
@@ -110,23 +110,37 @@ export function createM2DashboardNightHttpHandler(dependencies: M2DashboardNight
     const env = dependencies.env ?? process.env
     if (!m2DashboardNightRequestAllowed(request, env)) return fail('M2_NIGHT_STAGE_ONLY', 404)
     if (!authenticated(request, env)) return fail('M2_NIGHT_UNAUTHORIZED', 401)
+    const invocation = request.headers.get('x-m2-night-invocation')
+    if (invocation !== null && invocation !== 'manual-fresh-2026-12-30-margin-v1') {
+      return fail('M2_NIGHT_INVOCATION_INVALID', 400)
+    }
+    const manualFresh = invocation !== null
     if (!await emptyPost(request)) return fail('M2_NIGHT_EMPTY_POST_REQUIRED', 400)
     try {
       const now = new Date((dependencies.now?.() ?? new Date()).getTime())
       const { businessDay } = m2DashboardMadridCalendar(now)
-      const runId = `railway_m2_staging_night_${businessDay}`
+      if (manualFresh && businessDay !== '2026-12-30') return fail('M2_NIGHT_MANUAL_FRESH_EXPIRED', 400)
+      const runId = manualFresh ? 'railway_m2_staging_night_manual_2026-12-30_margin_v1'
+        : `railway_m2_staging_night_${businessDay}`
+      const manualMetadata = manualFresh ? { requestedAt: now.toISOString(), invocation: 'manual-fresh' } : {}
       const runtime = await (dependencies.loadRuntime ?? loadRuntime)()
-      const result = m2DashboardNightTechnicalResult(await runtime.recalculate(3, 'night', now, runId))
+      const result = m2DashboardNightTechnicalResult(await runtime.recalculate(3, manualFresh ? 'manual' : 'night', now, runId))
+      // A stable manual id intentionally delegates redelivery to the native receipt.
+      // An old publication is not fresh: do not expose it, reset it or retry it.
+      if (manualFresh && result.updatedAt !== null && result.updatedAt !== manualMetadata.requestedAt) {
+        return fail('M2_NIGHT_FRESH_RESULT_MISMATCH', 503)
+      }
       const warningSources = m2DashboardNightPartialSources(result)
       if (warningSources) {
         // Successful completion of a partial publication, NOT a ready result.
         // Keep the native error/counts/equivalence and its audit receipt unchanged.
         return Response.json({ version: 1, operation: 'm2-dashboard-night', environment: 'staging', runId,
-          result, completion: 'partial', warningSources }, { status: 200, headers })
+          result, ...manualMetadata, completion: 'partial', warningSources }, { status: 200, headers })
       }
       const status = result.state === 'ready' ? 200 : result.state === 'busy' ? 409
         : result.state === 'forbidden' ? 403 : 503
-      return Response.json({ version: 1, operation: 'm2-dashboard-night', environment: 'staging', runId, result }, { status, headers })
+      return Response.json({ version: 1, operation: 'm2-dashboard-night', environment: 'staging', runId, result,
+        ...manualMetadata }, { status, headers })
     } catch {
       // Neither API responses nor logs expose raw errors, payloads or secrets.
       return fail('M2_NIGHT_CALCULATION_FAILED', 503)
