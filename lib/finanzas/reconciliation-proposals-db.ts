@@ -9,7 +9,7 @@ import { createHash } from 'crypto'
 import { Prisma } from '@prisma/client'
 import prisma from '@/lib/prisma'
 import { convertirImporteUiACentimos } from '@/lib/finanzas/reconciliation-core'
-import { m8CivilDate, proposeM8Collections, type M8DocumentedGroup, type M8Invoice, type M8Movement } from './easy-collections-matching'
+import { m8CivilDate, m8ReferencePrefilter, proposeM8Collections, type M8DocumentedGroup, type M8Invoice, type M8Movement } from './easy-collections-matching'
 import { remittanceSealForProposal } from './remittance-payment-receipts-db'
 import { parseReceiptComposition } from './remittance-payment-receipts-core'
 import { readConciliarConfirmingCandidates, type ConfirmingQueryClient } from './conciliar-confirming'
@@ -28,6 +28,12 @@ import {
 
 const CANDIDATE_LIMIT = 201 // 200 displayable candidates + one truncation sentinel
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// Same whitespace set as ECMAScript \s, plus slash; POSIX space in PG C is not
+// a superset (notably U+1680/U+FEFF). This is discovery, never a matching rule.
+function m8ReferenceSqlPrefilter(value: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`translate(${value}, ${'/ \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'}, '')`
+}
 
 type KnownOwnAccounts = ReadonlySet<string>
 type CandidateRow = {
@@ -359,12 +365,12 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
           CASE WHEN jsonb_typeof(p.composicion)='array' THEN p.composicion ELSE '[]'::jsonb END) entry
           WHERE lower(entry->>'facturaEmitidaId')=${selected.id.toLowerCase()})
     )` : Prisma.empty
+    // Discovery must retain invalid documents too. Keep comments outside SQL:
+    // the ISP guard deliberately rejects raw templates it cannot tokenize.
     const confirmingMovement = available?.confirming ? Prisma.sql`OR (
       concat_ws(' ',m.concepto,m.referencia,m.info_adicional) ~* '(CONFIRMING|CESI[ÓO]N DE CR[EÉ]DITOS)'
       AND EXISTS (SELECT 1 FROM confirming_lineas cl WHERE cl.factura_emitida_id=${facturaEmitidaId})
     ) OR EXISTS (
-      -- Discovery only: never filter out invalid documents/hashes/lines here.
-      -- C11 re-reads the full current/latest superset and live bank uniqueness.
       SELECT 1 FROM liquidaciones_confirming_documentales l
       JOIN lineas_liquidacion_confirming lc ON lc.liquidacion_id=l.id
       WHERE lc.factura_emitida_id=${facturaEmitidaId}
@@ -385,6 +391,7 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
         AND m.entrega_a_cuenta_empleado_id IS NULL
         AND NOT EXISTS (SELECT 1 FROM vinculos_movimiento_documento v WHERE v.movimiento_id=m.id AND v.activo)
         AND ((btrim(${selected.numero ?? ''})<>'' AND strpos(upper(concat_ws(' ',m.concepto,m.referencia,m.info_adicional)),upper(${selected.numero ?? ''}))>0)
+          OR (${m8ReferencePrefilter(selected.numero ?? '')}<>'' AND strpos(${m8ReferenceSqlPrefilter(Prisma.sql`upper(normalize(concat_ws(' ',m.concepto,m.referencia,m.info_adicional),NFKC))`)},${m8ReferencePrefilter(selected.numero ?? '')})>0)
           OR (btrim(${selected.cliente ?? ''})<>'' AND (${partyNorm(Prisma.raw('m.tercero'))}=${normalizarTerceroExacto(selected.cliente ?? '')}
             OR strpos(${partyNorm(Prisma.raw("concat_ws(' ',m.concepto,m.referencia,m.info_adicional)"))},${normalizarTerceroExacto(selected.cliente ?? '')})>0))
           ${confirmingMovement} ${storedRemittanceMovement})
@@ -396,16 +403,18 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
     const texts = rows.slice(0, 200).map(row => normalizarReferenciaLiteral(bankText(row)))
     const normalizedInvoiceNumber = Prisma.sql`normalize(btrim(fe.num_factura,
       ${' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff'}),NFKC)`
+    // JS uppercase can expand non-ASCII characters. Include that superset,
+    // plus compact co-citations of EVERY client/state; canonical M8 decides.
     const invoiceRows = await tx.$queryRaw<M8InvoiceRow[]>(Prisma.sql`
       ${m8InvoiceProjection}
       WHERE fe.id=${facturaEmitidaId} ${texts.length ? Prisma.sql`OR (
         fe.num_factura IS NOT NULL AND btrim(fe.num_factura)<>'' AND (
-          -- JS Unicode uppercase can expand characters (ß -> SS), unlike PG C.
-          -- Include non-ASCII candidates conservatively; sentinel still fails closed.
           ${normalizedInvoiceNumber} COLLATE "C" ~ '[^ -~]' OR EXISTS (
             SELECT 1 FROM (VALUES ${Prisma.join(texts.map(text => Prisma.sql`(${text})`))}) candidate_text(texto)
             WHERE strpos(candidate_text.texto,translate(${normalizedInvoiceNumber},
               'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ'))>0
+              OR strpos(${m8ReferenceSqlPrefilter(Prisma.sql`candidate_text.texto`)},
+                ${m8ReferenceSqlPrefilter(Prisma.sql`translate(${normalizedInvoiceNumber}, 'abcdefghijklmnopqrstuvwxyz','ABCDEFGHIJKLMNOPQRSTUVWXYZ')`)})>0
           )
         )
       )` : Prisma.empty}

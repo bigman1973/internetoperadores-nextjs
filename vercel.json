@@ -4,6 +4,7 @@
   "cleanUrls": true,
   "git": {
     "deploymentEnabled": {
+      "fix/m8-direct-transfers-20261230": false,
       "feat/m8-draxton-confirming-20261229": false,
       "feat/m17-herramientas-ia": false,
       "feat/pr25-clasificacion-memoria-20261215": false,
