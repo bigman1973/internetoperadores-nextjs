@@ -15,7 +15,8 @@
       "perf/m2-dashboard-timeout-20261226": false,
       "perf/m2-dashboard-durable-stage-20261226": false,
       "feat/m2-dashboard-summary-staging-20261228": false,
-      "feat/m2-dashboard-night-railway-staging-20261229": false
+      "feat/m2-dashboard-night-railway-staging-20261229": false,
+      "fix/m2-night-partial-warning-staging-20261230": false
     }
   },
   "crons": [

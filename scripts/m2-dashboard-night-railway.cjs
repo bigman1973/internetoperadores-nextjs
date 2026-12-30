@@ -43,12 +43,31 @@ function validRunId(value) {
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day;
 }
 
+function partialSources(result, counts) {
+  if (result.state !== 'error' || result.updatedAt === null) return null;
+  const population = counts.crm.ready + counts.crm.error;
+  if (!integer(population) || population === 0) return null;
+  const globals = SOURCES.filter(source => source !== 'crm');
+  if (globals.some(source => counts[source].ready + counts[source].error !== 1)) return null;
+  const checked = population * SOURCES.length;
+  const matched = globals.reduce((sum, source) => sum + counts[source].ready * population, counts.crm.ready);
+  const warnings = SOURCES.filter(source => counts[source].error > 0);
+  const differences = result.equivalence.differences;
+  if (!integer(checked) || !integer(matched) || matched === 0
+    || result.equivalence.checked !== checked || result.equivalence.matched !== matched
+    || warnings.length === 0 || new Set(differences).size !== differences.length
+    || differences.length !== warnings.length || warnings.some(source => !differences.includes(source))) return null;
+  return warnings;
+}
+
 function projectDto(dto, httpStatus) {
   if (!record(dto) || dto.version !== 1 || dto.operation !== 'm2-dashboard-night'
     || dto.environment !== 'staging' || !validRunId(dto.runId) || !record(dto.result)) invalid();
   const result = dto.result;
+  const advertisesPartial = Object.hasOwn(dto, 'completion') || Object.hasOwn(dto, 'warningSources');
   const statuses = { ready: 200, busy: 409, forbidden: 403, pending: 503, error: 503 };
-  if (typeof result.state !== 'string' || !Object.hasOwn(statuses, result.state) || statuses[result.state] !== httpStatus
+  if (typeof result.state !== 'string' || !Object.hasOwn(statuses, result.state)
+    || (advertisesPartial ? result.state !== 'error' || httpStatus !== 200 : statuses[result.state] !== httpStatus)
     || !integer(result.elapsedMs) || !record(result.counts)
     || !(result.updatedAt === null || isoTimestamp(result.updatedAt))
     || !record(result.equivalence)) invalid();
@@ -65,10 +84,19 @@ function projectDto(dto, httpStatus) {
   if (result.state === 'ready' && (result.updatedAt === null || equivalence.checked === 0
     || equivalence.checked !== equivalence.matched || equivalence.differences.length !== 0
     || SOURCES.some(source => counts[source].ready === 0 || counts[source].error !== 0))) invalid();
+  let partial = {};
+  if (advertisesPartial) {
+    const warnings = partialSources(result, counts);
+    if (dto.completion !== 'partial' || !warnings || !Array.isArray(dto.warningSources)
+      || new Set(dto.warningSources).size !== dto.warningSources.length
+      || dto.warningSources.length !== warnings.length
+      || warnings.some(source => !dto.warningSources.includes(source))) invalid();
+    partial = { completion: 'partial', warningSources: [...dto.warningSources] };
+  }
   return {
     state: result.state, runId: dto.runId, counts, updatedAt: result.updatedAt,
     equivalence: { checked: equivalence.checked, matched: equivalence.matched,
-      differences: [...equivalence.differences] }, elapsedMs: result.elapsedMs,
+      differences: [...equivalence.differences] }, elapsedMs: result.elapsedMs, ...partial,
   };
 }
 
@@ -169,7 +197,9 @@ async function main() {
     const result = await Promise.race([operation, timeout]);
     checkDeadline();
     Object.assign(summary, result);
-    process.exitCode = result.state === 'ready' ? 0 : 2;
+    // Exit0 means the job completed, with an explicit source warning if partial.
+    // Never rewrite state:error, counts or 35/42 into full data equivalence.
+    process.exitCode = result.state === 'ready' || result.completion === 'partial' ? 0 : 2;
     completed = true;
   } finally {
     active = false;
