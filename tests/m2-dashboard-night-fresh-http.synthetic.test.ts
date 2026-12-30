@@ -243,7 +243,7 @@ test('manual partial proof is not loosened for unrelated readback mismatch', asy
 })
 test('manual strips technical extras at every level without serializing raw native object', async () => {
   const expected = partial(), result = structuredClone(expected) as any
-  Object.assign(result, { secret: SECRET, raw: PRIVATE, generation: 99n, invocation: 'fake', requestedAt: 'fake',
+  Object.assign(result, { secret: SECRET, raw: PRIVATE, generation: BigInt(99), invocation: 'fake', requestedAt: 'fake',
     toJSON() { throw new Error(PRIVATE) } })
   result.counts.extra = { raw: PRIVATE }
   for (const source of SOURCES) Object.assign(result.counts[source], { secret: SECRET, raw: PRIVATE, toJSON() { throw new Error(PRIVATE) } })
