@@ -4,6 +4,8 @@
   "cleanUrls": true,
   "git": {
     "deploymentEnabled": {
+      "feat/m8-confirming-production-20261229": false,
+      "fix/m8-draxton-duplicate-20261229": false,
       "feat/m16-production-functional": false,
       "feat/m9-production-functional-20261228": false,
       "perf/m2-dashboard-timeout-production-20261228": false,
