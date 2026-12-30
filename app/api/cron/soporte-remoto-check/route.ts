@@ -8,7 +8,7 @@ const headers = { 'Cache-Control': 'private, no-store' }
 
 export async function GET(request: Request) {
   if (!supportDownloadRequestAllowed(request)) return NextResponse.json({ code: 'STAGING_CHECK_UNAVAILABLE' }, { status: 404, headers })
-  const secret = process.env.RENTABILIDAD_STAGING_CRON_SECRET
+  const secret = process.env.M18_CRON_SECRET
   const actual = request.headers.get('authorization') ?? ''
   const expected = `Bearer ${secret ?? ''}`
   if (!secret || secret.length < 16 || /[\r\n]/.test(secret)

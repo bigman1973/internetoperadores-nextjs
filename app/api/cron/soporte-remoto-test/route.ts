@@ -25,7 +25,7 @@ async function emptyNativePost(request: Request): Promise<boolean> {
 
 export async function POST(request: Request) {
   if (!supportDownloadOperatorTestRequestAllowed(request)) return NextResponse.json({ code: 'STAGING_TEST_UNAVAILABLE' }, { status: 404, headers })
-  const secret = process.env.RENTABILIDAD_STAGING_CRON_SECRET
+  const secret = process.env.M18_CRON_SECRET
   const actual = request.headers.get('authorization') ?? ''
   const expected = `Bearer ${secret ?? ''}`
   if (!secret || secret.length < 16 || /[\r\n]/.test(secret)

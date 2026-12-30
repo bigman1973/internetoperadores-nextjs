@@ -5,6 +5,7 @@ import { timingSafeEqual } from 'node:crypto'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { supportDownloadRequestAllowed, supportDownloadOperatorTestRequestAllowed } from '../lib/soporte-remoto/boundary'
+import { m2DashboardNightRequestAllowed } from '../lib/m2/dashboard-summary-night-boundary'
 
 // Integración de código real en VM, sin red, DB, sesiones reales ni cambios de process.env.
 // El extracto NO acredita el proxy completo, autenticación HTTP, ACL ni proveedores.
@@ -15,7 +16,7 @@ type Env = Record<string, string | undefined>
 const stage: Env = {
   VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging',
   FINANCE_STAGING_SANDBOX: '1', FINANCE_EXTERNAL_ACTIONS_DISABLED: '1',
-  RENTABILIDAD_STAGING_CRON_SECRET: syntheticSecret,
+  M18_CRON_SECRET: syntheticSecret,
 }
 function transpile(source: string, fileName: string) {
   return ts.transpileModule(source, {
@@ -49,6 +50,7 @@ const proxySource = read('proxy.js')
 const proxyAst = astOf(proxySource, 'proxy.js', ts.ScriptKind.JS)
 const proxyBody = namedFunction(proxyAst, 'proxy').body!
 const supportDeclaration = namedVariable(proxyBody.statements, 'supportDownloadsAllowed')
+const m2DashboardNightDeclaration = namedVariable(proxyBody.statements, 'm2DashboardNightAllowed')
 type BlockName = 'sandbox' | 'external' | 'readonly'
 const blockPrefixes: Record<BlockName, string> = {
   sandbox: "process.env.FINANCE_STAGING_SANDBOX === '1'",
@@ -108,6 +110,7 @@ async function proxyHarness(options: ProxyOptions = {}) {
   // Sin copia manual de lógica: declaración, helpers y bloques proceden del AST real.
   const source = `async function isolatedProxy() {
     ${supportDeclaration.getText(proxyAst)}
+    ${m2DashboardNightDeclaration.getText(proxyAst)}
     trace.supportDownloadsAllowed = supportDownloadsAllowed;
     const path = request.nextUrl.pathname;
     const isMutatingApiMethod = !SAFE_API_METHODS.has(request.method);
@@ -136,6 +139,7 @@ async function proxyHarness(options: ProxyOptions = {}) {
           supportDownloadOperatorTestRequestAllowed: (r: Request, runtime: Env) => supportDownloadOperatorTestRequestAllowed(r, runtime),
         }
       }
+      if (name === './lib/m2/dashboard-summary-night-boundary') return { m2DashboardNightRequestAllowed }
       if (name === '@/lib/m16/boundary') return { m16QuestionPostAllowed: () => false }
       throw new Error(`Dependencia no autorizada en proxy VM: ${name}`)
     },
@@ -251,7 +255,7 @@ async function runnerHarness(env: Env = {}, reply: FetchReply | Error = response
   const errors: string[] = []
   const timeouts: number[] = []
   const signal = Object.freeze({ synthetic: 'no-real-timer' })
-  const processStub = { env: { RENTABILIDAD_SCHEDULER_TARGET: 'staging', RENTABILIDAD_STAGING_CRON_SECRET: syntheticSecret, ...env }, exitCode: 0 }
+  const processStub = { env: { RENTABILIDAD_SCHEDULER_TARGET: 'staging', M18_CRON_SECRET: syntheticSecret, ...env }, exitCode: 0 }
   // La última expresión REAL es main().catch(...); su Promise permite esperar sin sleeps.
   const completion = vm.runInNewContext(runnerSource, {
     process: processStub, Buffer,
@@ -271,9 +275,9 @@ async function runnerHarness(env: Env = {}, reply: FetchReply | Error = response
 test('M18 runner VM: target/secreto inválidos no llaman fetch ni crean timeout', async () => {
   for (const env of [
     { RENTABILIDAD_SCHEDULER_TARGET: undefined }, { RENTABILIDAD_SCHEDULER_TARGET: 'production' },
-    { RENTABILIDAD_SCHEDULER_TARGET: 'Staging' }, { RENTABILIDAD_STAGING_CRON_SECRET: undefined },
-    { RENTABILIDAD_STAGING_CRON_SECRET: '' }, { RENTABILIDAD_STAGING_CRON_SECRET: 'short' },
-    { RENTABILIDAD_STAGING_CRON_SECRET: `${syntheticSecret}\n` }, { RENTABILIDAD_STAGING_CRON_SECRET: `${syntheticSecret}\r` },
+    { RENTABILIDAD_SCHEDULER_TARGET: 'Staging' }, { M18_CRON_SECRET: undefined },
+    { M18_CRON_SECRET: '' }, { M18_CRON_SECRET: 'short' },
+    { M18_CRON_SECRET: `${syntheticSecret}\n` }, { M18_CRON_SECRET: `${syntheticSecret}\r` },
   ]) {
     const result = await runnerHarness(env)
     assert.notEqual(result.exitCode, 0)
@@ -281,6 +285,23 @@ test('M18 runner VM: target/secreto inválidos no llaman fetch ni crean timeout'
     assert.deepEqual(result.timeouts, [])
     assert.deepEqual(result.logs, [])
     assert.deepEqual(result.errors, ['M18: STAGING_ENV_REQUIRED'])
+  }
+})
+
+test('M18 runner VM: global/Rentabilidad/legacy no sustituyen el secreto propio ni evitan el rechazo previo a red', async () => {
+  for (const key of ['CRON_SECRET', 'RENTABILIDAD_CRON_SECRET', 'RENTABILIDAD_STAGING_CRON_SECRET', 'M18_STAGING_CRON_SECRET', 'M18_PRODUCTION_CRON_SECRET']) {
+    for (const own of [undefined, '', 'short', `${syntheticSecret}\n`, `${syntheticSecret}\r`]) {
+      const result = await runnerHarness({ M18_CRON_SECRET: own, [key]: syntheticSecret })
+      assert.equal(result.exitCode, 1, key)
+      assert.equal(result.calls.length, 0, key)
+      assert.deepEqual(result.timeouts, [])
+      assert.deepEqual(result.logs, [])
+      assert.deepEqual(result.errors, ['M18: STAGING_ENV_REQUIRED'])
+    }
+    const result = await runnerHarness({ [key]: `${syntheticSecret}x` })
+    assert.equal(result.exitCode, 0, key)
+    assert.equal(result.calls.length, 1, key)
+    assert.equal(result.calls[0].options.headers.Authorization, `Bearer ${syntheticSecret}`, key)
   }
 })
 

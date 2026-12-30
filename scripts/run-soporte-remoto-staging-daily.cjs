@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 'use strict';
-// Cliente del backend, no scheduler instalado. Reutiliza el secreto Stage existente.
+// Cliente del backend, no scheduler instalado. Usa sólo el secreto propio M18.
 const HOST = 'https://staging.internetoperadores.com';
 const PATH = '/api/cron/soporte-remoto-check';
 async function main() {
-  const secret = process.env.RENTABILIDAD_STAGING_CRON_SECRET;
+  const secret = process.env.M18_CRON_SECRET;
   if (process.env.RENTABILIDAD_SCHEDULER_TARGET !== 'staging' || !secret || secret.length < 16 || /[\r\n]/.test(secret)) {
     console.error('M18: STAGING_ENV_REQUIRED'); process.exitCode = 1; return;
   }

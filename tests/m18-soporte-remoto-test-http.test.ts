@@ -18,7 +18,7 @@ type Env = Record<string, string | undefined>
 const secret = 'm18-only-synthetic-http-test-secret'
 const stage: Env = {
   VERCEL_ENV: 'preview', VERCEL_GIT_COMMIT_REF: 'staging', FINANCE_STAGING_SANDBOX: '1',
-  FINANCE_EXTERNAL_ACTIONS_DISABLED: '1', RENTABILIDAD_STAGING_CRON_SECRET: secret,
+  FINANCE_EXTERNAL_ACTIONS_DISABLED: '1', M18_CRON_SECRET: secret,
 }
 const endpoint = SUPPORT_DOWNLOAD_STAGING_ORIGIN + SUPPORT_DOWNLOAD_TEST_PATH
 const live = SUPPORT_DOWNLOAD_STAGING_ORIGIN + SUPPORT_DOWNLOAD_CHECK_PATH
@@ -193,7 +193,7 @@ test('TEST HTTP: autenticación precede incluso al primer read del stream vacío
 
 test('TEST HTTP: secreto >=16 sin CRLF, Bearer exacto timingSafeEqual antes de todo import de motor/receipt', async () => {
   for (const value of [undefined, '', 'x'.repeat(15), secret + '\r', secret + '\n']) {
-    const h = routeHarness({ ...stage, RENTABILIDAD_STAGING_CRON_SECRET: value }, 'import')
+    const h = routeHarness({ ...stage, M18_CRON_SECRET: value }, 'import')
     const reply = await h.post(request())
     assert.equal(reply.status, 401)
     assert.deepEqual(reply.body, { code: 'TEST_UNAUTHORIZED' })
@@ -210,9 +210,33 @@ test('TEST HTTP: secreto >=16 sin CRLF, Bearer exacto timingSafeEqual antes de t
     noStore(reply)
   }
   const minimum = 'x'.repeat(16)
-  const h = routeHarness({ ...stage, RENTABILIDAD_STAGING_CRON_SECRET: minimum })
+  const h = routeHarness({ ...stage, M18_CRON_SECRET: minimum })
   assert.equal((await h.post(request(endpoint, 'POST', { authorization: `Bearer ${minimum}` }))).status, 200)
   assert.equal(h.comparisons(), 1)
+})
+
+test('TEST HTTP: global/Rentabilidad/legacy sin M18 no autorizan antes de imports ni del primer read nativo', async () => {
+  const keys = ['CRON_SECRET', 'RENTABILIDAD_CRON_SECRET', 'RENTABILIDAD_STAGING_CRON_SECRET', 'M18_STAGING_CRON_SECRET', 'M18_PRODUCTION_CRON_SECRET']
+  for (const key of keys) {
+    for (const own of [undefined, '', 'short', secret + '\r', secret + '\n']) {
+      const h = routeHarness({ ...stage, M18_CRON_SECRET: own, [key]: secret }, 'import')
+      const r = NextRequestAdapter.fromNodeNextRequest({ method: 'POST', url: endpoint,
+        headers: { ...authorized, 'content-length': '0' }, body: Readable.from([]) } as any, new AbortController().signal)
+      const reply = await h.post(r)
+      assert.equal(reply.status, 401, key)
+      assert.deepEqual(reply.body, { code: 'TEST_UNAUTHORIZED' })
+      assert.equal(r.bodyUsed, false)
+      assert.deepEqual(h.imports, [])
+      assert.deepEqual(h.args, [])
+      assert.equal(h.comparisons(), 0)
+      noStore(reply)
+    }
+    const h = routeHarness({ ...stage, [key]: secret + 'x' })
+    assert.equal((await h.post(request(endpoint, 'POST', { authorization: `Bearer ${secret}x` }))).status, 401, key)
+    assert.deepEqual(h.imports, [])
+    assert.deepEqual(h.args, [])
+    assert.equal((await h.post(request())).status, 200, key)
+  }
 })
 
 test('TEST HTTP: autorización sin payload llama sólo confirmación constante; no usa caller URLs/to/mode/runId/flags ni Graph raw', async () => {
