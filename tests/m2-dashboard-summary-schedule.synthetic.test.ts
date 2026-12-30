@@ -269,6 +269,7 @@ test('vercel.json preserves all9 previous flags/all7 crons and inhibits only thi
   const config = JSON.parse(readFileSync(resolve(root, 'vercel.json'), 'utf8'))
   assert.equal(config.framework, 'nextjs'); assert.equal(config.schedules, undefined); assert.equal(config.functions, undefined)
   assert.deepEqual(config.git.deploymentEnabled, {
+    'feat/m8-draxton-confirming-20261229': false,
     'feat/m17-herramientas-ia': false, 'feat/pr25-clasificacion-memoria-20261215': false,
     'feat/pr25-clasificaciones-20261216': false, 'feat/m8-m11-consumer': false,
     'feat/m16-preguntale-al-panel': false, 'feat/m10-cierre-catalogo-20261225': false,
@@ -276,6 +277,7 @@ test('vercel.json preserves all9 previous flags/all7 crons and inhibits only thi
     'perf/m2-dashboard-durable-stage-20261226': false,
     'feat/m2-dashboard-summary-staging-20261228': false,
     'feat/m2-dashboard-night-railway-staging-20261229': false,
+    'fix/m2-night-partial-warning-staging-20261230': false,
   })
   assert.deepEqual(config.crons, [
     { path: '/api/cron/abandoned-carts', schedule: '*/10 * * * *' },

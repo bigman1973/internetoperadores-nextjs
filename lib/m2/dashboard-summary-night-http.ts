@@ -72,6 +72,27 @@ export function m2DashboardNightTechnicalResult(value: unknown): M2DashboardSumm
       differences: [...original.equivalence.differences] }, elapsedMs: original.elapsedMs }
 }
 
+/** A source warning is not full equivalence. The unchanged producer sets updatedAt
+ * only after publication, complete per-user readback and live generation/owner checks.
+ * Its outer failures clear updatedAt and matched. Verify every successful comparison
+ * is accounted for before accepting a completed partial, including mixed CRM scopes. */
+export function m2DashboardNightPartialSources(result: M2DashboardSummaryRecalculation) {
+  if (result.state !== 'error' || result.updatedAt === null) return null
+  const population = result.counts.crm.ready + result.counts.crm.error
+  if (!Number.isSafeInteger(population) || population <= 0) return null
+  const globals = M2_DASHBOARD_SOURCES.filter(source => source !== 'crm')
+  if (globals.some(source => result.counts[source].ready + result.counts[source].error !== 1)) return null
+  const checked = population * M2_DASHBOARD_SOURCES.length
+  const matched = globals.reduce((sum, source) => sum + result.counts[source].ready * population, result.counts.crm.ready)
+  const warnings = M2_DASHBOARD_SOURCES.filter(source => result.counts[source].error > 0)
+  const differences = result.equivalence.differences
+  if (!Number.isSafeInteger(checked) || !Number.isSafeInteger(matched) || matched <= 0
+    || result.equivalence.checked !== checked || result.equivalence.matched !== matched
+    || !warnings.length || new Set(differences).size !== differences.length
+    || differences.length !== warnings.length || warnings.some(source => !differences.includes(source))) return null
+  return warnings
+}
+
 async function loadRuntime() {
   const producer = await import('./dashboard-summary-producer')
   producer.assertM2DashboardSummaryStage()
@@ -96,6 +117,13 @@ export function createM2DashboardNightHttpHandler(dependencies: M2DashboardNight
       const runId = `railway_m2_staging_night_${businessDay}`
       const runtime = await (dependencies.loadRuntime ?? loadRuntime)()
       const result = m2DashboardNightTechnicalResult(await runtime.recalculate(3, 'night', now, runId))
+      const warningSources = m2DashboardNightPartialSources(result)
+      if (warningSources) {
+        // Successful completion of a partial publication, NOT a ready result.
+        // Keep the native error/counts/equivalence and its audit receipt unchanged.
+        return Response.json({ version: 1, operation: 'm2-dashboard-night', environment: 'staging', runId,
+          result, completion: 'partial', warningSources }, { status: 200, headers })
+      }
       const status = result.state === 'ready' ? 200 : result.state === 'busy' ? 409
         : result.state === 'forbidden' ? 403 : 503
       return Response.json({ version: 1, operation: 'm2-dashboard-night', environment: 'staging', runId, result }, { status, headers })
