@@ -15,9 +15,9 @@ const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options'
 const fail = (code: string, status: number) => Response.json({ code }, { status, headers })
 
 function authenticated(request: Request, env: M2DashboardNightEnvironment): boolean {
-  // Only the existing process CRON_SECRET authenticates this transport.
+  // Only M2's own secret authenticates this transport; no global/Stage/M18 fallback.
   // Native actor3/database authorization remains in the real Main producer.
-  const secret = env.CRON_SECRET
+  const secret = env.M2_CRON_SECRET
   if (!secret || secret.length < 16 || /[\r\n]/.test(secret)) return false
   const actual = Buffer.from(request.headers.get('authorization') ?? '')
   const expected = Buffer.from(`Bearer ${secret}`)

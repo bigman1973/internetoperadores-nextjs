@@ -20,6 +20,8 @@ import type { M2DashboardSummaryRecalculation } from '../lib/m2/dashboard-summar
 const URL_EXACT = 'https://www.internetoperadores.com/api/cron/m2-dashboard-night'
 const SECRET = 'synthetic-production-only-secret-0001'
 const FALLBACK_SECRET = 'synthetic-stage-fallback-never-use'
+const GLOBAL_SECRET = 'synthetic-global-only-secret-0001'
+const M18_SECRET = 'synthetic-m18-only-secret-0001'
 const PRIVATE = 'SYNTHETIC_PRIVATE_PAYLOAD_OR_EXCEPTION_DO_NOT_EXPOSE'
 const FIXED_ISO = '2026-12-28T23:00:01.123Z'
 const RUN_ID = 'railway_m2_production_night_2026-12-29'
@@ -27,7 +29,7 @@ const RUN_ID = 'railway_m2_production_night_2026-12-29'
 const SOURCES = ['finance', 'clients', 'contracts', 'crm', 'rentabilidad', 'decisions'] as const
 const BASE_ENV: M2DashboardNightEnvironment = Object.freeze({
   VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main',
-  CRON_SECRET: SECRET,
+  M2_CRON_SECRET: SECRET,
 })
 type State = M2DashboardSummaryRecalculation['state']
 type NativeArgs = Parameters<Awaited<ReturnType<NonNullable<M2DashboardNightHttpDependencies['loadRuntime']>>>['recalculate']>
@@ -331,13 +333,17 @@ for (const [name, env, auth] of [
   ['double scheme space', {}, `Bearer  ${SECRET}`],
   ['token without scheme', {}, SECRET],
   ['combined duplicate credentials', {}, `Bearer ${SECRET}, Bearer ${SECRET}`],
-  ['missing Production secret', { CRON_SECRET: undefined }, `Bearer ${SECRET}`],
-  ['empty Production secret', { CRON_SECRET: '' }, `Bearer ${SECRET}`],
-  ['Production secret too short', { CRON_SECRET: 'short' }, 'Bearer short'],
-  ['Production secret 15 characters', { CRON_SECRET: '123456789012345' }, 'Bearer 123456789012345'],
-  ['Production secret CR', { CRON_SECRET: `${SECRET}\r` }, `Bearer ${SECRET}`],
-  ['Production secret LF', { CRON_SECRET: `${SECRET}\n` }, `Bearer ${SECRET}`],
-  ['RENTABILIDAD_STAGING_CRON_SECRET alone is never a fallback', { CRON_SECRET: undefined, RENTABILIDAD_STAGING_CRON_SECRET: FALLBACK_SECRET }, `Bearer ${FALLBACK_SECRET}`],
+  ['missing Production secret', { M2_CRON_SECRET: undefined }, `Bearer ${SECRET}`],
+  ['empty Production secret', { M2_CRON_SECRET: '' }, `Bearer ${SECRET}`],
+  ['Production secret too short', { M2_CRON_SECRET: 'short' }, 'Bearer short'],
+  ['Production secret 15 characters', { M2_CRON_SECRET: '123456789012345' }, 'Bearer 123456789012345'],
+  ['Production secret CR', { M2_CRON_SECRET: `${SECRET}\r` }, `Bearer ${SECRET}`],
+  ['Production secret LF', { M2_CRON_SECRET: `${SECRET}\n` }, `Bearer ${SECRET}`],
+  ['CRON_SECRET alone is never a fallback, even with the same token', { M2_CRON_SECRET: undefined, CRON_SECRET: SECRET }, `Bearer ${SECRET}`],
+  ['global token cannot replace a valid M2 secret', { CRON_SECRET: GLOBAL_SECRET }, `Bearer ${GLOBAL_SECRET}`],
+  ['M18 secret in global CRON_SECRET alone never authenticates M2', { M2_CRON_SECRET: undefined, CRON_SECRET: M18_SECRET }, `Bearer ${M18_SECRET}`],
+  ['M18 token cannot replace a valid M2 secret', { CRON_SECRET: M18_SECRET }, `Bearer ${M18_SECRET}`],
+  ['RENTABILIDAD_STAGING_CRON_SECRET alone is never a fallback', { M2_CRON_SECRET: undefined, RENTABILIDAD_STAGING_CRON_SECRET: FALLBACK_SECRET }, `Bearer ${FALLBACK_SECRET}`],
   ['RENTABILIDAD_STAGING_CRON_SECRET cannot replace the configured Production secret', { RENTABILIDAD_STAGING_CRON_SECRET: FALLBACK_SECRET }, `Bearer ${FALLBACK_SECRET}`],
 ] as [string, M2DashboardNightEnvironment, string | null][]) {
   test(`authentication rejects ${name} before clock/runtime`, async () => {
@@ -347,9 +353,10 @@ for (const [name, env, auth] of [
   })
 }
 
-test('valid Production credential is used without even reading RENTABILIDAD_STAGING_CRON_SECRET', async () => {
+test('valid M2 credential is used without even reading global or Stage secrets', async () => {
   const env = new Proxy({ ...BASE_ENV }, {
     get(target, property) {
+      assert.notEqual(property, 'CRON_SECRET', 'Global/M18 credential must never be consulted')
       assert.notEqual(property, 'RENTABILIDAD_STAGING_CRON_SECRET', 'Stage credential must never be consulted')
       return Reflect.get(target, property)
     },
@@ -363,9 +370,17 @@ test('valid Production credential is used without even reading RENTABILIDAD_STAG
   assert.equal(calls, 1)
 })
 
+test('valid M2 secret accepts a different global secret without changing it', async () => {
+  const h = harness({ env: { CRON_SECRET: GLOBAL_SECRET, RENTABILIDAD_STAGING_CRON_SECRET: FALLBACK_SECRET } })
+  await assertEnvelope(await h.handler(request()), 200, nativeResult())
+  assert.deepEqual(h.calls, ['clock', 'runtime', 'recalculate'])
+  assert.equal(h.args.length, 1)
+  assert.equal(h.env.CRON_SECRET, GLOBAL_SECRET)
+})
+
 test('minimum accepted 16-character Production secret is still Production-only', async () => {
   const secret = '1234567890123456'
-  const h = harness({ env: { CRON_SECRET: secret, RENTABILIDAD_STAGING_CRON_SECRET: FALLBACK_SECRET } })
+  const h = harness({ env: { M2_CRON_SECRET: secret, RENTABILIDAD_STAGING_CRON_SECRET: FALLBACK_SECRET } })
   await assertEnvelope(await h.handler(request({ auth: `Bearer ${secret}` })), 200, nativeResult())
   assert.equal(h.args.length, 1)
 })
@@ -600,9 +615,10 @@ test('success and failure paths emit no logs containing raw payloads, errors or 
 })
 
 for (const secret of [undefined, '', 'short', '123456789012345', `${SECRET}\r`, `${SECRET}\n`]) {
-  test(`invalid Production secret never even reads the Stage credential: ${JSON.stringify(secret)}`, async () => {
-    const env = new Proxy({ ...BASE_ENV, CRON_SECRET: secret }, {
+  test(`invalid M2 secret never reads or falls back to global/Stage credentials: ${JSON.stringify(secret)}`, async () => {
+    const env = new Proxy({ ...BASE_ENV, M2_CRON_SECRET: secret, CRON_SECRET: SECRET, RENTABILIDAD_STAGING_CRON_SECRET: FALLBACK_SECRET }, {
       get(target, property) {
+        assert.notEqual(property, 'CRON_SECRET', 'Global/M18 credential must never be consulted')
         assert.notEqual(property, 'RENTABILIDAD_STAGING_CRON_SECRET', 'Stage credential must never be consulted')
         return Reflect.get(target, property)
       },

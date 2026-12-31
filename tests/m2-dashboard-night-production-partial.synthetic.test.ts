@@ -26,7 +26,7 @@ const SOURCES = ['finance', 'clients', 'contracts', 'crm', 'rentabilidad', 'deci
 const GLOBALS = ['finance', 'clients', 'contracts', 'rentabilidad', 'decisions'] as const
 const ENV: M2DashboardNightEnvironment = Object.freeze({
   VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main',
-  CRON_SECRET: SECRET,
+  M2_CRON_SECRET: SECRET,
 })
 type Result = M2DashboardSummaryRecalculation
 type NativeArgs = Parameters<Awaited<ReturnType<NonNullable<M2DashboardNightHttpDependencies['loadRuntime']>>>['recalculate']>
@@ -396,8 +396,8 @@ for (const [label, patch, status, code] of [
   ['empty target', { VERCEL_TARGET_ENV: '' }, 404, 'M2_NIGHT_PRODUCTION_ONLY'],
   ['read-only finance', { FINANCE_DEPLOYMENT_READ_ONLY: '1' }, 404, 'M2_NIGHT_PRODUCTION_ONLY'],
   ['read-only Production', { IO_PRODUCTION_READ_ONLY: '1' }, 404, 'M2_NIGHT_PRODUCTION_ONLY'],
-  ['secret absent', { CRON_SECRET: undefined }, 401, 'M2_NIGHT_UNAUTHORIZED'],
-  ['short secret', { CRON_SECRET: '123456789012345' }, 401, 'M2_NIGHT_UNAUTHORIZED'],
+  ['secret absent', { M2_CRON_SECRET: undefined }, 401, 'M2_NIGHT_UNAUTHORIZED'],
+  ['short secret', { M2_CRON_SECRET: '123456789012345' }, 401, 'M2_NIGHT_UNAUTHORIZED'],
 ] as [string, M2DashboardNightEnvironment, number, string][]) {
   test(`qualifying fixture does not bypass unchanged guard/auth: ${label}`, async () => {
     const h = harness(evidence(), Object.freeze({ ...ENV, ...patch }))
@@ -414,7 +414,7 @@ test('wrong Bearer never reaches qualifying runtime evidence', async () => {
 
 test('minimum 16-character Production secret accepts the same partial contract through the internal env seam', async () => {
   const secret = '1234567890123456', result = evidence()
-  const h = harness(result, Object.freeze({ ...ENV, CRON_SECRET: secret }))
+  const h = harness(result, Object.freeze({ ...ENV, M2_CRON_SECRET: secret }))
   await assertEnvelope(await h.handler(request({ authorization: `Bearer ${secret}` })), 200, result, ['rentabilidad'])
   assert.equal(h.args.length, 1)
 })
