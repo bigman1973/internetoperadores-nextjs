@@ -11,9 +11,8 @@ import { normalizarReferenciaLiteral } from './reconciliation-proposals'
 import { referenciasEmitidasComposicionCompatible } from './conciliar-issued-reference-core'
 import { B6ProposalServiceError, readPropuestasFacturaM8Tx } from './reconciliation-proposals-db'
 
-/** Resource ceilings, not financial rules. A sentinel aborts before ANY insert. */
-export const CONCILIAR_DIRECT_MAX_REFERENCES = 500
-const MAX_EXISTING = CONCILIAR_DIRECT_MAX_REFERENCES * 2
+/** Physical query size only; there is no discovery-universe ceiling. */
+const DISCOVERY_PAGE_SIZE = 200
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SOURCE = 'M8_DIRECTAS_DERIVADAS_V1'
 type ReadM8 = Awaited<ReturnType<typeof readPropuestasFacturaM8Tx>>
@@ -75,6 +74,35 @@ function block(stats: ConciliarDirectMaterializationStats, code: string): never 
   // Fatal completeness/runtime failures must abort a caller that only consumes
   // aggregate statistics. Preservable proposal conflicts never call this helper.
   throw new ConciliarDirectMaterializationError(409, code, 'No se ha podido verificar el universo completo de propuestas directas M8; no se materializa una selección parcial.', stats)
+}
+/** Each scope reaches an empty terminal page in the caller's SAME snapshot.
+ * C collation/UUID order is checked as UTF-8 bytes, not locale-dependent JS order.
+ * Duplicates inside a scope are corrupt; overlap BETWEEN discovery scopes is
+ * expected and is deduplicated globally before the single native read per FI. */
+async function readKeyset<T extends { id: string }>(
+  tx: Prisma.TransactionClient, stats: ConciliarDirectMaterializationStats,
+  kind: 'BANCOS' | 'REFERENCIAS' | 'CONFLICTOS', query: (cursor: string | null) => Prisma.Sql,
+): Promise<T[]> {
+  const rows: T[] = [], seen = new Set<string>()
+  let cursor: string | null = null
+  for (;;) {
+    const page = await tx.$queryRaw<T[]>(query(cursor))
+    if (!Array.isArray(page)) return block(stats, `M8_${kind}_PAGINA_INVALIDA`)
+    if (page.length > DISCOVERY_PAGE_SIZE) return block(stats, `M8_${kind}_PAGINA_EXCESIVA`)
+    if (!page.length) return rows
+    for (const row of page) {
+      if (!row || typeof row.id !== 'string' || !row.id.trim() || row.id.length > 160
+        || (kind !== 'BANCOS' && !UUID.test(row.id))) {
+        return block(stats, kind === 'REFERENCIAS' ? 'M8_REFERENCIAS_INVALIDAS' : `M8_${kind}_IDENTIDAD_INVALIDA`)
+      }
+      const identity = kind === 'BANCOS' ? row.id : row.id.toLowerCase()
+      if (seen.has(identity)) return block(stats, `M8_${kind}_PAGINACION_DUPLICADA`)
+      if (cursor !== null && Buffer.compare(Buffer.from(row.id), Buffer.from(cursor)) <= 0) return block(stats, `M8_${kind}_PAGINACION_SIN_AVANCE`)
+      seen.add(identity)
+      rows.push(row)
+      cursor = row.id
+    }
+  }
 }
 function rejection(read: ReadM8, proposal: M8Proposal): string | null {
   const invoice = read.factura
@@ -156,18 +184,18 @@ export async function materializeConciliarDirectProposalsTx(tx: Prisma.Transacti
   `)
   stats.generationId = generations[0]?.id ?? null
   if (stats.generationId !== null && !UUID.test(stats.generationId)) return block(stats, 'M8_GENERACION_NATIVA_INVALIDA')
-  // Two bounded reads replace an unbounded FI x bank cross join. More than 500
-  // unresolved positive movements is deliberately unsupported, not a partial run.
-  const banks = await tx.$queryRaw<BankDiscovery[]>(Prisma.sql`
+  // Exhaustive discovery, physically bounded reads, no FI x bank cross join.
+  // Nothing is published until ALL discovery/native/conflict reads validate.
+  const banks = await readKeyset<BankDiscovery>(tx, stats, 'BANCOS', cursor => Prisma.sql`
     SELECT m.id,m.concepto,m.referencia,m.info_adicional AS "infoAdicional"
     FROM movimientos_bancarios m LEFT JOIN estado_justificacion_movimientos e ON e.movimiento_id=m.id
     WHERE COALESCE(e.estado::text,'SIN_DOCUMENTO')='SIN_DOCUMENTO' AND m.duplicado_de_id IS NULL AND m.importe>0
       AND m.factura_id IS NULL AND m.factura_emitida_id IS NULL AND m.gasto_id IS NULL AND m.nomina_id IS NULL
       AND m.entrega_a_cuenta_empleado_id IS NULL
       AND NOT EXISTS (SELECT 1 FROM vinculos_movimiento_documento v WHERE v.movimiento_id=m.id AND v.activo)
-    ORDER BY m.id LIMIT ${CONCILIAR_DIRECT_MAX_REFERENCES + 1}
+      ${cursor === null ? Prisma.empty : Prisma.sql`AND m.id COLLATE "C">${cursor} COLLATE "C"`}
+    ORDER BY m.id COLLATE "C" LIMIT ${DISCOVERY_PAGE_SIZE}
   `)
-  if (banks.length > CONCILIAR_DIRECT_MAX_REFERENCES) return block(stats, 'M8_BANCO_REFERENCIADO_SUPERA_LIMITE_500')
   if (!banks.length) return stats
   const texts = [...new Set(banks.map(row => normalizarReferenciaLiteral(bankText(row))))]
   // ASCII NFKC/uppercase is exact here. ALL non-ASCII invoice numbers remain
@@ -175,19 +203,24 @@ export async function materializeConciliarDirectProposalsTx(tx: Prisma.Transacti
   // LIKE metacharacters can only add candidates, never prove a match. No new
   // function, classifier exception or caller-supplied SQL enters this query.
   const number = Prisma.sql`upper(btrim(fe.num_factura))`
-  const references = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-    SELECT fe.id FROM facturas_emitidas fe
-    WHERE fe.estado::text<>'ANULADA' AND fe.num_factura IS NOT NULL AND btrim(fe.num_factura)<>''
-      AND (fe.num_factura COLLATE "C" ~ '[^ -~]' OR EXISTS (
-        SELECT 1 FROM (VALUES ${Prisma.join(texts.map(text => Prisma.sql`(${text})`))}) AS candidate_text(texto)
-        WHERE candidate_text.texto LIKE '%' || ${number} || '%'
-          OR ${compactSql(Prisma.sql`candidate_text.texto`)} LIKE '%' || ${compactSql(number)} || '%'
-      ))
-    ORDER BY fe.id LIMIT ${CONCILIAR_DIRECT_MAX_REFERENCES + 1}
-  `)
-  stats.referencesRead = Math.min(references.length, CONCILIAR_DIRECT_MAX_REFERENCES)
-  if (references.length > CONCILIAR_DIRECT_MAX_REFERENCES) return block(stats, 'M8_REFERENCIAS_SUPERAN_LIMITE_500')
-  if (new Set(references.map(row => row.id)).size !== references.length || references.some(row => !UUID.test(row.id))) return block(stats, 'M8_REFERENCIAS_INVALIDAS')
+  const referencesById = new Map<string, { id: string }>()
+  for (let offset = 0; offset < texts.length; offset += DISCOVERY_PAGE_SIZE) {
+    const batch = texts.slice(offset, offset + DISCOVERY_PAGE_SIZE)
+    const pageReferences = await readKeyset<{ id: string }>(tx, stats, 'REFERENCIAS', cursor => Prisma.sql`
+      SELECT fe.id FROM facturas_emitidas fe
+      WHERE fe.estado::text<>'ANULADA' AND fe.num_factura IS NOT NULL AND btrim(fe.num_factura)<>''
+        ${cursor === null ? Prisma.empty : Prisma.sql`AND fe.id COLLATE "C">${cursor} COLLATE "C"`}
+        AND (fe.num_factura COLLATE "C" ~ '[^ -~]' OR EXISTS (
+          SELECT 1 FROM (VALUES ${Prisma.join(batch.map(text => Prisma.sql`(${text})`))}) AS candidate_text(texto)
+          WHERE candidate_text.texto LIKE '%' || ${number} || '%'
+            OR ${compactSql(Prisma.sql`candidate_text.texto`)} LIKE '%' || ${compactSql(number)} || '%'
+        ))
+      ORDER BY fe.id COLLATE "C" LIMIT ${DISCOVERY_PAGE_SIZE}
+    `)
+    for (const reference of pageReferences) referencesById.set(reference.id.toLowerCase(), reference)
+  }
+  const references = [...referencesById.values()].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
+  stats.referencesRead = references.length
   const candidates: Candidate[] = []
   for (const reference of references) {
     stats.m8Reads++
@@ -224,19 +257,27 @@ export async function materializeConciliarDirectProposalsTx(tx: Prisma.Transacti
   const invoiceIds = [...new Set(candidates.map(item => item.facturaEmitidaId))].sort()
   let existing: Existing[] = []
   if (stats.generationId) {
-    existing = await tx.$queryRaw<Existing[]>(Prisma.sql`
-      SELECT p.id::text AS id,p.movimiento_id AS "movimientoId",p.movimiento_par_id AS "movimientoParId",p.fingerprint,
-        p.importe_movimiento_centimos AS "importeMovimientoCentimos",p.metodo,p.nivel,p.estado_propuesto AS "estadoPropuesto",
-        p.motivo_no_requiere AS "motivoNoRequiere",p.lineas,p.composicion
-      FROM modo_facil_propuestas_cobro p
-      WHERE p.generacion_id=CAST(${stats.generationId} AS uuid) AND (
-        p.movimiento_id IN (${Prisma.join(movements)}) OR p.movimiento_par_id IN (${Prisma.join(movements)}) OR EXISTS (
-          SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.composicion)='array' THEN p.composicion ELSE '[]'::jsonb END) entry
-          WHERE lower(entry->>'facturaEmitidaId') IN (${Prisma.join(invoiceIds.map(id => id.toLowerCase()))})
-        ))
-      ORDER BY p.id LIMIT ${MAX_EXISTING + 1}
-    `)
-    if (existing.length > MAX_EXISTING) return block(stats, 'M8_CONFLICTOS_SUPERAN_LIMITE_1000')
+    const existingById = new Map<string, Existing>()
+    for (let offset = 0; offset < Math.max(movements.length, invoiceIds.length); offset += DISCOVERY_PAGE_SIZE) {
+      const movementBatch = movements.slice(offset, offset + DISCOVERY_PAGE_SIZE)
+      const invoiceBatch = invoiceIds.slice(offset, offset + DISCOVERY_PAGE_SIZE).map(id => id.toLowerCase())
+      const overlaps = await readKeyset<Existing>(tx, stats, 'CONFLICTOS', cursor => Prisma.sql`
+        SELECT p.id::text AS id,p.movimiento_id AS "movimientoId",p.movimiento_par_id AS "movimientoParId",p.fingerprint,
+          p.importe_movimiento_centimos AS "importeMovimientoCentimos",p.metodo,p.nivel,p.estado_propuesto AS "estadoPropuesto",
+          p.motivo_no_requiere AS "motivoNoRequiere",p.lineas,p.composicion
+        FROM modo_facil_propuestas_cobro p
+        WHERE p.generacion_id=CAST(${stats.generationId} AS uuid)
+          ${cursor === null ? Prisma.empty : Prisma.sql`AND p.id>CAST(${cursor} AS uuid)`}
+          AND (${movementBatch.length ? Prisma.sql`p.movimiento_id IN (${Prisma.join(movementBatch)}) OR p.movimiento_par_id IN (${Prisma.join(movementBatch)})` : Prisma.sql`false`}
+            OR ${invoiceBatch.length ? Prisma.sql`EXISTS (
+              SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.composicion)='array' THEN p.composicion ELSE '[]'::jsonb END) entry
+              WHERE lower(entry->>'facturaEmitidaId') IN (${Prisma.join(invoiceBatch)})
+            )` : Prisma.sql`false`})
+        ORDER BY p.id LIMIT ${DISCOVERY_PAGE_SIZE}
+      `)
+      for (const row of overlaps) existingById.set(row.id.toLowerCase(), row)
+    }
+    existing = [...existingById.values()]
   } else {
     // Do not hide orphaned/legacy proposals by making a partial last generation.
     const older = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT id::text AS id FROM modo_facil_propuestas_cobro ORDER BY id LIMIT 1`)
