@@ -56,7 +56,7 @@ export function m8ReferencePrefilter(value: string): string {
 export function m8PartyKey(value: string): string {
   return normalizarTerceroExacto(value).replace(/[\s.,&]/gu, '')
 }
-function literal(text: string, value: string | null, allowCompactDrax = true): boolean {
+export function literal(text: string, value: string | null, allowCompactDrax = true): boolean {
   if (!value?.trim()) return false
   const normalized = m8ReferenceKey(value)
   if (/^\d+$/.test(normalized) && normalized.length < 6) return false

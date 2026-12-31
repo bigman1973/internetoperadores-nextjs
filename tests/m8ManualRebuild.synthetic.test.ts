@@ -885,6 +885,33 @@ test('safe error mapping preserves known conflicts but never exposes unknown SQL
   assert.equal(response.status, 503); assert.equal(response.body.codigo, 'CONCILIAR_RESULTADO_INCIERTO'); assert.doesNotMatch(JSON.stringify(response), /PRIVATE_SQL_DATA/)
 })
 
+for (const [phase, expected] of [['picture', 'BASELINE'], ['review', 'REVIEW'], ['g7', 'G7'], ['publication', 'PUBLICATION']] as const) {
+  test(`internal ${expected} timeout diagnostics retain the SAME frozen error and no source/authority fields`, async () => {
+    const error = Object.freeze(new Prisma.PrismaClientKnownRequestError('PRIVATE_SOURCE_AND_SQL', { code: 'P2028', clientVersion: '5.22.0' }))
+    const h = harness({ conflicts: 1, conflictPhase: phase, error })
+    assert.equal(h.api.readConciliarManualRebuildFailureDiagnostics(error), null)
+    await assert.rejects(h.run(), candidate => candidate === error)
+    const diagnostic = h.api.readConciliarManualRebuildFailureDiagnostics(error)
+    assert.deepEqual(Object.keys(diagnostic).sort(), ['elapsedMs', 'phase'])
+    assert.equal(diagnostic.phase, expected); assert.ok(Number.isSafeInteger(diagnostic.elapsedMs) && diagnostic.elapsedMs >= 0)
+    assert.equal(Object.isFrozen(diagnostic), true)
+    assert.doesNotMatch(JSON.stringify(diagnostic), /PRIVATE|SQL|actor|source|capability|token/i)
+    assert.equal(h.events.some(event => event.startsWith('retry-delay')), false)
+    assert.equal(h.api.conciliarManualRebuildErrorResponse(error).body.codigo, 'CONCILIAR_RESULTADO_INCIERTO')
+    h.assertNoLeakedAuthorization()
+  })
+}
+
+test('technical diagnostics cannot be forged by a caller or leak across service instances', async () => {
+  const error = new Error('PRIVATE_FAILED_BATCH'), h = harness({ conflicts: 1, conflictPhase: 'g7', error })
+  await assert.rejects(h.run(), candidate => candidate === error)
+  const independent = harness()
+  assert.equal(independent.api.readConciliarManualRebuildFailureDiagnostics(error), null)
+  for (const value of [null, 'G7', { phase: 'G7', elapsedMs: 1 }, new Error('PRIVATE_FAILED_BATCH')]) {
+    assert.equal(h.api.readConciliarManualRebuildFailureDiagnostics(value), null)
+  }
+})
+
 test('manual staging migration is DDL only and stores actor FK, exact typed result and before/after versions without financial receipts', () => {
   const ddl = readFileSync('prisma/migrations/20261231094500_conciliar_manual_rebuild/migration.sql', 'utf8')
   assert.match(ddl, /CREATE TABLE public\.recibos_reconstruccion_conciliar/)

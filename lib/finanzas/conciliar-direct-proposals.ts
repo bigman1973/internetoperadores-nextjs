@@ -6,7 +6,7 @@ import {
   parseEasyCollectionLines,
   type EasyCollectionFingerprintInput,
 } from './easy-collections-core'
-import { m8CivilDate, m8ExplicitBankDifferences, m8PartyKey, type M8Proposal } from './easy-collections-matching'
+import { literal as m8LiteralReference, m8CivilDate, m8ExplicitBankDifferences, m8PartyKey, type M8Proposal } from './easy-collections-matching'
 import { normalizarReferenciaLiteral } from './reconciliation-proposals'
 import { referenciasEmitidasComposicionCompatible } from './conciliar-issued-reference-core'
 import { B6ProposalServiceError, readPropuestasFacturaM8Tx } from './reconciliation-proposals-db'
@@ -17,6 +17,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SOURCE = 'M8_DIRECTAS_DERIVADAS_V1'
 type ReadM8 = Awaited<ReturnType<typeof readPropuestasFacturaM8Tx>>
 type BankDiscovery = { id: string; concepto: string; referencia: string | null; infoAdicional: string | null }
+type DirectDiscovery = { id: string; numFactura: string }
 type Composition = { facturaEmitidaId: string; numFactura: string; cliente: string; importeCentimos: number; vencimiento: string | null }
 type Candidate = EasyCollectionFingerprintInput & { facturaEmitidaId: string; composicion: readonly Composition[]; explicacion: string; fingerprint: string }
 type Existing = { id: string; movimientoId: string; movimientoParId: string | null; fingerprint: string; importeMovimientoCentimos: number | bigint;
@@ -43,6 +44,7 @@ export type ConciliarDirectReviewSource = Readonly<{
 export type ConciliarDirectMaterializationStats = {
   generationId: string | null
   generationCreated: boolean
+  /** Unique SQL-superset IDs scanned, including batched candidates pruned by the native literal predicate. */
   referencesRead: number
   m8Reads: number
   inserted: number
@@ -460,13 +462,14 @@ export async function materializeConciliarDirectProposalsBatched(actorId: number
     ORDER BY m.id COLLATE "C" LIMIT ${DISCOVERY_PAGE_SIZE}
   `)))
   if (!banks.length) return stats
-  const texts = [...new Set(banks.map(row => normalizarReferenciaLiteral(bankText(row))))]
+  const sourceTexts = [...new Set(banks.map(row => bankText(row)))]
+  const texts = [...new Set(sourceTexts.map(text => normalizarReferenciaLiteral(text)))]
   const number = Prisma.sql`upper(btrim(fe.num_factura))`
-  const referencesById = new Map<string, { id: string }>()
+  const referencesById = new Map<string, DirectDiscovery>()
   for (let offset = 0; offset < texts.length; offset += DISCOVERY_PAGE_SIZE) {
     const batch = texts.slice(offset, offset + DISCOVERY_PAGE_SIZE)
-    const rows = await readKeysetPages<{ id: string }>(stats, 'REFERENCIAS', cursor => runTx(tx => tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
-      SELECT fe.id FROM facturas_emitidas fe
+    const rows = await readKeysetPages<DirectDiscovery>(stats, 'REFERENCIAS', cursor => runTx(tx => tx.$queryRaw<DirectDiscovery[]>(Prisma.sql`
+      SELECT fe.id,fe.num_factura AS "numFactura" FROM facturas_emitidas fe
       WHERE fe.estado::text<>'ANULADA' AND fe.num_factura IS NOT NULL AND btrim(fe.num_factura)<>''
         ${cursor === null ? Prisma.empty : Prisma.sql`AND fe.id COLLATE "C">${cursor} COLLATE "C"`}
         AND (fe.num_factura COLLATE "C" ~ '[^ -~]' OR EXISTS (
@@ -476,10 +479,21 @@ export async function materializeConciliarDirectProposalsBatched(actorId: number
         ))
       ORDER BY fe.id COLLATE "C" LIMIT ${DISCOVERY_PAGE_SIZE}
     `)))
-    for (const row of rows) referencesById.set(row.id.toLowerCase(), row)
+    for (const row of rows) {
+      if (typeof row.numFactura !== 'string' || !row.numFactura.trim()) return block(stats, 'M8_REFERENCIAS_INVALIDAS')
+      referencesById.set(row.id.toLowerCase(), row)
+    }
   }
-  const references = [...referencesById.values()].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
-  stats.referencesRead = references.length
+  stats.referencesRead = referencesById.size
+  // Necessary condition only: proposeM8Collections builds its referenced set
+  // with this EXACT predicate and the SAME joined bank source fields. Every
+  // valid direct single-FI REFERENCIA candidate therefore survives. No amount,
+  // party, date, capacity or uniqueness is inferred here. All banks/text scopes
+  // remain available; native M8 still reads the entire co-citation universe,
+  // including unusable/duplicate siblings, before global claims or ANY write.
+  const references = [...referencesById.values()]
+    .filter(row => sourceTexts.some(text => m8LiteralReference(text, row.numFactura)))
+    .sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
   const candidates: Candidate[] = []
   // One native reader per real transaction, never 50 expensive readers together.
   for (const reference of references) {
