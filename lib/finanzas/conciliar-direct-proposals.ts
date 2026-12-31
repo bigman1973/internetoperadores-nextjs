@@ -1,0 +1,286 @@
+import { randomUUID } from 'node:crypto'
+import { Prisma } from '@prisma/client'
+import {
+  canonicalEasyCollectionsJson,
+  easyCollectionFingerprint,
+  parseEasyCollectionLines,
+  type EasyCollectionFingerprintInput,
+} from './easy-collections-core'
+import { m8CivilDate, m8ExplicitBankDifferences, m8PartyKey, type M8Proposal } from './easy-collections-matching'
+import { normalizarReferenciaLiteral } from './reconciliation-proposals'
+import { referenciasEmitidasComposicionCompatible } from './conciliar-issued-reference-core'
+import { B6ProposalServiceError, readPropuestasFacturaM8Tx } from './reconciliation-proposals-db'
+
+/** Resource ceilings, not financial rules. A sentinel aborts before ANY insert. */
+export const CONCILIAR_DIRECT_MAX_REFERENCES = 500
+const MAX_EXISTING = CONCILIAR_DIRECT_MAX_REFERENCES * 2
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+const SOURCE = 'M8_DIRECTAS_DERIVADAS_V1'
+type ReadM8 = Awaited<ReturnType<typeof readPropuestasFacturaM8Tx>>
+type BankDiscovery = { id: string; concepto: string; referencia: string | null; infoAdicional: string | null }
+type Composition = { facturaEmitidaId: string; numFactura: string; cliente: string; importeCentimos: number; vencimiento: string | null }
+type Candidate = EasyCollectionFingerprintInput & { facturaEmitidaId: string; composicion: readonly Composition[]; explicacion: string; fingerprint: string }
+type Existing = { id: string; movimientoId: string; movimientoParId: string | null; fingerprint: string; importeMovimientoCentimos: number | bigint;
+  metodo: string; nivel: string; estadoPropuesto: string; motivoNoRequiere: string | null; lineas: unknown; composicion: unknown }
+export type ConciliarDirectDiagnostic = Readonly<{ code: string; facturaEmitidaId?: string; movimientoId?: string; residualCentimos?: number | null }>
+/** A source-only display seam, NOT a persisted proposal or confirmation token.
+ * Parent may show it on a native non-selectable review row after G7 rebuild;
+ * neither a proposal UUID/fingerprint nor a made-up DIFFERENCE exists here. */
+export type ConciliarDirectReviewSource = Readonly<{
+  kind: 'M8_DIRECTA_REVISION'
+  code: 'M8_RESIDUAL_SIN_PUENTE_NATIVO'
+  facturaEmitidaId: string
+  movimientoId: string
+  fechaBanco: string
+  fechaFactura: string
+  numeroFactura: string
+  cliente: string
+  importeBancoCentimos: number
+  importeFacturaCentimos: number
+  capacidadPendienteCentimos: number
+  residualCentimos: number
+  seleccionable: false
+}>
+export type ConciliarDirectMaterializationStats = {
+  generationId: string | null
+  generationCreated: boolean
+  referencesRead: number
+  m8Reads: number
+  inserted: number
+  reviews: number
+  conflicts: number
+  existing: number
+  blockers: string[]
+  diagnostics: ConciliarDirectDiagnostic[]
+  reviewSources: ConciliarDirectReviewSource[]
+}
+export class ConciliarDirectMaterializationError extends Error {
+  constructor(public readonly status: number, public readonly code: string, message: string, public readonly details?: ConciliarDirectMaterializationStats) { super(message) }
+}
+const bankText = (row: Pick<BankDiscovery, 'concepto'> & Partial<Pick<BankDiscovery, 'referencia' | 'infoAdicional'>>) => [row.concepto, row.referencia ?? '', row.infoAdicional ?? ''].join('\n')
+// Exactly M8's published superset: NFKC is applied by the caller, then the same
+// ECMAScript whitespace set plus slash is removed. This never decides identity.
+function compactSql(value: Prisma.Sql): Prisma.Sql {
+  return Prisma.sql`regexp_replace(${value}, ${'[/ \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]'}, '', 'g')`
+}
+function review(stats: ConciliarDirectMaterializationStats, diagnostic: ConciliarDirectDiagnostic) {
+  // One diagnostic per FI/movement/code; co-cited invoice reads cannot multiply
+  // a residual review. Identifiers are server source IDs, never public names.
+  const key = (item: ConciliarDirectDiagnostic) => `${item.movimientoId ?? item.facturaEmitidaId}:${item.code}`
+  if (!stats.diagnostics.some(item => key(item) === key(diagnostic))) stats.diagnostics.push(diagnostic)
+}
+function block(stats: ConciliarDirectMaterializationStats, code: string): never {
+  if (!stats.blockers.includes(code)) stats.blockers.push(code)
+  stats.reviews = new Set(stats.diagnostics.map(item => item.movimientoId ?? item.facturaEmitidaId).filter(Boolean)).size
+  // Fatal completeness/runtime failures must abort a caller that only consumes
+  // aggregate statistics. Preservable proposal conflicts never call this helper.
+  throw new ConciliarDirectMaterializationError(409, code, 'No se ha podido verificar el universo completo de propuestas directas M8; no se materializa una selección parcial.', stats)
+}
+function rejection(read: ReadM8, proposal: M8Proposal): string | null {
+  const invoice = read.factura
+  const movements = read.fuentesM8.movimientos.filter(row => row.id === proposal.movimientoId)
+  const invoices = read.fuentesM8.facturas.filter(row => row.id === invoice.id)
+  if (read.lecturasTruncadas) return 'M8_UNIVERSO_TRUNCADO'
+  if (proposal.metodo !== 'REFERENCIA') return 'M8_NO_ES_DIRECTA_REFERENCIADA'
+  if (proposal.facturaIds.length !== 1 || proposal.facturaIds[0] !== invoice.id || invoices.length !== 1 || movements.length !== 1) return 'M8_COMPOSICION_NO_ES_FI_UNICA'
+  const movement = movements[0]
+  if (invoice.stale || !Number.isSafeInteger(invoice.objetivoCentimos) || invoice.objetivoCentimos! <= 0
+    || !Number.isSafeInteger(invoice.asignadoCentimos) || invoice.asignadoCentimos < 0 || invoice.asignadoCentimos >= invoice.objetivoCentimos!) return 'M8_FUENTE_O_CAPACIDAD_NO_VERIFICABLE'
+  if (!m8CivilDate(invoice.fecha) || !m8CivilDate(movement.fecha) || movement.fecha < invoice.fecha
+    || movement.utilizado || !Number.isSafeInteger(movement.version) || movement.version < 1) return 'M8_FECHA_O_BANCO_NO_VERIFICABLE'
+  // A residual is display-only even if client identity ALSO needs review. It
+  // cannot reach the exact-client path or create any native confirmation token.
+  if (proposal.residualCentimos !== 0) return 'M8_RESIDUAL_SIN_PUENTE_NATIVO'
+  if (!invoice.numero?.trim() || invoice.numero.length > 240 || !invoice.cliente?.trim() || invoice.cliente.length > 240
+    || !movement.tercero?.trim() || m8PartyKey(movement.tercero) !== m8PartyKey(invoice.cliente)) return 'M8_CLIENTE_O_REFERENCIA_NO_EXACTOS'
+  if (read.fuentesM8.grupos.some(group => group.movimientoId === movement.id)) return 'M8_GRUPO_REQUIERE_AUTORIDAD_NATIVA'
+  if (proposal.diferencias.length || m8ExplicitBankDifferences(movement.id, bankText(movement)).length) return 'M8_DIFERENCIAS_NO_ADMITIDAS_EN_PUENTE_DIRECTO'
+  const available = invoice.objetivoCentimos! - invoice.asignadoCentimos
+  if (!proposal.cierreExacto || proposal.totalFacturasCentimos !== available || movement.importeCentimos !== available
+    || proposal.importeBancoCentimos !== movement.importeCentimos || !Number.isSafeInteger(available) || available > 2_147_483_647) return 'M8_CIERRE_O_CAPACIDAD_NO_EXACTOS'
+  if (proposal.confianza !== 'ALTA') return 'M8_IDENTIDAD_O_RECLAMACION_NO_UNICA'
+  // Native reference compatibility is independent of the M8 confidence label.
+  // The full co-citation universe, including unusable siblings, comes from M8.
+  if (!referenciasEmitidasComposicionCompatible(bankText(movement), [invoice.numero], read.fuentesM8.facturas.map(row => row.numero))) return 'M8_REFERENCIA_INCOMPATIBLE_CON_G7'
+  return null
+}
+function nativeCandidate(read: ReadM8, proposal: M8Proposal): Candidate {
+  const invoice = read.factura
+  const input: EasyCollectionFingerprintInput = {
+    v: 1, movimientoId: proposal.movimientoId, movimientoParId: null,
+    importeMovimientoCentimos: proposal.importeBancoCentimos, metodo: 'REF_FACTURA', nivel: 'EXACTA',
+    estadoPropuesto: 'JUSTIFICADO', motivoNoRequiere: null,
+    lineas: [{ tipo: 'DOCUMENTO', tipoDocumento: 'FACTURA_EMITIDA', sourceId: invoice.id, importeCentimos: proposal.importeBancoCentimos }],
+  }
+  // Real native parser, not an adapter-only capability claim. G7 and B4 must
+  // still re-read references, client, dates, source amount and capacity later.
+  parseEasyCollectionLines(input.lineas, input.importeMovimientoCentimos, input.estadoPropuesto, input.motivoNoRequiere)
+  return { ...input, facturaEmitidaId: invoice.id, fingerprint: easyCollectionFingerprint(input),
+    composicion: [{ facturaEmitidaId: invoice.id, numFactura: invoice.numero!, cliente: invoice.cliente!,
+      importeCentimos: proposal.importeBancoCentimos, vencimiento: m8CivilDate(invoice.vencimiento) ? invoice.vencimiento : null }],
+    explicacion: 'Factura emitida referenciada con cliente, fecha y capacidad actuales; composición única y cierre exacto sin diferencias. Propuesta derivada M8 pendiente de confirmación humana.',
+  }
+}
+function sameExisting(row: Existing, candidate: Candidate): boolean {
+  try {
+    return row.movimientoId === candidate.movimientoId && row.movimientoParId === null
+      && row.metodo === candidate.metodo && row.nivel === candidate.nivel && row.estadoPropuesto === candidate.estadoPropuesto
+      && row.motivoNoRequiere === null && Number(row.importeMovimientoCentimos) === candidate.importeMovimientoCentimos
+      && row.fingerprint === candidate.fingerprint
+      && canonicalEasyCollectionsJson(parseEasyCollectionLines(row.lineas, candidate.importeMovimientoCentimos, 'JUSTIFICADO', null)) === canonicalEasyCollectionsJson(candidate.lineas)
+      && canonicalEasyCollectionsJson(row.composicion) === canonicalEasyCollectionsJson(candidate.composicion)
+  } catch { return false }
+}
+function claimsInvoice(row: Existing, id: string): boolean {
+  return Array.isArray(row.composicion) && row.composicion.some(entry => entry && typeof entry === 'object'
+    && typeof entry.facturaEmitidaId === 'string' && entry.facturaEmitidaId.toLowerCase() === id.toLowerCase())
+}
+
+/**
+ * Explicit derived-source write ONLY. Caller owns authorization, audit, staging
+ * guard and SERIALIZABLE transaction, then calls the complete native G7 rebuild.
+ * Never confirms, creates B4 wrappers, edits FI/ISP or awards a green projection.
+ * The existing current generation is extended; older sources are never replaced.
+ */
+export async function materializeConciliarDirectProposalsTx(tx: Prisma.TransactionClient, actorId: number): Promise<ConciliarDirectMaterializationStats> {
+  if (!Number.isSafeInteger(actorId) || actorId <= 0) throw new ConciliarDirectMaterializationError(400, 'VALIDATION_ERROR', 'El actor no es válido.')
+  const stats: ConciliarDirectMaterializationStats = { generationId: null, generationCreated: false, referencesRead: 0, m8Reads: 0,
+    inserted: 0, reviews: 0, conflicts: 0, existing: 0, blockers: [], diagnostics: [], reviewSources: [] }
+  const ready = await tx.$queryRaw<Array<{ ready: boolean }>>(Prisma.sql`
+    SELECT (to_regclass('public.modo_facil_propuestas_cobro') IS NOT NULL
+      AND to_regclass('public.modo_facil_generaciones_cobro') IS NOT NULL) AS ready LIMIT 1
+  `)
+  if (ready[0]?.ready !== true) return block(stats, 'M8_TABLAS_NATIVAS_AUSENTES')
+  const generations = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT id::text AS id FROM modo_facil_generaciones_cobro ORDER BY creada_at DESC,id DESC LIMIT 1 FOR UPDATE
+  `)
+  stats.generationId = generations[0]?.id ?? null
+  if (stats.generationId !== null && !UUID.test(stats.generationId)) return block(stats, 'M8_GENERACION_NATIVA_INVALIDA')
+  // Two bounded reads replace an unbounded FI x bank cross join. More than 500
+  // unresolved positive movements is deliberately unsupported, not a partial run.
+  const banks = await tx.$queryRaw<BankDiscovery[]>(Prisma.sql`
+    SELECT m.id,m.concepto,m.referencia,m.info_adicional AS "infoAdicional"
+    FROM movimientos_bancarios m LEFT JOIN estado_justificacion_movimientos e ON e.movimiento_id=m.id
+    WHERE COALESCE(e.estado::text,'SIN_DOCUMENTO')='SIN_DOCUMENTO' AND m.duplicado_de_id IS NULL AND m.importe>0
+      AND m.factura_id IS NULL AND m.factura_emitida_id IS NULL AND m.gasto_id IS NULL AND m.nomina_id IS NULL
+      AND m.entrega_a_cuenta_empleado_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM vinculos_movimiento_documento v WHERE v.movimiento_id=m.id AND v.activo)
+    ORDER BY m.id LIMIT ${CONCILIAR_DIRECT_MAX_REFERENCES + 1}
+  `)
+  if (banks.length > CONCILIAR_DIRECT_MAX_REFERENCES) return block(stats, 'M8_BANCO_REFERENCIADO_SUPERA_LIMITE_500')
+  if (!banks.length) return stats
+  const texts = [...new Set(banks.map(row => normalizarReferenciaLiteral(bankText(row))))]
+  // ASCII NFKC/uppercase is exact here. ALL non-ASCII invoice numbers remain
+  // in the superset (including Unicode expansions); M8 repeats NFKC/boundaries.
+  // LIKE metacharacters can only add candidates, never prove a match. No new
+  // function, classifier exception or caller-supplied SQL enters this query.
+  const number = Prisma.sql`upper(btrim(fe.num_factura))`
+  const references = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT fe.id FROM facturas_emitidas fe
+    WHERE fe.estado::text<>'ANULADA' AND fe.num_factura IS NOT NULL AND btrim(fe.num_factura)<>''
+      AND (fe.num_factura COLLATE "C" ~ '[^ -~]' OR EXISTS (
+        SELECT 1 FROM (VALUES ${Prisma.join(texts.map(text => Prisma.sql`(${text})`))}) AS candidate_text(texto)
+        WHERE candidate_text.texto LIKE '%' || ${number} || '%'
+          OR ${compactSql(Prisma.sql`candidate_text.texto`)} LIKE '%' || ${compactSql(number)} || '%'
+      ))
+    ORDER BY fe.id LIMIT ${CONCILIAR_DIRECT_MAX_REFERENCES + 1}
+  `)
+  stats.referencesRead = Math.min(references.length, CONCILIAR_DIRECT_MAX_REFERENCES)
+  if (references.length > CONCILIAR_DIRECT_MAX_REFERENCES) return block(stats, 'M8_REFERENCIAS_SUPERAN_LIMITE_500')
+  if (new Set(references.map(row => row.id)).size !== references.length || references.some(row => !UUID.test(row.id))) return block(stats, 'M8_REFERENCIAS_INVALIDAS')
+  const candidates: Candidate[] = []
+  for (const reference of references) {
+    stats.m8Reads++
+    let read: ReadM8
+    try { read = await readPropuestasFacturaM8Tx(tx, reference.id) }
+    catch (error) {
+      if (!(error instanceof B6ProposalServiceError) || ![404, 422].includes(error.status)) throw error
+      review(stats, { facturaEmitidaId: reference.id, code: error.code })
+      continue
+    }
+    if (read.lecturasTruncadas) {
+      review(stats, { facturaEmitidaId: reference.id, code: 'M8_UNIVERSO_TRUNCADO' })
+      return block(stats, 'M8_UNIVERSO_TRUNCADO')
+    }
+    for (const proposal of read.propuestas) {
+      const code = rejection(read, proposal)
+      if (code) {
+        review(stats, { facturaEmitidaId: reference.id, movimientoId: proposal.movimientoId, code, residualCentimos: proposal.residualCentimos })
+        if (code === 'M8_RESIDUAL_SIN_PUENTE_NATIVO' && proposal.residualCentimos !== null && proposal.totalFacturasCentimos !== null
+          && read.factura.numero?.trim() && read.factura.cliente?.trim()) {
+          stats.reviewSources.push({ kind: 'M8_DIRECTA_REVISION', code, facturaEmitidaId: read.factura.id, movimientoId: proposal.movimientoId,
+            fechaBanco: proposal.fechaBanco, fechaFactura: read.factura.fecha!, numeroFactura: read.factura.numero!, cliente: read.factura.cliente!,
+            importeBancoCentimos: proposal.importeBancoCentimos, importeFacturaCentimos: read.factura.objetivoCentimos!,
+            capacidadPendienteCentimos: read.factura.objetivoCentimos! - read.factura.asignadoCentimos,
+            residualCentimos: proposal.residualCentimos, seleccionable: false })
+        }
+      }
+      else candidates.push(nativeCandidate(read, proposal))
+    }
+  }
+  stats.reviews = new Set(stats.diagnostics.map(item => item.movimientoId ?? item.facturaEmitidaId).filter(Boolean)).size
+  if (!candidates.length) return stats
+  const movements = [...new Set(candidates.map(item => item.movimientoId))].sort()
+  const invoiceIds = [...new Set(candidates.map(item => item.facturaEmitidaId))].sort()
+  let existing: Existing[] = []
+  if (stats.generationId) {
+    existing = await tx.$queryRaw<Existing[]>(Prisma.sql`
+      SELECT p.id::text AS id,p.movimiento_id AS "movimientoId",p.movimiento_par_id AS "movimientoParId",p.fingerprint,
+        p.importe_movimiento_centimos AS "importeMovimientoCentimos",p.metodo,p.nivel,p.estado_propuesto AS "estadoPropuesto",
+        p.motivo_no_requiere AS "motivoNoRequiere",p.lineas,p.composicion
+      FROM modo_facil_propuestas_cobro p
+      WHERE p.generacion_id=CAST(${stats.generationId} AS uuid) AND (
+        p.movimiento_id IN (${Prisma.join(movements)}) OR p.movimiento_par_id IN (${Prisma.join(movements)}) OR EXISTS (
+          SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.composicion)='array' THEN p.composicion ELSE '[]'::jsonb END) entry
+          WHERE lower(entry->>'facturaEmitidaId') IN (${Prisma.join(invoiceIds.map(id => id.toLowerCase()))})
+        ))
+      ORDER BY p.id LIMIT ${MAX_EXISTING + 1}
+    `)
+    if (existing.length > MAX_EXISTING) return block(stats, 'M8_CONFLICTOS_SUPERAN_LIMITE_1000')
+  } else {
+    // Do not hide orphaned/legacy proposals by making a partial last generation.
+    const older = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT id::text AS id FROM modo_facil_propuestas_cobro ORDER BY id LIMIT 1`)
+    if (older.length) return block(stats, 'M8_PROPUESTAS_SIN_GENERACION_ACTUAL')
+  }
+  const pending: Candidate[] = []
+  for (const candidate of candidates) {
+    const siblings = candidates.filter(item => item.movimientoId === candidate.movimientoId || item.facturaEmitidaId === candidate.facturaEmitidaId)
+    const overlaps = existing.filter(row => row.movimientoId === candidate.movimientoId || row.movimientoParId === candidate.movimientoId || claimsInvoice(row, candidate.facturaEmitidaId))
+    if (siblings.length !== 1 || overlaps.some(row => !sameExisting(row, candidate))) {
+      stats.conflicts++
+      review(stats, { facturaEmitidaId: candidate.facturaEmitidaId, movimientoId: candidate.movimientoId, code: 'M8_PROPUESTA_EXISTENTE_O_RECLAMACION_CONFLICTIVA' })
+      if (!stats.blockers.includes('M8_CONFLICTO_PRESERVADO')) stats.blockers.push('M8_CONFLICTO_PRESERVADO')
+    } else if (overlaps.length) stats.existing++
+    else pending.push(candidate)
+  }
+  if (pending.length && !stats.generationId) {
+    const id = randomUUID()
+    const created = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      INSERT INTO modo_facil_generaciones_cobro(id,fuente,resumen)
+      VALUES(CAST(${id} AS uuid),${SOURCE},CAST(${JSON.stringify({ schema: SOURCE, actorId, referencesRead: stats.referencesRead, m8Reads: stats.m8Reads })} AS jsonb))
+      RETURNING id::text AS id
+    `)
+    if (created.length !== 1 || created[0].id !== id) throw new ConciliarDirectMaterializationError(409, 'M8_GENERACION_NO_CREADA', 'No se pudo crear la generación nativa.')
+    stats.generationId = id
+    stats.generationCreated = true
+  }
+  for (const candidate of pending) {
+    const id = randomUUID()
+    const inserted = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      INSERT INTO modo_facil_propuestas_cobro(id,generacion_id,movimiento_id,movimiento_par_id,importe_movimiento_centimos,
+        metodo,nivel,estado_propuesto,motivo_no_requiere,lineas,composicion,explicacion,fingerprint)
+      VALUES(CAST(${id} AS uuid),CAST(${stats.generationId} AS uuid),${candidate.movimientoId},NULL,${candidate.importeMovimientoCentimos},
+        ${candidate.metodo},${candidate.nivel},${candidate.estadoPropuesto},NULL,CAST(${JSON.stringify(candidate.lineas)} AS jsonb),
+        CAST(${JSON.stringify(candidate.composicion)} AS jsonb),${candidate.explicacion},${candidate.fingerprint})
+      ON CONFLICT (generacion_id,movimiento_id) DO NOTHING RETURNING id::text AS id
+    `)
+    if (inserted.length === 1 && inserted[0].id === id) stats.inserted++
+    else if (inserted.length === 0) {
+      stats.conflicts++
+      review(stats, { facturaEmitidaId: candidate.facturaEmitidaId, movimientoId: candidate.movimientoId, code: 'M8_INSERCION_CONFLICTIVA_PRESERVADA' })
+      if (!stats.blockers.includes('M8_CONFLICTO_PRESERVADO')) stats.blockers.push('M8_CONFLICTO_PRESERVADO')
+    } else throw new ConciliarDirectMaterializationError(409, 'M8_PROPUESTA_NO_CREADA', 'No se pudo verificar la inserción nativa.')
+  }
+  stats.reviews = new Set(stats.diagnostics.map(item => item.movimientoId ?? item.facturaEmitidaId).filter(Boolean)).size
+  return stats
+}

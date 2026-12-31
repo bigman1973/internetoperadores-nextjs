@@ -1,0 +1,48 @@
+name: M8 - reconstrucción manual de Bandeja
+
+on:
+  pull_request:
+    branches: [staging, main]
+    paths:
+      - 'app/api/admin/finanzas/conciliar/route.ts'
+      - 'components/finanzas/conciliar-unificado/ConciliarUnificado.tsx'
+      - 'lib/finanzas/conciliar-manual-rebuild.ts'
+      - 'lib/finanzas/conciliar-rebuild-contract.ts'
+      - 'lib/finanzas/conciliar-direct-proposals.ts'
+      - 'lib/finanzas/conciliar-db.ts'
+      - 'lib/finanzas/conciliar-direct-review.ts'
+      - 'lib/finanzas/conciliar-live-access.ts'
+      - 'lib/finanzas/reconciliation-proposals-db.ts'
+      - 'lib/impersonation-policy.ts'
+      - 'tests/m8*Rebuild*'
+      - 'tests/m8DirectMaterialization.synthetic.test.ts'
+      - 'tests/m8DirectReviewProjection.synthetic.test.ts'
+      - 'tests/m8LiveAccessContract.synthetic.test.ts'
+      - 'tests/conciliar-g7-live-access.test.ts'
+      - 'prisma/migrations/20261231094500_conciliar_manual_rebuild/**'
+      - '.github/workflows/m8-rebuild-bandeja.yml'
+      - 'package.json'
+  push:
+    branches: [staging, main, 'fix/m8-rebuild-bandeja-20261231']
+
+permissions:
+  contents: read
+
+jobs:
+  rebuild:
+    name: m8/reconstruccion-bandeja
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - run: corepack enable
+      - run: corepack pnpm@10.28.0 install --frozen-lockfile --ignore-scripts
+      - name: Cliente Prisma local; ninguna conexión a datos
+        run: corepack pnpm@10.28.0 exec prisma generate
+      - name: Handler, servicio, materialización y botón reales con backend en memoria
+        run: corepack pnpm@10.28.0 test:m8:rebuild

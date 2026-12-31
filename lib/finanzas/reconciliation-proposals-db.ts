@@ -332,10 +332,10 @@ const m8InvoiceProjection = Prisma.sql`
   LEFT JOIN LATERAL (SELECT SUM(v.importe_centimos)::bigint AS asignado FROM vinculos_movimiento_documento v
     WHERE v.documento_conciliable_id=d.id AND v.activo) a ON TRUE
 `
-export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
+/** Server-only reader in a caller-owned snapshot. It never opens a transaction
+ * or writes; the source universe is returned only for native materialization. */
+export async function readPropuestasFacturaM8Tx(tx: Prisma.TransactionClient, facturaEmitidaId: string) {
   if (!UUID.test(facturaEmitidaId)) fail(400, 'VALIDATION_ERROR', 'La factura emitida debe tener un identificador válido.')
-  return prisma.$transaction(async tx => {
-    await tx.$executeRaw`SET TRANSACTION READ ONLY`
     const selectedRows = await tx.$queryRaw<M8InvoiceRow[]>(Prisma.sql`${m8InvoiceProjection} WHERE fe.id=${facturaEmitidaId} LIMIT 2`)
     if (selectedRows.length !== 1) fail(404, 'FACTURA_NO_ENCONTRADA', 'La factura emitida no existe.')
     const selected = m8Invoice(selectedRows[0])
@@ -486,6 +486,16 @@ export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
     const proposals = proposeM8Collections({ facturaId: selected.id, facturas: invoices, movimientos: movements, grupos: groups, lecturasTruncadas: truncated })
     return { factura: selected, propuestas: proposals, lecturasTruncadas: truncated, advertencias: [...new Set(warnings)],
       requiereConfirmacionHumana: true, noEscrituras: true,
-      confirmacionHref: `/admin/finanzas/conciliar?vista=cobros&q=${encodeURIComponent(selected.numero ?? '')}` }
+      confirmacionHref: `/admin/finanzas/conciliar?vista=cobros&q=${encodeURIComponent(selected.numero ?? '')}`,
+      fuentesM8: { facturas: invoices, movimientos: movements, grupos: groups } }
+}
+
+/** The public GET contract remains RR/RO and does not expose internal sources. */
+export async function readPropuestasFacturaM8(facturaEmitidaId: string) {
+  if (!UUID.test(facturaEmitidaId)) fail(400, 'VALIDATION_ERROR', 'La factura emitida debe tener un identificador válido.')
+  return prisma.$transaction(async tx => {
+    await tx.$executeRaw`SET TRANSACTION READ ONLY`
+    const { fuentesM8: _sources, ...result } = await readPropuestasFacturaM8Tx(tx, facturaEmitidaId)
+    return result
   }, { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead, maxWait: 10_000, timeout: 45_000 })
 }

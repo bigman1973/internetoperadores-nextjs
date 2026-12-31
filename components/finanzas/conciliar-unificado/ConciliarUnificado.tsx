@@ -12,6 +12,7 @@ import { hasHumanOwnTransferConfirmation, requiresSeparateRemesaConfirmation } f
 import { canConfirmSuggestion, noRequireReasonLabel, suggestionEvidenceLabel, type EasyMovement, type EasySuggestion } from '@/components/finanzas/easy/easy-contract';
 import { parseEasyAccessProfile, type EasyAccessProfile } from '@/components/finanzas/easy/easy-two-step-client';
 import type { ParaPedirRead } from '@/lib/finanzas/para-pedir-contract';
+import { parseConciliarRebuildResponse } from '@/lib/finanzas/conciliar-rebuild-contract';
 import type { CuentaCuadre, RemesaResumen, ResumenConciliar } from '@/lib/finanzas/conciliar-cuadre';
 import {
   CHIPS, PAGINA_BANDEJA, MOTIVOS_NO_REQUIERE, VISTAS, bloqueoPorCuadre, buildKpis, buildPasos, claseEstadoCadena, corteMinimo,
@@ -73,6 +74,8 @@ export default function ConciliarUnificado(props: ConciliarUnificadoProps) {
   const [ocupado, setOcupado] = useState(false);
   const [reintento, setReintento] = useState<Reintento | null>(null);
   const [recibos, setRecibos] = useState<readonly Recibo[]>([]);
+  const [reconstruccion, setReconstruccion] = useState('');
+  const reconstruyendo = useRef(false);
 
   /* ───────── estado de la bandeja ───────── */
   const [chip, setChip] = useState<ChipKey>('all');
@@ -157,6 +160,25 @@ export default function ConciliarUnificado(props: ConciliarUnificadoProps) {
       else decir(err instanceof Error ? err.message : 'No se pudo completar la acción.');
     } finally { setOcupado(false); }
   }, [ocupado, sesion, decir, refrescar]);
+
+  const comprobarReconstruccion = useCallback((raw: unknown) => {
+    let result;
+    try { result = parseConciliarRebuildResponse(raw); }
+    catch { throw new ResultadoIncierto('No se pudo comprobar la reconstrucción; reintenta con la misma clave.'); }
+    setReconstruccion(`Bandeja reconstruida: ${nf(result.rows)} filas · versión ${result.projectionVersion}. Ningún cobro confirmado.`);
+    setFacil(new Map());
+    setBandeja(VACIO);
+    decir('Bandeja reconstruida. Revisa las propuestas; las confirmaciones siguen siendo manuales.');
+    refrescar();
+  }, [decir, refrescar]);
+
+  const reconstruirBandeja = useCallback(async () => {
+    if (ocupado || reintento || reconstruyendo.current || perfil?.canWrite !== true) return;
+    reconstruyendo.current = true;
+    try {
+      await enviar(API_CONCILIAR, { action: 'reconstruir_bandeja', idempotencyKey: makeIdempotencyKey() }, 'reconstrucción de bandeja', comprobarReconstruccion);
+    } finally { reconstruyendo.current = false; }
+  }, [ocupado, reintento, perfil?.canWrite, enviar, comprobarReconstruccion]);
 
   const guardarRecibo = useCallback((r: Omit<Recibo, 'deshecho' | 'key'>) => setRecibos(cur => [{ ...r, key: `${r.tipo}:${r.operationId}`, deshecho: false }, ...cur.filter(x => x.operationId !== r.operationId)].slice(0, 20)), []);
 
@@ -315,6 +337,7 @@ export default function ConciliarUnificado(props: ConciliarUnificadoProps) {
             <span className="small muted">Cobertura revisada hasta {corte ? fechaLarga(corte).slice(0, 5) : '—'} · {activas.length} cuentas</span>
             <a className="btn" href="/admin/finanzas/importar">Cargar extractos</a>
             {props.documentosHabilitados === true && !sesion && (props.documentosEnvironment === 'production' || props.documentosEnvironment === 'staging' || perfil?.environment === 'staging') && <button className="btn" type="button" onClick={() => setDocumentosAbierto(a => !a)} aria-expanded={documentosAbierto}>Documentos</button>}
+            <button className="btn" type="button" disabled={ocupado || !!reintento || perfil?.canWrite !== true} onClick={() => void reconstruirBandeja()} title="Reconstruye las propuestas con los movimientos ya importados. No confirma ningún cobro.">{ocupado && reconstruyendo.current ? 'Reconstruyendo…' : 'Reconstruir bandeja'}</button>
             <button className="btn primary" type="button" onClick={() => irA('reglas')}>Aplicar reglas automáticas</button>
             <Menu label="Acciones">{close => <>
               <button type="button" role="menuitem" onClick={() => { close(); void exportarExcel(); }}>Exportar a Excel</button>
@@ -331,6 +354,7 @@ export default function ConciliarUnificado(props: ConciliarUnificadoProps) {
     </header>
     <main className="wrap">
       <p className="replaces" style={{ margin: 0 }}>Una sola pantalla en lugar de cinco: Conciliar, Conciliación, Modo fácil, Pendientes y Conciliación de remesas. Todas las cifras son reales; el panel propone y tú confirmas.</p>
+      {reconstruccion && <p className="note" role="status">{reconstruccion}</p>}
       <div className="panel">
         <h2>Cómo se cierra el mes</h2>
         <p className="help">Cinco pasos, en orden. Pulsa uno para ir a él.</p>
@@ -343,7 +367,7 @@ export default function ConciliarUnificado(props: ConciliarUnificadoProps) {
 
       {documentosAbierto && props.documentosHabilitados === true && !sesion && (props.documentosEnvironment === 'production' || props.documentosEnvironment === 'staging' || perfil?.environment === 'staging') && <DocumentosWorkspace eligible={true} environment={props.documentosEnvironment ?? 'staging'} stagingOnly={props.documentosEnvironment !== 'production'} acting={false} canWrite={props.documentosCanWrite === true} onClose={() => setDocumentosAbierto(false)} />}
 
-      {reintento && <div className="note bad" role="alert"><b>Resultado sin comprobar: {reintento.etiqueta}.</b> No repitas otra acción; reintenta exactamente esta. <button className="btn small" type="button" disabled={ocupado} onClick={() => { const r = reintento; void enviar(r.url, r.body, r.etiqueta, () => { decir('Hecho.'); refrescar(); }); }}>Reintentar la misma acción</button> <button className="btn small" type="button" onClick={() => { setReintento(null); refrescar(); }}>Actualizar y descartar</button></div>}
+      {reintento && <div className="note bad" role="alert"><b>Resultado sin comprobar: {reintento.etiqueta}.</b> No repitas otra acción; reintenta exactamente esta. <button className="btn small" type="button" disabled={ocupado} onClick={() => { const r = reintento; void enviar(r.url, r.body, r.etiqueta, r.body.action === 'reconstruir_bandeja' ? comprobarReconstruccion : () => { decir('Hecho.'); refrescar(); }); }}>Reintentar la misma acción</button> <button className="btn small" type="button" onClick={() => { setReintento(null); refrescar(); }}>Actualizar y descartar</button></div>}
 
       {vista === 'bandeja' && <section className="view" id="v-bandeja">
         <div className="lay">
