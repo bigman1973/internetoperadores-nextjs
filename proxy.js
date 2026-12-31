@@ -1120,10 +1120,14 @@ export async function proxy(request) {
       return NextResponse.json(m365LegacyPendingBody(), { status: 503, headers: { 'Cache-Control': 'private, no-store' } });
     }
     // CRM: sólo el GET propio de lectura exacta; no altera autenticación/ACL ni la ventana financiera.
-  const crmOutlookReadAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
+    const crmOutlookReadAllowed = !trustedHeaders.has(IMPERSONATION_HEADER)
       && !request.headers.has(EXPECTED_IMPERSONATION_SESSION_HEADER)
       && m365FichaLecturaRequestAllowed(request);
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed && !m2DashboardNightAllowed) return blockedBoundary(
+    // M18 LIVE Production only: routing exception, never authentication or an early return.
+    const supportDownloadsAllowed = path === '/api/cron/soporte-remoto-check'
+      && !trustedHeaders.has(IMPERSONATION_HEADER)
+      && (await import('./lib/soporte-remoto/boundary')).supportDownloadRequestAllowed(request, process.env);
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed && !supportDownloadsAllowed && !m2DashboardNightAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
     );

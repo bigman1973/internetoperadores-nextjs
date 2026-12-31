@@ -8,6 +8,7 @@ import * as renderSurface from '../lib/admin-render-surface'
 import * as highRiskPolicy from '../lib/high-risk-api-policy'
 import * as m2Boundary from '../lib/m2/dashboard-summary-night-boundary'
 import { createM2DashboardNightHttpHandler } from '../lib/m2/dashboard-summary-night-http'
+import * as supportBoundary from '../lib/soporte-remoto/boundary'
 
 type Env = m2Boundary.M2DashboardNightEnvironment
 const endpoint = `${m2Boundary.M2_DASHBOARD_NIGHT_ORIGIN}${m2Boundary.M2_DASHBOARD_NIGHT_PATH}`
@@ -15,7 +16,7 @@ const bearer = 'm2-proxy-only-synthetic-bearer-not-live'
 const stage: Env = Object.freeze({
   VERCEL_ENV: 'production', VERCEL_GIT_COMMIT_REF: 'main',
   FINANCE_MODEL_PRODUCTION_ENABLED: '1', FINANCE_EXTERNAL_ACTIONS_DISABLED: '1',
-  CRON_SECRET: bearer,
+  M2_CRON_SECRET: bearer,
 })
 
 function request(url = endpoint, method = 'POST', changes: Record<string, string | null> = {}, body?: string) {
@@ -67,6 +68,7 @@ function harness(delta: Env = {}) {
     './lib/admin-render-surface': renderSurface,
     './lib/high-risk-api-policy': highRiskPolicy,
     './lib/m2/dashboard-summary-night-boundary': m2Boundary, // Native export; never always-true.
+    './lib/soporte-remoto/boundary': supportBoundary, // Published Main boundary, not a forced denial.
     './lib/finanzas/conciliar-runtime': { conciliarRuntimeConfigured: () => null },
     './lib/altas/contrato-access': { hasAltaContractCapability: () => forbidden('alta capability') },
     './lib/m365-legacy-policy': {
@@ -318,9 +320,16 @@ for (const path of ['/api/cron/m2-dashboard', '/api/cron/m2-dashboard-night/extr
   '/api/cron/finance-sync-worker', '/api/cron/finance-sync-daily', '/api/cron/asistente-informe',
   '/api/cron/soporte-remoto-check', '/api/cron/soporte-remoto-test', '/api/cron/otro-cron']) {
   for (const method of ['POST', 'GET']) {
-    test(`neighbour remains blocked; M2 grants no other cron: ${method} ${path}`, async () => {
+    test(`M2 grants no other cron; published M18 keeps its own routing: ${method} ${path}`, async () => {
       const h = harness(), url = `https://www.internetoperadores.com${path}`
-      await assertBlocked(await h.run(request(url, method)))
+      const input = request(url, method)
+      if (path === '/api/cron/soporte-remoto-check' && method === 'GET') {
+        // Main M18 already routes this exact GET; its handler still requires
+        // its own M18 credential. Never force its real boundary to false.
+        assert.equal(supportBoundary.supportDownloadRequestAllowed(input, h.env), true)
+        assertNext(await h.run(input))
+        assert.equal(h.imports.filter(name => name === './lib/soporte-remoto/boundary').length, 1)
+      } else await assertBlocked(await h.run(input))
       assert.equal(h.imports.includes('./lib/m2/dashboard-summary-night-boundary'), false)
       await assertHandlerRejects(request(url, method), h.env)
     })
