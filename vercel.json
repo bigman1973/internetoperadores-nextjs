@@ -4,6 +4,7 @@
   "cleanUrls": true,
   "git": {
     "deploymentEnabled": {
+      "fix/m8-rebuild-short-tx-20261231": false,
       "fix/m8-conciliar-batches-20261231": false,
       "fix/m8-rebuild-bandeja-20261231": false,
       "fix/m8-direct-transfers-20261230": false,

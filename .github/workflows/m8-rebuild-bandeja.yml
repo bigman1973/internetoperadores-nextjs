@@ -12,10 +12,11 @@ on:
       - 'lib/finanzas/conciliar-db.ts'
       - 'lib/finanzas/conciliar-direct-review.ts'
       - 'lib/finanzas/conciliar-live-access.ts'
+      - 'lib/finanzas/conciliar-preparation-epoch.ts'
       - 'lib/finanzas/reconciliation-proposals-db.ts'
       - 'lib/impersonation-policy.ts'
       - 'tests/m8*Rebuild*'
-      - 'tests/m8DirectMaterialization.synthetic.test.ts'
+      - 'tests/m8DirectMaterialization*.synthetic.test.ts'
       - 'tests/m8DirectReviewProjection.synthetic.test.ts'
       - 'tests/m8LiveAccessContract.synthetic.test.ts'
       - 'tests/conciliar-g7-live-access.test.ts'
@@ -23,7 +24,7 @@ on:
       - '.github/workflows/m8-rebuild-bandeja.yml'
       - 'package.json'
   push:
-    branches: [staging, main, 'fix/m8-rebuild-bandeja-20261231', 'fix/m8-conciliar-batches-20261231']
+    branches: [staging, main, 'fix/m8-rebuild-bandeja-20261231', 'fix/m8-conciliar-batches-20261231', 'fix/m8-rebuild-short-tx-20261231']
 
 permissions:
   contents: read

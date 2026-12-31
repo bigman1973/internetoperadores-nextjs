@@ -1,0 +1,331 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import { Prisma } from '@prisma/client'
+import ts from 'typescript'
+import { preparationHash } from '../lib/finanzas/conciliar-preparation-core'
+
+const source = readFileSync('lib/finanzas/conciliar-preparation-epoch.ts', 'utf8')
+const compiled = (text: string) => ts.transpileModule(text, { compilerOptions: {
+  module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022,
+} }).outputText
+
+// Load the complete shipped module, not a copied allowlist or classifier. Its
+// client is inert and process/global singleton state stays inside this VM. No
+// connection, actual middleware request, credentials or environment mutation.
+function realClassifier() {
+  class InertPrisma {
+    $use() { /* no request can execute */ }
+    $transaction() { throw new Error('NO_DATABASE_IN_SYNTHETIC_CLASSIFIER') }
+  }
+  const dependencies: Record<string, unknown> = {
+    'node:async_hooks': { AsyncLocalStorage },
+    '@prisma/client': { Prisma, PrismaClient: InertPrisma },
+    '@/lib/impersonation-context': {}, '@/lib/impersonation-policy': {},
+    '@/lib/finanzas/conciliar-runtime': {},
+    '@/lib/finanzas/conciliar-recovery-lock-sql': { REVIEWED_CONCILIAR_RECOVERY_LOCK_SQL: new Set() },
+    './isp-origen-server': {},
+  }
+  const module = { exports: {} }
+  runInNewContext(compiled(readFileSync('lib/prisma.ts', 'utf8')), {
+    module, exports: module.exports, process: { env: {} },
+    require: (name: string) => {
+      assert.ok(Object.hasOwn(dependencies, name), `unexpected classifier dependency: ${name}`)
+      return dependencies[name]
+    },
+  })
+  const api = module.exports as { classifyPrisma5RawSqlStatement(args: unknown): string }
+  assert.equal(typeof api.classifyPrisma5RawSqlStatement, 'function')
+  return api.classifyPrisma5RawSqlStatement
+}
+const classify = realClassifier()
+
+type CatalogRow = { name: string; oid: string; shape: string }
+type SourceRow = { contents: unknown; xmin: string }
+type DigestRow = { name: string; count: string; digest: string }
+type EpochApi = {
+  PREPARATION_EPOCH_EXCLUDED_TABLES: readonly string[]
+  readConciliarPreparationSourceEpochTx(tx: unknown, manualRebuild?: boolean): Promise<string>
+}
+const byteOrder = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+// A deterministic synthetic stand-in, NOT PostgreSQL hashtextextended. These
+// state-change tests exercise server reduction/validation; separate assertions
+// below verify every real SQL template, all-row/xmin input and SQL-only arrays.
+function modeledDigest(rows: SourceRow[]): string {
+  const hashes = rows.map(row => preparationHash([row.contents, row.xmin])).sort(byteOrder)
+  const hash = preparationHash(hashes)
+  return [0, 1, 2, 3].map(index => BigInt.asIntN(64, BigInt(`0x${hash.slice(index * 16, index * 16 + 16)}`)).toString()).join(':')
+}
+function fixture(names = ['documentos_conciliables']) {
+  const module = { exports: {} }
+  runInNewContext(compiled(source), {
+    module, exports: module.exports, process: { env: {} }, Map, Set, Error,
+    require: (name: string) => {
+      if (name === '@prisma/client') return { Prisma }
+      assert.equal(name, './conciliar-preparation-core')
+      return { preparationHash }
+    },
+  })
+  const queries: Prisma.Sql[] = []
+  const state = {
+    catalog: names.map((name, index) => ({ name, oid: String(index + 10), shape: '{1:id:2950:-1:true}' })),
+    sources: new Map(names.map(name => [name, [{ contents: { id: 'synthetic-document', amount: 96 }, xmin: '10' }] as SourceRow[]])),
+    catalogOverride: undefined as unknown[] | undefined,
+    digestOverride: undefined as unknown[] | undefined,
+    legacyDigest: 'a'.repeat(32), reverseDigests: false, enforceReadOnly: true,
+  }
+  let selected: CatalogRow[] = []
+  const tx = { $queryRaw: async (query: Prisma.Sql) => {
+    queries.push(query)
+    if (state.enforceReadOnly) {
+      assert.equal(classify([query]), 'read_only', query.sql)
+      assert.equal(classify([query.strings, ...query.values]), 'read_only', query.sql)
+      assert.equal(classify([query.text, ...query.values]), 'read_only', query.sql)
+    }
+    if (query.sql.includes('FROM pg_class')) {
+      selected = state.catalog.filter(table => !query.values.includes(table.name)).sort((a, b) => byteOrder(a.name, b.name)).slice(0, 1001)
+      return state.catalogOverride ?? selected
+    }
+    if (state.digestOverride) return state.digestOverride
+    const result: DigestRow[] = selected.map(table => {
+      const rows = state.sources.get(table.name) ?? []
+      return { name: table.name, count: String(rows.length), digest: query.sql.includes('md5(') ? state.legacyDigest : modeledDigest(rows) }
+    })
+    return state.reverseDigests ? result.reverse() : result
+  } }
+  const api = module.exports as EpochApi
+  return { api, queries, tx, state, read: () => api.readConciliarPreparationSourceEpochTx(tx, true) }
+}
+
+test('manual source epoch excludes exactly its derived side plus its own receipt and acting audit', async () => {
+  const f = fixture()
+  await f.read()
+  const excluded = f.queries[0].values
+  assert.deepEqual(excluded, [...f.api.PREPARATION_EPOCH_EXCLUDED_TABLES, 'recibos_reconstruccion_conciliar', 'impersonation_event_log'])
+  for (const name of ['usuarios_admin', 'impersonation_sessions', 'impersonation_session_ends',
+    'documentos_conciliables', 'nomina_documentos', 'facturas_emitidas', 'facturas_recibidas',
+    'modo_facil_generaciones_cobro', 'modo_facil_propuestas_cobro', 'recibos_cobro_remesa_b7',
+    'recibos_pago_remesa', 'confirming_documentos', 'vinculos_movimiento_documento']) {
+    assert.ok(!excluded.includes(name), `${name} remains an epoch source`)
+  }
+  assert.equal(f.queries.length, 2)
+})
+
+test('all real manual SQL templates pass the shipped classifier in all Prisma 5 raw argument shapes', async () => {
+  const f = fixture(['documentos_conciliables', 'usuarios_admin', 'impersonation_sessions', 'recibos_cobro_remesa_b7', 'select'])
+  assert.match(await f.read(), /^[a-f0-9]{64}$/)
+  assert.equal(f.queries.length, 2)
+  const [catalog, hashes] = f.queries
+  assert.match(catalog.sql, /array_agg\(a\.attnum::text[\s\S]+ORDER BY a\.attnum\)::text/)
+  assert.match(catalog.sql, /n\.nspname='public' AND c\.relkind IN \('r','p'\)/)
+  assert.match(catalog.sql, /a\.attnum>0 AND NOT a\.attisdropped/)
+  assert.match(catalog.sql, /ORDER BY c\.relname COLLATE "C" LIMIT 1001/)
+  assert.equal((hashes.sql.match(/UNION ALL/g) ?? []).length, 4)
+  for (const name of ['documentos_conciliables', 'usuarios_admin', 'impersonation_sessions', 'recibos_cobro_remesa_b7', 'select']) {
+    assert.ok(hashes.sql.includes(`public."${name}"`))
+  }
+  assert.match(hashes.sql, /row_to_json\(s\)::text\|\|':'\|\|s\.xmin::text/)
+  for (const seed of [0, 1, 2, 3]) {
+    assert.ok(hashes.sql.includes(`hashtextextended(row_content,${seed})`))
+    assert.ok(hashes.sql.includes(`hashtextextended(row_hashes,${seed})`))
+  }
+  assert.match(hashes.sql, /count\(\*\)::text/)
+  assert.match(hashes.sql, /array_agg\(row_hash ORDER BY row_hash COLLATE "C"\)::text/)
+  assert.match(hashes.sql, /COALESCE\(array_agg[\s\S]+,'\{\}'\)/)
+  assert.match(hashes.sql, /SELECT name,count,digest FROM/)
+  assert.doesNotMatch(hashes.sql, /\bDISTINCT\b|\bWHERE\b|\bOFFSET\b|\bTABLESAMPLE\b/)
+  assert.equal((hashes.sql.match(/\bLIMIT\b/g) ?? []).length, 1, 'only result tables are capped, never source rows')
+  for (const query of f.queries) assert.doesNotMatch(query.sql, /string_agg|\bmd5\b|to_jsonb|FOR UPDATE|FOR SHARE|INSERT|DELETE|pg_advisory/)
+})
+
+test('SQL returns only opaque digests/count/catalog, never financial row contents or arrays', async () => {
+  const f = fixture()
+  const privateMarker = 'SYNTHETIC_PRIVATE_FINANCIAL_CONTENT_NEVER_EXPORT'
+  f.state.sources.get('documentos_conciliables')![0].contents = { privateMarker, amount: 9611 }
+  const epoch = await f.read()
+  assert.match(epoch, /^[a-f0-9]{64}$/)
+  assert.equal(epoch.length, 64)
+  assert.deepEqual(f.queries[1].values, ['documentos_conciliables'])
+  for (const query of f.queries) assert.ok(!JSON.stringify({ sql: query.sql, values: query.values }).includes(privateMarker))
+  assert.match(f.queries[1].sql, /^\s*SELECT name,count,digest FROM/)
+})
+
+test('default/explicit false retain the exact legacy SQL, exclusions and server hash; legacy stays unknown', async () => {
+  const f = fixture()
+  f.state.enforceReadOnly = false
+  const first = await f.api.readConciliarPreparationSourceEpochTx(f.tx)
+  const expectedCatalog = Prisma.sql`
+    SELECT c.relname AS name,c.oid::text AS oid,
+      COALESCE((SELECT string_agg(a.attname||':'||a.atttypid::text||':'||a.atttypmod::text||':'||a.attnotnull::text,',' ORDER BY a.attnum)
+        FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped),'') AS shape
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND c.relkind IN ('r','p')
+      AND c.relname NOT IN (${Prisma.join(Array.from(f.api.PREPARATION_EPOCH_EXCLUDED_TABLES))})
+    ORDER BY c.relname LIMIT 1001
+  `
+  const expectedBranch = Prisma.sql`
+      SELECT ${'documentos_conciliables'}::text AS name,count(*)::text AS count,md5(COALESCE(string_agg(row_hash,'' ORDER BY row_hash),'')) AS digest
+      FROM (SELECT md5(to_jsonb(s)::text||':'||s.xmin::text) AS row_hash FROM ${Prisma.raw('public."documentos_conciliables"')} s) source_hashes
+  `
+  const expectedHashes = Prisma.sql`
+    SELECT name,count,digest FROM (${Prisma.join([expectedBranch], ' UNION ALL ')}) hashes ORDER BY name COLLATE "C" LIMIT 1001
+  `
+  for (const [actual, expected] of [[f.queries[0], expectedCatalog], [f.queries[1], expectedHashes]]) {
+    assert.equal(actual.sql, expected.sql)
+    assert.deepEqual(actual.values, expected.values)
+    assert.equal(classify([actual]), 'unknown')
+  }
+  assert.equal(first, preparationHash({ tables: [{ ...f.state.catalog[0], count: '1', digest: 'a'.repeat(32) }], controlledDrive: null, driveAlias: null }))
+  const second = await f.api.readConciliarPreparationSourceEpochTx(f.tx, false)
+  assert.equal(first, second)
+  assert.equal(f.queries[2].sql, f.queries[0].sql)
+  assert.equal(f.queries[3].sql, f.queries[1].sql)
+})
+
+test('a persistent financial content change changes the manual epoch without any queue/state change', async () => {
+  const f = fixture(), first = await f.read()
+  f.state.sources.get('documentos_conciliables')![0].contents = { id: 'synthetic-document', amount: 97 }
+  assert.notEqual(await f.read(), first)
+})
+
+test('xmin-only changes and same-content replacement are included, not just JSON changes', async () => {
+  const f = fixture(), first = await f.read()
+  f.state.sources.get('documentos_conciliables')![0].xmin = '11'
+  assert.notEqual(await f.read(), first)
+  assert.match(f.queries[1].sql, /s\.xmin::text/)
+})
+
+test('duplicate source rows and all row counts are retained; physical row order is irrelevant', async () => {
+  const f = fixture(), rows = f.state.sources.get('documentos_conciliables')!
+  const one = await f.read()
+  rows.push({ ...rows[0] })
+  const duplicate = await f.read()
+  assert.notEqual(duplicate, one)
+  rows.push({ contents: { id: 'another' }, xmin: '12' })
+  const three = await f.read()
+  rows.reverse()
+  assert.equal(await f.read(), three)
+  rows.pop()
+  assert.notEqual(await f.read(), three)
+})
+
+test('count changes affect the server epoch even if an opaque digest is unchanged', async () => {
+  const f = fixture()
+  f.state.digestOverride = [{ name: 'documentos_conciliables', count: '1', digest: '1:2:3:4' }]
+  const first = await f.read()
+  f.state.digestOverride = [{ name: 'documentos_conciliables', count: '2', digest: '1:2:3:4' }]
+  assert.notEqual(await f.read(), first)
+})
+
+test('column shape and table OID changes alter the epoch even with identical source digests', async () => {
+  const f = fixture(), first = await f.read()
+  f.state.catalog[0].shape = '{1:id:2950:-1:true,2:amount:1700:-1:false}'
+  const changedSchema = await f.read()
+  assert.notEqual(changedSchema, first)
+  f.state.catalog[0].oid = '11'
+  assert.notEqual(await f.read(), changedSchema)
+})
+
+test('adding/removing empty public source tables changes the epoch; catalog order is stable', async () => {
+  const f = fixture(), first = await f.read()
+  f.state.catalog.unshift({ name: 'empty_source', oid: '50', shape: '{}' })
+  const added = await f.read()
+  assert.notEqual(added, first)
+  f.state.catalog.reverse()
+  f.state.reverseDigests = true
+  assert.equal(await f.read(), added)
+  f.state.catalog = f.state.catalog.filter(table => table.name !== 'empty_source')
+  assert.equal(await f.read(), first)
+})
+
+test('no public sources skips the hash statement; an empty source remains an epoch member', async () => {
+  const f = fixture([]), emptyCatalog = await f.read()
+  assert.equal(f.queries.length, 1)
+  f.state.catalog.push({ name: 'empty_source', oid: '10', shape: '{}' })
+  assert.notEqual(await f.read(), emptyCatalog)
+  assert.equal(f.queries.length, 3)
+})
+
+test('only own manual receipt/audit and derived side changes are excluded; source authority stays live', async () => {
+  const names = ['documentos_conciliables', 'usuarios_admin', 'impersonation_sessions', 'recibos_cobro_remesa_b7',
+    'recibos_reconstruccion_conciliar', 'impersonation_event_log', 'conciliar_proyecciones']
+  const f = fixture(names), first = await f.read()
+  for (const name of names.slice(4)) f.state.sources.get(name)!.push({ contents: { changed: true }, xmin: '99' })
+  assert.equal(await f.read(), first)
+  for (const name of names.slice(0, 4)) {
+    const before = await f.read()
+    f.state.sources.get(name)!.push({ contents: { changed: true }, xmin: '99' })
+    assert.notEqual(await f.read(), before, `${name} changes remain visible`)
+  }
+})
+
+test('invalid catalog fails closed before constructing any dynamic identifier', async t => {
+  const valid = { name: 'documentos_conciliables', oid: '10', shape: '{}' }
+  const cases: Array<[string, unknown[]]> = [
+    ['unsafe name', [{ ...valid, name: 'invalid-name' }]],
+    ['identifier injection', [{ ...valid, name: 'x"; DELETE FROM documentos_conciliables' }]],
+    ['non-string name', [{ ...valid, name: null }]],
+    ['missing shape', [{ name: valid.name, oid: valid.oid }]],
+    ['non-string shape', [{ ...valid, shape: [] }]],
+    ['invalid OID', [{ ...valid, oid: 'not-an-oid' }]],
+    ['out-of-range OID', [{ ...valid, oid: '4294967296' }]],
+    ['duplicate name', [valid, { ...valid, oid: '11' }]],
+    ['duplicate OID', [valid, { ...valid, name: 'another_source' }]],
+    ['excluded manual receipt', [{ ...valid, name: 'recibos_reconstruccion_conciliar' }]],
+    ['excluded derived side', [{ ...valid, name: 'conciliar_proyecciones' }]],
+    ['null entry', [null]],
+  ]
+  for (const [label, catalog] of cases) await t.test(label, async () => {
+    const f = fixture()
+    f.state.catalogOverride = catalog
+    await assert.rejects(f.read(), /CONCILIAR_PREPARATION_SOURCE_CATALOG_INVALID/)
+    assert.equal(f.queries.length, 1)
+  })
+})
+
+test('invalid/missing/duplicate/unexpected source digests fail closed', async t => {
+  const valid = { name: 'documentos_conciliables', count: '1', digest: '1:-2:3:-4' }
+  const cases: Array<[string, unknown[]]> = [
+    ['missing row', []], ['duplicate row', [valid, valid]],
+    ['unexpected table', [{ ...valid, name: 'another_source' }]],
+    ['negative count', [{ ...valid, count: '-1' }]],
+    ['numeric count', [{ ...valid, count: 1 }]],
+    ['fractional count', [{ ...valid, count: '1.5' }]],
+    ['malformed digest', [{ ...valid, digest: 'wrong' }]],
+    ['legacy digest', [{ ...valid, digest: 'a'.repeat(32) }]],
+    ['missing lane', [{ ...valid, digest: '1:2:3' }]],
+    ['extra lane', [{ ...valid, digest: '1:2:3:4:5' }]],
+    ['oversized lane', [{ ...valid, digest: '12345678901234567890:2:3:4' }]],
+    ['null entry', [null]],
+  ]
+  for (const [label, rows] of cases) await t.test(label, async () => {
+    const f = fixture()
+    f.state.digestOverride = rows
+    await assert.rejects(f.read(), /CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID/)
+  })
+})
+
+test('1000 public tables are accepted without source-row caps; 1001 fails before scanning', async () => {
+  const f = fixture(Array.from({ length: 1000 }, (_, index) => `source_${String(index).padStart(4, '0')}`))
+  assert.match(await f.read(), /^[a-f0-9]{64}$/)
+  assert.equal(f.queries.length, 2)
+  assert.equal((f.queries[1].sql.match(/FROM public\."source_/g) ?? []).length, 1000)
+  f.state.catalog.push({ name: 'source_1000', oid: '1010', shape: '{}' })
+  const before = f.queries.length
+  await assert.rejects(f.read(), /CONCILIAR_PREPARATION_SOURCE_CATALOG_INVALID/)
+  assert.equal(f.queries.length, before + 1)
+})
+
+test('native SQL failure never falls back to legacy or manufactures a partial epoch', async () => {
+  const f = fixture()
+  let calls = 0
+  const tx = { $queryRaw: async (query: Prisma.Sql) => {
+    assert.equal(classify([query]), 'read_only')
+    if (++calls === 1) return f.state.catalog
+    throw new Error('SYNTHETIC_NATIVE_ARRAY_OR_TIMEOUT_LIMIT')
+  } }
+  await assert.rejects(f.api.readConciliarPreparationSourceEpochTx(tx, true), /SYNTHETIC_NATIVE_ARRAY_OR_TIMEOUT_LIMIT/)
+  assert.equal(calls, 2)
+})

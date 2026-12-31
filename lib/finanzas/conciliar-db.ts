@@ -1266,9 +1266,10 @@ export async function sealConciliarProjectionRowsTx(tx: Tx, rows: readonly Rebui
 
 /** Caller must have sealed rows with sealConciliarProjectionRowsTx before any
  * projection DML. This function deliberately does no precheck I/O. */
-export async function insertProjectionBatches(tx: Tx, rows: readonly RebuildRow[]): Promise<void> {
-  for (let start = 0; start < rows.length; start += PROJECTION_INSERT_BATCH) {
-    const batch = rows.slice(start, start + PROJECTION_INSERT_BATCH).map(projectionInsertValue)
+export async function insertProjectionBatches(tx: Tx, rows: readonly RebuildRow[], batchSize = PROJECTION_INSERT_BATCH): Promise<void> {
+  if (!Number.isSafeInteger(batchSize) || batchSize < 1 || batchSize > PROJECTION_INSERT_BATCH) throw new Error('CONCILIAR_PROJECTION_BATCH_INVALID')
+  for (let start = 0; start < rows.length; start += batchSize) {
+    const batch = rows.slice(start, start + batchSize).map(projectionInsertValue)
     await tx.$executeRaw(Prisma.sql`
       INSERT INTO conciliar_proyecciones(
         id,tab,movimiento_id,cuenta_id,fecha,importe_centimos,pendiente_centimos,color,grupo,motivo,concepto,banco,cuenta,

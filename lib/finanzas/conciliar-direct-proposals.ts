@@ -83,10 +83,16 @@ async function readKeyset<T extends { id: string }>(
   tx: Prisma.TransactionClient, stats: ConciliarDirectMaterializationStats,
   kind: 'BANCOS' | 'REFERENCIAS' | 'CONFLICTOS', query: (cursor: string | null) => Prisma.Sql,
 ): Promise<T[]> {
+  return readKeysetPages(stats, kind, cursor => tx.$queryRaw<T[]>(query(cursor)))
+}
+async function readKeysetPages<T extends { id: string }>(
+  stats: ConciliarDirectMaterializationStats, kind: 'BANCOS' | 'REFERENCIAS' | 'CONFLICTOS',
+  readPage: (cursor: string | null) => Promise<T[]>,
+): Promise<T[]> {
   const rows: T[] = [], seen = new Set<string>()
   let cursor: string | null = null
   for (;;) {
-    const page = await tx.$queryRaw<T[]>(query(cursor))
+    const page = await readPage(cursor)
     if (!Array.isArray(page)) return block(stats, `M8_${kind}_PAGINA_INVALIDA`)
     if (page.length > DISCOVERY_PAGE_SIZE) return block(stats, `M8_${kind}_PAGINA_EXCESIVA`)
     if (!page.length) return rows
@@ -321,6 +327,250 @@ export async function materializeConciliarDirectProposalsTx(tx: Prisma.Transacti
       review(stats, { facturaEmitidaId: candidate.facturaEmitidaId, movimientoId: candidate.movimientoId, code: 'M8_INSERCION_CONFLICTIVA_PRESERVADA' })
       if (!stats.blockers.includes('M8_CONFLICTO_PRESERVADO')) stats.blockers.push('M8_CONFLICTO_PRESERVADO')
     } else throw new ConciliarDirectMaterializationError(409, 'M8_PROPUESTA_NO_CREADA', 'No se pudo verificar la inserción nativa.')
+  }
+  stats.reviews = new Set(stats.diagnostics.map(item => item.movimientoId ?? item.facturaEmitidaId).filter(Boolean)).size
+  return stats
+}
+/** Caller opens a REAL short SERIALIZABLE transaction for each invocation, with
+ * explicit timeout, staging/ACL/audit guards. No client, proxy or retry here. */
+export type RunTx = <T>(callback: (tx: Prisma.TransactionClient) => Promise<T>) => Promise<T>
+
+function directStats(): ConciliarDirectMaterializationStats {
+  return { generationId: null, generationCreated: false, referencesRead: 0, m8Reads: 0,
+    inserted: 0, reviews: 0, conflicts: 0, existing: 0, blockers: [], diagnostics: [], reviewSources: [] }
+}
+function cloneDirectStats(stats: ConciliarDirectMaterializationStats): ConciliarDirectMaterializationStats {
+  return { ...stats, blockers: [...stats.blockers], diagnostics: [...stats.diagnostics], reviewSources: [...stats.reviewSources] }
+}
+function preservedConflict(stats: ConciliarDirectMaterializationStats, candidate: Candidate) {
+  stats.conflicts++
+  review(stats, { facturaEmitidaId: candidate.facturaEmitidaId, movimientoId: candidate.movimientoId,
+    code: 'M8_PROPUESTA_EXISTENTE_O_RECLAMACION_CONFLICTIVA' })
+  if (!stats.blockers.includes('M8_CONFLICTO_PRESERVADO')) stats.blockers.push('M8_CONFLICTO_PRESERVADO')
+}
+async function currentDirectGeneration(tx: Prisma.TransactionClient, stats: ConciliarDirectMaterializationStats, recheck: boolean) {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+    SELECT id::text AS id FROM modo_facil_generaciones_cobro ORDER BY creada_at DESC,id DESC LIMIT 1 FOR UPDATE
+  `)
+  const id = rows[0]?.id ?? null
+  if (id !== null && !UUID.test(id)) return block(stats, 'M8_GENERACION_NATIVA_INVALIDA')
+  if (recheck && id !== stats.generationId) return block(stats, 'M8_GENERACION_ACTUAL_CAMBIADA')
+  return id
+}
+async function noOrphanDirectProposals(tx: Prisma.TransactionClient, stats: ConciliarDirectMaterializationStats) {
+  const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT id::text AS id FROM modo_facil_propuestas_cobro ORDER BY id LIMIT 1`)
+  if (rows.length) return block(stats, 'M8_PROPUESTAS_SIN_GENERACION_ACTUAL')
+}
+function directOverlapQuery(generationId: string, movements: string[], invoiceIds: string[], cursor: string | null, limit: number) {
+  return Prisma.sql`
+    SELECT p.id::text AS id,p.movimiento_id AS "movimientoId",p.movimiento_par_id AS "movimientoParId",p.fingerprint,
+      p.importe_movimiento_centimos AS "importeMovimientoCentimos",p.metodo,p.nivel,p.estado_propuesto AS "estadoPropuesto",
+      p.motivo_no_requiere AS "motivoNoRequiere",p.lineas,p.composicion
+    FROM modo_facil_propuestas_cobro p
+    WHERE p.generacion_id=CAST(${generationId} AS uuid)
+      ${cursor === null ? Prisma.empty : Prisma.sql`AND p.id>CAST(${cursor} AS uuid)`}
+      AND (${movements.length ? Prisma.sql`p.movimiento_id IN (${Prisma.join(movements)}) OR p.movimiento_par_id IN (${Prisma.join(movements)})` : Prisma.sql`false`}
+        OR ${invoiceIds.length ? Prisma.sql`EXISTS (
+          SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(p.composicion)='array' THEN p.composicion ELSE '[]'::jsonb END) entry
+          WHERE lower(entry->>'facturaEmitidaId') IN (${Prisma.join(invoiceIds.map(id => id.toLowerCase()))})
+        )` : Prisma.sql`false`})
+    ORDER BY p.id LIMIT ${limit}
+  `
+}
+async function readDirectCandidates(tx: Prisma.TransactionClient, referenceId: string, stats: ConciliarDirectMaterializationStats): Promise<Candidate[]> {
+  stats.m8Reads++
+  let read: ReadM8
+  try { read = await readPropuestasFacturaM8Tx(tx, referenceId) }
+  catch (error) {
+    if (!(error instanceof B6ProposalServiceError) || ![404, 422].includes(error.status)) throw error
+    review(stats, { facturaEmitidaId: referenceId, code: error.code })
+    return []
+  }
+  if (read.lecturasTruncadas) {
+    review(stats, { facturaEmitidaId: referenceId, code: 'M8_UNIVERSO_TRUNCADO' })
+    return block(stats, 'M8_UNIVERSO_TRUNCADO')
+  }
+  const candidates: Candidate[] = []
+  for (const proposal of read.propuestas) {
+    const code = rejection(read, proposal)
+    if (!code) { candidates.push(nativeCandidate(read, proposal)); continue }
+    review(stats, { facturaEmitidaId: referenceId, movimientoId: proposal.movimientoId, code, residualCentimos: proposal.residualCentimos })
+    if (code === 'M8_RESIDUAL_SIN_PUENTE_NATIVO' && proposal.residualCentimos !== null && proposal.totalFacturasCentimos !== null
+      && read.factura.numero?.trim() && read.factura.cliente?.trim()
+      && !stats.reviewSources.some(row => row.facturaEmitidaId === read.factura.id && row.movimientoId === proposal.movimientoId)) {
+      stats.reviewSources.push({ kind: 'M8_DIRECTA_REVISION', code, facturaEmitidaId: read.factura.id, movimientoId: proposal.movimientoId,
+        fechaBanco: proposal.fechaBanco, fechaFactura: read.factura.fecha!, numeroFactura: read.factura.numero!, cliente: read.factura.cliente!,
+        importeBancoCentimos: proposal.importeBancoCentimos, importeFacturaCentimos: read.factura.objetivoCentimos!,
+        capacidadPendienteCentimos: read.factura.objetivoCentimos! - read.factura.asignadoCentimos,
+        residualCentimos: proposal.residualCentimos, seleccionable: false })
+    }
+  }
+  return candidates
+}
+/** Fresh source-only reread AFTER the caller's picture-epoch baseline. Caller
+ * guards each real transaction and checks the final epoch before publication.
+ * No discovery, generation/proposal writes or native confirmation authority.
+ * An exact candidate or a disappeared FI no longer has a residual review source. */
+export async function readConciliarDirectReviewSourcesBatched(referenceIds: readonly string[], runTx: RunTx): Promise<ConciliarDirectReviewSource[]> {
+  if (!Array.isArray(referenceIds) || referenceIds.length > 500
+    || Array.from(referenceIds).some(id => typeof id !== 'string' || !UUID.test(id))) {
+    throw new ConciliarDirectMaterializationError(400, 'VALIDATION_ERROR', 'Se requieren como máximo 500 identificadores válidos de facturas emitidas.')
+  }
+  const sources = new Map<string, ConciliarDirectReviewSource>()
+  for (const referenceId of new Set(referenceIds.map(id => id.toLowerCase()))) {
+    const committed = await runTx(async tx => {
+      // Allocate INSIDE the callback: a P2034 replay must not retain any source
+      // or diagnostic from an attempt whose commit was rolled back.
+      const stats = directStats()
+      await readDirectCandidates(tx, referenceId, stats)
+      return stats.reviewSources
+    })
+    for (const source of committed) sources.set(`${source.facturaEmitidaId}:${source.movimientoId}`, source)
+  }
+  return [...sources.values()]
+}
+/** Exhaustive discovery and global claims precede ANY write. Native readers are
+ * expensive: a write batch is deliberately ONE FI (<=50), re-read in the SAME
+ * real transaction as generation/conflict checks and insert. Completed batches
+ * stay committed on failure; a relaunch recalculates sources and deduplicates by
+ * current-generation fingerprint AND composition. Never publishes a projection.
+ * m8Reads includes the final native rechecks. There is no whole-run snapshot. */
+export async function materializeConciliarDirectProposalsBatched(actorId: number, runTx: RunTx): Promise<ConciliarDirectMaterializationStats> {
+  if (!Number.isSafeInteger(actorId) || actorId <= 0) throw new ConciliarDirectMaterializationError(400, 'VALIDATION_ERROR', 'El actor no es válido.')
+  const stats = directStats()
+  const initial = await runTx(async tx => {
+    const batchStats = cloneDirectStats(stats)
+    const ready = await tx.$queryRaw<Array<{ ready: boolean }>>(Prisma.sql`
+      SELECT (to_regclass('public.modo_facil_propuestas_cobro') IS NOT NULL
+        AND to_regclass('public.modo_facil_generaciones_cobro') IS NOT NULL) AS ready LIMIT 1
+    `)
+    if (ready[0]?.ready !== true) return block(batchStats, 'M8_TABLAS_NATIVAS_AUSENTES')
+    batchStats.generationId = await currentDirectGeneration(tx, batchStats, false)
+    return batchStats
+  })
+  Object.assign(stats, initial)
+  const banks = await readKeysetPages<BankDiscovery>(stats, 'BANCOS', cursor => runTx(tx => tx.$queryRaw<BankDiscovery[]>(Prisma.sql`
+    SELECT m.id,m.concepto,m.referencia,m.info_adicional AS "infoAdicional"
+    FROM movimientos_bancarios m LEFT JOIN estado_justificacion_movimientos e ON e.movimiento_id=m.id
+    WHERE COALESCE(e.estado::text,'SIN_DOCUMENTO')='SIN_DOCUMENTO' AND m.duplicado_de_id IS NULL AND m.importe>0
+      AND m.factura_id IS NULL AND m.factura_emitida_id IS NULL AND m.gasto_id IS NULL AND m.nomina_id IS NULL
+      AND m.entrega_a_cuenta_empleado_id IS NULL
+      AND NOT EXISTS (SELECT 1 FROM vinculos_movimiento_documento v WHERE v.movimiento_id=m.id AND v.activo)
+      ${cursor === null ? Prisma.empty : Prisma.sql`AND m.id COLLATE "C">${cursor} COLLATE "C"`}
+    ORDER BY m.id COLLATE "C" LIMIT ${DISCOVERY_PAGE_SIZE}
+  `)))
+  if (!banks.length) return stats
+  const texts = [...new Set(banks.map(row => normalizarReferenciaLiteral(bankText(row))))]
+  const number = Prisma.sql`upper(btrim(fe.num_factura))`
+  const referencesById = new Map<string, { id: string }>()
+  for (let offset = 0; offset < texts.length; offset += DISCOVERY_PAGE_SIZE) {
+    const batch = texts.slice(offset, offset + DISCOVERY_PAGE_SIZE)
+    const rows = await readKeysetPages<{ id: string }>(stats, 'REFERENCIAS', cursor => runTx(tx => tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+      SELECT fe.id FROM facturas_emitidas fe
+      WHERE fe.estado::text<>'ANULADA' AND fe.num_factura IS NOT NULL AND btrim(fe.num_factura)<>''
+        ${cursor === null ? Prisma.empty : Prisma.sql`AND fe.id COLLATE "C">${cursor} COLLATE "C"`}
+        AND (fe.num_factura COLLATE "C" ~ '[^ -~]' OR EXISTS (
+          SELECT 1 FROM (VALUES ${Prisma.join(batch.map(text => Prisma.sql`(${text})`))}) AS candidate_text(texto)
+          WHERE candidate_text.texto LIKE '%' || ${number} || '%'
+            OR ${compactSql(Prisma.sql`candidate_text.texto`)} LIKE '%' || ${compactSql(number)} || '%'
+        ))
+      ORDER BY fe.id COLLATE "C" LIMIT ${DISCOVERY_PAGE_SIZE}
+    `)))
+    for (const row of rows) referencesById.set(row.id.toLowerCase(), row)
+  }
+  const references = [...referencesById.values()].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
+  stats.referencesRead = references.length
+  const candidates: Candidate[] = []
+  // One native reader per real transaction, never 50 expensive readers together.
+  for (const reference of references) {
+    const committed = await runTx(async tx => {
+      const batchStats = cloneDirectStats(stats)
+      const candidates = await readDirectCandidates(tx, reference.id, batchStats)
+      return { candidates, stats: batchStats }
+    })
+    candidates.push(...committed.candidates)
+    Object.assign(stats, committed.stats)
+  }
+  stats.reviews = new Set(stats.diagnostics.map(item => item.movimientoId ?? item.facturaEmitidaId).filter(Boolean)).size
+  if (!candidates.length) return stats
+  const checked = await runTx(async tx => {
+    const batchStats = cloneDirectStats(stats)
+    await currentDirectGeneration(tx, batchStats, true)
+    if (!batchStats.generationId) await noOrphanDirectProposals(tx, batchStats)
+    return batchStats
+  })
+  Object.assign(stats, checked)
+  const movements = [...new Set(candidates.map(item => item.movimientoId))].sort()
+  const invoiceIds = [...new Set(candidates.map(item => item.facturaEmitidaId))].sort()
+  const existingById = new Map<string, Existing>()
+  if (stats.generationId) {
+    const generationId = stats.generationId
+    for (let offset = 0; offset < Math.max(movements.length, invoiceIds.length); offset += DISCOVERY_PAGE_SIZE) {
+      const movementBatch = movements.slice(offset, offset + DISCOVERY_PAGE_SIZE)
+      const invoiceBatch = invoiceIds.slice(offset, offset + DISCOVERY_PAGE_SIZE)
+      const rows = await readKeysetPages<Existing>(stats, 'CONFLICTOS', cursor => runTx(tx => tx.$queryRaw<Existing[]>(
+        directOverlapQuery(generationId, movementBatch, invoiceBatch, cursor, DISCOVERY_PAGE_SIZE))))
+      for (const row of rows) existingById.set(row.id.toLowerCase(), row)
+    }
+  }
+  const existing = [...existingById.values()]
+  const movementClaims = new Map<string, number>(), invoiceClaims = new Map<string, number>()
+  for (const candidate of candidates) {
+    movementClaims.set(candidate.movimientoId, (movementClaims.get(candidate.movimientoId) ?? 0) + 1)
+    invoiceClaims.set(candidate.facturaEmitidaId, (invoiceClaims.get(candidate.facturaEmitidaId) ?? 0) + 1)
+  }
+  const pending: Candidate[] = []
+  for (const candidate of candidates) {
+    const overlaps = existing.filter(row => row.movimientoId === candidate.movimientoId || row.movimientoParId === candidate.movimientoId || claimsInvoice(row, candidate.facturaEmitidaId))
+    if (movementClaims.get(candidate.movimientoId) !== 1 || invoiceClaims.get(candidate.facturaEmitidaId) !== 1 || overlaps.some(row => !sameExisting(row, candidate))) preservedConflict(stats, candidate)
+    else if (overlaps.length) stats.existing++
+    else pending.push(candidate)
+  }
+  for (const candidate of pending) {
+    // Counters/IDs become visible only AFTER the executor commits the batch.
+    const committed = await runTx(async tx => {
+      const batchStats = cloneDirectStats(stats)
+      await currentDirectGeneration(tx, batchStats, true)
+      const fresh = await readDirectCandidates(tx, candidate.facturaEmitidaId, batchStats)
+      if (fresh.length !== 1 || fresh[0].fingerprint !== candidate.fingerprint
+        || canonicalEasyCollectionsJson(fresh[0].composicion) !== canonicalEasyCollectionsJson(candidate.composicion)) return block(batchStats, 'M8_FUENTE_CAMBIADA')
+      if (batchStats.generationId) {
+        // Native UNIQUE(generation,movement) permits at most one identical row.
+        // Two overlaps suffice to prove a conflict, even in a huge claim universe.
+        const overlaps = await tx.$queryRaw<Existing[]>(directOverlapQuery(batchStats.generationId, [candidate.movimientoId], [candidate.facturaEmitidaId], null, 2))
+        if (!Array.isArray(overlaps) || overlaps.length > 2) return block(batchStats, 'M8_CONFLICTOS_PAGINA_INVALIDA')
+        if (overlaps.length > 1 || overlaps.some(row => !sameExisting(row, candidate))) { preservedConflict(batchStats, candidate); return batchStats }
+        if (overlaps.length) { batchStats.existing++; return batchStats }
+      } else {
+        await noOrphanDirectProposals(tx, batchStats)
+        const id = randomUUID()
+        const created = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+          INSERT INTO modo_facil_generaciones_cobro(id,fuente,resumen)
+          VALUES(CAST(${id} AS uuid),${SOURCE},CAST(${JSON.stringify({ schema: SOURCE, actorId, referencesRead: stats.referencesRead, m8Reads: stats.m8Reads })} AS jsonb))
+          RETURNING id::text AS id
+        `)
+        if (created.length !== 1 || created[0].id !== id) return block(batchStats, 'M8_GENERACION_NO_CREADA')
+        batchStats.generationId = id
+        batchStats.generationCreated = true
+      }
+      const id = randomUUID()
+      const inserted = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`
+        INSERT INTO modo_facil_propuestas_cobro(id,generacion_id,movimiento_id,movimiento_par_id,importe_movimiento_centimos,
+          metodo,nivel,estado_propuesto,motivo_no_requiere,lineas,composicion,explicacion,fingerprint)
+        VALUES(CAST(${id} AS uuid),CAST(${batchStats.generationId} AS uuid),${candidate.movimientoId},NULL,${candidate.importeMovimientoCentimos},
+          ${candidate.metodo},${candidate.nivel},${candidate.estadoPropuesto},NULL,CAST(${JSON.stringify(candidate.lineas)} AS jsonb),
+          CAST(${JSON.stringify(candidate.composicion)} AS jsonb),${candidate.explicacion},${candidate.fingerprint})
+        ON CONFLICT (generacion_id,movimiento_id) DO NOTHING RETURNING id::text AS id
+      `)
+      if (inserted.length === 1 && inserted[0].id === id) batchStats.inserted++
+      else if (inserted.length === 0) {
+        const overlaps = await tx.$queryRaw<Existing[]>(directOverlapQuery(batchStats.generationId!, [candidate.movimientoId], [candidate.facturaEmitidaId], null, 2))
+        if (overlaps.length === 1 && sameExisting(overlaps[0], candidate)) batchStats.existing++
+        else preservedConflict(batchStats, candidate)
+      } else return block(batchStats, 'M8_PROPUESTA_NO_CREADA')
+      return batchStats
+    })
+    Object.assign(stats, committed)
   }
   stats.reviews = new Set(stats.diagnostics.map(item => item.movimientoId ?? item.facturaEmitidaId).filter(Boolean)).size
   return stats
