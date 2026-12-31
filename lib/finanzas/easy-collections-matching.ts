@@ -43,11 +43,25 @@ function pending(invoice: M8Invoice): number | null {
   const result = invoice.objetivoCentimos - invoice.asignadoCentimos
   return result > 0 ? result : null
 }
-function literal(text: string, value: string | null): boolean {
+/** Sólo M8: mismos caracteres, ignorando espacios; no se borran otros signos. */
+export function m8ReferenceKey(value: string): string {
+  return normalizarReferenciaLiteral(value).replace(/\s/gu, '').replace(/^DRAX(\d{2})(\d{1,12})$/, 'DRAX$1/$2')
+}
+/** Superset SQL, nunca decisión: el matcher vuelve a verificar signos y límites. */
+export function m8ReferencePrefilter(value: string): string {
+  return normalizarReferenciaLiteral(value).replace(/[\s/]/gu, '')
+}
+/** Puntuación bancaria de razón social; conserva TODAS las letras y números,
+ * incluida la forma jurídica. No aliases, abreviaturas ni similitud de nombres. */
+export function m8PartyKey(value: string): string {
+  return normalizarTerceroExacto(value).replace(/[\s.,&]/gu, '')
+}
+function literal(text: string, value: string | null, allowCompactDrax = true): boolean {
   if (!value?.trim()) return false
-  const normalized = normalizarReferenciaLiteral(value)
+  const normalized = m8ReferenceKey(value)
   if (/^\d+$/.test(normalized) && normalized.length < 6) return false
-  const escaped = normalized.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const compactDrax = allowCompactDrax && /^DRAX\d{2}\/\d{1,12}$/.test(normalized)
+  const escaped = [...normalized].map(char => char === '/' && compactDrax ? '/?' : char.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*')
   return new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}(?=$|[^\\p{L}\\p{N}])`, 'u').test(normalizarReferenciaLiteral(text))
 }
 function completeName(text: string, name: string | null): boolean {
@@ -114,7 +128,7 @@ export function proposeM8Collections(input: Readonly<{
     const documented = (input.grupos ?? []).filter(group => group.movimientoId === movement.id)
     const referenced = input.facturas.filter(invoice => literal(text, invoice.numero))
     const exactParty = !!movement.tercero?.trim() && !!selected.cliente?.trim()
-      && normalizarTerceroExacto(movement.tercero) === normalizarTerceroExacto(selected.cliente)
+      && m8PartyKey(movement.tercero) === m8PartyKey(selected.cliente)
     const named = exactParty || completeName(text, selected.cliente)
     const selectedGroup = documented.filter(group => group.facturas.some(line => line.facturaId === selected.id))
     if (referenced.length && !referenced.some(invoice => invoice.id === selected.id) && !selectedGroup.length) continue
@@ -144,18 +158,22 @@ export function proposeM8Collections(input: Readonly<{
       reasons.push('REMESA_CONFIRMING_REQUIERE_FUENTE_DOCUMENTAL_EXISTENTE')
     }
     const identityUnique = new Set(invoices.map(invoice => invoice.id)).size === invoices.length && invoices.every(invoice => counts.get(invoice.id) === 1)
-      && (!referenced.length || new Set(referenced.map(invoice => normalizarReferenciaLiteral(invoice.numero!))).size === referenced.length)
+      && (!referenced.length || new Set(referenced.map(invoice => m8ReferenceKey(invoice.numero!))).size === referenced.length)
     const capacityValid = invoices.length > 0 && allocations.length === invoices.length && invoices.every((invoice, index) => {
       const available = pending(invoice), amount = allocations[index]
       return available !== null && cents(amount) && amount > 0 && amount <= available && m8CivilDate(invoice.fecha) && invoice.fecha <= movement.fecha
     })
     const clientsValid = method !== 'REFERENCIA' || invoices.every(invoice => invoice.cliente?.trim() && selected.cliente?.trim()
-      && normalizarTerceroExacto(invoice.cliente) === normalizarTerceroExacto(selected.cliente))
+      && m8PartyKey(invoice.cliente) === m8PartyKey(selected.cliente))
+    const compactReference = method === 'REFERENCIA' && referenced.some(invoice => !literal(text, invoice.numero, false))
+    const compactValid = !compactReference || (referenced.length === 1 && exactParty
+      && differences.length === 0 && pending(selected) === movement.importeCentimos)
+    if (compactReference) reasons.push(compactValid ? 'DRAX_SIN_BARRA_IMPORTE_Y_CLIENTE_EXACTOS' : 'DRAX_SIN_BARRA_REQUIERE_IMPORTE_Y_CLIENTE_EXACTOS')
     const total = capacityValid ? sum(allocations as number[]) : null
     const difference = sum(differences.map(value => value.importeCentimos))
     const residual = total !== null && difference !== null ? movement.importeCentimos - total - difference : null
     const residualValid = cents(residual, true)
-    const valid = identityUnique && capacityValid && clientsValid && evidenceValid && residualValid
+    const valid = identityUnique && capacityValid && clientsValid && compactValid && evidenceValid && residualValid
     let confidence: M8Confidence = valid && residual === 0 && strong && !input.lecturasTruncadas ? 'ALTA' : valid ? 'MEDIA' : 'BAJA'
     if (!identityUnique) reasons.push('REFERENCIA_O_FACTURA_AMBIGUA')
     if (!capacityValid) reasons.push('FECHA_O_CAPACIDAD_NO_VERIFICABLE')

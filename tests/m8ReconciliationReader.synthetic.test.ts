@@ -416,6 +416,48 @@ test('PostgreSQL local vacío: SQL real RO, co-citas, duplicados, latest/remesa,
     assert.ok((await run(A)).propuestas[0].razones.includes('REFERENCIA_O_FACTURA_AMBIGUA'))
     await client.query(`UPDATE facturas_emitidas SET num_factura='\ufeffＦＡＣ－Ｂ\u00a0' WHERE id=$1`, [B])
     assert.equal((await run(A)).propuestas[0].residualCentimos, -5000)
+    // The SQL prefilter must discover compact/space references AND every
+    // co-citation, including an unusable invoice belonging to another client.
+    await client.query(`UPDATE facturas_emitidas SET num_factura='DRAX26/108' WHERE id=$1`, [A])
+    await client.query(`UPDATE facturas_emitidas SET num_factura='DRAX26/109',estado='ANULADA' WHERE id=$1`, [B])
+    for (const concept of ['DRAX26 /108', 'DRAX 26 / 108', 'Drax26108', 'DRAX26\u00a0/\u00a0108']) {
+      await client.query(`UPDATE movimientos_bancarios SET concepto=$1,tercero='Cliente A SL',importe=100`, [concept])
+      const normalized = await run(A)
+      assert.equal(normalized.propuestas[0].confianza, 'ALTA', concept)
+      assert.equal(normalized.propuestas[0].residualCentimos, 0)
+    }
+    await client.query(`UPDATE movimientos_bancarios SET concepto='DRAX26 /108 DRAX26109'`)
+    const compactCoCited = await run(A)
+    assert.equal(compactCoCited.propuestas[0].confianza, 'BAJA')
+    assert.ok(compactCoCited.propuestas[0].razones.includes('FECHA_O_CAPACIDAD_NO_VERIFICABLE'))
+    await client.query(`UPDATE facturas_emitidas SET num_factura='DRAX26108' WHERE id=$1`, [B])
+    await client.query(`UPDATE movimientos_bancarios SET concepto='DRAX26 /108'`)
+    assert.ok((await run(A)).propuestas[0].razones.includes('REFERENCIA_O_FACTURA_AMBIGUA'))
+    await client.query(`UPDATE facturas_emitidas SET num_factura='FAC-B',estado='EMITIDA' WHERE id=$1`, [B])
+    await client.query(`UPDATE movimientos_bancarios SET concepto='DRAX26/108',importe=100.05`)
+    const residual = (await run(A)).propuestas[0]
+    assert.equal(residual.confianza, 'BAJA')
+    assert.equal(residual.residualCentimos, 5)
+    assert.equal(residual.cierreExacto, false)
+    assert.deepEqual(residual.diferencias, [])
+    // Every ECMAScript whitespace accepted by the matcher must survive the SQL
+    // discovery superset, especially FEFF (not a PostgreSQL POSIX space).
+    await client.query(`UPDATE facturas_emitidas SET num_factura='FAC26/42',estado='EMITIDA' WHERE id=$1`, [B])
+    for (const whitespace of [...' \t\n\r\v\f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff']) {
+      await client.query(`UPDATE movimientos_bancarios SET concepto=$1,importe=100`, [`DRAX26/108 FAC26${whitespace}/42`])
+      const coCitation = (await run(A)).propuestas[0]
+      assert.equal(coCitation.confianza, 'BAJA', `Co-cita Unicode ${whitespace.codePointAt(0)}`)
+      assert.equal(coCitation.residualCentimos, -5000)
+      assert.equal(coCitation.cierreExacto, false)
+      assert.deepEqual(coCitation.facturaIds, [A, B])
+      await client.query(`UPDATE movimientos_bancarios SET concepto=$1,tercero=NULL`, [`DRAX26${whitespace}/108`])
+      const discovered = await run(A)
+      assert.equal(discovered.propuestas.length, 1, `Discovery Unicode ${whitespace.codePointAt(0)}`)
+      assert.equal(discovered.propuestas[0].cierreExacto, true)
+      await client.query(`UPDATE movimientos_bancarios SET tercero='Cliente A SL'`)
+    }
+    await client.query(`UPDATE facturas_emitidas SET num_factura='FAC-B' WHERE id=$1`, [B])
+    await client.query(`UPDATE facturas_emitidas SET num_factura='FAC-A' WHERE id=$1`, [A])
     await client.query(`
       CREATE TABLE modo_facil_generaciones_cobro (id uuid PRIMARY KEY,creada_at timestamp);
       CREATE TABLE modo_facil_propuestas_cobro (id uuid PRIMARY KEY,generacion_id uuid,movimiento_id text,metodo text,fingerprint text,importe_movimiento_centimos integer,lineas jsonb,composicion jsonb);
@@ -424,7 +466,7 @@ test('PostgreSQL local vacío: SQL real RO, co-citas, duplicados, latest/remesa,
     await client.query(`INSERT INTO modo_facil_generaciones_cobro VALUES ($1,'2026-11-02')`, [G])
     const proposal = stored()
     await client.query(`INSERT INTO modo_facil_propuestas_cobro VALUES ($1,$2,'mov-a','REMESA_UNION',$3,10000,$4::jsonb,$5::jsonb)`, [P, G, proposal.fingerprint, JSON.stringify(proposal.lineas), JSON.stringify(proposal.composicion)])
-    await client.query(`UPDATE movimientos_bancarios SET concepto='ABONO SEPA',tercero=NULL`)
+    await client.query(`UPDATE movimientos_bancarios SET concepto='ABONO SEPA',tercero=NULL,importe=100`)
     for (const [index, id, number, name, total] of [[1, A, 'FAC-A', 'Cliente A SL', 60], [2, B, 'FAC-B', 'Cliente B SL', 40]] as const) {
       await client.query(`INSERT INTO facturas VALUES ($1,$2,$3,19,$4,NULL,$5,NULL)`, [index, total, 700 + index, number, name])
       await client.query(`UPDATE facturas_emitidas SET total=$1,num_factura=$2,factura_isp_id=$3,origen_sistema='ISPGestion',id_externo=$4 WHERE id=$5`, [total, number, index, String(700 + index), id])
