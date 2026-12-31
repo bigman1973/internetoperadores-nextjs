@@ -87,8 +87,9 @@ type FixtureOptions = {
   queueConsumed?: number; remainingQueue?: boolean;
   materializedReviews?: ReviewSource[]; freshReviews?: ReviewSource[];
   stepFailure?: 'epoch' | 'plan'; stepFailureAt?: number;
+  epochFailureDiagnostic?: Readonly<{ pageIndex: number; pageCount: number; pageTableCount: number; pageElapsedMs: number; previousPageElapsedMs: number | null }>;
 }
-type Trace = { id: number; tx: any; phases: Phase[]; outcome?: 'commit' | 'rollback'; committed?: State }
+type Trace = { id: number; tx: any; timeout: number; phases: Phase[]; outcome?: 'commit' | 'rollback'; committed?: State }
 type BatchCall = { tx: any; ids: string[]; contextIds?: string[]; context?: any }
 
 /** Executes the unmodified TS service plus installed Prisma middleware and its
@@ -251,15 +252,17 @@ function harness(options: FixtureOptions = {}) {
     }
     async $transaction(fn: any, settings: any) {
       attempts++; events.push('begin')
-      assert.equal(settings.isolationLevel, 'Serializable'); assert.equal(settings.timeout, 30_000); assert.equal(settings.maxWait, 10_000)
+      assert.equal(settings.isolationLevel, 'Serializable'); assert.ok([30_000, 90_000].includes(settings.timeout)); assert.equal(settings.maxWait, 10_000)
       assert.equal(inside, false); inside = true; txState = structuredClone(state)
       currentTx = {
         $queryRaw: (query: any) => this.invoke({ action: 'queryRaw', args: [query], runInTransaction: true }),
         $executeRaw: (query: any) => this.invoke({ action: 'executeRaw', args: [query], runInTransaction: true }),
       }
-      currentTrace = { id: attempts, tx: currentTx, phases: [] }; const trace = currentTrace; traces.push(trace)
+      currentTrace = { id: attempts, tx: currentTx, timeout: settings.timeout, phases: [] }; const trace = currentTrace; traces.push(trace)
       try {
         const result = await fn(currentTx)
+        if (trace.phases.includes('picture') || trace.phases.includes('publication')) assert.equal(settings.timeout, 90_000)
+        else if (!result?.idempotent) assert.equal(settings.timeout, 30_000)
         if (trace.phases.includes(options.conflictPhase ?? 'receipt') && injectedConflicts < (options.conflicts ?? 0)) {
           injectedConflicts++
           if (options.revokeAfterConflict) allowed = false
@@ -331,11 +334,15 @@ function harness(options: FixtureOptions = {}) {
           return result
         },
       },
-      './conciliar-preparation-epoch': { readConciliarPreparationSourceEpochTx: async (tx: any, complete: boolean) => {
-        assertTx(tx); assert.equal(complete, true); epochReads++; events.push('source-epoch')
-        if (options.stepFailure === 'epoch' && epochReads === (options.stepFailureAt ?? 1)) throw options.error
-        return sourceEpoch
-      } },
+      './conciliar-preparation-epoch': {
+        readConciliarPreparationEpochFailureDiagnostics: (error: unknown) => error === options.error ? options.epochFailureDiagnostic ?? null : null,
+        readConciliarPreparationSourceEpochTx: async (tx: any, complete: boolean) => {
+          assertTx(tx); assert.equal(complete, true); epochReads++; events.push('source-epoch')
+          mark(currentTrace.phases.includes('receipt') ? 'publication' : 'picture')
+          if (options.stepFailure === 'epoch' && epochReads === (options.stepFailureAt ?? 1)) throw options.error
+          return sourceEpoch
+        },
+      },
       './conciliar-direct-review': { decorateConciliarDirectReviewRows: (rows: any[], reviewSources: ReviewSource[]) => {
         assert.equal(inside, false)
         assert.equal(reviewSources, lastFreshReviewSources, 'decorate receives the exact committed fresh reader result, never materializer discovery')
@@ -946,6 +953,35 @@ for (const [stepFailure, stepFailureAt, phase, steps] of [
   assert.equal(h.events.filter(event => event === 'read-sources').length, stepFailure === 'epoch' && stepFailureAt === 1 ? 0 : 1)
   assert.equal(h.events.some(event => event.startsWith('retry-delay')), false)
   assert.doesNotMatch(JSON.stringify(diagnostic), /PRIVATE|SQL|actor|source|capability|token/i)
+  assertOnlyDerivedSurvived(h, before)
+})
+
+test('only the two epoch transactions have 90 seconds; every other committed batch remains 30 seconds', async () => {
+  const h = harness({ rowCount: 123, materializerBatches: 3 })
+  await h.run()
+  const epochTraces = h.traces.filter(t => t.phases.includes('picture') || t.phases.includes('publication'))
+  assert.equal(epochTraces.length, 2)
+  for (const trace of h.traces) assert.equal(trace.timeout, epochTraces.includes(trace) ? 90_000 : 30_000)
+  assert.match(serviceSource, /const options = phase === 'BASELINE' \|\| phase === 'PUBLICATION' \? EPOCH_TX_OPTIONS : TX_OPTIONS/)
+  assert.match(serviceSource, /const EPOCH_TX_OPTIONS = \{ \.\.\.TX_OPTIONS, timeout: 90_000 \}/)
+  assert.doesNotMatch(serviceSource, /timeout:\s*120_000/)
+  assert.equal(h.events.some(event => event.startsWith('retry-delay')), false)
+  h.assertNoLeakedAuthorization()
+})
+
+test('failed epoch page metrics are frozen internal attribution on the same error, never HTTP or authority', async () => {
+  const error = Object.freeze(new Prisma.PrismaClientKnownRequestError('PRIVATE_SQL', { code: 'P2028', clientVersion: '5.22.0' }))
+  const epochFailureDiagnostic = Object.freeze({ pageIndex: 2, pageCount: 4, pageTableCount: 5, pageElapsedMs: 1, previousPageElapsedMs: 62455 })
+  const h = harness({ stepFailure: 'epoch', error, epochFailureDiagnostic }), before = h.state()
+  await assert.rejects(h.run(), candidate => candidate === error)
+  const diagnostic = h.api.readConciliarManualRebuildFailureDiagnostics(error)
+  assert.deepEqual(Object.keys(diagnostic).sort(), ['elapsedMs', 'epochPage', 'phase', 'steps'])
+  assert.equal(diagnostic.epochPage, epochFailureDiagnostic); assert.equal(Object.isFrozen(diagnostic.epochPage), true)
+  assert.deepEqual(Object.keys(diagnostic.epochPage).sort(), ['pageCount', 'pageElapsedMs', 'pageIndex', 'pageTableCount', 'previousPageElapsedMs'])
+  assert.equal(diagnostic.phase, 'BASELINE'); assert.equal(h.traces.at(-1)?.timeout, 90_000)
+  assert.doesNotMatch(JSON.stringify(diagnostic), /PRIVATE|SQL|actor|source|capability|token/i)
+  assert.doesNotMatch(JSON.stringify(h.api.conciliarManualRebuildErrorResponse(error)), /epochPage|pageElapsedMs|62455|PRIVATE_SQL/)
+  assert.equal(h.events.some(event => event.startsWith('retry-delay')), false)
   assertOnlyDerivedSurvived(h, before)
 })
 

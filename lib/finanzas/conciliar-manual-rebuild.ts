@@ -9,7 +9,8 @@ import {
   sealConciliarProjectionRowsTx, type RebuildRow,
 } from './conciliar-db'
 import { decorateConciliarDirectReviewRows } from './conciliar-direct-review'
-import { readConciliarPreparationSourceEpochTx } from './conciliar-preparation-epoch'
+import { readConciliarPreparationSourceEpochTx, readConciliarPreparationEpochFailureDiagnostics,
+  type ConciliarPreparationEpochFailureDiagnostics } from './conciliar-preparation-epoch'
 import { ConciliarDbError, conciliarDbErrorResponse } from './conciliar-errors'
 import {
   ConciliarDirectMaterializationError, materializeConciliarDirectProposalsBatched,
@@ -28,12 +29,16 @@ const BATCH_SIZE = 50
 const G7_BATCH_SIZE = 20
 const MAX_ROWS = 25_000
 const TX_OPTIONS = { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 10_000, timeout: 30_000 }
+// Only the complete baseline and final epoch/publication need this budget.
+// Still separate real transactions, never one 90-second whole rebuild.
+const EPOCH_TX_OPTIONS = { ...TX_OPTIONS, timeout: 90_000 }
 const RETRY_DELAYS_MS = [25, 50] as const
 
 type RebuildPhase = 'RECEIPT' | 'MATERIALIZATION' | 'BASELINE' | 'REVIEW' | 'DOCUMENT' | 'G7' | 'PUBLICATION'
 type StepDiagnostic = Readonly<{ step: 'EPOCH' | 'PLAN'; elapsedMs: number; completed: boolean }>
 type MeasureStep = <T>(step: StepDiagnostic['step'], action: () => Promise<T>) => Promise<T>
-type FailureDiagnostics = Readonly<{ phase: RebuildPhase; elapsedMs: number; steps?: readonly StepDiagnostic[] }>
+type FailureDiagnostics = Readonly<{ phase: RebuildPhase; elapsedMs: number; steps?: readonly StepDiagnostic[];
+  epochPage?: ConciliarPreparationEpochFailureDiagnostics }>
 // Technical attribution only: never a memo of authority, source data or ACL.
 // Keep the original thrown object and unchanged safe HTTP error contract.
 const failureDiagnostics = new WeakMap<object, FailureDiagnostics>()
@@ -113,6 +118,7 @@ async function shortTransaction<T>(actorId: number, work: (tx: Prisma.Transactio
     const startedAt = Date.now()
     const steps: StepDiagnostic[] = []
     try {
+      const options = phase === 'BASELINE' || phase === 'PUBLICATION' ? EPOCH_TX_OPTIONS : TX_OPTIONS
       return await prisma.$transaction(async tx => {
         const access = await assertConciliarLiveAccessTx(tx, actorId)
         if ('response' in access) fail(access.response.status, 'ACCESS_REVOKED', 'Tu permiso para conciliar ya no está vigente.')
@@ -124,10 +130,11 @@ async function shortTransaction<T>(actorId: number, work: (tx: Prisma.Transactio
           finally { steps.push(Object.freeze({ step, elapsedMs: Math.max(0, Date.now() - stepStartedAt), completed })) }
         }
         return runWithConciliarSerializableAuthorization(tx, () => work(tx, actors, measure), actorId)
-      }, TX_OPTIONS)
+      }, options)
     } catch (error) {
+      const epochPage = readConciliarPreparationEpochFailureDiagnostics(error)
       if (typeof error === 'object' && error !== null) failureDiagnostics.set(error, Object.freeze({ phase, elapsedMs: Math.max(0, Date.now() - startedAt),
-        ...(steps.length ? { steps: Object.freeze([...steps]) } : {}) }))
+        ...(steps.length ? { steps: Object.freeze([...steps]) } : {}), ...(epochPage ? { epochPage } : {}) }))
       if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034' || attempt >= RETRY_DELAYS_MS.length) throw error
       await new Promise<void>(resolve => setTimeout(resolve, RETRY_DELAYS_MS[attempt]))
     }

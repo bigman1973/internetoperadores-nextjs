@@ -6,6 +6,7 @@ import { runInNewContext } from 'node:vm'
 import { Prisma } from '@prisma/client'
 import ts from 'typescript'
 import { preparationHash } from '../lib/finanzas/conciliar-preparation-core'
+import type { ConciliarPreparationEpochFailureDiagnostics } from '../lib/finanzas/conciliar-preparation-epoch'
 
 const source = readFileSync('lib/finanzas/conciliar-preparation-epoch.ts', 'utf8')
 const compiled = (text: string) => ts.transpileModule(text, { compilerOptions: {
@@ -48,6 +49,7 @@ type DigestRow = { name: string; count: string; digest: string }
 type EpochApi = {
   PREPARATION_EPOCH_EXCLUDED_TABLES: readonly string[]
   readConciliarPreparationSourceEpochTx(tx: unknown, manualRebuild?: boolean): Promise<string>
+  readConciliarPreparationEpochFailureDiagnostics(error: unknown): ConciliarPreparationEpochFailureDiagnostics | null
 }
 const byteOrder = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
 // A deterministic synthetic stand-in, NOT PostgreSQL hashtextextended. These
@@ -58,10 +60,11 @@ function modeledDigest(rows: SourceRow[]): string {
   const hash = preparationHash(hashes)
   return [0, 1, 2, 3].map(index => BigInt.asIntN(64, BigInt(`0x${hash.slice(index * 16, index * 16 + 16)}`)).toString()).join(':')
 }
-function fixture(names = ['documentos_conciliables']) {
+function fixture(names = ['documentos_conciliables'], clockNow = () => performance.now()) {
   const module = { exports: {} }
   runInNewContext(compiled(source), {
     module, exports: module.exports, process: { env: {} }, Map, Set, Error,
+    performance: { now: clockNow },
     require: (name: string) => {
       if (name === '@prisma/client') return { Prisma }
       assert.equal(name, './conciliar-preparation-core')
@@ -72,10 +75,11 @@ function fixture(names = ['documentos_conciliables']) {
   const state = {
     catalog: names.map((name, index) => ({ name, oid: String(index + 10), shape: '{1:id:2950:-1:true}' })),
     sources: new Map(names.map(name => [name, [{ contents: { id: 'synthetic-document', amount: 96 }, xmin: '10' }] as SourceRow[]])),
+    catalogFailure: undefined as unknown,
     catalogOverride: undefined as unknown[] | undefined,
     digestOverride: undefined as unknown[] | undefined,
     digestPageOverrides: new Map<number, unknown[]>(),
-    digestPageFailures: new Map<number, Error>(),
+    digestPageFailures: new Map<number, unknown>(),
     legacyDigest: 'a'.repeat(32), reverseDigests: false, enforceReadOnly: true,
   }
   let selected: CatalogRow[] = []
@@ -88,6 +92,7 @@ function fixture(names = ['documentos_conciliables']) {
       assert.equal(classify([query.text, ...query.values]), 'read_only', query.sql)
     }
     if (query.sql.includes('FROM pg_class')) {
+      if (state.catalogFailure !== undefined) throw state.catalogFailure
       selected = state.catalog.filter(table => !query.values.includes(table.name)).sort((a, b) => byteOrder(a.name, b.name)).slice(0, 1001)
       digestPage = 0
       return state.catalogOverride ?? selected
@@ -398,7 +403,7 @@ test('invalid/missing/duplicate/unexpected source digests fail closed', async t 
 test('1000 public tables are accepted without source-row caps; 1001 fails before scanning', async () => {
   const f = fixture(Array.from({ length: 1000 }, (_, index) => `source_${String(index).padStart(4, '0')}`))
   assert.match(await f.read(), /^[a-f0-9]{64}$/)
-  assert.equal(f.queries.length, 21)
+  assert.equal(f.queries.length, 201)
   assert.equal(f.queries.slice(1).reduce((total, query) => total + (query.sql.match(/FROM public\."source_/g) ?? []).length, 0), 1000)
   f.state.catalog.push({ name: 'source_1000', oid: '1010', shape: '{}' })
   const before = f.queries.length
@@ -460,10 +465,10 @@ test('manual pages cover 0, 50, 51, 101 and 1000 sources once and preserve the o
     assert.equal(await f.read(), expected, 'unchanged old manual hash input, including duplicates and empty source')
     assert.equal(f.queries.filter(query => query.sql.includes('FROM pg_class')).length, 1)
     const pages = f.queries.slice(1)
-    assert.equal(pages.length, Math.ceil(count / 50))
+    assert.equal(pages.length, Math.ceil(count / 5))
     assert.deepEqual(pages.flatMap(query => query.values), names, 'original catalog order and exact once-only coverage')
     for (const [index, query] of pages.entries()) {
-      const size = Math.min(50, count - index * 50)
+      const size = Math.min(5, count - index * 5)
       assert.equal(query.values.length, size)
       assert.equal((query.sql.match(/FROM public\."source_/g) ?? []).length, size)
       assert.equal((query.sql.match(/UNION ALL/g) ?? []).length, size - 1)
@@ -499,13 +504,13 @@ test('all pages run sequentially on the same caller transaction without opening 
     tables: f.state.catalog.map(table => ({ ...table, count: '1', digest: modeledDigest(f.state.sources.get(table.name)!) })),
     controlledDrive: null, driveAlias: null,
   }))
-  assert.equal(calls, 4)
+  assert.equal(calls, 22)
 })
 
 test('malformed middle/late pages fail closed immediately with no later queries or partial epoch', async t => {
-  for (const page of [2, 3]) await t.test(`page ${page}`, async () => {
+  for (const page of [16, 31]) await t.test(`page ${page}`, async () => {
     const f = fixture(pagedNames(151))
-    const names = pagedNames(151).slice((page - 1) * 50, page * 50)
+    const names = pagedNames(151).slice((page - 1) * 5, page * 5)
     f.state.digestPageOverrides.set(page, names.map((name, index) => ({ name, count: '1', digest: index ? '1:2:3:4' : 'malformed' })))
     await assert.rejects(f.read(), /CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID/)
     assert.equal(f.queries.length, 1 + page)
@@ -513,7 +518,7 @@ test('malformed middle/late pages fail closed immediately with no later queries 
 })
 
 test('native first/middle/last page exceptions propagate without fallback, partial epoch or later SQL', async t => {
-  for (const page of [1, 2, 4]) await t.test(`page ${page}`, async () => {
+  for (const page of [1, 16, 31]) await t.test(`page ${page}`, async () => {
     const f = fixture(pagedNames(151)), failure = new Error(`SYNTHETIC_PAGE_${page}_TIMEOUT`)
     f.state.digestPageFailures.set(page, failure)
     await assert.rejects(f.read(), error => error === failure)
@@ -524,14 +529,14 @@ test('native first/middle/last page exceptions propagate without fallback, parti
 
 test('global missing/extra/duplicate/cross-page swapped names cannot produce an epoch', async t => {
   const names = pagedNames(151)
-  const valid = names.slice(50, 100).map(name => ({ name, count: '1', digest: '1:2:3:4' }))
+  const valid = names.slice(5, 10).map(name => ({ name, count: '1', digest: '1:2:3:4' }))
   const cases: Array<[string, unknown[]]> = [
     ['missing name', valid.slice(1)],
     ['extra name', [...valid, { ...valid[0], name: 'unexpected_source' }]],
     ['extra replaces expected name', [{ ...valid[0], name: 'unexpected_source' }, ...valid.slice(1)]],
     ['duplicate within page', [valid[1], ...valid.slice(1)]],
     ['duplicate across pages', [{ ...valid[0], name: names[0] }, ...valid.slice(1)]],
-    ['future-page name replaces missing name', [{ ...valid[0], name: names[100] }, ...valid.slice(1)]],
+    ['future-page name replaces missing name', [{ ...valid[0], name: names[10] }, ...valid.slice(1)]],
     ['non-string name', [{ ...valid[0], name: 50 }, ...valid.slice(1)]],
     ['non-string digest', [{ ...valid[0], digest: null }, ...valid.slice(1)]],
   ]
@@ -543,8 +548,8 @@ test('global missing/extra/duplicate/cross-page swapped names cannot produce an 
   })
   await t.test('globally complete names swapped between pages are rejected, not silently accepted', async () => {
     const f = fixture(names)
-    const first = names.slice(0, 50).map(name => ({ name, count: '1', digest: '1:2:3:4' }))
-    f.state.digestPageOverrides.set(1, [{ ...first[0], name: names[50] }, ...first.slice(1)])
+    const first = names.slice(0, 5).map(name => ({ name, count: '1', digest: '1:2:3:4' }))
+    f.state.digestPageOverrides.set(1, [{ ...first[0], name: names[5] }, ...first.slice(1)])
     f.state.digestPageOverrides.set(2, [{ ...valid[0], name: names[0] }, ...valid.slice(1)])
     await assert.rejects(f.read(), /CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID/)
     assert.equal(f.queries.length, 2)
@@ -557,8 +562,8 @@ test('repeated full multi-page epochs preserve catalog order and detect the fina
   f.state.catalog.reverse()
   f.state.reverseDigests = true
   assert.equal(await f.read(), first)
-  assert.equal(f.queries.length, 8)
-  assert.deepEqual(f.queries.slice(5).flatMap(query => query.values), names)
+  assert.equal(f.queries.length, 44)
+  assert.deepEqual(f.queries.slice(23).flatMap(query => query.values), names)
   const last = f.state.sources.get(names[100])![0]
   last.contents = { id: 'synthetic-document', amount: 97 }
   last.xmin = '11'
@@ -567,5 +572,222 @@ test('repeated full multi-page epochs preserve catalog order and detect the fina
   assert.equal(changed, preparationHash({ tables: [...f.state.catalog].sort((a, b) => byteOrder(a.name, b.name)).map(table => ({
     ...table, count: String(f.state.sources.get(table.name)!.length), digest: modeledDigest(f.state.sources.get(table.name)!),
   })), controlledDrive: null, driveAlias: null }))
-  assert.equal(f.queries.length, 12)
+  assert.equal(f.queries.length, 66)
+})
+
+const diagnosticKeys = ['pageIndex', 'pageCount', 'pageTableCount', 'pageElapsedMs', 'previousPageElapsedMs']
+function assertFailureDiagnostics(api: EpochApi, error: unknown, expected: ConciliarPreparationEpochFailureDiagnostics) {
+  const diagnostics = api.readConciliarPreparationEpochFailureDiagnostics(error)
+  assert.ok(diagnostics)
+  assert.deepEqual({ ...diagnostics }, expected)
+  assert.deepEqual(Reflect.ownKeys(diagnostics), diagnosticKeys, 'closed scalar fields only')
+  assert.equal(Object.isFrozen(diagnostics), true)
+  assert.equal(api.readConciliarPreparationEpochFailureDiagnostics(error), diagnostics, 'stable side-channel object')
+  for (const key of ['pageIndex', 'pageCount', 'pageTableCount', 'pageElapsedMs'] as const) {
+    assert.equal(Number.isInteger(diagnostics[key]), true, key)
+    assert.ok(diagnostics[key] >= (key === 'pageElapsedMs' ? 0 : 1), key)
+  }
+  assert.ok(diagnostics.pageTableCount <= 5)
+  if (diagnostics.previousPageElapsedMs !== null) {
+    assert.equal(Number.isInteger(diagnostics.previousPageElapsedMs), true)
+    assert.ok(diagnostics.previousPageElapsedMs >= 0)
+  }
+  assert.equal(Reflect.set(diagnostics, 'pageIndex', 999), false)
+  assert.equal(Reflect.defineProperty(diagnostics, 'sql', { value: 'MUST_NOT_ADD_DATA' }), false)
+  return diagnostics
+}
+function pageClock(elapsedMs: readonly number[]) {
+  let calls = 0
+  return () => {
+    const call = calls++, page = Math.floor(call / 2)
+    assert.ok(page < elapsedMs.length, 'only dispatched pages are timed')
+    return page * 1000 + (call % 2 ? elapsedMs[page] + 0.75 : 0)
+  }
+}
+
+test('manual page-size constant is explicitly five without changing full-content SQL or legacy', () => {
+  assert.match(source, /const MANUAL_PREPARATION_EPOCH_PAGE_SIZE = 5\b/)
+  assert.match(source, /new WeakMap<object, ConciliarPreparationEpochFailureDiagnostics>/)
+  assert.doesNotMatch(source, /SET LOCAL|jit\s*=|\bSUM\s*\(|relfilenode|TABLESAMPLE|\$transaction\s*\(/)
+})
+
+test('frozen original SQL errors retain identity and receive exact first/intermediate/last-page diagnostics', async t => {
+  const elapsed = [7, 19, 3]
+  for (const page of [1, 2, 3]) await t.test(`page ${page}`, async () => {
+    const f = fixture(pagedNames(11), pageClock(elapsed))
+    const failure = Object.freeze(new Error(`SYNTHETIC_FROZEN_PAGE_${page}`))
+    const before = Object.getOwnPropertyDescriptors(failure)
+    assert.equal(f.api.readConciliarPreparationEpochFailureDiagnostics(failure), null)
+    f.state.digestPageFailures.set(page, failure)
+    await assert.rejects(f.read(), error => error === failure)
+    assertFailureDiagnostics(f.api, failure, {
+      pageIndex: page, pageCount: 3, pageTableCount: page === 3 ? 1 : 5,
+      pageElapsedMs: elapsed[page - 1], previousPageElapsedMs: page === 1 ? null : elapsed[page - 2],
+    })
+    assert.deepEqual(Object.getOwnPropertyDescriptors(failure), before, 'original error has no mutation or attached fields')
+    assert.equal(f.queries.length, page + 1, 'no fallback, retry or later page')
+    assert.ok(f.queries.every(query => !query.sql.includes('md5(')))
+  })
+})
+
+test('page corruption is diagnosed on each page before any later SQL', async t => {
+  const names = pagedNames(11), elapsed = [4, 13, 0]
+  for (const page of [1, 2, 3]) {
+    const valid = names.slice((page - 1) * 5, page * 5).map(name => ({ name, count: '1', digest: '1:2:3:4' }))
+    const cases: Array<[string, unknown[]]> = [
+      ['missing row', valid.slice(1)],
+      ['extra row', [...valid, { ...valid[0], name: 'unexpected_source' }]],
+      ['duplicate row', [...valid.slice(0, -1), valid[0], valid[0]]],
+      ['malformed digest', [{ ...valid[0], digest: 'corrupt' }, ...valid.slice(1)]],
+      ['foreign page name', [{ ...valid[0], name: names[page === 1 ? 5 : 0] }, ...valid.slice(1)]],
+      ['non-array result', { length: valid.length } as unknown as unknown[]],
+    ]
+    for (const [label, rows] of cases) await t.test(`page ${page}: ${label}`, async () => {
+      const f = fixture(names, pageClock(elapsed))
+      f.state.digestPageOverrides.set(page, rows)
+      let failure: unknown
+      await assert.rejects(f.read(), error => {
+        failure = error
+        assert.ok(error instanceof Error)
+        assert.equal(error.message, 'CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')
+        return true
+      })
+      assertFailureDiagnostics(f.api, failure, {
+        pageIndex: page, pageCount: 3, pageTableCount: valid.length,
+        pageElapsedMs: elapsed[page - 1], previousPageElapsedMs: page === 1 ? null : elapsed[page - 2],
+      })
+      assert.equal(f.queries.length, page + 1)
+    })
+  }
+})
+
+test('page elapsed time includes both await and validation and preserves a frozen validation error', async () => {
+  let now = 100
+  const f = fixture(pagedNames(11), () => now)
+  const failure = Object.freeze(new Error('SYNTHETIC_FROZEN_VALIDATION_FAILURE'))
+  const before = Object.getOwnPropertyDescriptors(failure)
+  const tx = { async $queryRaw(query: Prisma.Sql) {
+    const result = await f.tx.$queryRaw(query)
+    if (query.sql.includes('FROM pg_class')) return result
+    now = 112.25 // Completion of the awaited SQL page.
+    return [{ get name() { now = 129.875; throw failure } }, ...result.slice(1)]
+  } }
+  await assert.rejects(f.api.readConciliarPreparationSourceEpochTx(tx, true), error => error === failure)
+  assertFailureDiagnostics(f.api, failure, {
+    pageIndex: 1, pageCount: 3, pageTableCount: 5, pageElapsedMs: 29, previousPageElapsedMs: null,
+  })
+  assert.deepEqual(Object.getOwnPropertyDescriptors(failure), before)
+  assert.equal(f.queries.length, 2)
+})
+
+test('previous elapsed belongs to the last complete validated page, not catalog or cumulative time', async () => {
+  const f = fixture(pagedNames(16), pageClock([2, 17, 5, 31]))
+  const failure = new Error('SYNTHETIC_FINAL_PAGE_FAILURE')
+  f.state.digestPageFailures.set(4, failure)
+  await assert.rejects(f.read(), error => error === failure)
+  assertFailureDiagnostics(f.api, failure, {
+    pageIndex: 4, pageCount: 4, pageTableCount: 1, pageElapsedMs: 31, previousPageElapsedMs: 5,
+  })
+  assert.equal(f.queries.length, 5)
+})
+
+test('failure diagnostics contain no source names, SQL, counts, digests, financial values or original error fields', async () => {
+  const marker = 'SYNTHETIC_PRIVATE_FAILURE_FINANCIAL_CONTENT'
+  const f = fixture(['private_financial_source'], pageClock([6]))
+  const failure = Object.freeze(Object.assign(new Error(marker), {
+    table: 'private_financial_source', sql: 'SELECT private_financial_source',
+    count: '999', digest: '123:456:789:101', financial: { marker, amount: 96 },
+    pageIndex: 'ORIGINAL_PROPERTY_MUST_REMAIN',
+  }))
+  const before = Object.getOwnPropertyDescriptors(failure)
+  f.state.digestPageFailures.set(1, failure)
+  await assert.rejects(f.read(), error => error === failure)
+  const diagnostics = assertFailureDiagnostics(f.api, failure, {
+    pageIndex: 1, pageCount: 1, pageTableCount: 1, pageElapsedMs: 6, previousPageElapsedMs: null,
+  })
+  const serialized = JSON.stringify(diagnostics)
+  for (const privateValue of [marker, failure.table, failure.sql, failure.count, failure.digest, failure.pageIndex]) {
+    assert.ok(!serialized.includes(privateValue))
+  }
+  assert.deepEqual(Object.getOwnPropertyDescriptors(failure), before)
+  assert.equal(f.api.readConciliarPreparationEpochFailureDiagnostics(new Error(marker)), null, 'identity, not text, is the key')
+})
+
+test('diagnostic recording never reads or mutates a hostile frozen error object', async () => {
+  const target = Object.freeze(new Error('SYNTHETIC_HOSTILE_ERROR'))
+  const before = Object.getOwnPropertyDescriptors(target)
+  let traps = 0
+  const hostile = () => { traps += 1; throw new Error('MUST_NOT_INSPECT_OR_MUTATE_ERROR') }
+  const failure = new Proxy(target, { get: hostile, set: hostile, defineProperty: hostile, ownKeys: hostile })
+  const f = fixture(pagedNames(6), pageClock([0]))
+  f.state.digestPageFailures.set(1, failure)
+  let rejected = false
+  try { await f.read() } catch (error) {
+    rejected = true
+    assert.equal(error === failure, true)
+  }
+  assert.equal(rejected, true)
+  assertFailureDiagnostics(f.api, failure, {
+    pageIndex: 1, pageCount: 2, pageTableCount: 5, pageElapsedMs: 0, previousPageElapsedMs: null,
+  })
+  assert.equal(traps, 0)
+  assert.deepEqual(Object.getOwnPropertyDescriptors(target), before)
+  assert.equal(f.queries.length, 2)
+})
+
+test('catalog SQL, invalid catalog and 1001-table sentinel failures have no page diagnostics', async t => {
+  await t.test('catalog SQL failure', async () => {
+    const f = fixture(pagedNames(11), () => { throw new Error('CATALOG_MUST_NOT_START_PAGE_CLOCK') })
+    const failure = Object.freeze(new Error('SYNTHETIC_CATALOG_FAILURE'))
+    f.state.catalogFailure = failure
+    await assert.rejects(f.read(), error => error === failure)
+    assert.equal(f.api.readConciliarPreparationEpochFailureDiagnostics(failure), null)
+    assert.equal(f.queries.length, 1)
+  })
+  for (const kind of ['invalid catalog', '1001-table sentinel']) await t.test(kind, async () => {
+    const f = fixture(kind === 'invalid catalog' ? pagedNames(11) : pagedNames(1001),
+      () => { throw new Error('CATALOG_MUST_NOT_START_PAGE_CLOCK') })
+    if (kind === 'invalid catalog') f.state.catalogOverride = [{ name: 'invalid-name', oid: '10', shape: '{}' }]
+    let failure: unknown
+    await assert.rejects(f.read(), error => {
+      failure = error
+      assert.ok(error instanceof Error)
+      assert.equal(error.message, 'CONCILIAR_PREPARATION_SOURCE_CATALOG_INVALID')
+      return true
+    })
+    assert.equal(f.api.readConciliarPreparationEpochFailureDiagnostics(failure), null)
+    assert.equal(f.queries.length, 1)
+  })
+})
+
+test('successful and empty epochs expose no failure diagnostics; unrelated inputs return null', async () => {
+  const f = fixture(pagedNames(11))
+  const unrelated = Object.freeze(new Error('SYNTHETIC_UNUSED_ERROR'))
+  const epoch = await f.read()
+  assert.equal(await f.read(), epoch)
+  assert.equal(f.queries.length, 8)
+  const empty = fixture([], () => { throw new Error('EMPTY_CATALOG_MUST_NOT_START_PAGE_CLOCK') })
+  const emptyEpoch = await empty.read()
+  assert.equal(empty.queries.length, 1)
+  for (const input of [epoch, emptyEpoch, unrelated, null, undefined, {}, () => undefined, 0, true, Symbol('unused')]) {
+    assert.equal(f.api.readConciliarPreparationEpochFailureDiagnostics(input), null)
+    assert.equal(empty.api.readConciliarPreparationEpochFailureDiagnostics(input), null)
+  }
+})
+
+test('non-object SQL throws are rethrown unchanged and cannot acquire diagnostics or trigger later pages', async t => {
+  for (const failure of [undefined, null, 'SYNTHETIC_PRIMITIVE_FAILURE', 42, true, Symbol('synthetic')]) {
+    await t.test(String(failure), async () => {
+      const f = fixture(pagedNames(6), pageClock([1]))
+      f.state.digestPageFailures.set(1, failure)
+      let rejected = false
+      try { await f.read() } catch (error) {
+        rejected = true
+        assert.equal(error, failure)
+      }
+      assert.equal(rejected, true)
+      assert.equal(f.api.readConciliarPreparationEpochFailureDiagnostics(failure), null)
+      assert.equal(f.queries.length, 2)
+    })
+  }
 })

@@ -14,6 +14,23 @@ export const PREPARATION_EPOCH_EXCLUDED_TABLES = [
 type ManualEpochTable = { name: string; oid: string; shape: string }
 type ManualEpochDigest = { name: string; count: string; digest: string }
 
+const MANUAL_PREPARATION_EPOCH_PAGE_SIZE = 5
+
+export type ConciliarPreparationEpochFailureDiagnostics = Readonly<{
+  pageIndex: number
+  pageCount: number
+  pageTableCount: number
+  pageElapsedMs: number
+  previousPageElapsedMs: number | null
+}>
+
+const preparationEpochFailureDiagnostics = new WeakMap<object, ConciliarPreparationEpochFailureDiagnostics>()
+
+export function readConciliarPreparationEpochFailureDiagnostics(error: unknown): ConciliarPreparationEpochFailureDiagnostics | null {
+  if ((typeof error !== 'object' || error === null) && typeof error !== 'function') return null
+  return preparationEpochFailureDiagnostics.get(error) ?? null
+}
+
 /** Manual-only reviewed SQL. JSON and the duplicate-preserving sorted array
  * remain inside PostgreSQL; only catalog metadata, counts and opaque digests
  * cross the boundary. Four seeded native hashes are a change detector, not a
@@ -64,18 +81,45 @@ async function readManualConciliarPreparationSourceEpochTx(tx: PrismaTypes.Trans
   // Bound statement complexity only: every page uses the caller's existing
   // snapshot/transaction. Its timeout remains cumulative, and a single table
   // still requires a full scan/sort. LIMIT caps table results, not source rows.
-  for (let offset = 0; offset < branches.length; offset += 50) {
-    const pageTables = tables.slice(offset, offset + 50)
-    const pageRows = await tx.$queryRaw<ManualEpochDigest[]>(Prisma.sql`
-    SELECT name,count,digest FROM (${Prisma.join(branches.slice(offset, offset + 50), ' UNION ALL ')}) hashes ORDER BY name COLLATE "C" LIMIT 1001
+  const pageCount = Math.ceil(branches.length / MANUAL_PREPARATION_EPOCH_PAGE_SIZE)
+  let previousPageElapsedMs: number | null = null
+  for (let offset = 0; offset < branches.length; offset += MANUAL_PREPARATION_EPOCH_PAGE_SIZE) {
+    const pageTables = tables.slice(offset, offset + MANUAL_PREPARATION_EPOCH_PAGE_SIZE)
+    const pageStartedAt = performance.now()
+    let pageElapsedMs = 0
+    let pageRows: ManualEpochDigest[]
+    try {
+      try {
+        pageRows = await tx.$queryRaw<ManualEpochDigest[]>(Prisma.sql`
+    SELECT name,count,digest FROM (${Prisma.join(branches.slice(offset, offset + MANUAL_PREPARATION_EPOCH_PAGE_SIZE), ' UNION ALL ')}) hashes ORDER BY name COLLATE "C" LIMIT 1001
   `)
-    if (!Array.isArray(pageRows) || pageRows.length !== pageTables.length
-      || pageRows.some(row => !row || typeof row.name !== 'string'
-        || typeof row.count !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(row.count)
-        || typeof row.digest !== 'string' || !digestPattern.test(row.digest))) throw new Error('CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')
-    const pageNames = new Set(pageRows.map(row => row.name))
-    if (pageNames.size !== pageTables.length || pageTables.some(table => !pageNames.has(table.name))) throw new Error('CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')
+        if (!Array.isArray(pageRows) || pageRows.length !== pageTables.length
+          || pageRows.some(row => !row || typeof row.name !== 'string'
+            || typeof row.count !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(row.count)
+            || typeof row.digest !== 'string' || !digestPattern.test(row.digest))) throw new Error('CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')
+        const pageNames = new Set(pageRows.map(row => row.name))
+        if (pageNames.size !== pageTables.length || pageTables.some(table => !pageNames.has(table.name))) throw new Error('CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')
+      } finally {
+        pageElapsedMs = Math.max(0, Math.floor(performance.now() - pageStartedAt))
+      }
+    } catch (error) {
+      // Side-channel only: even frozen/foreign errors retain their identity and
+      // diagnostics must never replace the original SQL/validation failure.
+      try {
+        if ((typeof error === 'object' && error !== null) || typeof error === 'function') {
+          preparationEpochFailureDiagnostics.set(error, Object.freeze({
+            pageIndex: offset / MANUAL_PREPARATION_EPOCH_PAGE_SIZE + 1,
+            pageCount,
+            pageTableCount: pageTables.length,
+            pageElapsedMs,
+            previousPageElapsedMs,
+          }))
+        }
+      } catch { /* Preserve the original failure if diagnostic recording fails. */ }
+      throw error
+    }
     rows.push(...pageRows)
+    previousPageElapsedMs = pageElapsedMs
   }
   if (rows.length !== tables.length || rows.some(row => !row || typeof row.name !== 'string'
     || typeof row.count !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(row.count)
