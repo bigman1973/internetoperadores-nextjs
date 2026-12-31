@@ -6,6 +6,7 @@ import vm from 'node:vm'
 import ts from 'typescript'
 import { supportDownloadRequestAllowed } from '../lib/soporte-remoto/boundary'
 import { requireSupportDownloadConfig } from '../lib/soporte-remoto/check'
+import * as m2Boundary from '../lib/m2/dashboard-summary-night-boundary'
 
 // Integración de código real en VM, sin red, DB, sesiones reales ni cambios de process.env.
 // El extracto NO acredita el proxy completo, autenticación HTTP, ACL ni proveedores.
@@ -111,6 +112,7 @@ async function proxyHarness(options: ProxyOptions = {}) {
   const source = `async function isolatedProxy() {
     const path = request.nextUrl.pathname;
     const isMutatingApiMethod = !SAFE_API_METHODS.has(request.method);
+    ${namedVariable(proxyBody.statements, 'm2DashboardNightAllowed').getText(proxyAst)}
     ${selected.map(name => proxyBlocks[name].getText(proxyAst).replace('if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed', 'trace.supportDownloadsAllowed = supportDownloadsAllowed;\n    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed')).join('\n')}
     return continueToHandler(request);
   }
@@ -135,6 +137,7 @@ async function proxyHarness(options: ProxyOptions = {}) {
           supportDownloadRequestAllowed: (r: Request, runtime: Env) => supportDownloadRequestAllowed(r, runtime),
         }
       }
+      if (name === './lib/m2/dashboard-summary-night-boundary') return m2Boundary
       if (name === '@/lib/area4/crm-staging-import') return { area4CrmStagingImportEnabled: () => false }
       if (name === '@/lib/m16/boundary') return { m16QuestionPostAllowed: () => false }
       throw new Error(`Dependencia no autorizada en proxy VM: ${name}`)
@@ -225,7 +228,7 @@ test('Handler VM: configuración rechazada 404 y secreto inválido 401 antes del
 })
 
 test('Handler VM: global/Rentabilidad/Stage/legacy no autorizan sin M18 ni con M18 inválido antes del import motor', async () => {
-  const keys = ['CRON_SECRET', 'RENTABILIDAD_CRON_SECRET', 'RENTABILIDAD_STAGING_CRON_SECRET', 'M18_STAGING_CRON_SECRET', 'M18_PRODUCTION_CRON_SECRET']
+  const keys = ['CRON_SECRET', 'RENTABILIDAD_CRON_SECRET', 'RENTABILIDAD_STAGING_CRON_SECRET', 'M18_STAGING_CRON_SECRET', 'M18_PRODUCTION_CRON_SECRET', 'M2_CRON_SECRET']
   for (const key of keys) {
     for (const own of [undefined, '', 'short', syntheticSecret + '\r', syntheticSecret + '\n']) {
       const h = routeHarness({ ...production, M18_CRON_SECRET: own, [key]: syntheticSecret })

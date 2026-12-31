@@ -14,6 +14,7 @@ import { calculateBankInvoicing } from '../lib/finanzas/bank-invoicing-core'
 import * as types from '../lib/m2/dashboard-summary-types'
 import { m2DashboardSummaryEnvironment } from '../lib/m2/dashboard-summary-access'
 import { withPanelStatusSummary, withPanelStatusUnavailable } from '../lib/estado-panel/dashboard'
+import { m2DashboardNightPartialSources, m2DashboardNightTechnicalResult } from '../lib/m2/dashboard-summary-night-http'
 
 /** No network, real SQL, auth sessions, baseline or new financial fixtures. Native policy,
  * registry, calendar, finance/Native Main margin projectors and decisions code are current real modules.
@@ -325,7 +326,8 @@ for (const options of [
 })
 
 test('canonical actor, reason and correlation token rejected before runtime IO', async () => {
-  for (const args of [[904, 'manual'], [3, 'invalid'], [3, 'night'], [3, 'manual', now, 'contains private whitespace']] as any[]) {
+  // night is now the released operation; malformed/unknown reasons remain denied.
+  for (const args of [[904, 'manual'], [3, 'invalid'], [3, 'night '], [3, 'Night'], [904, 'night'], [3, 'manual', now, 'contains private whitespace']] as any[]) {
     const h = harness(), result = await h.run(...args as [number, string, Date, string])
     assert.equal(result.state, 'forbidden'); assert.deepEqual(h.calls, []); h.assertImports()
   }
@@ -455,4 +457,51 @@ test('different manual executionId is not mistaken for the prior run on the same
   assert.equal((await h.run(3, 'manual', now, 'm2_second')).state, 'ready')
   assert.equal(h.publications, 2); assert.equal(h.calls.filter(call => call === 'audit').length, 2)
   h.assertImports()
+})
+
+test('night uses all original Main sources and its own durable reason without a session or fixed user count', async () => {
+  const h = harness(), id = 'railway_m2_production_night_2026-11-25'
+  const first = await h.run(3, 'night', now, id)
+  assert.equal(first.state, 'ready'); assert.equal(first.updatedAt, now.toISOString())
+  assert.deepEqual(copy(first.equivalence), { checked: 12, matched: 12, differences: [] })
+  assert.equal(h.publications, 1); assert.equal(h.calls.filter(call => call === 'audit').length, 1)
+  assert(h.calls.includes('native-detail-cache')); assert(!h.calls.includes('native-report'))
+  assert(!h.calls.includes('pending-expenses')); assert(!h.calls.includes('native-area5-auth'))
+  const before = [...h.calls]
+  assert.deepEqual(copy(await h.run(3, 'night', now, id)), copy(first))
+  assert.equal(h.publications, 1); assert.equal(h.calls.filter(call => call === 'audit').length, 1)
+  assert.equal(h.calls.filter(call => call === 'population').length, before.filter(call => call === 'population').length)
+  h.assertImports(); technicalOnly(first, h.logs)
+})
+
+for (const options of [{ unavailableMargin: true }, { financeFailure: true }, { crmFailure: true }, { panelFailure: true }]) {
+  test(`night publishes valid sources and only source failures qualify as explicit partial: ${JSON.stringify(options)}`, async () => {
+    const h = harness(options), result = await h.run(3, 'night', now, 'synthetic_partial_night')
+    assert.equal(result.state, 'error'); assert.equal(result.updatedAt, now.toISOString())
+    assert.equal(h.publications, 1); assert.equal(result.equivalence.checked, 12)
+    const dto = m2DashboardNightTechnicalResult(result)
+    assert.deepEqual(m2DashboardNightPartialSources(dto), copy(result.equivalence.differences))
+    assert.equal(result.state, 'error'); assert(result.equivalence.matched < result.equivalence.checked)
+    assert(h.entries.some(entry => entry.source === 'clients' && entry.state === 'ready'))
+    h.assertImports(); technicalOnly(result, h.logs)
+  })
+}
+
+for (const options of [{ corruption: 'finance' as const }, { wrongCrmScope: true }, { changedAtCheck: 2 }, { mutateOnRead: true }]) {
+  test(`night corruption or generation change never becomes completed partial: ${JSON.stringify(options)}`, async () => {
+    const h = harness(options), result = await h.run(3, 'night', now, 'synthetic_invalid_night')
+    assert.notEqual(result.state, 'ready')
+    assert.equal(m2DashboardNightPartialSources(m2DashboardNightTechnicalResult(result)), null)
+    h.assertImports(); technicalOnly(result, h.logs)
+  })
+}
+
+test('night cannot reuse a manual receipt with the same correlation token', async () => {
+  const h = harness(), id = 'synthetic_reason_isolation'
+  assert.equal((await h.run(3, 'manual', now, id)).state, 'ready')
+  const result = await h.run(3, 'night', now, id)
+  assert.equal(result.state, 'error'); assert.equal(result.updatedAt, null)
+  assert.equal(result.equivalence.matched, 0); assert.equal(h.publications, 1)
+  assert.equal(m2DashboardNightPartialSources(m2DashboardNightTechnicalResult(result)), null)
+  h.assertImports(); technicalOnly(result, h.logs)
 })

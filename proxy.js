@@ -958,6 +958,11 @@ export async function proxy(request) {
   // No early return: the profile and financial middleware below must evaluate
   // every acting request with its effective target JWT.
   const trustedHeaders = actingBoundary.headers;
+  // Routing only for M2's exact Production POST. The handler still requires its
+  // existing private Production credential and the native live owner/DB checks.
+  const m2DashboardNightAllowed = request.nextUrl.pathname === '/api/cron/m2-dashboard-night'
+    && !trustedHeaders.has(IMPERSONATION_HEADER)
+    && (await import('./lib/m2/dashboard-summary-night-boundary')).m2DashboardNightRequestAllowed(request, process.env);
   // Exact local M10 Stage requests only; Production cron stays closed.
   // This is not authorization: live profile, V/E/C/X, owner and readonly remain below.
   const m10LocalStageAllowed = ['/api/admin/finanzas/cierre-mes', '/api/cron/cierre-mes'].includes(request.nextUrl.pathname)
@@ -1122,7 +1127,7 @@ export async function proxy(request) {
     const supportDownloadsAllowed = path === '/api/cron/soporte-remoto-check'
       && !trustedHeaders.has(IMPERSONATION_HEADER)
       && (await import('./lib/soporte-remoto/boundary')).supportDownloadRequestAllowed(request, process.env);
-    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed && !supportDownloadsAllowed) return blockedBoundary(
+    if (externalPath && !isAuthorizedP2Path(path) && !assistantReportCronAllowed && !rentabilidadAnalyticAllowed && !payrollSyncAllowed && !crmOutlookReadAllowed && !m10LocalStageAllowed && !supportDownloadsAllowed && !m2DashboardNightAllowed) return blockedBoundary(
       'Sincronizaciones y comunicaciones externas desactivadas en este lanzamiento; las acciones financieras manuales siguen disponibles.',
       'FINANCE_EXTERNAL_ACTIONS_DISABLED',
     );
