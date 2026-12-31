@@ -59,10 +59,24 @@ async function readManualConciliarPreparationSourceEpochTx(tx: PrismaTypes.Trans
       FROM table_hashes
     )
   `)
-  const rows = branches.length ? await tx.$queryRaw<ManualEpochDigest[]>(Prisma.sql`
-    SELECT name,count,digest FROM (${Prisma.join(branches, ' UNION ALL ')}) hashes ORDER BY name COLLATE "C" LIMIT 1001
-  `) : []
   const digestPattern = /^-?(?:0|[1-9][0-9]{0,18})(?::-?(?:0|[1-9][0-9]{0,18})){3}$/
+  const rows: ManualEpochDigest[] = []
+  // Bound statement complexity only: every page uses the caller's existing
+  // snapshot/transaction. Its timeout remains cumulative, and a single table
+  // still requires a full scan/sort. LIMIT caps table results, not source rows.
+  for (let offset = 0; offset < branches.length; offset += 50) {
+    const pageTables = tables.slice(offset, offset + 50)
+    const pageRows = await tx.$queryRaw<ManualEpochDigest[]>(Prisma.sql`
+    SELECT name,count,digest FROM (${Prisma.join(branches.slice(offset, offset + 50), ' UNION ALL ')}) hashes ORDER BY name COLLATE "C" LIMIT 1001
+  `)
+    if (!Array.isArray(pageRows) || pageRows.length !== pageTables.length
+      || pageRows.some(row => !row || typeof row.name !== 'string'
+        || typeof row.count !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(row.count)
+        || typeof row.digest !== 'string' || !digestPattern.test(row.digest))) throw new Error('CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')
+    const pageNames = new Set(pageRows.map(row => row.name))
+    if (pageNames.size !== pageTables.length || pageTables.some(table => !pageNames.has(table.name))) throw new Error('CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')
+    rows.push(...pageRows)
+  }
   if (rows.length !== tables.length || rows.some(row => !row || typeof row.name !== 'string'
     || typeof row.count !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(row.count)
     || typeof row.digest !== 'string' || !digestPattern.test(row.digest))) throw new Error('CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')

@@ -86,6 +86,7 @@ type FixtureOptions = {
   lockXmin?: string; returning?: 'missing' | 'invalid' | 'unchanged'; receiptInserted?: number;
   queueConsumed?: number; remainingQueue?: boolean;
   materializedReviews?: ReviewSource[]; freshReviews?: ReviewSource[];
+  stepFailure?: 'epoch' | 'plan'; stepFailureAt?: number;
 }
 type Trace = { id: number; tx: any; phases: Phase[]; outcome?: 'commit' | 'rollback'; committed?: State }
 type BatchCall = { tx: any; ids: string[]; contextIds?: string[]; context?: any }
@@ -331,7 +332,9 @@ function harness(options: FixtureOptions = {}) {
         },
       },
       './conciliar-preparation-epoch': { readConciliarPreparationSourceEpochTx: async (tx: any, complete: boolean) => {
-        assertTx(tx); assert.equal(complete, true); epochReads++; events.push('source-epoch'); return sourceEpoch
+        assertTx(tx); assert.equal(complete, true); epochReads++; events.push('source-epoch')
+        if (options.stepFailure === 'epoch' && epochReads === (options.stepFailureAt ?? 1)) throw options.error
+        return sourceEpoch
       } },
       './conciliar-direct-review': { decorateConciliarDirectReviewRows: (rows: any[], reviewSources: ReviewSource[]) => {
         assert.equal(inside, false)
@@ -344,6 +347,7 @@ function harness(options: FixtureOptions = {}) {
       './conciliar-db': {
         readConciliarProjectionPlanSourcesTx: async (tx: any, affected: unknown, complete: boolean) => {
           assertTx(tx); assert.equal(affected, undefined); assert.equal(complete, true); mark('picture'); events.push('read-sources')
+          if (options.stepFailure === 'plan') throw options.error
           return { ids: expectedIds, syntheticCompletePopulation: true }
         },
         calculateConciliarProjectionPlan: (sources: any) => {
@@ -892,9 +896,19 @@ for (const [phase, expected] of [['picture', 'BASELINE'], ['review', 'REVIEW'], 
     assert.equal(h.api.readConciliarManualRebuildFailureDiagnostics(error), null)
     await assert.rejects(h.run(), candidate => candidate === error)
     const diagnostic = h.api.readConciliarManualRebuildFailureDiagnostics(error)
-    assert.deepEqual(Object.keys(diagnostic).sort(), ['elapsedMs', 'phase'])
+    const measured = phase === 'picture' || phase === 'publication'
+    assert.deepEqual(Object.keys(diagnostic).sort(), measured ? ['elapsedMs', 'phase', 'steps'] : ['elapsedMs', 'phase'])
     assert.equal(diagnostic.phase, expected); assert.ok(Number.isSafeInteger(diagnostic.elapsedMs) && diagnostic.elapsedMs >= 0)
     assert.equal(Object.isFrozen(diagnostic), true)
+    if (measured) {
+      assert.equal(Object.isFrozen(diagnostic.steps), true)
+      assert.deepEqual(Array.from(diagnostic.steps, (s: any) => s.step), phase === 'picture' ? ['EPOCH', 'PLAN'] : ['EPOCH'])
+      for (const step of diagnostic.steps) {
+        assert.deepEqual(Object.keys(step).sort(), ['completed', 'elapsedMs', 'step'])
+        assert.ok(Number.isSafeInteger(step.elapsedMs) && step.elapsedMs >= 0)
+        assert.equal(step.completed, true); assert.equal(Object.isFrozen(step), true)
+      }
+    }
     assert.doesNotMatch(JSON.stringify(diagnostic), /PRIVATE|SQL|actor|source|capability|token/i)
     assert.equal(h.events.some(event => event.startsWith('retry-delay')), false)
     assert.equal(h.api.conciliarManualRebuildErrorResponse(error).body.codigo, 'CONCILIAR_RESULTADO_INCIERTO')
@@ -910,6 +924,29 @@ test('technical diagnostics cannot be forged by a caller or leak across service 
   for (const value of [null, 'G7', { phase: 'G7', elapsedMs: 1 }, new Error('PRIVATE_FAILED_BATCH')]) {
     assert.equal(h.api.readConciliarManualRebuildFailureDiagnostics(value), null)
   }
+})
+
+for (const [stepFailure, stepFailureAt, phase, steps] of [
+  ['epoch', 1, 'BASELINE', [['EPOCH', false]]],
+  ['plan', 1, 'BASELINE', [['EPOCH', true], ['PLAN', false]]],
+  ['epoch', 2, 'PUBLICATION', [['EPOCH', false]]],
+] as const) test(`failed ${phase} ${stepFailure} step is measured once with original error and no retry`, async () => {
+  const error = Object.freeze(new Prisma.PrismaClientKnownRequestError('PRIVATE_SQL', { code: 'P2028', clientVersion: '5.22.0' }))
+  const h = harness({ stepFailure, stepFailureAt, error }), before = h.state()
+  await assert.rejects(h.run(), candidate => candidate === error)
+  const diagnostic = h.api.readConciliarManualRebuildFailureDiagnostics(error)
+  assert.equal(diagnostic.phase, phase)
+  assert.deepEqual(Array.from(diagnostic.steps, (s: any) => [s.step, s.completed]), steps)
+  assert.equal(Object.isFrozen(diagnostic), true); assert.equal(Object.isFrozen(diagnostic.steps), true)
+  for (const step of diagnostic.steps) {
+    assert.deepEqual(Object.keys(step).sort(), ['completed', 'elapsedMs', 'step'])
+    assert.ok(Number.isSafeInteger(step.elapsedMs) && step.elapsedMs >= 0); assert.equal(Object.isFrozen(step), true)
+  }
+  assert.equal(h.batches().epochReads, stepFailure === 'epoch' ? stepFailureAt : 1)
+  assert.equal(h.events.filter(event => event === 'read-sources').length, stepFailure === 'epoch' && stepFailureAt === 1 ? 0 : 1)
+  assert.equal(h.events.some(event => event.startsWith('retry-delay')), false)
+  assert.doesNotMatch(JSON.stringify(diagnostic), /PRIVATE|SQL|actor|source|capability|token/i)
+  assertOnlyDerivedSurvived(h, before)
 })
 
 test('manual staging migration is DDL only and stores actor FK, exact typed result and before/after versions without financial receipts', () => {
