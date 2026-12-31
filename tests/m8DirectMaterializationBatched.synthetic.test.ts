@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { createRequire } from 'node:module'
@@ -50,12 +51,14 @@ function fixture(options: Options = {}) {
   const banks = options.banks ?? [bank()]
   const stored = structuredClone(options.stored ?? [])
   let current = options.current === undefined ? G : options.current
-  let selected: Row | undefined
-  let transactions = 0, activeTx = 0, proposalAttempts = 0
+  type TransactionContext = { id: number; selected?: Row; nativeInvoices?: Row[]; nativeBanks?: Row[] }
+  const transactionContext = new AsyncLocalStorage<TransactionContext>()
+  let transactions = 0, proposalAttempts = 0
   const controls = { failProposalAttempt: 0, failCommitAttempt: 0, generationOnWrite: null as string | null,
     sourceOnWrite: null as (() => void) | null, onNativeRead: null as ((id: string) => void) | null,
+    onNativeSnapshot: null as ((id: string, txId: number) => Promise<void>) | null,
     onFinalConflict: null as ((rows: Row[]) => void) | null,
-    onCommit: null as ((record: Row, result: any) => void) | null }
+    onCommit: null as ((record: Row, result: any) => void | Promise<void>) | null }
   const txCalls: Row[] = []
   const rawCalls: Row[] = [], modelWrites: Row[] = [], insertCalls: Row[] = []
   const pageCalls: Row[] = [], nativeReads: string[] = []
@@ -83,9 +86,13 @@ function fixture(options: Options = {}) {
       const next = (p: Row): Promise<any> => index < this.middleware.length ? this.middleware[index++](p, next) : Promise.resolve(this.finish(p))
       return next(params)
     }
-    finish(p: Row) {
+    async finish(p: Row) {
+      const context = transactionContext.getStore()
+      const sourceInvoices = context?.nativeInvoices ?? invoices
+      const sourceBanks = context?.nativeBanks ?? banks
+      const selected = context?.selected
       if (p.model) {
-        if (p.action === 'findMany') return p.model === 'FacturaEmitida' ? invoices.map(row => ({ id: row.id, origenSistema: 'ISPGestion', idExterno: '70001', facturaISPId: row.facturaISPId, total: Number(row.totalDecimal) }))
+        if (p.action === 'findMany') return p.model === 'FacturaEmitida' ? sourceInvoices.map(row => ({ id: row.id, origenSistema: 'ISPGestion', idExterno: '70001', facturaISPId: row.facturaISPId, total: Number(row.totalDecimal) }))
           : p.model === 'Factura' ? [{ id: 1, ispGestionId: 70001, total: 100 }] : []
         modelWrites.push(p)
         denied(`MODEL_WRITE:${p.model}:${p.action}`)
@@ -93,7 +100,7 @@ function fixture(options: Options = {}) {
       const first = p.args[0]
       const query = Array.isArray(first) ? { sql: first.join('?'), values: p.args.slice(1) } : first
       const sql = query.sql as string, values = query.values as any[]
-      query.txId = activeTx
+      query.txId = context?.id ?? 0
       rawCalls.push(query)
       if (sql === 'SET TRANSACTION READ ONLY') return 0
       assert.doesNotMatch(sql, /--|\/\*|\b(?:DELETE|CREATE|ALTER|DROP|TRUNCATE)\b/i)
@@ -131,15 +138,24 @@ function fixture(options: Options = {}) {
       if (sql.includes('FROM facturas_emitidas fe')) {
         if (/LIMIT 2\s*$/.test(sql)) {
           controls.onNativeRead?.(values[0])
-          nativeReads.push(values[0]); selected = invoices.find(row => values.includes(row.id)); return selected ? [selected] : []
+          nativeReads.push(values[0])
+          assert.ok(context, 'native reads require their own real transaction context')
+          // Capture the native picture once, after any controlled external race.
+          // Both FI selection and all subsequent native queries use ONLY this
+          // transaction's snapshot, even while another reader is suspended.
+          context.nativeInvoices = structuredClone(invoices)
+          context.nativeBanks = structuredClone(banks)
+          context.selected = context.nativeInvoices.find(row => values.includes(row.id))
+          await controls.onNativeSnapshot?.(values[0], context.id)
+          return context.selected ? [context.selected] : []
         }
         if (sql.includes('candidate_text')) {
           assert.equal(values.at(-1), 201, 'unchanged native co-citation sentinel')
           const texts = candidateTexts(sql, values)
-          return options.forceInvoiceUniverse ?? invoices.filter(row => row.id === selected?.id
+          return options.forceInvoiceUniverse ?? sourceInvoices.filter(row => row.id === selected?.id
             || row.numero && (/[^ -~]/u.test(row.numero) || texts.some(text => referenced(text, row.numero)))).sort((a, b) => a.id.localeCompare(b.id)).slice(0, 201)
         }
-        if (sql.includes('WHERE fe.id IN')) return invoices.filter(row => values.includes(row.id))
+        if (sql.includes('WHERE fe.id IN')) return sourceInvoices.filter(row => values.includes(row.id))
         return selected ? [selected] : []
       }
       if (sql.includes('FROM movimientos_bancarios m')) {
@@ -147,7 +163,7 @@ function fixture(options: Options = {}) {
           'm.gasto_id IS NULL', 'm.nomina_id IS NULL', 'm.entrega_a_cuenta_empleado_id IS NULL', 'NOT EXISTS (SELECT 1 FROM vinculos_movimiento_documento']) assert.ok(sql.includes(guard), guard)
         if (sql.includes('SELECT m.id,m.concepto')) return keysetPage('banks', query, banks.filter(eligible))
         assert.equal(values.at(-1), 201)
-        return banks.filter(row => eligible(row) && row.fecha >= selected!.fecha
+        return sourceBanks.filter(row => eligible(row) && row.fecha >= selected!.fecha
           && (referenced(bankText(row), selected!.numero) || matching.m8PartyKey(row.tercero ?? '') === matching.m8PartyKey(selected!.cliente ?? ''))).slice(0, 201)
       }
       if (sql.includes('FROM modo_facil_propuestas_cobro p')) {
@@ -178,10 +194,10 @@ function fixture(options: Options = {}) {
       const before = structuredClone(stored), beforeCurrent = current
       const record: Row = { id, committed: false, queries: [] }
       txCalls.push(record)
-      activeTx = id
       let closed = false
       const tx = { $queryRaw: (query: any) => {
         assert.equal(closed, false, 'a closed transaction cannot be used')
+        assert.equal(transactionContext.getStore()?.id, id, 'real tx context follows each asynchronous query')
         record.queries.push(query)
         if (/FOR UPDATE/.test(query.sql) && nativeReads.length > 0) {
           if (controls.generationOnWrite) { current = controls.generationOnWrite; controls.generationOnWrite = null }
@@ -190,20 +206,22 @@ function fixture(options: Options = {}) {
         return this.call({ action: 'queryRaw', args: [query], runInTransaction: true })
       } }
       record.tx = tx
-      try {
-        const result = await fn(tx)
-        controls.onCommit?.(record, result)
-        if (proposalAttempts > 0 && proposalAttempts === controls.failCommitAttempt && record.queries.some((q: Row) => /^\s*INSERT INTO modo_facil_propuestas_cobro/.test(q.sql))) {
-          throw Object.assign(new Error('MEMORY_COMMIT_P2028'), { code: 'P2028' })
-        }
-        record.committed = true
-        return result
-      } catch (error) {
-        stored.splice(0, stored.length, ...before)
-        current = beforeCurrent
-        record.error = error
-        throw error
-      } finally { closed = true; activeTx = 0 }
+      return transactionContext.run({ id }, async () => {
+        try {
+          const result = await fn(tx)
+          await controls.onCommit?.(record, result)
+          if (proposalAttempts > 0 && proposalAttempts === controls.failCommitAttempt && record.queries.some((q: Row) => /^\s*INSERT INTO modo_facil_propuestas_cobro/.test(q.sql))) {
+            throw Object.assign(new Error('MEMORY_COMMIT_P2028'), { code: 'P2028' })
+          }
+          record.committed = true
+          return result
+        } catch (error) {
+          stored.splice(0, stored.length, ...before)
+          current = beforeCurrent
+          record.error = error
+          throw error
+        } finally { closed = true }
+      })
     }
   }
   function load(path: string): any {
@@ -745,4 +763,332 @@ test('mixed SQL superset keeps its global reference count but only the native-va
   assert.ok(f.rawCalls.some(q => q.sql.includes('candidate_text') && q.sql.includes('FROM facturas_emitidas fe')
     && q.values.at(-1) === 201), 'full native sibling universe still read; never a preselected singleton replacement')
   assertShortRealTransactions(f)
+})
+function memoryGate() {
+  let release!: () => void
+  const promise = new Promise<void>(resolve => { release = resolve })
+  return { promise, release }
+}
+const flushMemory = () => new Promise<void>(resolve => setImmediate(resolve))
+
+function nativeTransactionId(record: Row): string | undefined {
+  return record.queries.find((q: Row) => q.sql.includes('FROM facturas_emitidas fe') && /LIMIT 2\s*$/.test(q.sql))?.values[0]
+}
+
+test('initial native waves cap actual live transactions at two and await BOTH commits before the next wave; writes remain serial', async () => {
+  const universe = exactUniverse(5), f = fixture(universe)
+  const started = universe.invoices.map(() => memoryGate()), finish = universe.invoices.map(() => memoryGate()), committed = universe.invoices.map(() => memoryGate())
+  const initialIds: string[] = [], completion: string[] = [], initialResults: Row[] = []
+  let live = 0, maxLive = 0, maxLiveWriting = 0
+  f.controls.onNativeSnapshot = async (id, txId) => {
+    const index = universe.invoices.findIndex(row => row.id === id)
+    if (initialIds.includes(id)) { maxLiveWriting = Math.max(maxLiveWriting, live); return }
+    initialIds.push(id)
+    assert.equal(f.txCalls.find(record => record.id === txId)?.queries.filter((q: Row) => /LIMIT 2\s*$/.test(q.sql)).length, 1)
+    started[index].release()
+    await finish[index].promise
+  }
+  f.controls.onCommit = (record, result) => {
+    if (!result?.candidates) return
+    const id = nativeTransactionId(record)!, index = universe.invoices.findIndex(row => row.id === id)
+    assert.equal(result.stats.m8Reads, 1)
+    assert.equal(result.stats.referencesRead, 0, 'FI-local deltas do not copy global counters')
+    assert.equal(result.stats.generationId, null)
+    initialResults.push(result)
+    completion.push(id)
+    committed[index].release()
+  }
+  const measuredRunTx = async <T,>(callback: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
+    live++; maxLive = Math.max(maxLive, live)
+    try { return await f.runTx(callback) } finally { live-- }
+  }
+  const running = f.adapter.materializeConciliarDirectProposalsBatched(1, measuredRunTx)
+  await Promise.all([started[0].promise, started[1].promise])
+  assert.equal(live, 2); assert.deepEqual(initialIds, universe.invoices.slice(0, 2).map(row => row.id))
+  finish[1].release(); await committed[1].promise; await flushMemory()
+  assert.equal(live, 1); assert.equal(initialIds.length, 2, 'no third FI while the first wave still has one live transaction')
+  assert.equal(f.insertCalls.length, 0); assert.equal(f.pageCalls.filter(page => page.kind === 'conflicts').length, 0)
+  finish[0].release(); await Promise.all([started[2].promise, started[3].promise])
+  finish[3].release(); await committed[3].promise; await flushMemory()
+  assert.equal(initialIds.length, 4, 'the singleton final wave cannot overtake its predecessor')
+  finish[2].release(); await started[4].promise; finish[4].release()
+  const stats = await running
+  assert.equal(live, 0); assert.equal(maxLive, 2); assert.equal(maxLiveWriting, 1)
+  assert.deepEqual(completion, [1, 0, 3, 2, 4].map(n => universe.invoices[n].id))
+  assert.deepEqual(f.stored.map(row => row.composicion[0].facturaEmitidaId), universe.invoices.map(row => row.id), 'completion order cannot reorder candidates or final writes')
+  assert.equal(stats.referencesRead, 5); assert.equal(stats.m8Reads, 10); assert.equal(stats.inserted, 5)
+  assert.deepEqual(stats.diagnostics, []); assert.deepEqual(stats.reviewSources, [])
+  assert.equal(new Set(initialResults.map(result => result.stats)).size, 5)
+  assert.equal(new Set(initialResults.map(result => result.stats.diagnostics)).size, 5)
+  assertShortRealTransactions(f)
+})
+
+test('out-of-order native snapshots keep distinct selected FI and source pictures even after an external source race', async () => {
+  const universe = exactUniverse(2), [left, right] = universe.invoices
+  universe.banks[0].importeDecimal = '100.03'; universe.banks[1].importeDecimal = '100.05'
+  const f = fixture(universe), leftStarted = memoryGate(), leftFinish = memoryGate(), rightCommitted = memoryGate()
+  const originalLeft = structuredClone(left)
+  f.controls.onNativeRead = id => {
+    if (id !== right.id) return
+    left.numero = 'CHANGED26/999'; left.cliente = 'Cliente cambiado externamente'
+    universe.banks[0].importeDecimal = '999'; universe.banks[0].tercero = left.cliente
+  }
+  f.controls.onNativeSnapshot = async id => {
+    if (id !== left.id) return
+    leftStarted.release(); await leftFinish.promise
+  }
+  f.controls.onCommit = (record, result) => {
+    if (result?.candidates && nativeTransactionId(record) === right.id) rightCommitted.release()
+  }
+  const running = f.run()
+  await leftStarted.promise; await rightCommitted.promise
+  leftFinish.release()
+  const stats = await running
+  assert.equal(stats.referencesRead, 2); assert.equal(stats.m8Reads, 2); assert.equal(stats.reviews, 2)
+  assert.deepEqual(stats.reviewSources.map((source: Row) => [source.facturaEmitidaId, source.numeroFactura, source.cliente, source.residualCentimos]), [
+    [left.id, originalLeft.numero, originalLeft.cliente, 3], [right.id, right.numero, right.cliente, 5],
+  ])
+  assert.deepEqual(stats.diagnostics.map((diagnostic: Row) => diagnostic.facturaEmitidaId), [left.id, right.id], 'diagnostics follow FI input order, not commit order')
+  assert.equal(f.insertCalls.length, 0); assertShortRealTransactions(f)
+})
+
+test('successful out-of-order wave preserves serialized movement diagnostic dedup and both FI review sources', async () => {
+  const universe = exactUniverse(2), [left, right] = universe.invoices, movement = universe.banks[0]
+  movement.importeDecimal = '100.03'
+  universe.banks = [movement, bank({ id: 'zz-discovery-only', concepto: `${left.numero} ${right.numero}`, tercero: 'Otro SL', fecha: '2026-09-01' })]
+  const f = fixture(universe), leftFinish = memoryGate(), rightCommitted = memoryGate()
+  f.controls.onNativeRead = id => {
+    if (id === right.id) { movement.concepto = right.numero; movement.tercero = right.cliente; movement.importeDecimal = '100.05' }
+  }
+  f.controls.onNativeSnapshot = async id => { if (id === left.id) await leftFinish.promise }
+  f.controls.onCommit = (record, result) => {
+    if (result?.candidates && nativeTransactionId(record) === right.id) rightCommitted.release()
+  }
+  const running = f.run()
+  await rightCommitted.promise; leftFinish.release()
+  const stats = await running
+  assert.equal(stats.m8Reads, 2); assert.equal(stats.reviews, 1); assert.equal(stats.inserted, 0)
+  assert.deepEqual(stats.diagnostics, [{ facturaEmitidaId: left.id, movimientoId: movement.id, code: 'M8_RESIDUAL_SIN_PUENTE_NATIVO', residualCentimos: 3 }])
+  assert.deepEqual(stats.reviewSources.map((source: Row) => [source.facturaEmitidaId, source.movimientoId, source.residualCentimos]), [[left.id, movement.id, 3], [right.id, movement.id, 5]])
+  assert.equal(f.insertCalls.length, 0); assertShortRealTransactions(f)
+})
+
+for (const failures of [[0], [1], [0, 1]]) {
+  test(`failed native wave ${failures.join('+')} waits for every real transaction, preserves original input-order error, and starts no next wave/claims/writes`, async () => {
+    const universe = exactUniverse(5), f = fixture({ ...universe, current: null })
+    const started = [memoryGate(), memoryGate()], finish = [memoryGate(), memoryGate()]
+    const errors = [Object.assign(new Error('FIRST_ORIGINAL_NATIVE_FAILURE'), { code: 'FIRST_NATIVE', status: 409 }), Object.assign(new Error('SECOND_ORIGINAL_NATIVE_FAILURE'), { code: 'SECOND_NATIVE', status: 403 })]
+    let returned = false, rejected: unknown
+    f.controls.onNativeSnapshot = async id => {
+      const index = universe.invoices.findIndex(row => row.id === id)
+      assert.ok(index < 2, 'a failed wave cannot start the next FI')
+      started[index].release(); await finish[index].promise
+      if (failures.includes(index)) throw errors[index]
+    }
+    const running = f.run().then(() => { returned = true }, (error: unknown) => { returned = true; rejected = error })
+    await Promise.all(started.map(gate => gate.promise))
+    // With two failures the second INPUT fails first in real time.
+    const firstToFinish = failures.includes(1) ? 1 : 0, other = 1 - firstToFinish
+    finish[firstToFinish].release(); await flushMemory()
+    assert.equal(returned, false, 'no rejection while the sibling transaction remains live')
+    assert.equal(f.txCalls.filter(record => record.error).length, 1)
+    assert.equal(f.insertCalls.length, 0); assert.equal(f.nativeReads.length, 2)
+    finish[other].release(); await running
+    assert.equal(rejected, errors[failures[0]], 'the EXACT original first error in FI input order is thrown')
+    const readers = f.txCalls.filter(record => nativeTransactionId(record))
+    assert.equal(readers.length, 2)
+    assert.equal(readers.filter(record => record.committed).length, 2 - failures.length)
+    assert.equal(readers.filter(record => record.error).length, failures.length)
+    assert.equal(f.txCalls.filter(record => record.queries.some((q: Row) => /FOR UPDATE/.test(q.sql))).length, 1, 'only the initial generation read; no post-discovery/global-claims check')
+    assert.equal(f.pageCalls.filter(page => page.kind === 'conflicts').length, 0)
+    assert.equal(f.insertCalls.length, 0); assert.equal(f.stored.length, 0); assert.equal(f.current(), null)
+    assertShortRealTransactions(f)
+  })
+}
+
+test('a later wave P2034 retry gets ZERO own deltas and leaks no failed diagnostics/sources/counters into a concurrent sibling or previous wave', async () => {
+  const universe = exactUniverse(4), f = fixture(universe), [left, , retried, sibling] = universe.invoices
+  universe.banks[0].importeDecimal = '100.03'; universe.banks[2].importeDecimal = '100.05'; universe.banks[3].importeDecimal = '100.07'
+  const siblingFinish = memoryGate(), retryCommitted = memoryGate()
+  let rolledBack: Row | undefined, siblingResult: Row | undefined, successfulRetry: Row | undefined
+  f.controls.onNativeSnapshot = async id => { if (id === sibling.id) await siblingFinish.promise }
+  f.controls.onCommit = (record, result) => {
+    if (!result?.candidates) return
+    const id = nativeTransactionId(record)
+    if (id === sibling.id) siblingResult = result
+    if (id !== retried.id) return
+    assert.equal(result.stats.m8Reads, 1); assert.equal(result.stats.referencesRead, 0)
+    assert.equal(result.stats.generationId, null)
+    if (!rolledBack) {
+      rolledBack = result
+      assert.deepEqual(result.stats.reviewSources.map((source: Row) => source.facturaEmitidaId), [retried.id])
+      result.stats.m8Reads = 99; result.stats.conflicts = 99; result.stats.inserted = 99
+      result.stats.blockers.push('ROLLED_BACK_WAVE')
+      result.stats.diagnostics.push({ facturaEmitidaId: retried.id, code: 'ROLLED_BACK_WAVE' })
+      universe.banks[2].importeDecimal = '100'
+      throw Object.assign(new Error('LATER_WAVE_COMMIT_P2034'), { code: 'P2034' })
+    }
+    successfulRetry = result
+    assert.deepEqual(result.stats.diagnostics, []); assert.deepEqual(result.stats.reviewSources, []); assert.deepEqual(result.stats.blockers, [])
+    retryCommitted.release()
+  }
+  const running = f.adapter.materializeConciliarDirectProposalsBatched(1, retrySerialization(f))
+  await retryCommitted.promise; siblingFinish.release()
+  const stats = await running
+  assert.ok(rolledBack); assert.ok(siblingResult); assert.ok(successfulRetry)
+  assert.notEqual(rolledBack.stats, successfulRetry.stats); assert.notEqual(siblingResult.stats.diagnostics, rolledBack.stats.diagnostics)
+  assert.equal(stats.referencesRead, 4); assert.equal(stats.m8Reads, 6)
+  assert.equal(f.nativeReads.length, 7, 'failed physical attempt is not an aggregate logical read')
+  assert.equal(stats.inserted, 2); assert.equal(stats.conflicts, 0); assert.equal(stats.reviews, 2)
+  assert.deepEqual(stats.blockers, [])
+  assert.deepEqual(stats.diagnostics.map((diagnostic: Row) => diagnostic.facturaEmitidaId), [left.id, sibling.id])
+  assert.deepEqual(stats.reviewSources.map((source: Row) => [source.facturaEmitidaId, source.residualCentimos]), [[left.id, 3], [sibling.id, 7]])
+  assert.equal(f.txCalls.filter(record => record.error?.code === 'P2034').length, 1)
+  assertShortRealTransactions(f)
+})
+
+test('concurrent real runTx callbacks preserve separate caller guard/audit async scopes before and after suspended native reads', async () => {
+  const universe = exactUniverse(2), f = fixture(universe)
+  const scopes = new AsyncLocalStorage<{ actorId: number; auditId: number }>(), finish = [memoryGate(), memoryGate()], started = [memoryGate(), memoryGate()]
+  const guardChecks: number[] = [], audits: number[] = [], observed: Row[] = []
+  let invocation = 0
+  const guardedRunTx = <T,>(callback: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
+    const auditId = ++invocation
+    return scopes.run({ actorId: 7, auditId }, async () => {
+      const result = await f.runTx(async tx => {
+        assert.deepEqual(scopes.getStore(), { actorId: 7, auditId })
+        guardChecks.push(auditId)
+        return callback(tx)
+      })
+      assert.deepEqual(scopes.getStore(), { actorId: 7, auditId })
+      audits.push(auditId)
+      return result
+    })
+  }
+  f.controls.onNativeSnapshot = async (id, txId) => {
+    const index = universe.invoices.findIndex(row => row.id === id), scope = scopes.getStore()!
+    assert.deepEqual(scope, { actorId: 7, auditId: txId })
+    if (observed.some(row => row.id === id)) return
+    observed.push({ id, scope })
+    started[index].release(); await finish[index].promise
+    assert.equal(scopes.getStore(), scope, 'the other transaction cannot overwrite caller authority/audit context')
+  }
+  const running = f.adapter.materializeConciliarDirectProposalsBatched(7, guardedRunTx)
+  await Promise.all(started.map(gate => gate.promise))
+  assert.notEqual(observed[0].scope, observed[1].scope)
+  finish[1].release(); await flushMemory(); finish[0].release()
+  const stats = await running
+  assert.equal(stats.inserted, 2)
+  assert.equal(guardChecks.length, f.txCalls.length); assert.equal(audits.length, f.txCalls.length)
+  assert.equal(new Set(audits).size, f.txCalls.length)
+  assert.equal(scopes.getStore(), undefined, 'caller execution scopes do not escape their real transaction invocations')
+  assertShortRealTransactions(f)
+})
+
+test('a synchronous caller guard denial is captured as its own rejected wave member while the sibling real tx is still awaited', async () => {
+  const universe = exactUniverse(4), f = fixture(universe), started = memoryGate(), finish = memoryGate()
+  const denied = Object.assign(new Error('ORIGINAL_CALLER_GUARD_DENIED'), { code: 'FORBIDDEN', status: 403 })
+  let initialInvocations = 0, returned = false, rejected: unknown
+  f.controls.onNativeSnapshot = async id => {
+    assert.equal(id, universe.invoices[0].id)
+    started.release(); await finish.promise
+  }
+  const guardedRunTx = <T,>(callback: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
+    if (f.pageCalls.some(page => page.kind === 'references' && page.ids.length === 0)) {
+      if (++initialInvocations === 2) throw denied
+      assert.equal(initialInvocations, 1, 'no subsequent wave/claims may run after a guard denial')
+    }
+    return f.runTx(callback)
+  }
+  const running = f.adapter.materializeConciliarDirectProposalsBatched(1, guardedRunTx).then(() => { returned = true }, (error: unknown) => { returned = true; rejected = error })
+  await started.promise; await flushMemory()
+  assert.equal(initialInvocations, 2); assert.equal(returned, false)
+  assert.equal(f.insertCalls.length, 0)
+  finish.release(); await running
+  assert.equal(rejected, denied); assert.equal(initialInvocations, 2)
+  assert.equal(f.nativeReads.length, 1); assert.equal(f.txCalls.filter(record => nativeTransactionId(record)).length, 1)
+  assert.equal(f.txCalls.at(-1)?.committed, true)
+  assert.equal(f.insertCalls.length, 0); assertShortRealTransactions(f)
+})
+
+test('native wave waits for a sibling COMMIT, not merely its completed native callback, after an original commit failure', async () => {
+  const universe = exactUniverse(4), f = fixture({ ...universe, current: null })
+  const siblingCallbackDone = memoryGate(), siblingCommit = memoryGate()
+  const original = Object.assign(new Error('ORIGINAL_NATIVE_COMMIT_FAILURE'), { code: 'P2028' })
+  let returned = false, rejected: unknown
+  f.controls.onCommit = async (record, result) => {
+    if (!result?.candidates) return
+    const id = nativeTransactionId(record)
+    assert.equal(result.stats.m8Reads, 1)
+    if (id === universe.invoices[0].id) throw original
+    assert.equal(id, universe.invoices[1].id, 'no subsequent wave may be submitted')
+    siblingCallbackDone.release(); await siblingCommit.promise
+  }
+  const running = f.run().then(() => { returned = true }, (error: unknown) => { returned = true; rejected = error })
+  await siblingCallbackDone.promise; await flushMemory()
+  assert.equal(returned, false)
+  assert.equal(f.txCalls.filter(record => record.error === original).length, 1)
+  assert.equal(f.txCalls.at(-1)?.committed, false, 'native callback returned but transaction is still awaiting commit')
+  assert.equal(f.insertCalls.length, 0)
+  siblingCommit.release(); await running
+  assert.equal(rejected, original)
+  assert.equal(f.nativeReads.length, 2); assert.equal(f.txCalls.at(-1)?.committed, true)
+  assert.equal(f.insertCalls.length, 0); assert.equal(f.current(), null)
+  assertShortRealTransactions(f)
+})
+
+test('a failed later native wave never publishes candidates from an earlier successful wave or advances to another FI', async () => {
+  const universe = exactUniverse(5), f = fixture(universe)
+  const failure = Object.assign(new Error('ORIGINAL_LATER_WAVE_FAILURE'), { code: 'LATER_NATIVE' }), siblingStarted = memoryGate(), siblingFinish = memoryGate()
+  let returned = false, rejected: unknown
+  f.controls.onNativeSnapshot = async id => {
+    const index = universe.invoices.findIndex(row => row.id === id)
+    assert.ok(index < 4)
+    if (index === 2) throw failure
+    if (index === 3) { siblingStarted.release(); await siblingFinish.promise }
+  }
+  const running = f.run().then(() => { returned = true }, (error: unknown) => { returned = true; rejected = error })
+  await siblingStarted.promise; await flushMemory()
+  assert.equal(f.txCalls.filter(record => nativeTransactionId(record) && record.committed).length, 2)
+  assert.equal(returned, false); assert.equal(f.insertCalls.length, 0)
+  siblingFinish.release(); await running
+  assert.equal(rejected, failure)
+  assert.deepEqual(f.nativeReads, universe.invoices.slice(0, 4).map(row => row.id))
+  assert.equal(f.txCalls.filter(record => record.queries.some((q: Row) => /FOR UPDATE/.test(q.sql))).length, 1)
+  assert.equal(f.pageCalls.filter(page => page.kind === 'conflicts').length, 0)
+  assert.equal(f.insertCalls.length, 0); assert.equal(f.stored.length, 0)
+  assertShortRealTransactions(f)
+})
+
+test('mixed out-of-order committed waves return exactly the serialized executor statistics, diagnostics, review sources and proposal order', async () => {
+  const universe = exactUniverse(4)
+  universe.banks[0].importeDecimal = '100.03'; universe.banks[2].importeDecimal = '100.07'
+  const serial = fixture(structuredClone(universe)), parallel = fixture(structuredClone(universe))
+  let serialTail: Promise<void> = Promise.resolve()
+  const serialRunTx = <T,>(callback: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> => {
+    const result = serialTail.then(() => serial.runTx(callback))
+    serialTail = result.then(() => undefined, () => undefined)
+    return result
+  }
+  const serializedStats = await serial.adapter.materializeConciliarDirectProposalsBatched(1, serialRunTx)
+  const finish = [memoryGate(), memoryGate()], laterCommitted = [memoryGate(), memoryGate()]
+  parallel.controls.onNativeSnapshot = async id => {
+    const index = universe.invoices.findIndex(row => row.id === id)
+    if (index % 2 === 0) await finish[index / 2].promise
+  }
+  parallel.controls.onCommit = (record, result) => {
+    if (!result?.candidates) return
+    const index = universe.invoices.findIndex(row => row.id === nativeTransactionId(record))
+    if (index % 2 === 1) laterCommitted[Math.floor(index / 2)].release()
+  }
+  const running = parallel.run()
+  await laterCommitted[0].promise; finish[0].release()
+  await laterCommitted[1].promise; finish[1].release()
+  const parallelStats = await running
+  assert.deepEqual(parallelStats, serializedStats)
+  const withoutRandomIdentity = (row: Row) => { const { id, propuestaId, ...rest } = row; return rest }
+  assert.deepEqual(parallel.stored.map(withoutRandomIdentity), serial.stored.map(withoutRandomIdentity))
+  assert.equal(parallelStats.referencesRead, 4); assert.equal(parallelStats.m8Reads, 6)
+  assert.equal(parallelStats.inserted, 2); assert.equal(parallelStats.reviews, 2)
+  assertShortRealTransactions(serial); assertShortRealTransactions(parallel)
 })

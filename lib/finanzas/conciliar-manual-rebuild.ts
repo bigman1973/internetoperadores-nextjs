@@ -31,7 +31,9 @@ const TX_OPTIONS = { isolationLevel: Prisma.TransactionIsolationLevel.Serializab
 const RETRY_DELAYS_MS = [25, 50] as const
 
 type RebuildPhase = 'RECEIPT' | 'MATERIALIZATION' | 'BASELINE' | 'REVIEW' | 'DOCUMENT' | 'G7' | 'PUBLICATION'
-type FailureDiagnostics = Readonly<{ phase: RebuildPhase; elapsedMs: number }>
+type StepDiagnostic = Readonly<{ step: 'EPOCH' | 'PLAN'; elapsedMs: number; completed: boolean }>
+type MeasureStep = <T>(step: StepDiagnostic['step'], action: () => Promise<T>) => Promise<T>
+type FailureDiagnostics = Readonly<{ phase: RebuildPhase; elapsedMs: number; steps?: readonly StepDiagnostic[] }>
 // Technical attribution only: never a memo of authority, source data or ACL.
 // Keep the original thrown object and unchanged safe HTTP error contract.
 const failureDiagnostics = new WeakMap<object, FailureDiagnostics>()
@@ -106,18 +108,26 @@ async function readReceiptTx(tx: Prisma.TransactionClient, actorId: number, comm
 
 /** Every callback is a NEW real transaction with native runtime/B4/acting checks
  * and its own audit flush. Retry only this rolled-back P2034 batch, never P2028. */
-async function shortTransaction<T>(actorId: number, work: (tx: Prisma.TransactionClient, actors: ActorPhoto) => Promise<T>, phase: RebuildPhase = 'MATERIALIZATION'): Promise<T> {
+async function shortTransaction<T>(actorId: number, work: (tx: Prisma.TransactionClient, actors: ActorPhoto, measure: MeasureStep) => Promise<T>, phase: RebuildPhase = 'MATERIALIZATION'): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     const startedAt = Date.now()
+    const steps: StepDiagnostic[] = []
     try {
       return await prisma.$transaction(async tx => {
         const access = await assertConciliarLiveAccessTx(tx, actorId)
         if ('response' in access) fail(access.response.status, 'ACCESS_REVOKED', 'Tu permiso para conciliar ya no está vigente.')
         const actors = await readActorPhotoTx(tx, actorId)
-        return runWithConciliarSerializableAuthorization(tx, () => work(tx, actors), actorId)
+        const measure: MeasureStep = async (step, action) => {
+          const stepStartedAt = Date.now()
+          let completed = false
+          try { const result = await action(); completed = true; return result }
+          finally { steps.push(Object.freeze({ step, elapsedMs: Math.max(0, Date.now() - stepStartedAt), completed })) }
+        }
+        return runWithConciliarSerializableAuthorization(tx, () => work(tx, actors, measure), actorId)
       }, TX_OPTIONS)
     } catch (error) {
-      if (typeof error === 'object' && error !== null) failureDiagnostics.set(error, Object.freeze({ phase, elapsedMs: Math.max(0, Date.now() - startedAt) }))
+      if (typeof error === 'object' && error !== null) failureDiagnostics.set(error, Object.freeze({ phase, elapsedMs: Math.max(0, Date.now() - startedAt),
+        ...(steps.length ? { steps: Object.freeze([...steps]) } : {}) }))
       if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034' || attempt >= RETRY_DELAYS_MS.length) throw error
       await new Promise<void>(resolve => setTimeout(resolve, RETRY_DELAYS_MS[attempt]))
     }
@@ -161,13 +171,13 @@ export async function runConciliarManualRebuild(actorId: number, raw: unknown): 
   const previous = await shortTransaction(actorId, tx => readReceiptTx(tx, actorId, command), 'RECEIPT')
   if (previous) return previous
   const materialized = await materializeConciliarDirectProposalsBatched(actorId, runTx)
-  const picture = await shortTransaction(actorId, async tx => ({
+  const picture = await shortTransaction(actorId, async (tx, _actors, measure) => ({
     control: await readControlTx(tx),
     queue: await readQueueTx(tx),
     // Complete SQL epoch includes financial receipts, capacity, documents, users,
     // sessions, source xmin and schema. No names/amounts/hashes leave this service.
-    epoch: await readConciliarPreparationSourceEpochTx(tx, true),
-    sources: await readConciliarProjectionPlanSourcesTx(tx, undefined, true),
+    epoch: await measure('EPOCH', () => readConciliarPreparationSourceEpochTx(tx, true)),
+    sources: await measure('PLAN', () => readConciliarProjectionPlanSourcesTx(tx, undefined, true)),
   }), 'BASELINE')
   // Discovery happened before this baseline. Re-read implicated FI natively in
   // separate short transactions; no stale residual/label/capacity can decorate
@@ -208,11 +218,11 @@ export async function runConciliarManualRebuild(actorId: number, raw: unknown): 
   // Full epoch is checked before the singleton lock against the final snapshot.
   // It does not promise absence of future changes by an untracked source writer;
   // every human confirmation independently revalidates its live native G7.
-  return shortTransaction(actorId, async (tx, actors) => {
+  return shortTransaction(actorId, async (tx, actors, measure) => {
     const replay = await readReceiptTx(tx, actorId, command)
     if (replay) return replay
     await assertControlTx(tx, picture.control)
-    if (await readConciliarPreparationSourceEpochTx(tx, true) !== picture.epoch) sourceChanged()
+    if (await measure('EPOCH', () => readConciliarPreparationSourceEpochTx(tx, true)) !== picture.epoch) sourceChanged()
     const locked = await tx.$queryRaw<Array<{ stateXmin: string }>>(Prisma.sql`
       SELECT xmin::text AS "stateXmin" FROM estado_proyeccion_conciliar WHERE singleton=true LIMIT 1 FOR UPDATE
     `)

@@ -495,15 +495,29 @@ export async function materializeConciliarDirectProposalsBatched(actorId: number
     .filter(row => sourceTexts.some(text => m8LiteralReference(text, row.numFactura)))
     .sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
   const candidates: Candidate[] = []
-  // One native reader per real transaction, never 50 expensive readers together.
-  for (const reference of references) {
-    const committed = await runTx(async tx => {
-      const batchStats = cloneDirectStats(stats)
-      const candidates = await readDirectCandidates(tx, reference.id, batchStats)
-      return { candidates, stats: batchStats }
-    })
-    candidates.push(...committed.candidates)
-    Object.assign(stats, committed.stats)
+  // At most two independent real transactions, each with ONE full native FI
+  // read. The caller still owns its guards, audit, timeout and P2034 retries.
+  // Wait for the ENTIRE wave even on failure; no claims or writes may overtake
+  // an unfinished reader. Input order, not completion order, decides the error.
+  for (let offset = 0; offset < references.length; offset += 2) {
+    const wave = await Promise.allSettled(references.slice(offset, offset + 2).map(async reference => runTx(async tx => {
+      // A retry is a new attempt: never clone shared/previous mutable counters,
+      // diagnostics or candidates into a callback that might roll back.
+      const localStats = directStats()
+      const localCandidates = await readDirectCandidates(tx, reference.id, localStats)
+      return { candidates: localCandidates, stats: localStats }
+    })))
+    for (const result of wave) if (result.status === 'rejected') throw result.reason
+    // Merge only a wholly successful, committed wave, in serialized FI order.
+    for (const result of wave) {
+      if (result.status !== 'fulfilled') continue
+      candidates.push(...result.value.candidates)
+      stats.m8Reads += result.value.stats.m8Reads
+      for (const diagnostic of result.value.stats.diagnostics) review(stats, diagnostic)
+      for (const source of result.value.stats.reviewSources) {
+        if (!stats.reviewSources.some(row => row.facturaEmitidaId === source.facturaEmitidaId && row.movimientoId === source.movimientoId)) stats.reviewSources.push(source)
+      }
+    }
   }
   stats.reviews = new Set(stats.diagnostics.map(item => item.movimientoId ?? item.facturaEmitidaId).filter(Boolean)).size
   if (!candidates.length) return stats

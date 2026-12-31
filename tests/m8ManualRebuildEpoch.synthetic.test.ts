@@ -74,9 +74,12 @@ function fixture(names = ['documentos_conciliables']) {
     sources: new Map(names.map(name => [name, [{ contents: { id: 'synthetic-document', amount: 96 }, xmin: '10' }] as SourceRow[]])),
     catalogOverride: undefined as unknown[] | undefined,
     digestOverride: undefined as unknown[] | undefined,
+    digestPageOverrides: new Map<number, unknown[]>(),
+    digestPageFailures: new Map<number, Error>(),
     legacyDigest: 'a'.repeat(32), reverseDigests: false, enforceReadOnly: true,
   }
   let selected: CatalogRow[] = []
+  let digestPage = 0
   const tx = { $queryRaw: async (query: Prisma.Sql) => {
     queries.push(query)
     if (state.enforceReadOnly) {
@@ -86,10 +89,16 @@ function fixture(names = ['documentos_conciliables']) {
     }
     if (query.sql.includes('FROM pg_class')) {
       selected = state.catalog.filter(table => !query.values.includes(table.name)).sort((a, b) => byteOrder(a.name, b.name)).slice(0, 1001)
+      digestPage = 0
       return state.catalogOverride ?? selected
     }
+    digestPage += 1
+    if (state.digestPageFailures.has(digestPage)) throw state.digestPageFailures.get(digestPage)!
+    if (state.digestPageOverrides.has(digestPage)) return state.digestPageOverrides.get(digestPage)!
     if (state.digestOverride) return state.digestOverride
-    const result: DigestRow[] = selected.map(table => {
+    // Only the normal SQL model is scoped to the bound table names. Explicit
+    // overrides stay untouched so malformed/extra/duplicate negatives are real.
+    const result: DigestRow[] = selected.filter(table => query.values.includes(table.name)).map(table => {
       const rows = state.sources.get(table.name) ?? []
       return { name: table.name, count: String(rows.length), digest: query.sql.includes('md5(') ? state.legacyDigest : modeledDigest(rows) }
     })
@@ -389,8 +398,8 @@ test('invalid/missing/duplicate/unexpected source digests fail closed', async t 
 test('1000 public tables are accepted without source-row caps; 1001 fails before scanning', async () => {
   const f = fixture(Array.from({ length: 1000 }, (_, index) => `source_${String(index).padStart(4, '0')}`))
   assert.match(await f.read(), /^[a-f0-9]{64}$/)
-  assert.equal(f.queries.length, 2)
-  assert.equal((f.queries[1].sql.match(/FROM public\."source_/g) ?? []).length, 1000)
+  assert.equal(f.queries.length, 21)
+  assert.equal(f.queries.slice(1).reduce((total, query) => total + (query.sql.match(/FROM public\."source_/g) ?? []).length, 0), 1000)
   f.state.catalog.push({ name: 'source_1000', oid: '1010', shape: '{}' })
   const before = f.queries.length
   await assert.rejects(f.read(), /CONCILIAR_PREPARATION_SOURCE_CATALOG_INVALID/)
@@ -433,4 +442,130 @@ test('DO_NOT_IMPLEMENT physical-only epoch: ENUM label rename changes JSON with 
   assert.equal(physicalOnlyEpoch(), markersBefore, 'proposed physical detector misses ENUM label rename')
   assert.notEqual(await f.read(), fullBefore, 'retained full-content detector still sees rendered label change')
   assert.match(f.queries[1].sql, /row_to_json\(s\)::text/)
+})
+
+const pagedNames = (count: number) => Array.from({ length: count }, (_, index) => `source_${String(index).padStart(4, '0')}`)
+
+test('manual pages cover 0, 50, 51, 101 and 1000 sources once and preserve the old whole-catalog epoch/order', async t => {
+  for (const count of [0, 50, 51, 101, 1000]) await t.test(String(count), async () => {
+    const names = pagedNames(count)
+    const f = fixture([...names].reverse())
+    f.state.reverseDigests = true
+    if (count) f.state.sources.set(names[count - 1], [])
+    if (count > 1) f.state.sources.get(names[0])!.push({ ...f.state.sources.get(names[0])![0] })
+    const expected = preparationHash({ tables: [...f.state.catalog].sort((a, b) => byteOrder(a.name, b.name)).map(table => ({
+      ...table, count: String((f.state.sources.get(table.name) ?? []).length),
+      digest: modeledDigest(f.state.sources.get(table.name) ?? []),
+    })), controlledDrive: null, driveAlias: null })
+    assert.equal(await f.read(), expected, 'unchanged old manual hash input, including duplicates and empty source')
+    assert.equal(f.queries.filter(query => query.sql.includes('FROM pg_class')).length, 1)
+    const pages = f.queries.slice(1)
+    assert.equal(pages.length, Math.ceil(count / 50))
+    assert.deepEqual(pages.flatMap(query => query.values), names, 'original catalog order and exact once-only coverage')
+    for (const [index, query] of pages.entries()) {
+      const size = Math.min(50, count - index * 50)
+      assert.equal(query.values.length, size)
+      assert.equal((query.sql.match(/FROM public\."source_/g) ?? []).length, size)
+      assert.equal((query.sql.match(/UNION ALL/g) ?? []).length, size - 1)
+      assert.equal((query.sql.match(/AS MATERIALIZED \(/g) ?? []).length, size * 3)
+      assert.equal((query.sql.match(/hashtextextended\(/g) ?? []).length, size * 8)
+      assert.equal((query.sql.match(/\bLIMIT\b/g) ?? []).length, 1)
+      assert.match(query.sql, /ORDER BY name COLLATE "C" LIMIT 1001\s*$/)
+      assert.doesNotMatch(query.sql, /\bDISTINCT\b|\bWHERE\b|\bOFFSET\b|\bTABLESAMPLE\b/)
+      for (const args of [[query], [query.strings, ...query.values], [query.text, ...query.values]]) {
+        assert.equal(classify(args), 'read_only', 'whole shipped classifier remains inert for every page/shape')
+      }
+    }
+  })
+})
+
+test('all pages run sequentially on the same caller transaction without opening a transaction', async () => {
+  const f = fixture(pagedNames(101))
+  let active = false, calls = 0
+  const tx = {
+    $transaction() { throw new Error('MUST_NOT_OPEN_TRANSACTION') },
+    async $queryRaw(query: Prisma.Sql) {
+      assert.equal(this, tx)
+      assert.equal(active, false, 'no concurrent page dispatch')
+      active = true
+      calls += 1
+      try {
+        await new Promise(resolve => setTimeout(resolve, 1))
+        return await f.tx.$queryRaw(query)
+      } finally { active = false }
+    },
+  }
+  assert.equal(await f.api.readConciliarPreparationSourceEpochTx(tx, true), preparationHash({
+    tables: f.state.catalog.map(table => ({ ...table, count: '1', digest: modeledDigest(f.state.sources.get(table.name)!) })),
+    controlledDrive: null, driveAlias: null,
+  }))
+  assert.equal(calls, 4)
+})
+
+test('malformed middle/late pages fail closed immediately with no later queries or partial epoch', async t => {
+  for (const page of [2, 3]) await t.test(`page ${page}`, async () => {
+    const f = fixture(pagedNames(151))
+    const names = pagedNames(151).slice((page - 1) * 50, page * 50)
+    f.state.digestPageOverrides.set(page, names.map((name, index) => ({ name, count: '1', digest: index ? '1:2:3:4' : 'malformed' })))
+    await assert.rejects(f.read(), /CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID/)
+    assert.equal(f.queries.length, 1 + page)
+  })
+})
+
+test('native first/middle/last page exceptions propagate without fallback, partial epoch or later SQL', async t => {
+  for (const page of [1, 2, 4]) await t.test(`page ${page}`, async () => {
+    const f = fixture(pagedNames(151)), failure = new Error(`SYNTHETIC_PAGE_${page}_TIMEOUT`)
+    f.state.digestPageFailures.set(page, failure)
+    await assert.rejects(f.read(), error => error === failure)
+    assert.equal(f.queries.length, 1 + page)
+    assert.ok(f.queries.every(query => !query.sql.includes('md5(')))
+  })
+})
+
+test('global missing/extra/duplicate/cross-page swapped names cannot produce an epoch', async t => {
+  const names = pagedNames(151)
+  const valid = names.slice(50, 100).map(name => ({ name, count: '1', digest: '1:2:3:4' }))
+  const cases: Array<[string, unknown[]]> = [
+    ['missing name', valid.slice(1)],
+    ['extra name', [...valid, { ...valid[0], name: 'unexpected_source' }]],
+    ['extra replaces expected name', [{ ...valid[0], name: 'unexpected_source' }, ...valid.slice(1)]],
+    ['duplicate within page', [valid[1], ...valid.slice(1)]],
+    ['duplicate across pages', [{ ...valid[0], name: names[0] }, ...valid.slice(1)]],
+    ['future-page name replaces missing name', [{ ...valid[0], name: names[100] }, ...valid.slice(1)]],
+    ['non-string name', [{ ...valid[0], name: 50 }, ...valid.slice(1)]],
+    ['non-string digest', [{ ...valid[0], digest: null }, ...valid.slice(1)]],
+  ]
+  for (const [label, rows] of cases) await t.test(label, async () => {
+    const f = fixture(names)
+    f.state.digestPageOverrides.set(2, rows)
+    await assert.rejects(f.read(), /CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID/)
+    assert.equal(f.queries.length, 3, 'stop at invalid middle page')
+  })
+  await t.test('globally complete names swapped between pages are rejected, not silently accepted', async () => {
+    const f = fixture(names)
+    const first = names.slice(0, 50).map(name => ({ name, count: '1', digest: '1:2:3:4' }))
+    f.state.digestPageOverrides.set(1, [{ ...first[0], name: names[50] }, ...first.slice(1)])
+    f.state.digestPageOverrides.set(2, [{ ...valid[0], name: names[0] }, ...valid.slice(1)])
+    await assert.rejects(f.read(), /CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID/)
+    assert.equal(f.queries.length, 2)
+  })
+})
+
+test('repeated full multi-page epochs preserve catalog order and detect the final page source change', async () => {
+  const names = pagedNames(101), f = fixture(names)
+  const first = await f.read()
+  f.state.catalog.reverse()
+  f.state.reverseDigests = true
+  assert.equal(await f.read(), first)
+  assert.equal(f.queries.length, 8)
+  assert.deepEqual(f.queries.slice(5).flatMap(query => query.values), names)
+  const last = f.state.sources.get(names[100])![0]
+  last.contents = { id: 'synthetic-document', amount: 97 }
+  last.xmin = '11'
+  const changed = await f.read()
+  assert.notEqual(changed, first)
+  assert.equal(changed, preparationHash({ tables: [...f.state.catalog].sort((a, b) => byteOrder(a.name, b.name)).map(table => ({
+    ...table, count: String(f.state.sources.get(table.name)!.length), digest: modeledDigest(f.state.sources.get(table.name)!),
+  })), controlledDrive: null, driveAlias: null }))
+  assert.equal(f.queries.length, 12)
 })
