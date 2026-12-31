@@ -1,0 +1,14 @@
+flowchart TB
+  A[Navegador<br/>página o fetch] --> B[proxy.js<br/>puerta y sesión]
+  B --> C[Permiso de ruta<br/>y ámbito efectivo]
+  C --> D[page.tsx o route.ts<br/>control propio]
+  D --> E[Lector o servicio<br/>lib/]
+  E --> F[(PostgreSQL)]
+  E --> G[Servicio externo<br/>ISP / Graph]
+  F --> H[Respuesta filtrada<br/>sin datos no autorizados]
+  G --> H
+  H --> A
+  C -. denegado .-> X[Login / 401 / 403]
+  D -. denegado .-> X
+  classDef corp fill:#fff4e8,stroke:#ed7617,color:#242424;
+  class A,B,C,D,E,F,G,H,X corp;
