@@ -36,7 +36,15 @@ const normalized = (value: string) => proposals.normalizarReferenciaLiteral(valu
 const referenced = (text: string, number: string) => normalized(text).includes(normalized(number)) || matching.m8ReferencePrefilter(text).includes(matching.m8ReferencePrefilter(number))
 function denied(label: string): never { throw new Error(`MEMORY_FORBIDDEN:${label}`) }
 const unavailable = new Proxy({}, { get: (_target, key) => key === '__esModule' ? true : () => denied(String(key)) })
-type Options = { invoices?: Row[]; banks?: Row[]; current?: string | null; stored?: Row[]; ready?: boolean; forceReferences?: Row[]; forceInvoiceUniverse?: Row[]; race?: boolean }
+type PageKind = 'banks' | 'references' | 'conflicts'
+type Options = { invoices?: Row[]; banks?: Row[]; current?: string | null; stored?: Row[]; ready?: boolean; forceReferences?: Row[]; forceInvoiceUniverse?: Row[]; race?: boolean;
+  page?: (kind: PageKind, number: number, rows: Row[], cursor: string | null) => Row[] }
+function candidateTexts(sql: string, values: any[]): string[] {
+  const clause = /\bVALUES\s+((?:\(\?\)\s*,\s*)*\(\?\))/.exec(sql)
+  if (!clause) return []
+  const start = (sql.slice(0, clause.index).match(/\?/g) ?? []).length
+  return values.slice(start, start + (clause[1].match(/\?/g) ?? []).length)
+}
 function fixture(options: Options = {}) {
   const invoices = options.invoices ?? [invoice()]
   const banks = options.banks ?? [bank()]
@@ -45,8 +53,22 @@ function fixture(options: Options = {}) {
   let selected: Row | undefined
   let transactions = 0
   const rawCalls: Row[] = [], modelWrites: Row[] = [], insertCalls: Row[] = []
+  const pageCalls: Row[] = [], nativeReads: string[] = []
   const snapshots = () => JSON.stringify([invoices, banks])
   const cache = new Map<string, any>()
+  function keysetPage(kind: PageKind, query: Row, rows: Row[]): Row[] {
+    assert.equal(query.values.at(-1), 200, `${kind}: physical LIMIT must be 200`)
+    assert.doesNotMatch(query.sql, /\bOFFSET\b/)
+    assert.match(query.sql, kind === 'conflicts' ? /ORDER BY p.id LIMIT \?/ : /ORDER BY (?:m|fe).id COLLATE "C" LIMIT \?/)
+    const seek = /AND (?:(?:m|fe)\.id COLLATE "C">\? COLLATE "C"|p\.id>CAST\(\? AS uuid\))/.exec(query.sql)
+    const index = seek ? (query.sql.slice(0, seek.index).match(/\?/g) ?? []).length : -1
+    const cursor = index < 0 ? null : query.values[index]
+    const sorted = [...rows].sort((a, b) => Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)))
+    const result = sorted.filter(row => cursor === null || Buffer.compare(Buffer.from(row.id), Buffer.from(cursor)) > 0).slice(0, 200)
+    const number = pageCalls.filter(call => call.kind === kind).length + 1
+    pageCalls.push({ kind, number, cursor, ids: result.map(row => row.id), query })
+    return options.page ? options.page(kind, number, result, cursor) : result
+  }
   class MemoryPrisma {
     middleware: any[] = []
     $use(fn: any) { this.middleware.push(fn) }
@@ -91,23 +113,30 @@ function fixture(options: Options = {}) {
       if (sql.includes('FROM modo_facil_generaciones_cobro') && !sql.includes('FROM movimientos_bancarios') && !sql.includes('FROM modo_facil_propuestas_cobro')) return current ? [{ id: current, creadaAt: '2026-11-01T00:00:00.000Z', fuente: 'MEMORY_CURRENT' }] : []
       if (sql.includes('WITH bloques')) return []
       if (sql.includes('SELECT fe.id FROM facturas_emitidas fe')) {
-        assert.equal(values.at(-1), 501)
         assert.match(sql, /fe.estado::text<>'ANULADA'/)
         assert.doesNotMatch(sql, /FROM movimientos_bancarios/)
-        return options.forceReferences ?? invoices.filter(row => !row.anulada && row.numero && (/[\u0080-\uffff]/u.test(row.numero)
-          || banks.filter(eligible).some(m => referenced(bankText(m), row.numero)))).map(row => ({ id: row.id })).slice(0, 501)
+        const texts = candidateTexts(sql, values)
+        assert.ok(texts.length > 0 && texts.length <= 200, 'discovery text scope is physically bounded too')
+        return keysetPage('references', query, options.forceReferences ?? invoices.filter(row => !row.anulada && row.numero && (/[^ -~]/u.test(row.numero)
+          || texts.some(text => referenced(text, row.numero)))).map(row => ({ id: row.id })))
       }
       if (sql.includes('FROM facturas_emitidas fe')) {
-        if (/LIMIT 2\s*$/.test(sql)) { selected = invoices.find(row => values.includes(row.id)); return selected ? [selected] : [] }
-        if (sql.includes('candidate_text')) return options.forceInvoiceUniverse ?? invoices.filter(row => row.id === selected?.id
-          || row.numero && (/[\u0080-\uffff]/u.test(row.numero) || banks.some(m => referenced(bankText(m), row.numero)))).slice(0, 201)
+        if (/LIMIT 2\s*$/.test(sql)) {
+          nativeReads.push(values[0]); selected = invoices.find(row => values.includes(row.id)); return selected ? [selected] : []
+        }
+        if (sql.includes('candidate_text')) {
+          assert.equal(values.at(-1), 201, 'unchanged native co-citation sentinel')
+          const texts = candidateTexts(sql, values)
+          return options.forceInvoiceUniverse ?? invoices.filter(row => row.id === selected?.id
+            || row.numero && (/[^ -~]/u.test(row.numero) || texts.some(text => referenced(text, row.numero)))).sort((a, b) => a.id.localeCompare(b.id)).slice(0, 201)
+        }
         if (sql.includes('WHERE fe.id IN')) return invoices.filter(row => values.includes(row.id))
         return selected ? [selected] : []
       }
       if (sql.includes('FROM movimientos_bancarios m')) {
         for (const guard of ["='SIN_DOCUMENTO'", 'm.duplicado_de_id IS NULL', 'm.importe>0', 'm.factura_id IS NULL', 'm.factura_emitida_id IS NULL',
           'm.gasto_id IS NULL', 'm.nomina_id IS NULL', 'm.entrega_a_cuenta_empleado_id IS NULL', 'NOT EXISTS (SELECT 1 FROM vinculos_movimiento_documento']) assert.ok(sql.includes(guard), guard)
-        if (sql.includes('SELECT m.id,m.concepto')) return banks.filter(eligible).slice(0, 501)
+        if (sql.includes('SELECT m.id,m.concepto')) return keysetPage('banks', query, banks.filter(eligible))
         assert.equal(values.at(-1), 201)
         return banks.filter(row => eligible(row) && row.fecha >= selected!.fecha
           && (referenced(bankText(row), selected!.numero) || matching.m8PartyKey(row.tercero ?? '') === matching.m8PartyKey(selected!.cliente ?? ''))).slice(0, 201)
@@ -119,9 +148,11 @@ function fixture(options: Options = {}) {
             importeBanco: Number(m.importeDecimal) * 100, cuentaId: m.cuentaId, estadoB4: m.estado, versionB4: m.version, referenciaBanco: m.referencia, infoAdicional: m.infoAdicional }
         })
         if (sql.includes("p.metodo IN ('REMESA_VENCIMIENTO'")) return stored.filter(row => row.generacionId === current && values.includes(row.movimientoId) && /^REMESA_/.test(row.metodo)).slice(0, 201)
-        assert.equal(values.at(-1), 1001)
-        return stored.filter(row => row.generacionId === current && (values.includes(row.movimientoId) || values.includes(row.movimientoParId)
-          || row.composicion.some((entry: Row) => values.includes(entry.facturaEmitidaId)))).slice(0, 1001)
+        // Do not let the keyset cursor count as a movement/invoice claim.
+        const claimStart = sql.indexOf('AND (')
+        const claimValues = values.slice((sql.slice(0, claimStart).match(/\?/g) ?? []).length, -1)
+        return keysetPage('conflicts', query, stored.filter(row => row.generacionId === current && (claimValues.includes(row.movimientoId) || claimValues.includes(row.movimientoParId)
+          || Array.isArray(row.composicion) && row.composicion.some((entry: Row) => claimValues.includes(entry.facturaEmitidaId.toLowerCase())))))
       }
       if (sql.includes('SELECT id::text AS "propuestaId",composicion FROM modo_facil_propuestas_cobro')) return stored.filter(row => values.includes(row.propuestaId)).map(row => ({ propuestaId: row.propuestaId, composicion: row.composicion }))
       if (sql.includes('FROM modo_facil_propuestas_cobro')) return stored.slice(0, 1)
@@ -181,7 +212,7 @@ function fixture(options: Options = {}) {
   const adapter = load('lib/finanzas/conciliar-direct-proposals.ts')
   const reader = load('lib/finanzas/reconciliation-proposals-db.ts')
   const settings = { isolationLevel: 'Serializable', maxWait: 10000, timeout: 45000 }
-  return { stored, rawCalls, insertCalls, modelWrites, snapshots, adapter, db,
+  return { stored, rawCalls, insertCalls, modelWrites, pageCalls, nativeReads, snapshots, adapter, db,
     current: () => current, transactions: () => transactions,
     run: (actorId = 1) => db.$transaction((tx: any) => adapter.materializeConciliarDirectProposalsTx(tx, actorId), settings),
     read: () => db.$transaction((tx: any) => reader.readPropuestasFacturaM8Tx(tx, A), settings),
@@ -196,6 +227,24 @@ function fixture(options: Options = {}) {
 function g7(f: ReturnType<typeof fixture>, row: Row, m = bank()) {
   return f.native().collectionProjectionForMovement({ ...m, importeCentimos: Number(m.importeDecimal) * 100, versionB4: m.version, banco: 'Banco sintético', cuenta: null },
     { ...row, importeCentimos: row.importeMovimientoCentimos }, new Map([[A, '2026-10-01']]), ['DRAX26/108', 'DRAX26/96'])
+}
+const syntheticId = (n: number) => `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}`
+function exactUniverse(count: number) {
+  const invoices = Array.from({ length: count }, (_, n) => invoice({ id: syntheticId(n), numero: `SYN26/${String(n).padStart(6, '0')}`, cliente: `Cliente ${n} SL` }))
+  const banks = invoices.map((row, n) => bank({ id: `bank-${String(n).padStart(6, '0')}`, concepto: row.numero, tercero: row.cliente }))
+  return { invoices, banks }
+}
+function exactStored(fi: Row, movement: Row, n: number): Row {
+  const input = { v: 1 as const, movimientoId: movement.id, movimientoParId: null, importeMovimientoCentimos: 10000,
+    metodo: 'REF_FACTURA' as const, nivel: 'EXACTA' as const, estadoPropuesto: 'JUSTIFICADO' as const, motivoNoRequiere: null,
+    lineas: [{ tipo: 'DOCUMENTO' as const, tipoDocumento: 'FACTURA_EMITIDA' as const, sourceId: fi.id, importeCentimos: 10000 }] }
+  return { id: syntheticId(n), propuestaId: syntheticId(n), generacionId: G, ...input, fingerprint: easyCore.easyCollectionFingerprint(input),
+    composicion: [{ facturaEmitidaId: fi.id, numFactura: fi.numero, cliente: fi.cliente, importeCentimos: 10000, vencimiento: fi.vencimiento }] }
+}
+function allReadsBeforeWrites(f: ReturnType<typeof fixture>) {
+  const first = f.rawCalls.findIndex(query => /^\s*INSERT/.test(query.sql))
+  if (first >= 0) assert.ok(f.rawCalls.slice(first).every(query => /^\s*INSERT/.test(query.sql)), 'no universe/conflict read is deferred beyond the first insert')
+  assert.equal(f.modelWrites.length, 0)
 }
 
 test('M8 tx helper keeps native sources internal; public wrapper retains one RR/RO and exact public shape', async () => {
@@ -362,17 +411,136 @@ test('two bank claims, co-cited invoices and even anulada duplicate cannot be se
     assert.equal(f.insertCalls.length, 0)
   }
 })
-test('501 banks, 501 references or 201 M8 universe sentinel abort ALL materialization before an insert', async () => {
-  const f = fixture({ banks: Array.from({ length: 501 }, (_, n) => bank({ id: `bank-${n}` })) })
-  await assert.rejects(f.run(), { code: 'M8_BANCO_REFERENCIADO_SUPERA_LIMITE_500' })
-  assert.equal(f.insertCalls.length, 0)
-  const references = fixture({ forceReferences: Array.from({ length: 501 }, () => ({ id: A })) })
-  await assert.rejects(references.run(), { code: 'M8_REFERENCIAS_SUPERAN_LIMITE_500' })
-  assert.equal(references.insertCalls.length, 0)
+test('more than 500 irrelevant banks are exhausted by real 200-keyset pages; the last referenced invoice is not discarded', async () => {
+  const banks = Array.from({ length: 600 }, (_, n) => bank({ id: `irrelevant-${String(n).padStart(6, '0')}`, concepto: `Sin referencia ${n}`, tercero: `Otro ${n} SL` }))
+  banks.push(bank({ id: 'zz-referenced' }))
+  const f = fixture({ banks: banks.reverse() }), before = f.snapshots(), stats = await f.run()
+  assert.equal(stats.referencesRead, 1); assert.equal(stats.m8Reads, 1); assert.equal(stats.inserted, 1)
+  assert.equal(f.stored[0].movimientoId, 'zz-referenced')
+  const pages = f.pageCalls.filter(call => call.kind === 'banks')
+  assert.deepEqual(pages.map(call => call.ids.length), [200, 200, 200, 1, 0])
+  assert.equal(pages[1].cursor, pages[0].ids.at(-1))
+  assert.equal(f.nativeReads.length, 1)
+  assert.equal(f.snapshots(), before); allReadsBeforeWrites(f)
+})
+test('more than 500 valid references are globally deduplicated across text scopes and read once with complete ORIGINAL M8 universes; rerun is idempotent', async () => {
+  const universe = exactUniverse(501)
+  // The last discovery text scope cites the first FI again, but its pre-invoice
+  // bank date is excluded only by the UNCHANGED native reader, not discovery.
+  universe.banks.push(bank({ id: 'zz-early-reference', concepto: `${universe.invoices[0].numero} referencia repetida`, tercero: 'Otro SL', fecha: '2026-09-01' }))
+  const f = fixture(universe), before = f.snapshots(), stats = await f.run()
+  assert.equal(stats.referencesRead, 501); assert.equal(stats.m8Reads, 501); assert.equal(stats.inserted, 501)
+  assert.equal(stats.conflicts, 0); assert.equal(stats.reviews, 0)
+  assert.equal(new Set(f.nativeReads).size, 501); assert.equal(f.nativeReads.length, 501)
+  const discoveryIds = f.pageCalls.filter(call => call.kind === 'references').flatMap(call => call.ids)
+  assert.ok(discoveryIds.filter(id => id === universe.invoices[0].id).length > 1, 'same FI genuinely recurs in independent keyset scopes')
+  assert.ok(f.pageCalls.filter(call => call.kind === 'references').every(call => call.ids.length <= 200))
+  const stored = JSON.stringify(f.stored), again = await f.run()
+  assert.equal(again.inserted, 0); assert.equal(again.existing, 501); assert.equal(again.conflicts, 0)
+  assert.equal(f.nativeReads.length, 1002); assert.equal(f.current(), G); assert.equal(JSON.stringify(f.stored), stored)
+  assert.equal(f.snapshots(), before)
+  // Check publication ordering separately for each complete invocation.
+  const firstInsert = f.rawCalls.findIndex(query => /^\s*INSERT/.test(query.sql))
+  const lastInsert = f.rawCalls.findLastIndex(query => /^\s*INSERT/.test(query.sql))
+  assert.ok(f.rawCalls.slice(firstInsert, lastInsert + 1).every(query => /^\s*INSERT/.test(query.sql)))
+  for (const query of f.pageCalls.map(call => call.query)) assert.equal(f.classify(query), 'read_only', query.sql)
+})
+test('FI discovery itself exhausts more than 500 hits in one text scope without changing the native per-FI reader', async () => {
+  const universe = exactUniverse(501)
+  // One early bank supplies the discovery superset; none of its 501 citations
+  // may become the native universe of any later valid exact bank movement.
+  universe.banks.push(bank({ id: 'zz-all-early', concepto: universe.invoices.map(row => row.numero).join(' '), tercero: 'Otro SL', fecha: '2026-09-01' }))
+  const f = fixture(universe), stats = await f.run()
+  assert.equal(stats.inserted, 501); assert.equal(stats.m8Reads, 501)
+  const pages = f.pageCalls.filter(call => call.kind === 'references')
+  assert.ok(pages.some(call => call.cursor === universe.invoices[399].id && call.ids.at(-1) === universe.invoices[500].id))
+  assert.equal(f.nativeReads.length, new Set(f.nativeReads).size); allReadsBeforeWrites(f)
+})
+test('co-cited siblings on opposite discovery pages stay together in native M8; no first-page unique claim is fabricated', async () => {
+  const universe = exactUniverse(201), left = universe.invoices[0], right = universe.invoices[200]
+  universe.banks[0].concepto = `${left.numero} ${right.numero}`
+  universe.banks.splice(200, 1)
+  const f = fixture(universe), stats = await f.run()
+  assert.equal(stats.referencesRead, 201); assert.equal(stats.m8Reads, 201)
+  assert.equal(stats.inserted, 199)
+  assert.ok(f.stored.every(row => ![left.id, right.id].includes(row.composicion[0].facturaEmitidaId)))
+  assert.ok(f.pageCalls.some(call => call.kind === 'references' && call.cursor === universe.invoices[199].id && call.ids.includes(right.id)))
+  allReadsBeforeWrites(f)
+})
+test('existing conflicts are exhausted beyond 1000 rows with 200-keyset pages, preserved without a new global rejection', async () => {
+  const stored = Array.from({ length: 1001 }, (_, n) => conflict({ id: syntheticId(n), propuestaId: syntheticId(n), movimientoId: `claimed-bank-${n}` }))
+  const f = fixture({ stored }), before = JSON.stringify(f.stored), stats = await f.run()
+  assert.equal(stats.inserted, 0); assert.equal(stats.conflicts, 1)
+  assert.ok(stats.blockers.includes('M8_CONFLICTO_PRESERVADO'))
+  assert.deepEqual(f.pageCalls.filter(call => call.kind === 'conflicts').map(call => call.ids.length), [200, 200, 200, 200, 200, 1, 0])
+  assert.equal(f.insertCalls.length, 0); assert.equal(JSON.stringify(f.stored), before)
+})
+test('a conflicting claim on a later existing page prevents its otherwise pending FI; earlier exact existing proposals remain append-only', async () => {
+  const universe = exactUniverse(200)
+  const stored = universe.invoices.map((fi, n) => exactStored(fi, universe.banks[n], n))
+  stored.push(conflict({ id: syntheticId(999), propuestaId: syntheticId(999), movimientoId: 'other-claim-bank', composicion: [{ facturaEmitidaId: universe.invoices[199].id }] }))
+  const f = fixture({ ...universe, stored }), before = JSON.stringify(f.stored), stats = await f.run()
+  assert.equal(stats.inserted, 0); assert.equal(stats.existing, 199); assert.equal(stats.conflicts, 1)
+  assert.equal(JSON.stringify(f.stored), before); assert.equal(f.insertCalls.length, 0)
+  const pages = f.pageCalls.filter(call => call.kind === 'conflicts')
+  assert.deepEqual(pages.map(call => call.ids.length), [200, 1, 0])
+  assert.equal(pages[1].cursor, syntheticId(199)); assert.deepEqual(pages[1].ids, [syntheticId(999)])
+})
+test('201 M8 invoice OR bank universe sentinel still aborts ALL materialization before an insert', async () => {
+  const banks = fixture({ banks: Array.from({ length: 201 }, (_, n) => bank({ id: `bank-${String(n).padStart(6, '0')}` })) })
+  await assert.rejects(banks.run(), { code: 'M8_UNIVERSO_TRUNCADO' })
+  assert.equal(banks.insertCalls.length, 0)
   const universe = fixture({ forceInvoiceUniverse: Array.from({ length: 201 }, (_, n) => invoice({ id: n === 0 ? A : `aaaaaaaa-aaaa-4aaa-8aaa-${String(n).padStart(12, '0')}` })) })
   await assert.rejects(universe.run(), { code: 'M8_UNIVERSO_TRUNCADO' })
   assert.equal(universe.insertCalls.length, 0)
 })
+for (const kind of ['banks', 'references', 'conflicts'] as const) {
+  test(`${kind}: excessive physical pages fail closed before any write`, async () => {
+    const f = fixture({ stored: kind === 'conflicts' ? [conflict({ movimientoId: 'another-bank' })] : [], page: (type, _n, rows) => type === kind && rows.length ? Array.from({ length: 201 }, () => rows[0]) : rows })
+    await assert.rejects(f.run(), { code: `M8_${kind === 'banks' ? 'BANCOS' : kind === 'references' ? 'REFERENCIAS' : 'CONFLICTOS'}_PAGINA_EXCESIVA` })
+    assert.equal(f.insertCalls.length, 0)
+  })
+  test(`${kind}: repeated IDs across pages fail closed instead of looping or deduplicating corruption`, async () => {
+    let first: Row | undefined
+    const f = fixture({ stored: kind === 'conflicts' ? [conflict({ movimientoId: 'another-bank' })] : [], page: (type, _n, rows, cursor) => {
+      if (type !== kind) return rows
+      if (cursor === null) { first = rows[0]; return rows }
+      return first ? [first] : rows
+    } })
+    await assert.rejects(f.run(), { code: `M8_${kind === 'banks' ? 'BANCOS' : kind === 'references' ? 'REFERENCIAS' : 'CONFLICTOS'}_PAGINACION_DUPLICADA` })
+    assert.equal(f.insertCalls.length, 0)
+  })
+  test(`${kind}: nonadvancing IDs fail closed before any write`, async () => {
+    const earlier = kind === 'banks' ? { ...bank(), id: 'aaa-earlier' } : kind === 'references' ? { id: '00000000-0000-4000-8000-000000000000' }
+      : conflict({ id: '00000000-0000-4000-8000-000000000000' })
+    const f = fixture({ stored: kind === 'conflicts' ? [conflict({ movimientoId: 'another-bank' })] : [], page: (type, _n, rows, cursor) => type === kind && cursor !== null ? [earlier] : rows })
+    await assert.rejects(f.run(), { code: `M8_${kind === 'banks' ? 'BANCOS' : kind === 'references' ? 'REFERENCIAS' : 'CONFLICTOS'}_PAGINACION_SIN_AVANCE` })
+    assert.equal(f.insertCalls.length, 0)
+  })
+  test(`${kind}: duplicate IDs inside a physical page are invalid, not a financial tie-break`, async () => {
+    const f = fixture({ stored: kind === 'conflicts' ? [conflict({ movimientoId: 'another-bank' })] : [],
+      page: (type, _n, rows) => type === kind && rows.length ? [rows[0], rows[0]] : rows })
+    await assert.rejects(f.run(), { code: `M8_${kind === 'banks' ? 'BANCOS' : kind === 'references' ? 'REFERENCIAS' : 'CONFLICTOS'}_PAGINACION_DUPLICADA` })
+    assert.equal(f.insertCalls.length, 0)
+  })
+  test(`${kind}: malformed IDs on a late page abort before generation or proposal creation`, async () => {
+    const f = fixture({ stored: kind === 'conflicts' ? [conflict({ movimientoId: 'another-bank' })] : [],
+      page: (type, _n, rows, cursor) => type === kind && cursor !== null ? [{ id: kind === 'banks' ? '' : 'bad-id' }] : rows })
+    await assert.rejects(f.run(), { code: kind === 'references' ? 'M8_REFERENCIAS_INVALIDAS' : `M8_${kind === 'banks' ? 'BANCOS' : 'CONFLICTOS'}_IDENTIDAD_INVALIDA` })
+    assert.equal(f.insertCalls.length, 0)
+  })
+  test(`${kind}: a late page failure after valid candidates still cannot produce partial native inserts`, async () => {
+    const universe = exactUniverse(401)
+    const stored = kind === 'conflicts' ? Array.from({ length: 401 }, (_, n) => conflict({ id: syntheticId(n), propuestaId: syntheticId(n), movimientoId: `other-${n}`, composicion: [{ facturaEmitidaId: universe.invoices[0].id }] })) : []
+    const f = fixture({ ...universe, current: kind === 'conflicts' ? G : null, stored, page: (type, n, rows) => {
+      if (type === kind && n === 3) throw new Error('MEMORY_LATE_PAGE_FAILURE')
+      return rows
+    } })
+    await assert.rejects(f.run(), /MEMORY_LATE_PAGE_FAILURE/)
+    assert.equal(f.insertCalls.length, 0); assert.equal(f.modelWrites.length, 0)
+    assert.equal(f.current(), kind === 'conflicts' ? G : null)
+  })
+}
 test('unknown/missing native runtime, malformed identity and conflict races fail closed; no new grants or sources', async () => {
   const missing = fixture({ ready: false })
   await assert.rejects(missing.run(), { code: 'M8_TABLAS_NATIVAS_AUSENTES' })
@@ -413,7 +581,7 @@ test('every expanded adapter SQL template is accepted by the ACTUAL singleton cl
       || query.sql.includes('SELECT p.id::text AS id,p.movimiento_id')
       || query.sql.includes('SELECT id::text AS id FROM modo_facil_propuestas_cobro ORDER BY id LIMIT 1')
       || /^\s*INSERT INTO modo_facil_/.test(query.sql))
-    assert.equal(ownQueries.length, current ? 6 : 7)
+    assert.equal(ownQueries.length, current ? 8 : 9)
     for (const query of ownQueries) {
       assert.notEqual(f.classify(query), 'unknown', query.sql)
       assert.equal(f.classify(query), /^\s*INSERT/.test(query.sql) ? 'mutating' : /FOR UPDATE/.test(query.sql) ? 'row_lock' : 'read_only')

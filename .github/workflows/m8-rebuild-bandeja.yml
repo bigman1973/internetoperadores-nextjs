@@ -23,7 +23,7 @@ on:
       - '.github/workflows/m8-rebuild-bandeja.yml'
       - 'package.json'
   push:
-    branches: [staging, main, 'fix/m8-rebuild-bandeja-20261231']
+    branches: [staging, main, 'fix/m8-rebuild-bandeja-20261231', 'fix/m8-conciliar-batches-20261231']
 
 permissions:
   contents: read
