@@ -52,5 +52,14 @@ test('release has no schedules SDK, route or cron change; own Preview only inhib
   assert.equal(pkg.dependencies['@vercel/schedules'], undefined)
   const producer = readFileSync('lib/m2/dashboard-summary-producer.ts', 'utf8')
   assert.doesNotMatch(producer, /durable-runtime-read|dashboard-readers|dashboardPendingExpenses|FROM area5_gastos|handleSchedule|schedule\/v1beta/)
-  assert.match(producer, /\['manual', 'import'\]\.includes\(reason\)/)
+  assert.match(producer, /\['manual', 'import', 'night'\]\.includes\(reason\)/)
+})
+
+test('released night reason extends only its exact literal; no schedules SDK or financial Stage reader', () => {
+  const producer = readFileSync('lib/m2/dashboard-summary-producer.ts', 'utf8')
+  assert.match(producer, /actorId !== 3 \|\| !\['manual', 'import', 'night'\]\.includes\(reason\)/)
+  assert.doesNotMatch(producer, /durable-runtime-read|dashboard-readers|dashboardPendingExpenses|FROM area5_gastos|handleSchedule|schedule\/v1beta/)
+  const config = JSON.parse(readFileSync('vercel.json', 'utf8'))
+  assert.equal(config.crons.length, 7)
+  assert.equal(JSON.parse(readFileSync('package.json', 'utf8')).dependencies['@vercel/schedules'], undefined)
 })

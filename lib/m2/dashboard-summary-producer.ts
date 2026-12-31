@@ -11,7 +11,7 @@ import {
   type Entry, type Source, type M2DashboardSummaryErrorCode,
 } from './dashboard-summary-types'
 
-export type M2DashboardSummaryReason = 'manual' | 'import'
+export type M2DashboardSummaryReason = 'manual' | 'import' | 'night'
 export type M2DashboardSummaryCounts = Record<Source, { ready: number; error: number }>
 export interface M2DashboardSummaryRecalculation {
   state: 'ready' | 'error' | 'pending' | 'busy' | 'forbidden'
@@ -118,7 +118,7 @@ export async function recalculateM2DashboardSummary(
   try {
     // Fail closed before importing the runtime Prisma singleton (and before any SQL).
     assertM2DashboardSummaryEnvironment()
-    if (actorId !== 3 || !['manual', 'import'].includes(reason)) throw new SummaryAuthorizationError()
+    if (actorId !== 3 || !['manual', 'import', 'night'].includes(reason)) throw new SummaryAuthorizationError()
     // runId is a caller's correlation token, not a business/identity field; never log/store it.
     if (runId !== undefined && (typeof runId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(runId))) {
       throw new SummaryAuthorizationError()
