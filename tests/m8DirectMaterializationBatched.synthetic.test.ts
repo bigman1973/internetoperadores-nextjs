@@ -120,13 +120,13 @@ function fixture(options: Options = {}) {
       assert.match(sql, /\bLIMIT\s+(?:\?|\d+)/)
       if (sql.includes('FROM modo_facil_generaciones_cobro') && !sql.includes('FROM movimientos_bancarios') && !sql.includes('FROM modo_facil_propuestas_cobro')) return current ? [{ id: current, creadaAt: '2026-11-01T00:00:00.000Z', fuente: 'MEMORY_CURRENT' }] : []
       if (sql.includes('WITH bloques')) return []
-      if (sql.includes('SELECT fe.id FROM facturas_emitidas fe')) {
+      if (sql.includes('SELECT fe.id,fe.num_factura AS "numFactura" FROM facturas_emitidas fe')) {
         assert.match(sql, /fe.estado::text<>'ANULADA'/)
         assert.doesNotMatch(sql, /FROM movimientos_bancarios/)
         const texts = candidateTexts(sql, values)
         assert.ok(texts.length > 0 && texts.length <= 200, 'discovery text scope is physically bounded too')
         return keysetPage('references', query, options.forceReferences ?? invoices.filter(row => !row.anulada && row.numero && (/[^ -~]/u.test(row.numero)
-          || texts.some(text => referenced(text, row.numero)))).map(row => ({ id: row.id })))
+          || texts.some(text => referenced(text, row.numero)))).map(row => ({ id: row.id, numFactura: row.numero })))
       }
       if (sql.includes('FROM facturas_emitidas fe')) {
         if (/LIMIT 2\s*$/.test(sql)) {
@@ -435,7 +435,7 @@ test('batched templates keep the actual singleton SQL classifier, no ACL grants 
     const ownQueries = f.rawCalls.filter(q => q.sql.includes('AS ready LIMIT 1')
       || q.sql.includes('SELECT id::text AS id FROM modo_facil_generaciones_cobro')
       || q.sql.includes('SELECT m.id,m.concepto,m.referencia')
-      || q.sql.includes('SELECT fe.id FROM facturas_emitidas fe')
+      || q.sql.includes('SELECT fe.id,fe.num_factura AS "numFactura" FROM facturas_emitidas fe')
       || q.sql.includes('SELECT p.id::text AS id,p.movimiento_id')
       || q.sql.includes('SELECT id::text AS id FROM modo_facil_propuestas_cobro ORDER BY id LIMIT 1')
       || /^\s*INSERT INTO modo_facil_/.test(q.sql))
@@ -569,7 +569,7 @@ for (const change of ['capacity', 'reference', 'customer', 'residual', 'dates'] 
     const freshQueries = f.rawCalls.slice(beforeRaw)
     assert.equal(freshQueries.filter(q => q.sql.includes('FROM facturas_emitidas fe') && /LIMIT 2\s*$/.test(q.sql)).length, 1)
     assert.ok(freshQueries.every(q => !/^\s*INSERT\b/.test(q.sql)))
-    assert.ok(freshQueries.every(q => !q.sql.includes('SELECT m.id,m.concepto') && !q.sql.includes('SELECT fe.id FROM facturas_emitidas fe')
+    assert.ok(freshQueries.every(q => !q.sql.includes('SELECT m.id,m.concepto') && !q.sql.includes('SELECT fe.id,fe.num_factura AS "numFactura" FROM facturas_emitidas fe')
       && !/FOR UPDATE/.test(q.sql)), 'helper does not rerun discovery or materialization generation locks')
     assert.equal(sources[0].seleccionable, false)
     for (const key of ['propuestaId', 'fingerprint', 'estadoPropuesto', 'lineas']) assert.equal(Object.hasOwn(sources[0], key), false)
@@ -653,4 +653,96 @@ test('fresh residual reader deduplicates unique FI IDs case-insensitively and ac
   assert.deepEqual(new Set(f.nativeReads), new Set([left.id, right.id]))
   assert.deepEqual(sources.map((source: Row) => source.residualCentimos).sort((a: number, b: number) => a - b), [3, 5])
   assert.equal(f.insertCalls.length, 0); assertShortRealTransactions(f)
+})
+
+// The discovery backend above remains a SQL substring/compact superset, NOT the
+// native boundary predicate. These cases must really reach SQL discovery and
+// then be removed before readPropuestasFacturaM8Tx (including its native SQL).
+for (const [numero, concepto] of [
+  ['1', 'Transferencia código 26108'],
+  ['20', 'IBAN ES9121000418450200051332'],
+  ['1', 'Factura 1'],
+  ['20', 'Factura 20'],
+  ['123456', 'Código X123456Y'],
+  ['SER26/108', 'Código XSER26/108Y'],
+  ['ÅB26/108', 'Código XÅB26/108Y'],
+  ['ÅB26/108', 'Transferencia sin referencia'],
+] as const) {
+  test(`native literal preselection prunes ${numero} in ${concepto} without ANY M8 read`, async () => {
+    const fi = invoice({ numero }), movement = bank({ concepto })
+    assert.equal(matching.literal(bankText(movement), numero), false)
+    const native = matching.proposeM8Collections({ facturaId: A,
+      facturas: [{ id: A, numero, cliente: fi.cliente, fecha: fi.fecha, vencimiento: fi.vencimiento,
+        objetivoCentimos: 10000, asignadoCentimos: 0, stale: false }],
+      movimientos: [{ ...movement, importeCentimos: 10000 }] })
+    assert.ok(native.every(row => row.metodo !== 'REFERENCIA'), 'native negative stays negative; no changed baseline')
+    const f = fixture({ invoices: [fi], banks: [movement], current: null }), stats = await f.run()
+    assert.equal(stats.referencesRead, 1, 'count the actual discovered SQL superset ID, not the filtered population')
+    assert.ok(f.pageCalls.some(page => page.kind === 'references' && page.ids.includes(A)))
+    assert.equal(stats.m8Reads, 0); assert.deepEqual(f.nativeReads, [])
+    assert.equal(stats.inserted, 0); assert.equal(f.insertCalls.length, 0); assert.equal(f.current(), null)
+    assert.ok(f.rawCalls.every(q => !/LIMIT 2\s*$/.test(q.sql)), 'no costly native FI reader was entered')
+  })
+}
+
+for (const [numero, text, field] of [
+  ['123456', 'Factura (123456).', 'concepto'],
+  ['SER26/108', '(SER26/108)', 'referencia'],
+  ['SER 26/108', 'SER 2 6 / 1 0 8', 'infoAdicional'],
+  ['SER-26/108', 'SER - 26 / 108', 'concepto'],
+  ['DRAX26/108', 'Factura DRAX26/108', 'concepto'],
+  ['DRAX26/108', 'Factura Numero Drax26108', 'referencia'],
+  ['DRAX26108', 'Factura DRAX26 / 108', 'infoAdicional'],
+  ['ÅB26/108', 'Factura (A\u030AB26 / 108)', 'concepto'],
+  ['ＳＥＲ２６／１０８', 'Factura SER26/108', 'concepto'],
+  ['ΐ26/108', 'Factura (ΐ26/108)', 'concepto'],
+] as const) {
+  test(`native positive ${numero} in ${field} survives unchanged literal/compact preselection`, async () => {
+    const fi = invoice({ numero }), movement = bank({ concepto: 'Transferencia', [field]: text })
+    assert.equal(matching.literal(bankText(movement), numero), true)
+    const f = fixture({ invoices: [fi], banks: [movement] }), stats = await f.run()
+    assert.equal(stats.referencesRead, 1)
+    assert.ok(f.nativeReads.includes(A), 'native authority must actually be called for every literal positive')
+    assert.ok(stats.m8Reads >= 1)
+    assert.equal(stats.inserted, 1, 'full native authority, not the preselector, validates the same positive')
+    assertShortRealTransactions(f)
+  })
+}
+
+for (const kind of ['co-citation', 'duplicate-number', 'same-FI-two-banks'] as const) {
+  test(`preselection preserves native global blocking for ${kind}`, async () => {
+    const left = invoice(), right = invoice({ id: B, numero: kind === 'duplicate-number' ? left.numero : 'DRAX26/109' })
+    const movement = bank({ concepto: kind === 'co-citation' ? `${left.numero} ${right.numero}` : left.numero })
+    const options = kind === 'same-FI-two-banks'
+      ? { invoices: [left], banks: [movement, bank({ id: 'bank-synthetic-two', concepto: left.numero })] }
+      : { invoices: [left, right], banks: [movement] }
+    const f = fixture(options), stats = await f.run()
+    assert.equal(stats.referencesRead, options.invoices.length)
+    assert.equal(stats.m8Reads, options.invoices.length, 'all referenced FI get their full native read before global resolution')
+    assert.deepEqual(new Set(f.nativeReads), new Set(options.invoices.map(fi => fi.id)))
+    assert.equal(stats.inserted, 0); assert.equal(f.insertCalls.length, 0)
+    assert.ok(stats.reviews > 0, 'native ambiguity/co-citation remains visible rather than a selected winner')
+    assertShortRealTransactions(f)
+  })
+}
+
+test('missing discovery numFactura fails closed, never substitutes an invented fixture reference', async () => {
+  const f = fixture({ forceReferences: [{ id: A }] })
+  await assert.rejects(f.run(), { code: 'M8_REFERENCIAS_INVALIDAS' })
+  assert.deepEqual(f.nativeReads, []); assert.equal(f.insertCalls.length, 0)
+})
+
+test('mixed SQL superset keeps its global reference count but only the native-valid FI is read and rechecked', async () => {
+  const valid = invoice({ id: P, numero: '123456' })
+  const invoices = [invoice({ numero: '1' }), invoice({ id: B, numero: '20' }), valid]
+  const movement = bank({ concepto: 'Factura (123456). IBAN ES9121000418450200051332' })
+  const f = fixture({ invoices, banks: [movement] }), stats = await f.run()
+  assert.equal(stats.referencesRead, 3, 'all three IDs really match SQL substring discovery')
+  assert.equal(stats.m8Reads, 2, 'one native discovery plus the unchanged native write-transaction recheck')
+  assert.deepEqual(f.nativeReads, [P, P])
+  assert.equal(stats.inserted, 1); assert.equal(stats.conflicts, 0)
+  assert.equal(f.stored[0].composicion[0].facturaEmitidaId, P)
+  assert.ok(f.rawCalls.some(q => q.sql.includes('candidate_text') && q.sql.includes('FROM facturas_emitidas fe')
+    && q.values.at(-1) === 201), 'full native sibling universe still read; never a preselected singleton replacement')
+  assertShortRealTransactions(f)
 })

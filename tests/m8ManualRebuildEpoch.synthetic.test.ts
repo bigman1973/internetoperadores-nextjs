@@ -140,6 +140,78 @@ test('all real manual SQL templates pass the shipped classifier in all Prisma 5 
   for (const query of f.queries) assert.doesNotMatch(query.sql, /string_agg|\bmd5\b|to_jsonb|FOR UPDATE|FOR SHARE|INSERT|DELETE|pg_advisory/)
 })
 
+test('manual materialized SQL is exact for nested UNION branches, including source names matching CTE names', async () => {
+  const f = fixture(['source_rows', 'source_hashes', 'table_hashes', 'select'])
+  await f.read()
+  const names = f.state.catalog.map(table => table.name).sort(byteOrder)
+  const branches = names.map(name => Prisma.sql`
+    (
+      WITH source_rows AS MATERIALIZED (
+        SELECT row_to_json(s)::text||':'||s.xmin::text AS row_content FROM ${Prisma.raw(`public."${name}"`)} s
+      ), source_hashes AS MATERIALIZED (
+        SELECT concat_ws(':',hashtextextended(row_content,0)::text,hashtextextended(row_content,1)::text,
+          hashtextextended(row_content,2)::text,hashtextextended(row_content,3)::text) AS row_hash
+        FROM source_rows
+      ), table_hashes AS MATERIALIZED (
+        SELECT count(*)::text AS count,COALESCE(array_agg(row_hash ORDER BY row_hash COLLATE "C")::text,'{}') AS row_hashes
+        FROM source_hashes
+      )
+      SELECT ${name}::text AS name,count,
+        concat_ws(':',hashtextextended(row_hashes,0)::text,hashtextextended(row_hashes,1)::text,
+          hashtextextended(row_hashes,2)::text,hashtextextended(row_hashes,3)::text) AS digest
+      FROM table_hashes
+    )
+  `)
+  const expected = Prisma.sql`
+    SELECT name,count,digest FROM (${Prisma.join(branches, ' UNION ALL ')}) hashes ORDER BY name COLLATE "C" LIMIT 1001
+  `
+  const actual = f.queries[1]
+  assert.equal(actual.sql, expected.sql)
+  assert.equal(actual.text, expected.text)
+  assert.deepEqual(actual.strings, expected.strings)
+  assert.deepEqual(actual.values, expected.values)
+})
+
+test('each table fences full row JSON/xmin once and sorted duplicate-preserving array text once before the four unchanged seeds', async () => {
+  const f = fixture(['documentos_conciliables', 'empty_source'])
+  f.state.sources.set('empty_source', [])
+  const first = await f.read()
+  assert.equal(await f.read(), first)
+  const branches = f.queries[1].sql.split(' UNION ALL ')
+  assert.equal(branches.length, 2)
+  for (const branch of branches) {
+    assert.equal((branch.match(/AS MATERIALIZED \(/g) ?? []).length, 3)
+    assert.equal((branch.match(/row_to_json\(s\)::text\|\|':'\|\|s\.xmin::text/g) ?? []).length, 1)
+    assert.equal((branch.match(/array_agg\(row_hash ORDER BY row_hash COLLATE "C"\)::text/g) ?? []).length, 1)
+    assert.match(branch, /WITH source_rows AS MATERIALIZED \(\s*SELECT row_to_json[\s\S]*?\), source_hashes AS MATERIALIZED \([\s\S]*?FROM source_rows\s*\), table_hashes AS MATERIALIZED \([\s\S]*?FROM source_hashes\s*\)[\s\S]*?FROM table_hashes/)
+    assert.match(branch, /count\(\*\)::text AS count,COALESCE\(array_agg\(row_hash ORDER BY row_hash COLLATE "C"\)::text,'\{\}'\) AS row_hashes/)
+    assert.equal((branch.match(/hashtextextended\(/g) ?? []).length, 8)
+    for (const input of ['row_content', 'row_hashes']) for (const seed of [0, 1, 2, 3]) {
+      assert.equal((branch.match(new RegExp(`hashtextextended\\(${input},${seed}\\)::text`, 'g')) ?? []).length, 1)
+    }
+    assert.doesNotMatch(branch, /\bDISTINCT\b|\bWHERE\b|\bOFFSET\b|\bTABLESAMPLE\b|s\.(?:ctid|tableoid)|relfilenode/)
+  }
+  assert.equal((f.queries[1].sql.match(/\bLIMIT\b/g) ?? []).length, 1)
+})
+
+test('actual classifier still rejects unreviewed nested CTE bodies and modifiers in all three Prisma argument shapes', async () => {
+  const f = fixture()
+  await f.read()
+  const hashes = f.queries[1]
+  for (const replacement of ['pg_sleep(s)', 'public.row_to_json(s)', '"row_to_json"(s)']) {
+    const strings = hashes.strings.map(part => part.replace('row_to_json(s)', replacement))
+    const altered = Prisma.sql(strings as unknown as TemplateStringsArray, ...hashes.values)
+    for (const args of [[altered], [altered.strings, ...altered.values], [altered.text, ...altered.values]]) {
+      assert.equal(classify(args), 'unknown', altered.sql)
+    }
+  }
+  const strings = hashes.strings.map(part => part.replace('AS MATERIALIZED', 'AS NOT MATERIALIZED'))
+  const altered = Prisma.sql(strings as unknown as TemplateStringsArray, ...hashes.values)
+  for (const args of [[altered], [altered.strings, ...altered.values], [altered.text, ...altered.values]]) {
+    assert.equal(classify(args), 'unknown', altered.sql)
+  }
+})
+
 test('SQL returns only opaque digests/count/catalog, never financial row contents or arrays', async () => {
   const f = fixture()
   const privateMarker = 'SYNTHETIC_PRIVATE_FINANCIAL_CONTENT_NEVER_EXPORT'
@@ -174,23 +246,30 @@ test('default/explicit false retain the exact legacy SQL, exclusions and server 
   `
   for (const [actual, expected] of [[f.queries[0], expectedCatalog], [f.queries[1], expectedHashes]]) {
     assert.equal(actual.sql, expected.sql)
+    assert.equal(actual.text, expected.text)
+    assert.deepEqual(actual.strings, expected.strings)
     assert.deepEqual(actual.values, expected.values)
     assert.equal(classify([actual]), 'unknown')
+    assert.equal(classify([actual.strings, ...actual.values]), 'unknown')
+    assert.equal(classify([actual.text, ...actual.values]), 'unknown')
   }
-  assert.equal(first, preparationHash({ tables: [{ ...f.state.catalog[0], count: '1', digest: 'a'.repeat(32) }], controlledDrive: null, driveAlias: null }))
+  const { name, oid, shape } = f.state.catalog[0]
+  assert.equal(first, preparationHash({ tables: [{ name, oid, shape, count: '1', digest: 'a'.repeat(32) }], controlledDrive: null, driveAlias: null }))
   const second = await f.api.readConciliarPreparationSourceEpochTx(f.tx, false)
   assert.equal(first, second)
   assert.equal(f.queries[2].sql, f.queries[0].sql)
   assert.equal(f.queries[3].sql, f.queries[1].sql)
 })
 
-test('a persistent financial content change changes the manual epoch without any queue/state change', async () => {
+test('ordinary financial content/date UPDATE changes xmin and the epoch without queue/state changes', async () => {
   const f = fixture(), first = await f.read()
-  f.state.sources.get('documentos_conciliables')![0].contents = { id: 'synthetic-document', amount: 97 }
+  const row = f.state.sources.get('documentos_conciliables')![0]
+  row.contents = { id: 'synthetic-document', amount: 97, date: '2026-12-31' }
+  row.xmin = '11'
   assert.notEqual(await f.read(), first)
 })
 
-test('xmin-only changes and same-content replacement are included, not just JSON changes', async () => {
+test('same-value UPDATE changes xmin and the epoch even with unchanged contents', async () => {
   const f = fixture(), first = await f.read()
   f.state.sources.get('documentos_conciliables')![0].xmin = '11'
   assert.notEqual(await f.read(), first)
@@ -328,4 +407,30 @@ test('native SQL failure never falls back to legacy or manufactures a partial ep
   } }
   await assert.rejects(f.api.readConciliarPreparationSourceEpochTx(tx, true), /SYNTHETIC_NATIVE_ARRAY_OR_TIMEOUT_LIMIT/)
   assert.equal(calls, 2)
+})
+
+test('DO_NOT_IMPLEMENT physical-only epoch: ENUM label rename changes JSON with identical tuple/storage/schema markers', async () => {
+  // PostgreSQL stores an ENUM value as the OID of its pg_enum row. Supported
+  // ALTER TYPE status RENAME VALUE 'pending' TO 'reviewed' changes enumlabel,
+  // not any source heap tuple. pg_enum is outside the public source catalog.
+  // https://www.postgresql.org/docs/current/catalog-pg-enum.html
+  // https://www.postgresql.org/docs/current/sql-altertype.html
+  // This is a synthetic reduction proof, not a native DB execution claim.
+  const f = fixture()
+  f.state.catalog[0].shape = '{1:status:12345:-1:true}'
+  const row = f.state.sources.get('documentos_conciliables')![0]
+  row.contents = { status: 'pending' }
+  const physical = { tableoid: '10', ctid: '(0,1)', xmin: row.xmin, storageOid: '100' }
+  const physicalOnlyEpoch = () => preparationHash({ tables: [{ ...f.state.catalog[0],
+    storageOid: physical.storageOid, count: '1', digest: preparationHash([
+      physical.tableoid, physical.ctid, physical.xmin,
+    ]) }], controlledDrive: null, driveAlias: null })
+  const fullBefore = await f.read(), markersBefore = physicalOnlyEpoch()
+  // This is schema/type-label rendering, NOT ordinary content/date DML and
+  // NOT an in-place source write, tuple ABA, XID wrap or a future-change claim.
+  row.contents = { status: 'reviewed' }
+  assert.equal(row.xmin, physical.xmin)
+  assert.equal(physicalOnlyEpoch(), markersBefore, 'proposed physical detector misses ENUM label rename')
+  assert.notEqual(await f.read(), fullBefore, 'retained full-content detector still sees rendered label change')
+  assert.match(f.queries[1].sql, /row_to_json\(s\)::text/)
 })

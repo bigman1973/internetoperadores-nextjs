@@ -38,18 +38,26 @@ async function readManualConciliarPreparationSourceEpochTx(tx: PrismaTypes.Trans
     || typeof table.shape !== 'string')
     || new Set(tables.map(table => table.name)).size !== tables.length
     || new Set(tables.map(table => table.oid)).size !== tables.length) throw new Error('CONCILIAR_PREPARATION_SOURCE_CATALOG_INVALID')
+  // Fences prevent inlining from repeating full JSON/xmin rendering and the
+  // sorted array's text cast across four seeds. Inputs and digest lanes stay
+  // identical; scans/sorts and native limits remain, with possible CTE spill.
   const branches = tables.map(table => Prisma.sql`
-    SELECT ${table.name}::text AS name,count,
-      concat_ws(':',hashtextextended(row_hashes,0)::text,hashtextextended(row_hashes,1)::text,
-        hashtextextended(row_hashes,2)::text,hashtextextended(row_hashes,3)::text) AS digest
-    FROM (
-      SELECT count(*)::text AS count,COALESCE(array_agg(row_hash ORDER BY row_hash COLLATE "C")::text,'{}') AS row_hashes
-      FROM (
+    (
+      WITH source_rows AS MATERIALIZED (
+        SELECT row_to_json(s)::text||':'||s.xmin::text AS row_content FROM ${Prisma.raw(`public."${table.name}"`)} s
+      ), source_hashes AS MATERIALIZED (
         SELECT concat_ws(':',hashtextextended(row_content,0)::text,hashtextextended(row_content,1)::text,
           hashtextextended(row_content,2)::text,hashtextextended(row_content,3)::text) AS row_hash
-        FROM (SELECT row_to_json(s)::text||':'||s.xmin::text AS row_content FROM ${Prisma.raw(`public."${table.name}"`)} s) source_rows
-      ) source_hashes
-    ) table_hashes
+        FROM source_rows
+      ), table_hashes AS MATERIALIZED (
+        SELECT count(*)::text AS count,COALESCE(array_agg(row_hash ORDER BY row_hash COLLATE "C")::text,'{}') AS row_hashes
+        FROM source_hashes
+      )
+      SELECT ${table.name}::text AS name,count,
+        concat_ws(':',hashtextextended(row_hashes,0)::text,hashtextextended(row_hashes,1)::text,
+          hashtextextended(row_hashes,2)::text,hashtextextended(row_hashes,3)::text) AS digest
+      FROM table_hashes
+    )
   `)
   const rows = branches.length ? await tx.$queryRaw<ManualEpochDigest[]>(Prisma.sql`
     SELECT name,count,digest FROM (${Prisma.join(branches, ' UNION ALL ')}) hashes ORDER BY name COLLATE "C" LIMIT 1001

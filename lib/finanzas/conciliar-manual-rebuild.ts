@@ -30,6 +30,15 @@ const MAX_ROWS = 25_000
 const TX_OPTIONS = { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, maxWait: 10_000, timeout: 30_000 }
 const RETRY_DELAYS_MS = [25, 50] as const
 
+type RebuildPhase = 'RECEIPT' | 'MATERIALIZATION' | 'BASELINE' | 'REVIEW' | 'DOCUMENT' | 'G7' | 'PUBLICATION'
+type FailureDiagnostics = Readonly<{ phase: RebuildPhase; elapsedMs: number }>
+// Technical attribution only: never a memo of authority, source data or ACL.
+// Keep the original thrown object and unchanged safe HTTP error contract.
+const failureDiagnostics = new WeakMap<object, FailureDiagnostics>()
+export function readConciliarManualRebuildFailureDiagnostics(error: unknown): FailureDiagnostics | null {
+  return typeof error === 'object' && error !== null ? failureDiagnostics.get(error) ?? null : null
+}
+
 type ActorPhoto = Readonly<{
   actorRealId: number
   actorEffectiveId: number
@@ -97,8 +106,9 @@ async function readReceiptTx(tx: Prisma.TransactionClient, actorId: number, comm
 
 /** Every callback is a NEW real transaction with native runtime/B4/acting checks
  * and its own audit flush. Retry only this rolled-back P2034 batch, never P2028. */
-async function shortTransaction<T>(actorId: number, work: (tx: Prisma.TransactionClient, actors: ActorPhoto) => Promise<T>): Promise<T> {
+async function shortTransaction<T>(actorId: number, work: (tx: Prisma.TransactionClient, actors: ActorPhoto) => Promise<T>, phase: RebuildPhase = 'MATERIALIZATION'): Promise<T> {
   for (let attempt = 0; ; attempt++) {
+    const startedAt = Date.now()
     try {
       return await prisma.$transaction(async tx => {
         const access = await assertConciliarLiveAccessTx(tx, actorId)
@@ -107,6 +117,7 @@ async function shortTransaction<T>(actorId: number, work: (tx: Prisma.Transactio
         return runWithConciliarSerializableAuthorization(tx, () => work(tx, actors), actorId)
       }, TX_OPTIONS)
     } catch (error) {
+      if (typeof error === 'object' && error !== null) failureDiagnostics.set(error, Object.freeze({ phase, elapsedMs: Math.max(0, Date.now() - startedAt) }))
       if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2034' || attempt >= RETRY_DELAYS_MS.length) throw error
       await new Promise<void>(resolve => setTimeout(resolve, RETRY_DELAYS_MS[attempt]))
     }
@@ -147,26 +158,26 @@ export async function runConciliarManualRebuild(actorId: number, raw: unknown): 
   const command = parseConciliarRebuildCommand(raw)
   if (!Number.isSafeInteger(actorId) || actorId < 1) fail(403, 'ACCESS_REVOKED', 'Tu permiso para conciliar ya no está vigente.')
   const runTx = <T>(work: (tx: Prisma.TransactionClient) => Promise<T>) => shortTransaction(actorId, work)
-  const previous = await runTx(tx => readReceiptTx(tx, actorId, command))
+  const previous = await shortTransaction(actorId, tx => readReceiptTx(tx, actorId, command), 'RECEIPT')
   if (previous) return previous
   const materialized = await materializeConciliarDirectProposalsBatched(actorId, runTx)
-  const picture = await runTx(async tx => ({
+  const picture = await shortTransaction(actorId, async tx => ({
     control: await readControlTx(tx),
     queue: await readQueueTx(tx),
     // Complete SQL epoch includes financial receipts, capacity, documents, users,
     // sessions, source xmin and schema. No names/amounts/hashes leave this service.
     epoch: await readConciliarPreparationSourceEpochTx(tx, true),
     sources: await readConciliarProjectionPlanSourcesTx(tx, undefined, true),
-  }))
+  }), 'BASELINE')
   // Discovery happened before this baseline. Re-read implicated FI natively in
   // separate short transactions; no stale residual/label/capacity can decorate
   // today's plan. The final complete epoch protects this whole later interval.
   const reviewSources = await readConciliarDirectReviewSourcesBatched(
     [...new Set(materialized.reviewSources.map(source => source.facturaEmitidaId))],
-    work => runTx(async tx => {
+    work => shortTransaction(actorId, async tx => {
       await assertControlTx(tx, picture.control)
       return work(tx)
-    }),
+    }, 'REVIEW'),
   )
   // Global allocation/co-citation/reservations are calculated once OUTSIDE a tx.
   const plan = calculateConciliarProjectionPlan(picture.sources)
@@ -177,19 +188,19 @@ export async function runConciliarManualRebuild(actorId: number, raw: unknown): 
   const guarded: RebuildRow[] = []
   for (let offset = 0; offset < presented.length; offset += BATCH_SIZE) {
     const page = presented.slice(offset, offset + BATCH_SIZE)
-    guarded.push(...await runTx(async tx => {
+    guarded.push(...await shortTransaction(actorId, async tx => {
       await assertControlTx(tx, picture.control)
       return applyConciliarDocumentSourceGuardToRebuildRowsTx(tx, page)
-    }))
+    }, 'DOCUMENT'))
   }
   const sealed: RebuildRow[] = []
   for (let offset = 0; offset < guarded.length; offset += G7_BATCH_SIZE) {
     const page = guarded.slice(offset, offset + G7_BATCH_SIZE)
-    sealed.push(...await runTx(async tx => {
+    sealed.push(...await shortTransaction(actorId, async tx => {
       await assertControlTx(tx, picture.control)
       // Each native G7 receives the COMPLETE context, never only its page.
       return sealConciliarProjectionRowsTx(tx, page, guarded)
-    }))
+    }, 'G7'))
   }
   if (sealed.length !== presented.length || sealed.some((item, index) => item.row.id !== presented[index].row.id)) sourceChanged()
 
@@ -249,7 +260,7 @@ export async function runConciliarManualRebuild(actorId: number, raw: unknown): 
     `)
     if (inserted !== 1) fail(503, 'CONCILIAR_REBUILD_RECEIPT_INVALID', 'No se pudo conservar el recibo de reconstrucción.')
     return result
-  })
+  }, 'PUBLICATION')
 }
 
 /** Safe HTTP mapping; no raw SQL, environment or source data. */
