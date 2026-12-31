@@ -6,6 +6,7 @@ import { privateJson, requireB4FinanceAccess } from '@/lib/finanzas/reconciliati
 import { HttpGuardError, readJsonLimited, sameOrigin } from '@/lib/finanzas/sync-jobs/api-guards'
 import { ConciliarValidationError, parseConciliarCommand, parseConciliarGetInput, type ConciliarCommand } from '@/lib/finanzas/conciliar-contract'
 import { conciliarDbErrorResponse } from '@/lib/finanzas/conciliar-errors'
+import { ConciliarRebuildValidationError } from '@/lib/finanzas/conciliar-rebuild-contract'
 import { readConciliarProjection, readConciliarRow } from '@/lib/finanzas/conciliar-projection-read'
 import { guardaCuadreConciliar } from '@/lib/finanzas/conciliar-cuadre'
 import { acceptsConciliarNdjson, streamConciliarConfirmation } from '@/lib/finanzas/conciliar-stream'
@@ -21,6 +22,7 @@ const MAX_QUERY_BYTES = 1024
 async function errorResponse(error: unknown) {
   if (error instanceof ConciliarRuntimeError) return privateJson({ error: error.message, codigo: error.code }, error.status)
   if (error instanceof ConciliarValidationError) return privateJson({ error: error.message, codigo: error.code }, error.status)
+  if (error instanceof ConciliarRebuildValidationError) return privateJson({ error: error.message, codigo: error.code }, error.status)
   if (error instanceof HttpGuardError) {
     const body = error.code === 'JSON_REQUIRED' ? { error: 'Se requiere application/json.', codigo: error.code }
       : error.code === 'JSON_TOO_LARGE' ? { error: 'El cuerpo JSON supera el límite permitido.', codigo: error.code }
@@ -154,6 +156,21 @@ export async function POST(request: NextRequest) {
     await assertConciliarRuntime()
     if (!sameOrigin(request)) return privateJson({ error: 'Origen de la solicitud no válido.', codigo: 'INVALID_ORIGIN' }, 403)
     const command = (await readJsonLimited(request, MAX_JSON_BYTES)) as unknown
+    if (command && typeof command === 'object' && !Array.isArray(command) && (command as { action?: unknown }).action === 'reconstruir_bandeja') {
+      const { parseConciliarRebuildCommand } = await import('@/lib/finanzas/conciliar-rebuild-contract')
+      const rebuild = parseConciliarRebuildCommand(command)
+      const access = await requireB4FinanceAccess('escritura', await getServerSession(authOptions))
+      if ('response' in access) return access.response
+      // Manual derived presentation only. It does not confirm and must not be
+      // blocked by the account balance; all later confirmations keep that guard.
+      const { runConciliarManualRebuild, conciliarManualRebuildErrorResponse } = await import('@/lib/finanzas/conciliar-manual-rebuild')
+      try {
+        return privateJson(await runConciliarManualRebuild(access.actor.id, rebuild))
+      } catch (error) {
+        const failure = conciliarManualRebuildErrorResponse(error)
+        return privateJson(failure.body, failure.status)
+      }
+    }
     // Parse here as well as in the action service: malformed input cannot reach it
     // and the route retains the exact command needed to normalize the UI response.
     const parsed = parseConciliarCommand(command)

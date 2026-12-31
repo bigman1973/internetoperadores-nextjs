@@ -56,6 +56,9 @@ import {
   preloadConciliarDocumentSourceEligibilityTx,
 } from './conciliar-document-source-guard'
 
+import type { ConciliarDirectReviewSource } from './conciliar-direct-proposals'
+import { decorateConciliarDirectReviewRows } from './conciliar-direct-review'
+
 export { ConciliarDbError, conciliarDbErrorResponse } from './conciliar-errors'
 export {
   readArea3ReviewPreflightCandidatesTx,
@@ -1901,16 +1904,20 @@ export async function planConciliarProjectionRowsTx(base: Prisma.TransactionClie
   return calculateConciliarProjectionPlan(await readConciliarProjectionPlanSourcesTx(base, affected, requireCompletePopulation), affected)
 }
 
-export async function rebuildConciliarProjectionTx(base: Prisma.TransactionClient, rebuiltById: number | null, affected?: ConciliarAffectedProjectionScope) {
+export async function rebuildConciliarProjectionTx(base: Prisma.TransactionClient, rebuiltById: number | null, affected?: ConciliarAffectedProjectionScope, requireCompletePopulation = false, reviewSources?: readonly ConciliarDirectReviewSource[]) {
   const tx = asTx(base)
   await tx.$queryRaw(Prisma.sql`SELECT singleton FROM estado_proyeccion_conciliar WHERE singleton=true LIMIT 1 FOR UPDATE`)
   await assertProjectionSnapshot(tx)
-  const { rows, emitted, selectedMovementIds, selectedReceivedIds, selectedIssuedIds } = await planConciliarProjectionRowsTx(base, affected)
+  const { rows, emitted, selectedMovementIds, selectedReceivedIds, selectedIssuedIds } = await planConciliarProjectionRowsTx(base, affected, requireCompletePopulation)
+  // Internal manual-only presentation from this same fresh SSI source picture.
+  // Legacy/affected rebuilds stay unchanged; nothing may decorate after G7 seals.
+  const presentedRows = !affected && requireCompletePopulation && reviewSources !== undefined
+    ? decorateConciliarDirectReviewRows(rows, reviewSources) : rows
   // All documentary rows are sealed together after their complete candidate
   // population (including the RECIBIDAS mirror) has been rendered. This is a
   // bounded set preload, not a per-row source-guard query, and occurs before the
   // first projection write below.
-  const guardedRows = await applyConciliarDocumentSourceGuardToRebuildRowsTx(tx, rows)
+  const guardedRows = await applyConciliarDocumentSourceGuardToRebuildRowsTx(tx, presentedRows)
   // G7 prechecks share this same repeatable-read source picture and complete
   // before any projection DELETE/INSERT. The result is only a display seal;
   // confirmation repeats the live predicates in its own locked transaction.
