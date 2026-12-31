@@ -10,14 +10,76 @@ export const PREPARATION_EPOCH_EXCLUDED_TABLES = [
   'conciliar_proyecciones', 'estado_proyeccion_conciliar', 'area3_conciliar_projection_changes',
   'operaciones_conciliar', 'patas_operacion_conciliar', '_prisma_migrations',
 ] as const
-export async function readConciliarPreparationSourceEpochTx(tx: PrismaTypes.TransactionClient): Promise<string> {
+
+type ManualEpochTable = { name: string; oid: string; shape: string }
+type ManualEpochDigest = { name: string; count: string; digest: string }
+
+/** Manual-only reviewed SQL. JSON and the duplicate-preserving sorted array
+ * remain inside PostgreSQL; only catalog metadata, counts and opaque digests
+ * cross the boundary. Four seeded native hashes are a change detector, not a
+ * financial signature or a guarantee against collisions/ABA/future changes.
+ * Full scans/sorts are intentional: no source-row sampling or truncation. The
+ * caller owns the snapshot and timeout; native array/text size limits still
+ * apply and errors must fail closed rather than issue a partial epoch. */
+async function readManualConciliarPreparationSourceEpochTx(tx: PrismaTypes.TransactionClient): Promise<string> {
+  const excluded = [...PREPARATION_EPOCH_EXCLUDED_TABLES, 'recibos_reconstruccion_conciliar', 'impersonation_event_log']
+  const tables = await tx.$queryRaw<ManualEpochTable[]>(Prisma.sql`
+    SELECT c.relname AS name,c.oid::text AS oid,
+      COALESCE((SELECT array_agg(a.attnum::text||':'||a.attname||':'||a.atttypid::text||':'||a.atttypmod::text||':'||a.attnotnull::text ORDER BY a.attnum)::text
+        FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped),'{}') AS shape
+    FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND c.relkind IN ('r','p')
+      AND c.relname NOT IN (${Prisma.join(excluded)})
+    ORDER BY c.relname COLLATE "C" LIMIT 1001
+  `)
+  if (tables.length > 1000 || tables.some(table => !table || typeof table.name !== 'string'
+    || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(table.name) || excluded.includes(table.name)
+    || typeof table.oid !== 'string' || !/^[1-9][0-9]{0,9}$/.test(table.oid) || Number(table.oid) > 4294967295
+    || typeof table.shape !== 'string')
+    || new Set(tables.map(table => table.name)).size !== tables.length
+    || new Set(tables.map(table => table.oid)).size !== tables.length) throw new Error('CONCILIAR_PREPARATION_SOURCE_CATALOG_INVALID')
+  const branches = tables.map(table => Prisma.sql`
+    SELECT ${table.name}::text AS name,count,
+      concat_ws(':',hashtextextended(row_hashes,0)::text,hashtextextended(row_hashes,1)::text,
+        hashtextextended(row_hashes,2)::text,hashtextextended(row_hashes,3)::text) AS digest
+    FROM (
+      SELECT count(*)::text AS count,COALESCE(array_agg(row_hash ORDER BY row_hash COLLATE "C")::text,'{}') AS row_hashes
+      FROM (
+        SELECT concat_ws(':',hashtextextended(row_content,0)::text,hashtextextended(row_content,1)::text,
+          hashtextextended(row_content,2)::text,hashtextextended(row_content,3)::text) AS row_hash
+        FROM (SELECT row_to_json(s)::text||':'||s.xmin::text AS row_content FROM ${Prisma.raw(`public."${table.name}"`)} s) source_rows
+      ) source_hashes
+    ) table_hashes
+  `)
+  const rows = branches.length ? await tx.$queryRaw<ManualEpochDigest[]>(Prisma.sql`
+    SELECT name,count,digest FROM (${Prisma.join(branches, ' UNION ALL ')}) hashes ORDER BY name COLLATE "C" LIMIT 1001
+  `) : []
+  const digestPattern = /^-?(?:0|[1-9][0-9]{0,18})(?::-?(?:0|[1-9][0-9]{0,18})){3}$/
+  if (rows.length !== tables.length || rows.some(row => !row || typeof row.name !== 'string'
+    || typeof row.count !== 'string' || !/^(?:0|[1-9][0-9]*)$/.test(row.count)
+    || typeof row.digest !== 'string' || !digestPattern.test(row.digest))) throw new Error('CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')
+  const byName = new Map(rows.map(row => [row.name, row]))
+  if (byName.size !== tables.length || tables.some(table => !byName.has(table.name))) throw new Error('CONCILIAR_PREPARATION_SOURCE_EPOCH_INVALID')
+  const hashes = tables.map(table => ({ name: table.name, oid: table.oid, shape: table.shape,
+    count: byName.get(table.name)!.count, digest: byName.get(table.name)!.digest }))
+  return preparationHash({ tables: hashes, controlledDrive: process.env.SHAREPOINT_DRIVE_ID ?? null, driveAlias: process.env.DRIVE_ID ?? null })
+}
+
+export async function readConciliarPreparationSourceEpochTx(tx: PrismaTypes.TransactionClient, manualRebuild = false): Promise<string> {
+  if (manualRebuild) return readManualConciliarPreparationSourceEpochTx(tx)
+  // A manual rebuild's own receipt/acting log is nonfinancial attribution, not
+  // source authority. All financial receipts, live users and sessions remain in
+  // the epoch. The existing preparation caller keeps its original exclusions.
+  const excluded = manualRebuild
+    ? [...PREPARATION_EPOCH_EXCLUDED_TABLES, 'recibos_reconstruccion_conciliar', 'impersonation_event_log']
+    : [...PREPARATION_EPOCH_EXCLUDED_TABLES]
   const tables = await tx.$queryRaw<Array<{ name: string; oid: string; shape: string }>>(Prisma.sql`
     SELECT c.relname AS name,c.oid::text AS oid,
       COALESCE((SELECT string_agg(a.attname||':'||a.atttypid::text||':'||a.atttypmod::text||':'||a.attnotnull::text,',' ORDER BY a.attnum)
         FROM pg_attribute a WHERE a.attrelid=c.oid AND a.attnum>0 AND NOT a.attisdropped),'') AS shape
     FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
     WHERE n.nspname='public' AND c.relkind IN ('r','p')
-      AND c.relname NOT IN (${Prisma.join([...PREPARATION_EPOCH_EXCLUDED_TABLES])})
+      AND c.relname NOT IN (${Prisma.join(excluded)})
     ORDER BY c.relname LIMIT 1001
   `)
   if (tables.length > 1000 || tables.some(t => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(t.name))) throw new Error('CONCILIAR_PREPARATION_SOURCE_CATALOG_INVALID')

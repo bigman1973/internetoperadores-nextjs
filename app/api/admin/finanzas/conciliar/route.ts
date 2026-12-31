@@ -13,7 +13,9 @@ import { acceptsConciliarNdjson, streamConciliarConfirmation } from '@/lib/finan
 
 export const dynamic = 'force-dynamic'
 export const runtime = 'nodejs'
-export const maxDuration = 180
+// Total sequential batches may exceed a single transaction's budget. Prisma
+// still limits each manual-rebuild transaction to 30 seconds.
+export const maxDuration = 300
 export const preferredRegion = 'sfo1'
 
 const MAX_JSON_BYTES = 16 * 1024
